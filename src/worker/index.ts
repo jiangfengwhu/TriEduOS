@@ -108,7 +108,7 @@ function createSSEResponse(
   });
 }
 
-function buildParentAdvisorSystemPrompt(
+export function buildParentAdvisorSystemPrompt(
   locale: Locale,
   childInfo: {
     displayName: string;
@@ -738,20 +738,13 @@ export function createApp() {
       }
       try {
         const parentHubSvc = new ParentCompanionHubService(c.env.DB);
-        const childSummary = await parentHubSvc.getChildAiContextSummary(authUser, targetStudentId);
+        const childSummary = await parentHubSvc.getChildAiContextSummary(
+          authUser,
+          targetStudentId,
+        );
         const parentSystemPrompt = buildParentAdvisorSystemPrompt(
           locale,
-          {
-            displayName: childSummary.displayName,
-            displayNameEn: childSummary.displayNameEn,
-            className: childSummary.className,
-            classNameEn: childSummary.classNameEn,
-            attendanceRate: childSummary.attendanceRate,
-            averageScore: childSummary.averageScore,
-            completedAssignments: childSummary.completedAssignments,
-            totalAssignments: childSummary.totalAssignments,
-            weakPoints: childSummary.weakPoints,
-          },
+          childSummary,
           body.parentContext,
         );
         const nonSystemMessages = body.messages.filter((m) => m.role !== "system");

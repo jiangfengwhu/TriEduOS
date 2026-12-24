@@ -1,37 +1,42 @@
--- TriEduOS Performance Optimization: Core Table Composite Indexes
--- Forward-only migration compatible with `wrangler d1 migrations apply --remote`
--- Deduplicated against migrations 0001-0023:
---   - Already exists in 0005: idx_student_mistakes_student ON student_mistakes(student_user_id, mastery_status, updated_at DESC)
---   - Already exists in 0006: idx_messages_student_created ON home_school_messages(student_user_id, created_at DESC)
+-- Migration 0024: Loop 11 Performance Composite Indexes
+-- Covers workspace dashboard, student/parent learning hubs, home-school message threads,
+-- student mistake summaries, and lesson plan queries. All indexes use IF NOT EXISTS for idempotency.
 
--- 1. Attendance: class-scoped and student-scoped reverse chronological queries
-CREATE INDEX IF NOT EXISTS idx_attendance_class_date
-  ON attendance_records (class_id, record_date DESC);
+-- 1. Assignments: class-scoped filtering with status/due_at and teacher-scoped ordering
+CREATE INDEX IF NOT EXISTS idx_assignments_class_status_due
+  ON assignments(class_id, status, due_at);
 
+CREATE INDEX IF NOT EXISTS idx_assignments_teacher_due
+  ON assignments(teacher_user_id, due_at);
+
+-- 2. Submissions: assignment-level status aggregation (idempotent)
+CREATE INDEX IF NOT EXISTS idx_submissions_assignment_status
+  ON submissions(assignment_id, status);
+
+-- 3. Attendance records: student-scoped & class-scoped descending date queries (fixes global LIMIT 30 truncation)
 CREATE INDEX IF NOT EXISTS idx_attendance_student_date_desc
-  ON attendance_records (student_user_id, record_date DESC);
+  ON attendance_records(student_user_id, record_date DESC);
 
--- 2. Announcements: school-wide and class-scoped pinned + reverse chronological queries
-CREATE INDEX IF NOT EXISTS idx_announcements_school_pinned_pub
-  ON announcements (school_id, is_pinned DESC, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_class_date_desc
+  ON attendance_records(class_id, record_date DESC);
 
-CREATE INDEX IF NOT EXISTS idx_announcements_class_pinned_pub
-  ON announcements (class_id, is_pinned DESC, published_at DESC);
+-- 4. Home-school messages: dashboard participant filtering & N+1 thread batch aggregation
+CREATE INDEX IF NOT EXISTS idx_messages_school_sender_created
+  ON home_school_messages(school_id, sender_user_id, created_at DESC);
 
--- 3. Home-School Messages: school feed & unread thread aggregation
-CREATE INDEX IF NOT EXISTS idx_messages_school_created
-  ON home_school_messages (school_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_school_recipient_created
+  ON home_school_messages(school_id, recipient_user_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_unread_thread
-  ON home_school_messages (recipient_user_id, read_at, student_user_id, sender_user_id);
+  ON home_school_messages(recipient_user_id, read_at, student_user_id, sender_user_id);
 
--- 4. Assignments & Submissions: status-filtered due-date queries & submission aggregation
-CREATE INDEX IF NOT EXISTS idx_assignments_class_status_due
-  ON assignments (class_id, status, due_at);
+CREATE INDEX IF NOT EXISTS idx_messages_student_created_desc
+  ON home_school_messages(student_user_id, created_at DESC, id DESC);
 
-CREATE INDEX IF NOT EXISTS idx_submissions_assignment_status
-  ON submissions (assignment_id, status);
+-- 5. Student mistakes: mastery status aggregation & bounded weak-item lookup (idempotent)
+CREATE INDEX IF NOT EXISTS idx_student_mistakes_student_status_updated
+  ON student_mistakes(student_user_id, mastery_status, updated_at DESC);
 
--- 5. Lesson Plans: school + class recent materials lookup
+-- 6. Lesson plans: school + class scoped bounded recent materials lookup
 CREATE INDEX IF NOT EXISTS idx_lesson_plans_school_class_updated
-  ON lesson_plans (school_id, class_id, updated_at DESC);
+  ON lesson_plans(school_id, class_id, updated_at DESC);

@@ -17,7 +17,11 @@ import { GeminiProvider } from "./providers/gemini";
 import { MockAIProvider } from "./providers/mock";
 import { OpenAIProvider } from "./providers/openai";
 import { WorkersAIProvider } from "./providers/workers-ai";
-import { sanitizeSecret, type AIProviderAdapter } from "./types";
+import {
+  sanitizeSecret,
+  type AIProviderAdapter,
+  type AIProviderInvocationResult,
+} from "./types";
 
 const VALID_PROVIDER_IDS: readonly AIProviderId[] = [
   "workers-ai",
@@ -78,7 +82,15 @@ export class AIProviderRegistry {
     };
   }
 
-  async chat(request: AIChatRequest): Promise<AIChatResponse> {
+  private prepareChatRequest(request: AIChatRequest): {
+    startedAt: number;
+    requestedProvider: AIProviderId;
+    adapter: AIProviderAdapter;
+    allowFallback: boolean;
+    sessionId: string;
+    normalizedRequest: AIChatRequest;
+    isConfigured: boolean;
+  } {
     const startedAt = Date.now();
     const requestedProvider = request.provider ?? this.defaultProviderId;
     const adapter = this.providers.get(requestedProvider);
@@ -101,6 +113,56 @@ export class AIProviderRegistry {
     const isConfigured = adapter.isConfiguredForRequest
       ? adapter.isConfiguredForRequest(normalizedRequest)
       : adapter.isConfigured();
+
+    return {
+      startedAt,
+      requestedProvider,
+      adapter,
+      allowFallback,
+      sessionId,
+      normalizedRequest,
+      isConfigured,
+    };
+  }
+
+  private buildChatResponse(params: {
+    sessionId: string;
+    provider: AIProviderId;
+    requestedProvider: AIProviderId;
+    result: AIProviderInvocationResult;
+    usedFallback: boolean;
+    fallbackReason?: string;
+    startedAt: number;
+  }): AIChatResponse {
+    return {
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      sessionId: params.sessionId,
+      provider: params.provider,
+      requestedProvider: params.requestedProvider,
+      model: params.result.model,
+      reply: params.result.reply,
+      usedFallback: params.usedFallback,
+      ...(params.fallbackReason !== undefined ? { fallbackReason: params.fallbackReason } : {}),
+      usage: {
+        promptTokens: params.result.promptTokens,
+        completionTokens: params.result.completionTokens,
+        totalTokens: params.result.totalTokens,
+        latencyMs: Math.max(1, Date.now() - params.startedAt),
+      },
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  async chat(request: AIChatRequest): Promise<AIChatResponse> {
+    const {
+      startedAt,
+      requestedProvider,
+      adapter,
+      allowFallback,
+      sessionId,
+      normalizedRequest,
+      isConfigured,
+    } = this.prepareChatRequest(request);
 
     if (!isConfigured) {
       if (!allowFallback) {
@@ -110,65 +172,41 @@ export class AIProviderRegistry {
       if (requestedProvider !== "workers-ai" && workersAdapter?.isConfigured()) {
         try {
           const workersResult = await workersAdapter.chat(normalizedRequest);
-          return {
-            id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+          return this.buildChatResponse({
             sessionId,
             provider: "workers-ai",
             requestedProvider,
-            model: workersResult.model,
-            reply: workersResult.reply,
+            result: workersResult,
             usedFallback: true,
             fallbackReason: `Provider "${requestedProvider}" is not configured; fell back to Cloudflare Workers AI.`,
-            usage: {
-              promptTokens: workersResult.promptTokens,
-              completionTokens: workersResult.completionTokens,
-              totalTokens: workersResult.totalTokens,
-              latencyMs: Math.max(1, Date.now() - startedAt),
-            },
-            createdAt: new Date().toISOString(),
-          };
+            startedAt,
+          });
         } catch {
           // Continue to local mock fallback
         }
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
-      return {
-        id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      return this.buildChatResponse({
         sessionId,
         provider: "mock",
         requestedProvider,
-        model: fallbackResult.model,
-        reply: fallbackResult.reply,
+        result: fallbackResult,
         usedFallback: true,
         fallbackReason: `Provider "${requestedProvider}" is not configured; using safe local fallback.`,
-        usage: {
-          promptTokens: fallbackResult.promptTokens,
-          completionTokens: fallbackResult.completionTokens,
-          totalTokens: fallbackResult.totalTokens,
-          latencyMs: Math.max(1, Date.now() - startedAt),
-        },
-        createdAt: new Date().toISOString(),
-      };
+        startedAt,
+      });
     }
 
     try {
       const result = await adapter.chat(normalizedRequest);
-      return {
-        id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      return this.buildChatResponse({
         sessionId,
         provider: adapter.id,
         requestedProvider,
-        model: result.model,
-        reply: result.reply,
+        result,
         usedFallback: adapter.id === "mock" && requestedProvider !== "mock",
-        usage: {
-          promptTokens: result.promptTokens,
-          completionTokens: result.completionTokens,
-          totalTokens: result.totalTokens,
-          latencyMs: Math.max(1, Date.now() - startedAt),
-        },
-        createdAt: new Date().toISOString(),
-      };
+        startedAt,
+      });
     } catch (error) {
       const rawReason = error instanceof Error ? error.message : "Provider invocation failed";
       const safeReason = sanitizeSecret(rawReason, request.apiKey);
@@ -176,23 +214,15 @@ export class AIProviderRegistry {
         throw new Error(safeReason);
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
-      return {
-        id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      return this.buildChatResponse({
         sessionId,
         provider: "mock",
         requestedProvider,
-        model: fallbackResult.model,
-        reply: fallbackResult.reply,
+        result: fallbackResult,
         usedFallback: true,
         fallbackReason: `${safeReason}; switched to safe local fallback.`,
-        usage: {
-          promptTokens: fallbackResult.promptTokens,
-          completionTokens: fallbackResult.completionTokens,
-          totalTokens: fallbackResult.totalTokens,
-          latencyMs: Math.max(1, Date.now() - startedAt),
-        },
-        createdAt: new Date().toISOString(),
-      };
+        startedAt,
+      });
     }
   }
 
@@ -200,28 +230,15 @@ export class AIProviderRegistry {
     request: AIChatRequest,
     onDelta: (delta: string, meta?: { provider: AIProviderId }) => void,
   ): Promise<AIChatResponse> {
-    const startedAt = Date.now();
-    const requestedProvider = request.provider ?? this.defaultProviderId;
-    const adapter = this.providers.get(requestedProvider);
-    const allowFallback = request.allowFallback !== false;
-    const sessionId = request.sessionId || `ais_${crypto.randomUUID().slice(0, 12)}`;
-    const normalizedRequest: AIChatRequest = {
-      ...request,
+    const {
+      startedAt,
+      requestedProvider,
+      adapter,
+      allowFallback,
       sessionId,
-      messages: injectK12SystemPrompt(
-        request.messages,
-        request.role ?? "student",
-        request.locale ?? "zh-CN",
-      ),
-    };
-
-    if (!adapter) {
-      throw new Error(`Unknown AI provider: ${requestedProvider}`);
-    }
-
-    const isConfigured = adapter.isConfiguredForRequest
-      ? adapter.isConfiguredForRequest(normalizedRequest)
-      : adapter.isConfigured();
+      normalizedRequest,
+      isConfigured,
+    } = this.prepareChatRequest(request);
 
     if (isConfigured && adapter.chatStream) {
       let emitted = false;
@@ -235,22 +252,14 @@ export class AIProviderRegistry {
         if (!emitted && result.reply) {
           emitTextInChunks(result.reply, (chunk) => onDelta(chunk, { provider: adapter.id }));
         }
-        return {
-          id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+        return this.buildChatResponse({
           sessionId,
           provider: adapter.id,
           requestedProvider,
-          model: result.model,
-          reply: result.reply,
+          result,
           usedFallback: adapter.id === "mock" && requestedProvider !== "mock",
-          usage: {
-            promptTokens: result.promptTokens,
-            completionTokens: result.completionTokens,
-            totalTokens: result.totalTokens,
-            latencyMs: Math.max(1, Date.now() - startedAt),
-          },
-          createdAt: new Date().toISOString(),
-        };
+          startedAt,
+        });
       } catch (error) {
         const rawReason = error instanceof Error ? error.message : "Provider invocation failed";
         const safeReason = sanitizeSecret(rawReason, request.apiKey);
@@ -259,23 +268,15 @@ export class AIProviderRegistry {
         }
         const fallbackResult = await this.mockProvider.chat(normalizedRequest);
         emitTextInChunks(fallbackResult.reply, (chunk) => onDelta(chunk, { provider: "mock" }));
-        return {
-          id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+        return this.buildChatResponse({
           sessionId,
           provider: "mock",
           requestedProvider,
-          model: fallbackResult.model,
-          reply: fallbackResult.reply,
+          result: fallbackResult,
           usedFallback: true,
           fallbackReason: `${safeReason}; switched to safe local fallback.`,
-          usage: {
-            promptTokens: fallbackResult.promptTokens,
-            completionTokens: fallbackResult.completionTokens,
-            totalTokens: fallbackResult.totalTokens,
-            latencyMs: Math.max(1, Date.now() - startedAt),
-          },
-          createdAt: new Date().toISOString(),
-        };
+          startedAt,
+        });
       }
     }
 

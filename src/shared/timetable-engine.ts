@@ -9,7 +9,6 @@ import type {
 } from "./types";
 
 export const SCHOOL_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri"];
-export const ALL_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export interface PeriodTemplate {
   index: number;
@@ -174,6 +173,41 @@ export function detectTimetableSlotConflicts(
   return conflicts;
 }
 
+interface IndexedSlot {
+  slot: TimetableSlotLike;
+  startMin: number;
+  endMin: number;
+  normalizedRoom: string;
+}
+
+interface IndexedBlockedWindow {
+  window: BlockedTimeWindow;
+  startMin: number;
+  endMin: number;
+  normalizedRoom: string;
+}
+
+function indexTimetableSlot(slot: TimetableSlotLike): IndexedSlot | null {
+  const startMin = parseTimeToMinutes(slot.startTime);
+  const endMin = parseTimeToMinutes(slot.endTime);
+  if (startMin < 0 || endMin <= startMin) return null;
+  return {
+    slot,
+    startMin,
+    endMin,
+    normalizedRoom: normalizeRoom(slot.room),
+  };
+}
+
+function pushToBucket<K, V>(buckets: Map<K, V[]>, key: K, item: V): void {
+  let list = buckets.get(key);
+  if (!list) {
+    list = [];
+    buckets.set(key, list);
+  }
+  list.push(item);
+}
+
 /**
  * Validates an entire batch of slots against each other and any untouched existing slots.
  */
@@ -183,7 +217,43 @@ export function detectBatchTimetableConflicts(
   blockedWindows?: readonly BlockedTimeWindow[],
 ): TimetableConflict[] {
   const allConflicts: TimetableConflict[] = [];
-  const accumulated: TimetableSlotLike[] = [...untouchedExistingSlots];
+  const classBuckets = new Map<string, IndexedSlot[]>();
+  const teacherBuckets = new Map<string, IndexedSlot[]>();
+  const roomBuckets = new Map<string, IndexedSlot[]>();
+  const blockedByDay = new Map<DayOfWeek, IndexedBlockedWindow[]>();
+
+  const addToBuckets = (entry: IndexedSlot): void => {
+    const { slot, normalizedRoom } = entry;
+    pushToBucket(classBuckets, `${slot.dayOfWeek}:${slot.classId}`, entry);
+    if (slot.teacherUserId) {
+      pushToBucket(teacherBuckets, `${slot.dayOfWeek}:${slot.teacherUserId}`, entry);
+    }
+    if (normalizedRoom) {
+      pushToBucket(roomBuckets, `${slot.dayOfWeek}:${normalizedRoom}`, entry);
+    }
+  };
+
+  for (let i = 0; i < untouchedExistingSlots.length; i++) {
+    const indexed = indexTimetableSlot(untouchedExistingSlots[i]);
+    if (indexed) {
+      addToBuckets(indexed);
+    }
+  }
+
+  if (blockedWindows && blockedWindows.length > 0) {
+    for (let i = 0; i < blockedWindows.length; i++) {
+      const bw = blockedWindows[i];
+      const startMin = parseTimeToMinutes(bw.startTime);
+      const endMin = parseTimeToMinutes(bw.endTime);
+      if (startMin < 0 || endMin <= startMin) continue;
+      pushToBucket(blockedByDay, bw.dayOfWeek, {
+        window: bw,
+        startMin,
+        endMin,
+        normalizedRoom: normalizeRoom(bw.room),
+      });
+    }
+  }
 
   for (let i = 0; i < incomingSlots.length; i++) {
     const slot = incomingSlots[i];
@@ -191,11 +261,114 @@ export function detectBatchTimetableConflicts(
       ...slot,
       id: slot.id || `__incoming_${i}`,
     };
-    const found = detectTimetableSlotConflicts(slotWithKey, accumulated, { blockedWindows });
-    if (found.length > 0) {
-      allConflicts.push(...found);
+    const indexed = indexTimetableSlot(slotWithKey);
+    if (!indexed) continue;
+
+    const ignoreId = slotWithKey.id;
+    const { startMin: aStart, endMin: aEnd, normalizedRoom: candidateRoom } = indexed;
+
+    const classBucket = classBuckets.get(`${slotWithKey.dayOfWeek}:${slotWithKey.classId}`);
+    if (classBucket) {
+      for (let j = 0; j < classBucket.length; j++) {
+        const entry = classBucket[j];
+        if (ignoreId && entry.slot.id && entry.slot.id === ignoreId) continue;
+        if (aStart < entry.endMin && entry.startMin < aEnd) {
+          const existing = entry.slot;
+          allConflicts.push({
+            type: "class",
+            dayOfWeek: slotWithKey.dayOfWeek,
+            startTime: existing.startTime,
+            endTime: existing.endTime,
+            entityId: slotWithKey.classId,
+            entityLabel: existing.className || slotWithKey.className || slotWithKey.classId,
+            conflictingSlotId: existing.id,
+            conflictingSubject: existing.subject,
+            conflictingClassId: existing.classId,
+            message: `Class ${existing.className || slotWithKey.classId} already has ${existing.subject} (${existing.startTime}-${existing.endTime})`,
+          });
+        }
+      }
     }
-    accumulated.push(slotWithKey);
+
+    if (slotWithKey.teacherUserId) {
+      const teacherBucket = teacherBuckets.get(
+        `${slotWithKey.dayOfWeek}:${slotWithKey.teacherUserId}`,
+      );
+      if (teacherBucket) {
+        for (let j = 0; j < teacherBucket.length; j++) {
+          const entry = teacherBucket[j];
+          if (ignoreId && entry.slot.id && entry.slot.id === ignoreId) continue;
+          if (aStart < entry.endMin && entry.startMin < aEnd) {
+            const existing = entry.slot;
+            allConflicts.push({
+              type: "teacher",
+              dayOfWeek: slotWithKey.dayOfWeek,
+              startTime: existing.startTime,
+              endTime: existing.endTime,
+              entityId: slotWithKey.teacherUserId,
+              entityLabel:
+                existing.teacherName || slotWithKey.teacherName || slotWithKey.teacherUserId,
+              conflictingSlotId: existing.id,
+              conflictingSubject: existing.subject,
+              conflictingClassId: existing.classId,
+              message: `Teacher ${existing.teacherName || slotWithKey.teacherUserId} is teaching ${existing.subject} (${existing.startTime}-${existing.endTime})`,
+            });
+          }
+        }
+      }
+    }
+
+    if (candidateRoom) {
+      const roomBucket = roomBuckets.get(`${slotWithKey.dayOfWeek}:${candidateRoom}`);
+      if (roomBucket) {
+        const trimmedCandidateRoom = slotWithKey.room?.trim();
+        for (let j = 0; j < roomBucket.length; j++) {
+          const entry = roomBucket[j];
+          if (ignoreId && entry.slot.id && entry.slot.id === ignoreId) continue;
+          if (aStart < entry.endMin && entry.startMin < aEnd) {
+            const existing = entry.slot;
+            allConflicts.push({
+              type: "room",
+              dayOfWeek: slotWithKey.dayOfWeek,
+              startTime: existing.startTime,
+              endTime: existing.endTime,
+              entityId: trimmedCandidateRoom || entry.normalizedRoom,
+              entityLabel: trimmedCandidateRoom || existing.room?.trim() || entry.normalizedRoom,
+              conflictingSlotId: existing.id,
+              conflictingSubject: existing.subject,
+              conflictingClassId: existing.classId,
+              message: `Room ${trimmedCandidateRoom} is occupied by ${existing.subject} (${existing.startTime}-${existing.endTime})`,
+            });
+          }
+        }
+      }
+    }
+
+    const dayBlocked = blockedByDay.get(slotWithKey.dayOfWeek);
+    if (dayBlocked) {
+      for (let j = 0; j < dayBlocked.length; j++) {
+        const bwEntry = dayBlocked[j];
+        if (!(aStart < bwEntry.endMin && bwEntry.startMin < aEnd)) continue;
+        const bw = bwEntry.window;
+        const matchesTeacher = bw.teacherUserId && bw.teacherUserId === slotWithKey.teacherUserId;
+        const matchesClass = bw.classId && bw.classId === slotWithKey.classId;
+        const matchesRoom =
+          bw.room && bwEntry.normalizedRoom === candidateRoom && candidateRoom !== "";
+        if (matchesTeacher || matchesClass || matchesRoom) {
+          allConflicts.push({
+            type: "blocked",
+            dayOfWeek: slotWithKey.dayOfWeek,
+            startTime: bw.startTime,
+            endTime: bw.endTime,
+            entityId: bw.teacherUserId || bw.classId || bw.room || "blocked",
+            entityLabel: bw.reason || "Blocked window",
+            message: `Blocked window (${bw.startTime}-${bw.endTime}): ${bw.reason || "Unavailable"}`,
+          });
+        }
+      }
+    }
+
+    addToBuckets(indexed);
   }
   return allConflicts;
 }
@@ -760,11 +933,14 @@ export function solveTimetableHeuristic(
         if (bestSwapV >= 0) {
           const sU = assignments[uIdx];
           const sV = assignments[bestSwapV];
+          const dHard1 = unitSlotHardDelta(uIdx, sU, sV);
+          const dSoft1 = unitSlotSoftDelta(uIdx, sU, sV);
           applyMove(uIdx, sV);
+          const dHard2 = unitSlotHardDelta(bestSwapV, sV, sU);
+          const dSoft2 = unitSlotSoftDelta(bestSwapV, sV, sU);
           applyMove(bestSwapV, sU);
-          const recomputed = evaluateScheduleScore(assignments, units, days, periods, blockedMask);
-          currentHard = recomputed.hardScore;
-          currentSoft = recomputed.softScore;
+          currentHard += dHard1 + dHard2;
+          currentSoft += dSoft1 + dSoft2;
           improved = true;
         }
       }

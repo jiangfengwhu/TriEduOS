@@ -47,21 +47,6 @@ export function formatLocalDateTime(
   }).format(date);
 }
 
-export function formatLocalTime(
-  iso: string | null | undefined,
-  locale: Locale,
-  timeZone?: string,
-): string {
-  const date = parseDateSafe(iso);
-  if (!date) return iso || "";
-  return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    ...(timeZone ? { timeZone } : {}),
-  }).format(date);
-}
-
 export function formatGradeLevel(gradeLevel: number, locale: Locale): string {
   if (locale === "zh-CN") {
     const names = [

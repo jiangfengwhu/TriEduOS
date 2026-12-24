@@ -1,5 +1,6 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
-import { estimateTokens, type AIProviderAdapter, type AIProviderInvocationResult } from "../types";
+import type { AIProviderAdapter, AIProviderInvocationResult } from "../types";
+import { buildInvocationResult, buildProviderStatus } from "./shared";
 
 export class MockAIProvider implements AIProviderAdapter {
   readonly id = "mock" as const;
@@ -18,17 +19,11 @@ export class MockAIProvider implements AIProviderAdapter {
   }
 
   getStatus(isDefault: boolean): AIProviderStatus {
-    return {
-      id: this.id,
-      name: this.name,
-      model: this.defaultModel,
-      configured: true,
-      healthy: true,
+    return buildProviderStatus(
+      this,
       isDefault,
-      mode: this.mode,
-      capabilities: this.capabilities,
-      reason: "Always available for local development and safe fallback",
-    };
+      "Always available for local development and safe fallback",
+    );
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
@@ -38,16 +33,11 @@ export class MockAIProvider implements AIProviderAdapter {
     const role = request.role ?? "student";
 
     const reply = buildMockReply(lastUserMessage, role, locale);
-    const promptTokens = request.messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    const completionTokens = estimateTokens(reply);
-
-    return {
+    return buildInvocationResult({
       reply,
       model: request.model || this.defaultModel,
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-    };
+      messages: request.messages,
+    });
   }
 }
 

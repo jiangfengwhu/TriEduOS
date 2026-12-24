@@ -30,11 +30,13 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { runInFlightDedup } from "../../lib/polling";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
-import { ParentLinkChildCard } from "./ParentLinkChildCard";
+import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 const LEGACY_PLACEHOLDER_SUBJECTS = new Set([
   "家校沟通 / Home-School Message",
@@ -57,6 +59,7 @@ interface ParentMessagingPanelProps {
   draft?: ParentMessagingDraft | null;
   onConsumeDraft?: () => void;
   onUnreadChange?: (count: number) => void;
+  onChildUnreadChange?: (studentId: string, count: number) => void;
   onRefreshUnread?: () => void;
 }
 
@@ -67,6 +70,7 @@ export function ParentMessagingPanel({
   draft,
   onConsumeDraft,
   onUnreadChange,
+  onChildUnreadChange,
   onRefreshUnread,
 }: ParentMessagingPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -104,6 +108,8 @@ export function ParentMessagingPanel({
   teachersRef.current = teachers;
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
+  const onChildUnreadChangeRef = useRef(onChildUnreadChange);
+  onChildUnreadChangeRef.current = onChildUnreadChange;
   const onRefreshUnreadRef = useRef(onRefreshUnread);
   onRefreshUnreadRef.current = onRefreshUnread;
   const threadsSeqRef = useRef(0);
@@ -132,10 +138,15 @@ export function ParentMessagingPanel({
         setError(null);
       }
       try {
-        const res = await fetchParentThreads(targetStudentId, options?.signal);
+        const dedupKey = `parent-threads:${targetStudentId}`;
+        const res = silent
+          ? await runInFlightDedup(dedupKey, () => fetchParentThreads(targetStudentId, options?.signal))
+          : await fetchParentThreads(targetStudentId, options?.signal);
         if (options?.signal?.aborted || seq !== threadsSeqRef.current) return;
         setTeachers(res.teachers);
-        if (onRefreshUnreadRef.current) {
+        if (onChildUnreadChangeRef.current) {
+          onChildUnreadChangeRef.current(targetStudentId, res.totalUnread);
+        } else if (!silent && onRefreshUnreadRef.current) {
           onRefreshUnreadRef.current();
         } else {
           onUnreadChangeRef.current?.(res.totalUnread);
@@ -174,7 +185,12 @@ export function ParentMessagingPanel({
         forceScrollNextRef.current = true;
       }
       try {
-        const res = await fetchParentThreadMessages(targetStudentId, teacherId, options?.signal);
+        const dedupKey = `parent-messages:${targetStudentId}::${teacherId}`;
+        const res = silent
+          ? await runInFlightDedup(dedupKey, () =>
+              fetchParentThreadMessages(targetStudentId, teacherId, options?.signal),
+            )
+          : await fetchParentThreadMessages(targetStudentId, teacherId, options?.signal);
         if (options?.signal?.aborted || seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
@@ -182,10 +198,12 @@ export function ParentMessagingPanel({
             item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
           );
           setTeachers(nextTeachers);
-          if (onRefreshUnreadRef.current) {
+          const nextUnread = nextTeachers.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+          if (onChildUnreadChangeRef.current) {
+            onChildUnreadChangeRef.current(targetStudentId, nextUnread);
+          } else if (onRefreshUnreadRef.current) {
             onRefreshUnreadRef.current();
           } else {
-            const nextUnread = nextTeachers.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
             onUnreadChangeRef.current?.(nextUnread);
           }
         }
@@ -281,29 +299,16 @@ export function ParentMessagingPanel({
     return () => controller.abort();
   }, [studentId, selectedTeacherId, loadMessages]);
 
-  // 15s background polling + focus/visibilitychange sync
-  useEffect(() => {
+  // 15s background polling + debounced focus/visibilitychange sync
+  const syncSilent = useCallback(() => {
     if (!studentId) return;
-    const syncSilent = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void loadThreads(studentId, { silent: true });
-      if (selectedTeacherId) {
-        void loadMessages(studentId, selectedTeacherId, { silent: true });
-      }
-    };
-    const interval = setInterval(syncSilent, 15_000);
-    const onVisibility = () => {
-      if (!document.hidden) syncSilent();
-    };
-    const onFocus = () => syncSilent();
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
+    void loadThreads(studentId, { silent: true });
+    if (selectedTeacherId) {
+      void loadMessages(studentId, selectedTeacherId, { silent: true });
+    }
   }, [studentId, selectedTeacherId, loadThreads, loadMessages]);
+
+  useVisibilityPolling(syncSilent, 15_000, Boolean(studentId));
 
   async function handleManualRefresh() {
     if (!studentId || refreshing) return;
@@ -466,14 +471,7 @@ export function ParentMessagingPanel({
   }
 
   if (!studentId) {
-    if (onChildLinked) {
-      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
-    }
-    return (
-      <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
-        {t.parent.noLinkedChildren}
-      </section>
-    );
+    return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
 
   const activeTeacher = teachers.find((item) => item.teacherId === selectedTeacherId) ?? null;

@@ -7,7 +7,6 @@ export const API_ERROR_CODES = [
   // Client / generic fallbacks
   "GENERIC",
   "NETWORK_ERROR",
-  "EXPIRED_CODE",
   // Auth & security
   "INVALID_JSON",
   "INVALID_EMAIL",

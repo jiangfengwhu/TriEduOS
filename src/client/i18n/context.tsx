@@ -1,15 +1,26 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Locale } from "../../shared/types";
-import { en } from "./dictionaries/en";
 import { zhCN } from "./dictionaries/zh-CN";
 import type { TranslationDictionary } from "./types";
 
 const STORAGE_KEY = "trieduos.locale";
 
-const DICTIONARIES: Record<Locale, TranslationDictionary> = {
+const dictionaryCache: Partial<Record<Locale, TranslationDictionary>> = {
   "zh-CN": zhCN,
-  en,
 };
+
+async function loadLocaleDictionary(locale: Locale): Promise<TranslationDictionary> {
+  const cached = dictionaryCache[locale];
+  if (cached) return cached;
+
+  if (locale === "en") {
+    const mod = await import("./dictionaries/en");
+    dictionaryCache.en = mod.en;
+    return mod.en;
+  }
+
+  return zhCN;
+}
 
 interface I18nContextValue {
   locale: Locale;
@@ -32,24 +43,44 @@ function detectInitialLocale(): Locale {
 
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(detectInitialLocale);
+  const [dictionary, setDictionary] = useState<TranslationDictionary>(
+    () => dictionaryCache[locale] ?? zhCN,
+  );
+
+  useEffect(() => {
+    let active = true;
+    const cached = dictionaryCache[locale];
+    if (cached) {
+      setDictionary(cached);
+    } else {
+      void loadLocaleDictionary(locale).then((loaded) => {
+        if (active) {
+          setDictionary(loaded);
+        }
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [locale]);
 
   useEffect(() => {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(STORAGE_KEY, locale);
       document.documentElement.lang = locale;
-      document.title = DICTIONARIES[locale].brand.pageTitle;
+      document.title = dictionary.brand.pageTitle;
     }
-  }, [locale]);
+  }, [locale, dictionary]);
 
   const value = useMemo<I18nContextValue>(
     () => ({
       locale,
       setLocale: setLocaleState,
-      t: DICTIONARIES[locale],
+      t: dictionary,
       pick: (zh: string, enText?: string | null) =>
         locale === "zh-CN" ? zh || enText || "" : enText || zh,
     }),
-    [locale],
+    [locale, dictionary],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;

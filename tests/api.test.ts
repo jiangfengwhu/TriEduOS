@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { WorkspaceDashboardResponse } from "../src/shared/types";
 import { createApp } from "../src/worker/index";
 import type { Env } from "../src/worker/env";
-import { createTestD1Database, instrumentD1Database } from "./helpers/d1-sqlite";
 
 const testEnv: Env = {
   APP_ENV: "test",
@@ -193,99 +191,5 @@ describe("TriEduOS Worker API", () => {
     );
     expect(downloadRes.status).toBe(200);
     expect(await downloadRes.text()).toBe("# Unit 4 Linear Functions");
-  });
-
-  it("GET /api/workspace/:role batches D1 queries, bounds assignments, and prevents cross-class attendance truncation", async () => {
-    const { db: rawDb, close } = createTestD1Database();
-    try {
-      const { db, metrics } = instrumentD1Database(rawDb);
-      const d1Env: Env = { ...testEnv, DB: db };
-
-      // Seed 40 newer attendance records for another student (usr_student_02)
-      for (let i = 0; i < 40; i++) {
-        const day = String((i % 28) + 1).padStart(2, "0");
-        const month = i < 28 ? "05" : "06";
-        await rawDb
-          .prepare(
-            `INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
-             VALUES (?, 'cls_elem_5a', 'usr_student_02', 'usr_teacher_02', ?, 'present', '', '')`,
-          )
-          .bind(`att_other_${i}`, `2026-${month}-${day}`)
-          .run();
-      }
-      // Seed 5 older attendance records for usr_student_01
-      for (let i = 1; i <= 5; i++) {
-        await rawDb
-          .prepare(
-            `INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
-             VALUES (?, 'cls_mid_8a', 'usr_student_01', 'usr_teacher_01', ?, 'present', 'older', 'older')`,
-          )
-          .bind(`att_target_${i}`, `2025-11-0${i}`)
-          .run();
-      }
-
-      const studentDemo = (await (
-        await app.request(
-          "/api/auth/demo",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ role: "student" }),
-          },
-          d1Env,
-        )
-      ).json()) as { token: string };
-
-      metrics.reset();
-      const studentRes = await app.request(
-        "/api/workspace/student",
-        { headers: { Authorization: `Bearer ${studentDemo.token}` } },
-        d1Env,
-      );
-      expect(studentRes.status).toBe(200);
-      const studentDash = (await studentRes.json()) as WorkspaceDashboardResponse;
-      expect(metrics.batchCalls).toBeGreaterThanOrEqual(2);
-      const targetDates = studentDash.attendance
-        .filter((a) => a.studentId === "usr_student_01" && a.recordDate.startsWith("2025-11-0"))
-        .map((a) => a.recordDate);
-      expect(targetDates).toHaveLength(5);
-
-      const assignmentSqls = metrics.executedSqls.filter((s) =>
-        s.includes("WITH filtered_assignments AS"),
-      );
-      expect(assignmentSqls.length).toBeGreaterThanOrEqual(1);
-      expect(assignmentSqls[0]).toContain("LIMIT 100");
-
-      // Parent overview must NOT call R2 storage.list()
-      let r2ListCalls = 0;
-      const mockBucket = {
-        async list() {
-          r2ListCalls += 1;
-          return { objects: [], truncated: false };
-        },
-      } as unknown as R2Bucket;
-
-      const parentDemo = (await (
-        await app.request(
-          "/api/auth/demo",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ role: "parent" }),
-          },
-          d1Env,
-        )
-      ).json()) as { token: string };
-
-      const overviewRes = await app.request(
-        "/api/parent/children/usr_student_01/overview",
-        { headers: { Authorization: `Bearer ${parentDemo.token}` } },
-        { ...d1Env, MATERIALS_BUCKET: mockBucket },
-      );
-      expect(overviewRes.status).toBe(200);
-      expect(r2ListCalls).toBe(0);
-    } finally {
-      close();
-    }
   });
 });

@@ -27,7 +27,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AIChatPanel } from "../AIChatPanel";
 import { CardListSkeleton } from "../ui/Skeleton";
-import { ParentLinkChildCard } from "./ParentLinkChildCard";
+import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 interface ParentWeeklyReportPanelProps {
   studentId?: string;
@@ -252,14 +252,7 @@ export function ParentWeeklyReportPanel({
   }
 
   if (!studentId) {
-    if (onChildLinked) {
-      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
-    }
-    return (
-      <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
-        {t.parent.noLinkedChildren}
-      </section>
-    );
+    return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
 
   const m = activeReport?.metricsSnapshot;

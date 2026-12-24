@@ -24,6 +24,7 @@ import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { Dialog } from "../ui/Dialog";
 import { TableSkeleton } from "../ui/Skeleton";
+import { useSelectedClassId } from "./useSelectedClassId";
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
@@ -51,18 +52,11 @@ export function GradebookPanel({
 }: GradebookPanelProps) {
   const { t, pick, locale } = useI18n();
   const inlineGradeTitleId = useId();
-  const [localClassId, setLocalClassId] = useState<string>(
-    controlledClassId || classes[0]?.id || "",
-  );
-  const selectedClassId =
-    controlledClassId && classes.some((c) => c.id === controlledClassId)
-      ? controlledClassId
-      : localClassId;
-
-  const setSelectedClassId = (nextId: string) => {
-    setLocalClassId(nextId);
-    onSelectClassId?.(nextId);
-  };
+  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+    classes,
+    controlledClassId,
+    onSelectClassId,
+  });
 
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -106,12 +100,6 @@ export function GradebookPanel({
     },
     [t],
   );
-
-  useEffect(() => {
-    if (!selectedClassId && classes[0]?.id) {
-      setLocalClassId(classes[0].id);
-    }
-  }, [classes, selectedClassId]);
 
   useEffect(() => {
     if (!selectedClassId) return;
