@@ -108,7 +108,7 @@ function createSSEResponse(
   });
 }
 
-function buildParentAdvisorSystemPrompt(
+export function buildParentAdvisorSystemPrompt(
   locale: Locale,
   childInfo: {
     displayName: string;
@@ -738,26 +738,13 @@ export function createApp() {
       }
       try {
         const parentHubSvc = new ParentCompanionHubService(c.env.DB);
-        const childHub = await parentHubSvc.getChildHub(authUser, targetStudentId);
-        const weakTopics: string[] = [];
-        for (const subj of childHub.mistakesSummary.bySubject) {
-          for (const item of subj.weakItems ?? []) {
-            weakTopics.push(`${subj.subject}: ${item.knowledgePoint}`);
-          }
-        }
+        const childSummary = await parentHubSvc.getChildAiContextSummary(
+          authUser,
+          targetStudentId,
+        );
         const parentSystemPrompt = buildParentAdvisorSystemPrompt(
           locale,
-          {
-            displayName: childHub.child.displayName,
-            displayNameEn: childHub.child.displayNameEn,
-            className: childHub.child.className,
-            classNameEn: childHub.child.classNameEn,
-            attendanceRate: childHub.attendanceSummary.rate,
-            averageScore: childHub.assignmentSummary.averageScore,
-            completedAssignments: childHub.assignmentSummary.completed,
-            totalAssignments: childHub.assignmentSummary.total,
-            weakPoints: weakTopics,
-          },
+          childSummary,
           body.parentContext,
         );
         const nonSystemMessages = body.messages.filter((m) => m.role !== "system");
@@ -909,13 +896,11 @@ export function createApp() {
 
     const repo = new TriEduRepository(c.env.DB);
     const storage = new R2StorageService(c.env.STORAGE);
-    const materials = await storage.list();
-    const dashboard = await repo.getWorkspaceDashboard(
-      roleParam,
-      materials,
-      auth.user,
-      selectedStudentId,
-    );
+    const [materials, dashboard] = await Promise.all([
+      storage.list(),
+      repo.getWorkspaceDashboard(roleParam, [], auth.user, selectedStudentId),
+    ]);
+    dashboard.materials = materials;
     return c.json(dashboard);
   });
 
@@ -1197,9 +1182,7 @@ export function createApp() {
     }
 
     const repo = new TriEduRepository(c.env.DB);
-    const storage = new R2StorageService(c.env.STORAGE);
-    const materials = await storage.list();
-    const dashboard = await repo.getWorkspaceDashboard("parent", materials, auth.user, studentId);
+    const dashboard = await repo.getWorkspaceDashboard("parent", [], auth.user, studentId);
     return c.json({
       childSummary: dashboard.childSummary,
       classes: dashboard.classes,
@@ -2612,8 +2595,8 @@ export function createApp() {
     const studentHub = new StudentLearningHubService(c.env.DB);
     const storage = new R2StorageService(c.env.STORAGE);
     try {
-      const materials = await storage.list();
-      const hub = await studentHub.getStudentHub(auth.user, materials);
+      const materialsPromise = storage.list();
+      const hub = await studentHub.getStudentHub(auth.user, materialsPromise);
       return c.json(hub);
     } catch (error) {
       const err = handleAuthError(error);
