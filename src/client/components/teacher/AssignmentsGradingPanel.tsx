@@ -8,6 +8,7 @@ import {
   CopyPlus,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   Image as ImageIcon,
   Paperclip,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  Sigma,
   Sparkles,
   Trash2,
   X,
@@ -50,13 +52,23 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
+
+const STEM_SNIPPETS = {
+  mafs: "\n```mafs\n{\"title\":\"函数图像\",\"xDomain\":[-5,5],\"yDomain\":[-4,6],\"functions\":[{\"expr\":\"x^2 - 2*x\",\"color\":\"#4f46e5\",\"label\":\"f(x)=x²-2x\"}],\"points\":[{\"x\":1,\"y\":-1,\"label\":\"顶点(1,-1)\"}]}\n```\n",
+  jsxgraph: "\n```jsxgraph\n{\"title\":\"几何作图\",\"boundingBox\":[-5,5,5,-5],\"points\":[{\"id\":\"A\",\"x\":-3,\"y\":-1,\"name\":\"A\"},{\"id\":\"B\",\"x\":3,\"y\":-1,\"name\":\"B\"},{\"id\":\"C\",\"x\":0,\"y\":3,\"name\":\"C\"}],\"segments\":[{\"from\":\"A\",\"to\":\"B\"},{\"from\":\"B\",\"to\":\"C\"},{\"from\":\"C\",\"to\":\"A\"}]}\n```\n",
+  matter: "\n```matter\n{\"scene\":\"inclined-plane\",\"title\":\"斜面受力仿真\",\"angleDeg\":28,\"friction\":0.1,\"gravity\":1}\n```\n",
+  chem: " $\\ce{2H2 + O2 -> 2H2O}$ ",
+} as const;
 
 interface AssignmentsGradingPanelProps {
   classes: SchoolClassSummary[];
@@ -166,6 +178,16 @@ export function AssignmentsGradingPanel({
   const [savingAsg, setSavingAsg] = useState(false);
   const [asgNotice, setAsgNotice] = useState<string | null>(null);
   const [asgError, setAsgError] = useState<string | null>(null);
+  const [activeFormulaTarget, setActiveFormulaTarget] = useState<{
+    idx: number;
+    field: "prompt" | "answerKey";
+  } | null>(null);
+  const [formulaDraft, setFormulaDraft] = useState("");
+  const [previewQuestionIdx, setPreviewQuestionIdx] = useState<number | null>(null);
+  const [symbolicMode, setSymbolicMode] = useState<"isEqual" | "isSame">("isEqual");
+  const [symbolicResults, setSymbolicResults] = useState<
+    Record<string, { equivalent: boolean; checking?: boolean; reason?: string; error?: string }>
+  >({});
 
   // Submissions & Split-Pane Grading State
   const [activeAssignment, setActiveAssignment] = useState<AssignmentItem | null>(null);
@@ -434,6 +456,7 @@ export function AssignmentsGradingPanel({
         assignmentType,
         questionCount: Math.max(1, Math.min(10, aiQuestionCount)),
         maxScore,
+        attachmentKeys: attachmentKey ? [attachmentKey] : undefined,
       });
       setTitleZh(res.titleZh || res.titleEn);
       setTitleEn(res.titleEn || res.titleZh);
@@ -1555,44 +1578,140 @@ export function AssignmentsGradingPanel({
                     {/* Structured Quiz Question-by-Question Inspection */}
                     {(activeAssignment.questions?.length ?? 0) > 0 && (
                       <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5">
-                        <p className="mb-2 text-xs font-bold text-slate-800">
-                          {t.teacher.subQuizAnswersTitle}
-                        </p>
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold text-slate-800">
+                            {t.teacher.subQuizAnswersTitle}
+                          </p>
+                          <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-0.5 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => setSymbolicMode("isEqual")}
+                              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                                symbolicMode === "isEqual"
+                                  ? "bg-indigo-600 text-white"
+                                  : "text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              {locale === "en" ? "Math Equal (isEqual)" : "数学等价 (isEqual)"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSymbolicMode("isSame")}
+                              className={`rounded-md px-2 py-0.5 font-semibold transition ${
+                                symbolicMode === "isSame"
+                                  ? "bg-indigo-600 text-white"
+                                  : "text-slate-600 hover:bg-slate-50"
+                              }`}
+                            >
+                              {locale === "en" ? "Exact Form (isSame)" : "严格化简 (isSame)"}
+                            </button>
+                          </div>
+                        </div>
                         <div className="space-y-2">
                           {(activeAssignment.questions ?? []).map((q, idx) => {
                             const ans = sub.quizAnswers?.find((a) => a.questionId === q.id);
+                            const symKey = `${sub.id}:${q.id}:${symbolicMode}`;
+                            const symRes = symbolicResults[symKey];
                             return (
                               <div
                                 key={q.id}
                                 className="rounded-lg border border-slate-100 bg-white p-3 text-xs"
                               >
                                 <div className="flex items-start justify-between gap-2">
-                                  <p className="font-semibold text-slate-900">
-                                    Q{idx + 1}. {q.prompt}
-                                  </p>
+                                  <div className="flex min-w-0 items-start gap-1.5 font-semibold text-slate-900">
+                                    <span className="shrink-0">Q{idx + 1}.</span>
+                                    <RichContentRenderer content={q.prompt} compact />
+                                  </div>
                                   <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
                                     {q.points} {t.teacher.asgPointsUnit}
                                   </span>
                                 </div>
-                                <p className="mt-1.5 rounded-md bg-slate-50 px-2.5 py-1.5 text-slate-800">
+                                <div className="mt-1.5 rounded-md bg-slate-50 px-2.5 py-1.5 text-slate-800">
                                   <span className="font-semibold text-slate-500">
                                     {t.teacher.subStudentAnswerLabel}:{" "}
                                   </span>
                                   {ans?.answer ? (
-                                    ans.answer
+                                    <RichContentRenderer content={ans.answer} compact />
                                   ) : (
                                     <span className="italic text-slate-400">
                                       {t.teacher.subNoContent}
                                     </span>
                                   )}
-                                </p>
+                                </div>
                                 {q.answerKey && (
-                                  <p className="mt-1 text-[11px] text-emerald-700">
-                                    <span className="font-semibold">
-                                      {t.teacher.subReferenceAnswerLabel}:{" "}
-                                    </span>
-                                    {q.answerKey}
-                                  </p>
+                                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700">
+                                    <div className="flex items-center gap-1">
+                                      <span className="font-semibold">
+                                        {t.teacher.subReferenceAnswerLabel}:
+                                      </span>
+                                      <RichContentRenderer content={q.answerKey} compact />
+                                    </div>
+                                    {ans?.answer && (
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          disabled={symRes?.checking}
+                                          onClick={async () => {
+                                            setSymbolicResults((prev) => ({
+                                              ...prev,
+                                              [symKey]: { equivalent: false, checking: true },
+                                            }));
+                                            try {
+                                              const res = await evaluateSymbolicEquivalence(
+                                                ans.answer,
+                                                q.answerKey!,
+                                                symbolicMode,
+                                              );
+                                              setSymbolicResults((prev) => ({
+                                                ...prev,
+                                                [symKey]: {
+                                                  equivalent: res.matched,
+                                                  checking: false,
+                                                },
+                                              }));
+                                            } catch (err) {
+                                              setSymbolicResults((prev) => ({
+                                                ...prev,
+                                                [symKey]: {
+                                                  equivalent: false,
+                                                  checking: false,
+                                                  error:
+                                                    err instanceof Error ? err.message : "Error",
+                                                },
+                                              }));
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                        >
+                                          <Sigma className="h-3 w-3" />
+                                          {symRes?.checking
+                                            ? locale === "en"
+                                              ? "Checking..."
+                                              : "判题中..."
+                                            : locale === "en"
+                                              ? "Symbolic Check"
+                                              : "符号等价校验"}
+                                        </button>
+                                        {symRes && !symRes.checking && (
+                                          <span
+                                            className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                                              symRes.equivalent
+                                                ? "bg-emerald-100 text-emerald-700"
+                                                : "bg-rose-100 text-rose-700"
+                                            }`}
+                                          >
+                                            {symRes.equivalent
+                                              ? locale === "en"
+                                                ? "Equivalent ✓"
+                                                : "符号等价 ✓"
+                                              : locale === "en"
+                                                ? "Not Equivalent ✗"
+                                                : "不等价 ✗"}
+                                          </span>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
                                 )}
                               </div>
                             );
@@ -2320,6 +2439,127 @@ export function AssignmentsGradingPanel({
                           placeholder={t.teacher.asgQuestionPromptPlaceholder}
                           className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const isSameTarget =
+                                activeFormulaTarget?.idx === idx &&
+                                activeFormulaTarget.field === "prompt";
+                              setActiveFormulaTarget(
+                                isSameTarget ? null : { idx, field: "prompt" },
+                              );
+                              setFormulaDraft("");
+                            }}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition ${
+                              activeFormulaTarget?.idx === idx &&
+                              activeFormulaTarget.field === "prompt"
+                                ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                                : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                            }`}
+                          >
+                            <Sigma className="h-3 w-3" />
+                            {locale === "en" ? "Formula" : "插入公式"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, prompt: `${item.prompt}${STEM_SNIPPETS.chem}` }
+                                    : item,
+                                ),
+                              )
+                            }
+                            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                          >
+                            + \ce{"{}"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, prompt: `${item.prompt}${STEM_SNIPPETS.mafs}` }
+                                    : item,
+                                ),
+                              )
+                            }
+                            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                          >
+                            + Mafs
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, prompt: `${item.prompt}${STEM_SNIPPETS.jsxgraph}` }
+                                    : item,
+                                ),
+                              )
+                            }
+                            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                          >
+                            + JSXGraph
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? { ...item, prompt: `${item.prompt}${STEM_SNIPPETS.matter}` }
+                                    : item,
+                                ),
+                              )
+                            }
+                            className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                          >
+                            + Matter
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewQuestionIdx((prev) => (prev === idx ? null : idx))
+                            }
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                          >
+                            <Eye className="h-3 w-3" />
+                            {locale === "en" ? "Preview" : "预览"}
+                          </button>
+                        </div>
+                        {activeFormulaTarget?.idx === idx &&
+                          activeFormulaTarget.field === "prompt" && (
+                            <LazyMathFormulaInput
+                              value={formulaDraft}
+                              onChange={setFormulaDraft}
+                              onInsert={(wrapped) => {
+                                setQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          prompt: item.prompt
+                                            ? `${item.prompt} ${wrapped}`
+                                            : wrapped,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                                setFormulaDraft("");
+                              }}
+                              compact
+                            />
+                          )}
+                        {previewQuestionIdx === idx && q.prompt.trim() && (
+                          <div className="rounded-lg border border-indigo-100 bg-indigo-50/30 p-2.5">
+                            <RichContentRenderer content={q.prompt} compact />
+                          </div>
+                        )}
                         {q.type === "multiple-choice" && (
                           <div className="space-y-1 rounded-lg border border-indigo-100 bg-indigo-50/30 p-2">
                             {(q.options ?? []).map((opt, optIdx) => {
@@ -2353,19 +2593,52 @@ export function AssignmentsGradingPanel({
                             })}
                           </div>
                         )}
-                        <input
-                          type="text"
-                          value={q.answerKey ?? ""}
-                          onChange={(e) =>
-                            setQuestions((prev) =>
-                              prev.map((item, i) =>
-                                i === idx ? { ...item, answerKey: e.target.value } : item,
-                              ),
-                            )
-                          }
-                          placeholder={t.teacher.asgQuestionAnswerKeyPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={q.answerKey ?? ""}
+                            onChange={(e) =>
+                              setQuestions((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx ? { ...item, answerKey: e.target.value } : item,
+                                ),
+                              )
+                            }
+                            placeholder={t.teacher.asgQuestionAnswerKeyPlaceholder}
+                            className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const isSameTarget =
+                                activeFormulaTarget?.idx === idx &&
+                                activeFormulaTarget.field === "answerKey";
+                              setActiveFormulaTarget(
+                                isSameTarget ? null : { idx, field: "answerKey" },
+                              );
+                              setFormulaDraft(q.answerKey ?? "");
+                            }}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-600 hover:border-indigo-200 hover:text-indigo-700"
+                            title={locale === "en" ? "Edit reference answer formula" : "用公式编辑器输入标准答案"}
+                          >
+                            <Sigma className="h-3 w-3" />
+                          </button>
+                        </div>
+                        {activeFormulaTarget?.idx === idx &&
+                          activeFormulaTarget.field === "answerKey" && (
+                            <LazyMathFormulaInput
+                              value={formulaDraft}
+                              onChange={(latex) => {
+                                setFormulaDraft(latex);
+                                setQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx ? { ...item, answerKey: latex } : item,
+                                  ),
+                                );
+                              }}
+                              compact
+                            />
+                          )}
                       </div>
                     ))}
                   </div>

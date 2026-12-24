@@ -34,6 +34,7 @@ import { sendPasswordResetEmail } from "./auth/mailer";
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
+import { DocumentLibraryService } from "./services/document-library";
 import { KnowledgeOerService } from "./services/knowledge-oer";
 import { NotificationService, type CreateNotificationInput } from "./services/notification-service";
 import { ParentCompanionHubService } from "./services/parent-companion-hub";
@@ -47,6 +48,7 @@ const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "
 const VALID_CATEGORIES: readonly StorageCategory[] = [
   "homework",
   "lesson-materials",
+  "textbook-docs",
   "avatars",
   "announcements",
   "mistake-photos",
@@ -1558,6 +1560,16 @@ export function createApp() {
           body.chapterId,
         );
       }
+      const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+      const { contextText: coursewareContext } = await docLib.buildCoursewareContextForAI(
+        auth.user,
+        {
+          attachmentKeys: body.attachmentKeys,
+          textbookId: body.textbookId,
+          chapterId: body.chapterId,
+          maxChars: 6000,
+        },
+      );
       const result = await generateStructuredLessonPlan(registry, {
         ...body,
         stage: body.stage || textbookContext?.stage || "middle",
@@ -1566,6 +1578,7 @@ export function createApp() {
         topic: body.topic.trim(),
         locale: body.locale === "en" ? "en" : "zh-CN",
         textbookContext,
+        coursewareContext: coursewareContext || undefined,
       });
       return c.json(result);
     } catch (error) {
@@ -1690,6 +1703,16 @@ export function createApp() {
           body.chapterId,
         );
       }
+      const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+      const { contextText: coursewareContext } = await docLib.buildCoursewareContextForAI(
+        auth.user,
+        {
+          attachmentKeys: body.attachmentKeys,
+          textbookId: body.textbookId,
+          chapterId: body.chapterId,
+          maxChars: 5000,
+        },
+      );
       const result = await generateStructuredAssignmentContent(registry, {
         ...body,
         subject: body.subject.trim(),
@@ -1697,6 +1720,7 @@ export function createApp() {
         gradeLevel: Number(body.gradeLevel) || textbookContext?.gradeLevel || 8,
         locale: body.locale === "en" ? "en" : "zh-CN",
         textbookContext,
+        coursewareContext: coursewareContext || undefined,
       });
       return c.json(result);
     } catch (error) {
@@ -4180,12 +4204,12 @@ export function createApp() {
         : "lesson-materials";
 
       if (
-        category === "lesson-materials" &&
+        (category === "lesson-materials" || category === "textbook-docs") &&
         auth.user.role !== "teacher" &&
         auth.user.role !== "admin"
       ) {
         return c.json(
-          { error: { code: "FORBIDDEN", message: "Only teachers can upload lesson materials" } },
+          { error: { code: "FORBIDDEN", message: `Only teachers can upload ${category}` } },
           403,
         );
       }
@@ -4313,9 +4337,13 @@ export function createApp() {
       ? (body.category as StorageCategory)
       : "lesson-materials";
 
-    if (category === "lesson-materials" && auth.user.role !== "teacher" && auth.user.role !== "admin") {
+    if (
+      (category === "lesson-materials" || category === "textbook-docs") &&
+      auth.user.role !== "teacher" &&
+      auth.user.role !== "admin"
+    ) {
       return c.json(
-        { error: { code: "FORBIDDEN", message: "Only teachers can upload lesson materials" } },
+        { error: { code: "FORBIDDEN", message: `Only teachers can upload ${category}` } },
         403,
       );
     }
@@ -4471,6 +4499,23 @@ export function createApp() {
       }
     }
 
+    // Strict school/class/role isolation for BYOD textbook-docs
+    if (key.includes("/textbook-docs/")) {
+      const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+      const allowed = await docLib.canUserAccessR2Key(auth.user, key);
+      if (!allowed) {
+        return c.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "Not authorized to access this textbook document",
+            },
+          },
+          403,
+        );
+      }
+    }
+
     const storage = new R2StorageService(c.env.STORAGE);
     const file = await storage.get(key);
     if (!file) {
@@ -4489,6 +4534,260 @@ export function createApp() {
         "X-Content-Type-Options": "nosniff",
       },
     });
+  });
+
+  // -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
+
+  app.get("/api/documents", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const textbookId = c.req.query("textbookId") || undefined;
+    const chapterId = c.req.query("chapterId") || undefined;
+    const rawSource = c.req.query("sourceType");
+    const sourceType =
+      rawSource === "textbook" || rawSource === "courseware" ? rawSource : undefined;
+    const rawKeys = c.req.query("r2Keys");
+    const r2Keys = rawKeys
+      ? rawKeys
+          .split(",")
+          .map((k) => k.trim())
+          .filter(Boolean)
+      : undefined;
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const documents = await docLib.listDocuments(auth.user, {
+        textbookId,
+        chapterId,
+        sourceType,
+        r2Keys,
+      });
+      return c.json({ documents });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/documents/parse", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<DocumentLibraryService["registerAndParseDocument"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const origin = new URL(c.req.url).origin;
+      const detail = await docLib.registerAndParseDocument(auth.user, body, {
+        cMapUrl: `${origin}/pdfjs/cmaps/`,
+      });
+      return c.json(detail, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/documents/reparse", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { r2Key?: string; filename?: string; mimeType?: string; textbookId?: string; chapterId?: string; classId?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (!body.r2Key?.trim()) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "r2Key is required" } },
+        400,
+      );
+    }
+
+    const storage = new R2StorageService(c.env.STORAGE);
+    const stored = await storage.get(body.r2Key.trim());
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const origin = new URL(c.req.url).origin;
+      const detail = await docLib.registerAndParseDocument(
+        auth.user,
+        {
+          r2Key: body.r2Key.trim(),
+          filename: body.filename || stored?.filename || body.r2Key.split("/").pop() || "document",
+          mimeType: body.mimeType || stored?.contentType || "application/octet-stream",
+          fileSize: stored?.body.byteLength,
+          sourceType: body.r2Key.includes("/textbook-docs/") ? "textbook" : "courseware",
+          textbookId: body.textbookId ?? null,
+          chapterId: body.chapterId ?? null,
+          classId: body.classId ?? null,
+        },
+        { cMapUrl: `${origin}/pdfjs/cmaps/` },
+      );
+      return c.json(detail);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/documents/:id", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const detail = await docLib.getDocumentDetail(auth.user, c.req.param("id"));
+      return c.json(detail);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/documents/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      await docLib.deleteDocument(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/documents/:id/ocr-page", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      pageNumber?: number;
+      imageDataUrl?: string;
+      extractedText?: string;
+      provider?: string;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const pageNumber = Math.max(1, Math.floor(Number(body.pageNumber) || 1));
+    let ocrText = (body.extractedText || "").trim();
+
+    if (!ocrText && body.imageDataUrl) {
+      // Invoke Vision / AI registry to recognize scanned page image
+      const registry = createAIRegistry(c.env);
+      const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
+      try {
+        const aiRes = await registry.chat({
+          provider: body.provider && isValidProviderId(body.provider) ? body.provider : undefined,
+          model: body.model,
+          apiKey: body.apiKey,
+          baseUrl: body.baseUrl,
+          role: "teacher",
+          locale,
+          allowFallback: true,
+          messages: [
+            {
+              role: "system",
+              content:
+                locale === "en"
+                  ? "You are a K12 document OCR assistant. Transcribe the scanned textbook/courseware page into clean structured Markdown text with LaTeX formulas where applicable."
+                  : "你是 K12 教材讲义视觉识别助手。请将扫描页中的标题、正文、公式（用 LaTeX 表示）和例题整理为清晰的结构化 Markdown 文本。",
+            },
+            {
+              role: "user",
+              content: `请识别扫描课件第 ${pageNumber} 页内容（已上传压缩图像 ${Math.round(body.imageDataUrl.length / 1024)} KB）。`,
+            },
+          ],
+        });
+        ocrText = aiRes.reply.trim();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Vision OCR failed";
+        return c.json(
+          { error: { code: "AI_ERROR", message: sanitizeSecret(msg, body.apiKey) } },
+          502,
+        );
+      }
+    }
+
+    if (!ocrText) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "imageDataUrl or extractedText is required" } },
+        400,
+      );
+    }
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const detail = await docLib.saveOcrPageText(auth.user, c.req.param("id"), pageNumber, ocrText);
+      return c.json(detail);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/documents/:id/annotations", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<DocumentLibraryService["createAnnotation"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      const annotation = await docLib.createAnnotation(auth.user, c.req.param("id"), body);
+      return c.json({ annotation }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/documents/:id/annotations/:annotationId", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
+    try {
+      await docLib.deleteAnnotation(auth.user, c.req.param("id"), c.req.param("annotationId"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
   });
 
   // Fallback to Cloudflare Workers Static Assets for frontend routes

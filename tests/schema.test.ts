@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
@@ -478,6 +478,30 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
     expect(oerCount.cnt).toBeGreaterThanOrEqual(1);
     expect(oerQCount.cnt).toBeGreaterThanOrEqual(3);
     expect(kgNodeCount.cnt).toBeGreaterThanOrEqual(5);
+
+    db.close();
+  });
+
+  it("applies 0023_textbook_documents_and_parsing.sql cleanly on top of 0001-0022", () => {
+    const db = new DatabaseSync(":memory:");
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    expect(files).toContain("0023_textbook_documents_and_parsing.sql");
+    for (const file of files) {
+      db.exec(readFileSync(path.join(migrationsDir, file), "utf-8"));
+    }
+
+    const tables = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as Array<{ name: string }>
+    ).map((t) => t.name);
+
+    expect(tables).toContain("textbook_documents");
+    expect(tables).toContain("textbook_document_chunks");
+    expect(tables).toContain("textbook_annotations");
 
     db.close();
   });

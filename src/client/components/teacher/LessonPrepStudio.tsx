@@ -4,16 +4,19 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Eye,
   FileText,
+  Loader2,
   Paperclip,
   Pencil,
   Plus,
+  RefreshCw,
   Save,
   Sparkles,
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type {
   ClientAISettings,
   K12Stage,
@@ -22,18 +25,23 @@ import type {
   LessonPlanItem,
   SchoolClassSummary,
   StorageObjectSummary,
+  TextbookDocumentItem,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   createLessonPlan,
   deleteLessonPlan,
+  fetchDocumentsApi,
   generateLessonPlanAI,
   listLessonPlans,
+  registerAndParseDocumentApi,
+  reparseDocumentApi,
   updateLessonPlan,
   uploadStorageFile,
   uploadStorageMaterial,
 } from "../../lib/api";
+import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
 import { formatGradeLevel } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -42,6 +50,8 @@ import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPane
 import { useConfirm } from "../ui/ConfirmDialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
+
+const LazyPdfAnnotatorViewer = lazy(() => import("../textbooks/PdfAnnotatorViewer"));
 
 interface LessonPrepStudioProps {
   classes: SchoolClassSummary[];
@@ -107,6 +117,9 @@ export function LessonPrepStudio({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [parsedDocsByKey, setParsedDocsByKey] = useState<Record<string, TextbookDocumentItem>>({});
+  const [reparsingKey, setReparsingKey] = useState<string | null>(null);
+  const [previewDocId, setPreviewDocId] = useState<string | null>(null);
   const [pendingChapterSync, setPendingChapterSync] = useState<{
     objectives: string;
     keyPoints: string;
@@ -222,6 +235,26 @@ export function LessonPrepStudio({
     void loadPlans(controller.signal);
     return () => controller.abort();
   }, [loadPlans]);
+
+  // Fetch cached parse status for all available R2 courseware materials
+  useEffect(() => {
+    const keys = materials.map((m) => m.key).filter(Boolean);
+    if (keys.length === 0) return;
+    const controller = new AbortController();
+    void fetchDocumentsApi({ r2Keys: keys }, controller.signal)
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const next: Record<string, TextbookDocumentItem> = {};
+        for (const doc of res.documents) {
+          next[doc.r2Key] = doc;
+        }
+        setParsedDocsByKey((prev) => ({ ...prev, ...next }));
+      })
+      .catch(() => {
+        // Non-blocking status lookup
+      });
+    return () => controller.abort();
+  }, [materials]);
 
   useEffect(() => {
     if (!launchContext) return;
@@ -373,6 +406,7 @@ export function LessonPrepStudio({
         topic: topic.trim(),
         durationMinutes,
         additionalContext: notes.trim() || undefined,
+        attachmentKeys: attachmentKeys.length > 0 ? attachmentKeys : undefined,
       });
       setObjectivesText(res.draft.objectives.join("\n"));
       setKeyPointsText(res.draft.keyPoints.join("\n"));
@@ -474,12 +508,52 @@ export function LessonPrepStudio({
     }
     setUploading(true);
     try {
+      let preparsed = null;
+      try {
+        preparsed = await maybePreparseFileInBrowser(file);
+      } catch {
+        preparsed = null;
+      }
+
       const res = await uploadStorageFile({
         file,
         category: "lesson-materials",
         scopeId: classId || "general",
       });
-      setUploadNotice(t.teacher.uploadSuccess);
+
+      let statusText = t.teacher.uploadSuccess;
+      try {
+        const parsed = await registerAndParseDocumentApi({
+          r2Key: res.object.key,
+          filename: res.object.filename,
+          mimeType: res.object.contentType,
+          fileSize: res.object.size,
+          sourceType: "courseware",
+          classId: classId || null,
+          textbookId: textbookId || null,
+          chapterId: chapterId || null,
+          preparsedChunks: preparsed?.chunks,
+          preparsedOutline: preparsed?.outline,
+          preparsedSummary: preparsed?.summaryText,
+          pageCount: preparsed?.pageCount,
+        });
+        setParsedDocsByKey((prev) => ({ ...prev, [parsed.document.r2Key]: parsed.document }));
+        if (parsed.document.parseStatus === "ready") {
+          statusText =
+            locale === "en"
+              ? `Uploaded & parsed (${parsed.document.wordCount} words ready for AI)`
+              : `已上传并解析完成（提取 ${parsed.document.wordCount} 字，可直接注入 AI 备课）`;
+        } else if (parsed.document.parseStatus === "needs_ocr") {
+          statusText =
+            locale === "en"
+              ? "Scanned PDF detected. Click Preview to run Vision OCR."
+              : "检测到扫描版 PDF，点击「预览/识别」可调用视觉模型提取正文。";
+        }
+      } catch {
+        // Non-fatal: raw file is already uploaded to R2
+      }
+
+      setUploadNotice(statusText);
       setAttachmentKeys((prev) =>
         prev.includes(res.object.key) ? prev : [...prev, res.object.key],
       );
@@ -489,6 +563,25 @@ export function LessonPrepStudio({
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  async function handleReparseMaterial(mat: StorageObjectSummary) {
+    setReparsingKey(mat.key);
+    try {
+      const parsed = await reparseDocumentApi({
+        r2Key: mat.key,
+        filename: mat.filename,
+        mimeType: mat.contentType,
+        textbookId: textbookId || undefined,
+        chapterId: chapterId || undefined,
+        classId: classId || undefined,
+      });
+      setParsedDocsByKey((prev) => ({ ...prev, [parsed.document.r2Key]: parsed.document }));
+    } catch (err) {
+      setUploadError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReparsingKey(null);
     }
   }
 
@@ -970,26 +1063,106 @@ export function LessonPrepStudio({
                 <span>{t.teacher.lpAttachmentsTitle}</span>
               </div>
               <p className="mb-2 text-[11px] text-slate-500">{t.teacher.lpAttachMaterialHint}</p>
-              <div className="flex flex-wrap gap-2">
+              <div className="space-y-2">
                 {materials.map((mat) => {
                   const selected = attachmentKeys.includes(mat.key);
+                  const doc = parsedDocsByKey[mat.key];
                   return (
-                    <button
+                    <div
                       key={mat.key}
-                      type="button"
-                      onClick={() => toggleAttachment(mat.key)}
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
                         selected
-                          ? "border-indigo-500 bg-indigo-50 font-medium text-indigo-700"
-                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                          ? "border-indigo-500 bg-indigo-50/70 text-indigo-900"
+                          : "border-slate-200 bg-white text-slate-700"
                       }`}
                     >
-                      <FileText className="h-3 w-3" />
-                      <span className="max-w-[180px] truncate">{mat.filename}</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleAttachment(mat.key)}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => {}}
+                          className="accent-indigo-600"
+                        />
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                        <span className="truncate font-medium">{mat.filename}</span>
+                        {doc ? (
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              doc.parseStatus === "ready"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : doc.parseStatus === "needs_ocr"
+                                  ? "bg-amber-100 text-amber-800"
+                                  : "bg-rose-100 text-rose-700"
+                            }`}
+                          >
+                            {doc.parseStatus === "ready"
+                              ? locale === "en"
+                                ? `Parsed · ${doc.wordCount}w`
+                                : `已就绪 · ${doc.wordCount} 字`
+                              : doc.parseStatus === "needs_ocr"
+                                ? locale === "en"
+                                  ? "Needs OCR"
+                                  : "需视觉识别"
+                                : locale === "en"
+                                  ? "Parse Failed"
+                                  : "解析失败"}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                            {locale === "en" ? "Not parsed" : "待解析"}
+                          </span>
+                        )}
+                      </button>
+
+                      <div className="flex shrink-0 items-center gap-1">
+                        {doc && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDocId(doc.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                          >
+                            <Eye className="h-3 w-3" />
+                            <span>{locale === "en" ? "Preview" : "预览/批注"}</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={reparsingKey === mat.key}
+                          onClick={() => void handleReparseMaterial(mat)}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                          title={locale === "en" ? "Parse / Retry" : "解析 / 重试"}
+                        >
+                          {reparsingKey === mat.key ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                          <span>
+                            {doc
+                              ? locale === "en"
+                                ? "Retry"
+                                : "重试"
+                              : locale === "en"
+                                ? "Parse"
+                                : "解析"}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
                   );
                 })}
               </div>
+              {attachmentKeys.length > 0 && (
+                <p className="mt-2 text-[11px] font-medium text-indigo-700">
+                  {locale === "en"
+                    ? `${attachmentKeys.length} courseware file(s) selected — parsed excerpts & slide notes will be injected into AI lesson prep.`
+                    : `已勾选 ${attachmentKeys.length} 份课件：点击「AI 生成教案」时将自动注入已解析正文与讲稿备注。`}
+                </p>
+              )}
             </div>
 
             <div>
@@ -1235,6 +1408,24 @@ export function LessonPrepStudio({
           </section>
         </div>
       </div>
+
+      {previewDocId && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-medium text-slate-700 shadow-xl">
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                <span>{locale === "en" ? "Loading document reader..." : "正在加载课件阅读器..."}</span>
+              </div>
+            </div>
+          }
+        >
+          <LazyPdfAnnotatorViewer
+            documentId={previewDocId}
+            onClose={() => setPreviewDocId(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

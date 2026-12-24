@@ -4,6 +4,8 @@ node_modules/
 # Build outputs
 dist/
 .wrangler/
+public/mathlive/
+public/pdfjs/
 
 # Local secrets & env
 .dev.vars

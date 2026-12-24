@@ -7,6 +7,8 @@ import {
   ChevronRight,
   ClipboardCheck,
   Compass,
+  Eye,
+  FileText,
   Link2,
   Loader2,
   MapPin,
@@ -17,9 +19,10 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   ChapterProgressStatus,
   ClassTextbookBindingItem,
@@ -31,29 +34,37 @@ import type {
   TextbookCatalogFacets,
   TextbookChapterNode,
   TextbookDetailResponse,
+  TextbookDocumentItem,
   TextbookProgressResponse,
   TextbookSummary,
   WorkspaceRole,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
+  deleteDocumentApi,
   deleteTextbookBinding,
   fetchCurriculumRegions,
+  fetchDocumentsApi,
   fetchStudentTextbookProgress,
   fetchTextbookBindings,
   fetchTextbookDetail,
   fetchTextbooks,
   generateChapterPractice,
+  registerAndParseDocumentApi,
   submitPracticeAnswers,
   updateStudentChapterProgress,
+  uploadStorageFile,
   upsertTextbookBinding,
 } from "../../lib/api";
+import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
+
+const LazyPdfAnnotatorViewer = lazy(() => import("./PdfAnnotatorViewer"));
 
 function HighlightText({ text, query }: { text: string; query: string }) {
   const trimmed = query.trim();
@@ -179,6 +190,13 @@ export function TextbookLibraryPanel({
   const [bindingBusy, setBindingBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
 
+  // BYOD textbook documents & online reader/annotator state
+  const [tbDocs, setTbDocs] = useState<TextbookDocumentItem[]>([]);
+  const [loadingDocs, setLoadingDocs] = useState(false);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
+  const [activeReaderDocId, setActiveReaderDocId] = useState<string | null>(null);
+  const byodFileInputRef = useRef<HTMLInputElement | null>(null);
+
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -226,6 +244,106 @@ export function TextbookLibraryPanel({
     void loadBindings(controller.signal);
     return () => controller.abort();
   }, [loadBindings]);
+
+  const loadTextbookDocs = useCallback(
+    async (textbookId: string, signal?: AbortSignal) => {
+      if (!textbookId) {
+        setTbDocs([]);
+        return;
+      }
+      setLoadingDocs(true);
+      try {
+        const res = await fetchDocumentsApi({ textbookId }, signal);
+        if (!signal?.aborted) setTbDocs(res.documents);
+      } catch (err) {
+        if (!isAbortError(err) && !signal?.aborted) setTbDocs([]);
+      } finally {
+        if (!signal?.aborted) setLoadingDocs(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!selectedTextbookId) {
+      setTbDocs([]);
+      return;
+    }
+    const controller = new AbortController();
+    void loadTextbookDocs(selectedTextbookId, controller.signal);
+    return () => controller.abort();
+  }, [selectedTextbookId, loadTextbookDocs]);
+
+  async function handleUploadByodDoc(file: File | null | undefined) {
+    if (!file || !detail) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setFeedback({
+        type: "err",
+        text: isEn ? "File exceeds 25 MB limit" : "文件超过 25 MB 上限",
+      });
+      return;
+    }
+    setUploadingDoc(true);
+    setFeedback(null);
+    try {
+      let preparsed = null;
+      try {
+        preparsed = await maybePreparseFileInBrowser(file);
+      } catch {
+        preparsed = null;
+      }
+
+      const uploaded = await uploadStorageFile({
+        file,
+        category: "textbook-docs",
+        scopeId: detail.textbook.id,
+      });
+
+      const parsed = await registerAndParseDocumentApi({
+        r2Key: uploaded.object.key,
+        filename: uploaded.object.filename,
+        mimeType: uploaded.object.contentType,
+        fileSize: uploaded.object.size,
+        sourceType: "textbook",
+        textbookId: detail.textbook.id,
+        classId: targetClassId || null,
+        preparsedChunks: preparsed?.chunks,
+        preparsedOutline: preparsed?.outline,
+        preparsedSummary: preparsed?.summaryText,
+        pageCount: preparsed?.pageCount,
+      });
+
+      setTbDocs((prev) => [
+        parsed.document,
+        ...prev.filter((d) => d.id !== parsed.document.id),
+      ]);
+      setFeedback({
+        type: "ok",
+        text:
+          parsed.document.parseStatus === "needs_ocr"
+            ? isEn
+              ? "Uploaded scanned PDF. Open reader to run Vision OCR on scanned pages."
+              : "已上传扫描版 PDF，请点击「在线阅读与批注」触发视觉识别。"
+            : isEn
+              ? `Uploaded & parsed "${parsed.document.filename}" (${parsed.document.wordCount} words).`
+              : `已上传并解析「${parsed.document.filename}」（共提取 ${parsed.document.wordCount} 字）。`,
+      });
+    } catch (err) {
+      setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t) });
+    } finally {
+      setUploadingDoc(false);
+      if (byodFileInputRef.current) byodFileInputRef.current.value = "";
+    }
+  }
+
+  async function handleDeleteByodDoc(docId: string) {
+    try {
+      await deleteDocumentApi(docId);
+      setTbDocs((prev) => prev.filter((d) => d.id !== docId));
+    } catch (err) {
+      setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t) });
+    }
+  }
 
   const loadCatalog = useCallback(
     async (signal?: AbortSignal) => {
@@ -1121,6 +1239,143 @@ export function TextbookLibraryPanel({
                     )}
                   </div>
                 )}
+
+                {/* BYOD School-Owned Textbook & Courseware Reader / Annotator */}
+                <div className="mt-4 rounded-xl border border-indigo-200/80 bg-indigo-50/35 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                      <FileText className="h-4 w-4 text-indigo-600" />
+                      <span>
+                        {isEn
+                          ? "BYOD Textbook Handouts & Online Reader"
+                          : "校本讲义挂载与在线阅读批注（BYOD）"}
+                      </span>
+                    </div>
+                    {role === "teacher" && (
+                      <div>
+                        <input
+                          ref={byodFileInputRef}
+                          type="file"
+                          accept=".pdf,.docx,.pptx,.md,.txt"
+                          disabled={uploadingDoc}
+                          onChange={(e) => void handleUploadByodDoc(e.target.files?.[0])}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploadingDoc}
+                          onClick={() => byodFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                        >
+                          {uploadingDoc ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Upload className="h-3.5 w-3.5" />
+                          )}
+                          <span>
+                            {uploadingDoc
+                              ? isEn
+                                ? "Parsing..."
+                                : "上传并解析中…"
+                              : isEn
+                                ? "Upload Handout (PDF/DOCX/PPTX)"
+                                : "上传校本讲义（PDF/DOCX/PPTX）"}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {loadingDocs ? (
+                    <p className="mt-2 text-xs text-slate-500">
+                      {isEn ? "Loading attached handouts..." : "正在加载已挂载讲义…"}
+                    </p>
+                  ) : tbDocs.length === 0 ? (
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      {role === "teacher"
+                        ? isEn
+                          ? "Upload school-owned PDF, DOCX, or PPTX handouts (up to 25 MB) for automatic TOC extraction, online reading, and AI lesson prep context."
+                          : "仅支持教师上传自有合规 PDF / DOCX / PPTX 校本讲义（上限 25 MB），系统自动提取目录与正文并支持师生在线阅读与批注。"
+                        : isEn
+                          ? "No school handouts attached to this textbook yet."
+                          : "教师尚未为本册教材挂载校本讲义。"}
+                    </p>
+                  ) : (
+                    <div className="mt-2.5 space-y-2">
+                      {tbDocs.map((doc) => (
+                        <div
+                          key={doc.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate font-semibold text-slate-900">
+                                {doc.filename}
+                              </span>
+                              <span
+                                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                  doc.parseStatus === "ready"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : doc.parseStatus === "needs_ocr"
+                                      ? "bg-amber-100 text-amber-800"
+                                      : doc.parseStatus === "failed"
+                                        ? "bg-rose-100 text-rose-700"
+                                        : "bg-slate-100 text-slate-600"
+                                }`}
+                              >
+                                {doc.parseStatus === "ready"
+                                  ? isEn
+                                    ? `Ready · ${doc.wordCount} words`
+                                    : `已就绪 · ${doc.wordCount} 字`
+                                  : doc.parseStatus === "needs_ocr"
+                                    ? isEn
+                                      ? "Needs Vision OCR"
+                                      : "需视觉识别"
+                                    : doc.parseStatus === "failed"
+                                      ? isEn
+                                        ? "Parse Failed"
+                                        : "解析失败"
+                                      : isEn
+                                        ? "Pending"
+                                        : "解析中"}
+                              </span>
+                              {doc.pageCount > 0 && (
+                                <span className="text-[10px] text-slate-400">
+                                  {doc.pageCount} {isEn ? "pages" : "页"}
+                                </span>
+                              )}
+                            </div>
+                            {doc.summaryText && (
+                              <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">
+                                {doc.summaryText}
+                              </p>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setActiveReaderDocId(doc.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>{isEn ? "Read & Annotate" : "在线阅读与批注"}</span>
+                            </button>
+                            {role === "teacher" && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteByodDoc(doc.id)}
+                                title={isEn ? "Delete document" : "删除讲义"}
+                                className="rounded-lg border border-slate-200 bg-white p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* Student Textbook Progress Summary & Bookmark Filter */}
@@ -1519,6 +1774,28 @@ export function TextbookLibraryPanel({
           </div>
         </div>
       </Dialog>
+
+      {/* Lazy-Loaded Online PDF / Handout Reader & Annotator Modal */}
+      {activeReaderDocId && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 text-sm text-white">
+              <Loader2 className="mr-2 h-5 w-5 animate-spin" />
+              {isEn ? "Loading PDF Reader..." : "正在按需加载在线阅读器…"}
+            </div>
+          }
+        >
+          <LazyPdfAnnotatorViewer
+            documentId={activeReaderDocId}
+            canRunOcr={role === "teacher"}
+            locale={locale}
+            onClose={() => setActiveReaderDocId(null)}
+            onUpdated={() => {
+              if (selectedTextbookId) void loadTextbookDocs(selectedTextbookId);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
