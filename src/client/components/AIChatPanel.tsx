@@ -1,9 +1,15 @@
 import { AlertCircle, Bot, MessageSquarePlus, RotateCcw, Sparkles, Undo2, User } from "lucide-react";
-import { useState } from "react";
-import type { AIProviderId, ClientAISettings, WorkspaceRole } from "../../shared/types";
+import { useEffect, useRef, useState } from "react";
+import type {
+  AIProviderId,
+  ClientAISettings,
+  ParentAIChatContext,
+  WorkspaceRole,
+} from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
-import { sendAIChat } from "../lib/api";
+import { streamAIChat } from "../lib/api";
+import { isAbortError } from "../lib/useAsyncResource";
 import { ChatComposer } from "./chat/ChatComposer";
 import { ThinkingBubble } from "./chat/ThinkingBubble";
 import { useChatScroll } from "./chat/useChatScroll";
@@ -14,6 +20,8 @@ interface ChatTurn {
   role: "user" | "assistant";
   content: string;
   failed?: boolean;
+  streaming?: boolean;
+  stopped?: boolean;
   meta?: {
     provider: AIProviderId;
     model: string;
@@ -28,6 +36,10 @@ interface AIChatPanelProps {
   aiSettings: ClientAISettings;
   title: string;
   subtitle: string;
+  studentId?: string;
+  parentContext?: ParentAIChatContext;
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
 }
 
 export function AIChatPanel({
@@ -35,6 +47,10 @@ export function AIChatPanel({
   aiSettings,
   title,
   subtitle,
+  studentId,
+  parentContext,
+  initialPrompt,
+  onConsumeInitialPrompt,
 }: AIChatPanelProps) {
   const { locale, t } = useI18n();
   const [turns, setTurns] = useState<ChatTurn[]>([]);
@@ -42,6 +58,8 @@ export function AIChatPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const prevStudentIdRef = useRef<string | undefined>(studentId);
 
   const isStudent = workspaceRole === "student";
   const isParent = workspaceRole === "parent";
@@ -50,7 +68,38 @@ export function AIChatPanel({
     : isParent
       ? "amber"
       : "indigo";
-  const { containerRef, handleScroll, scrollToBottom } = useChatScroll([turns.length, loading]);
+  const lastTurnLen = turns[turns.length - 1]?.content.length ?? 0;
+  const { containerRef, handleScroll, scrollToBottom } = useChatScroll([
+    turns.length,
+    lastTurnLen,
+    loading,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Reset conversation when parent switches active child
+  useEffect(() => {
+    if (prevStudentIdRef.current !== studentId) {
+      prevStudentIdRef.current = studentId;
+      streamAbortRef.current?.abort();
+      streamAbortRef.current = null;
+      setTurns([]);
+      setSessionId(undefined);
+      setError(null);
+      setLoading(false);
+    }
+  }, [studentId]);
+
+  // Prefill prompt when launched from textbook library or other panels
+  useEffect(() => {
+    if (!initialPrompt) return;
+    setInput(initialPrompt);
+    onConsumeInitialPrompt?.();
+  }, [initialPrompt, onConsumeInitialPrompt]);
 
   const placeholder =
     workspaceRole === "teacher"
@@ -73,19 +122,27 @@ export function AIChatPanel({
         ? [t.ai.quickPromptStudent1, t.ai.quickPromptStudent2]
         : [t.ai.quickPromptParent1, t.ai.quickPromptParent2];
 
+  function handleStop() {
+    streamAbortRef.current?.abort();
+  }
+
   async function submitPrompt(promptText: string, retryTurnId?: string) {
     const trimmed = promptText.trim();
     if (!trimmed || loading) return;
 
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     setError(null);
     const turnId = retryTurnId ?? `u_${Date.now()}`;
+    const assistantTurnId = `a_stream_${Date.now()}`;
     let historyForRequest: ChatTurn[];
 
     if (retryTurnId) {
       historyForRequest = turns.map((item) =>
         item.id === retryTurnId ? { ...item, failed: false } : item,
       );
-      setTurns(historyForRequest);
     } else {
       const userTurn: ChatTurn = {
         id: turnId,
@@ -93,53 +150,97 @@ export function AIChatPanel({
         content: trimmed,
       };
       historyForRequest = [...turns.filter((item) => !item.failed), userTurn];
-      setTurns(historyForRequest);
       setInput("");
     }
+
+    const streamingPlaceholder: ChatTurn = {
+      id: assistantTurnId,
+      role: "assistant",
+      content: "",
+      streaming: true,
+    };
+    setTurns([...historyForRequest, streamingPlaceholder]);
 
     setLoading(true);
     scrollToBottom("smooth");
 
     try {
       const providerConfig = getActiveProviderRequestConfig(aiSettings);
-      const response = await sendAIChat({
-        provider: providerConfig.provider,
-        model: providerConfig.model,
-        apiKey: providerConfig.apiKey,
-        baseUrl: providerConfig.baseUrl,
-        role: workspaceRole,
-        locale,
-        sessionId,
-        messages: historyForRequest
-          .filter((item) => !item.failed)
-          .map((item) => ({
-            role: item.role,
-            content: item.content,
-          })),
-      });
-
-      setSessionId(response.sessionId);
-      setTurns((prev) => [
-        ...prev.map((item) => (item.id === turnId ? { ...item, failed: false } : item)),
+      const response = await streamAIChat(
         {
-          id: response.id,
-          role: "assistant",
-          content: response.reply,
-          meta: {
-            provider: response.provider,
-            model: response.model,
-            totalTokens: response.usage.totalTokens,
-            latencyMs: response.usage.latencyMs,
-            usedFallback: response.usedFallback,
+          provider: providerConfig.provider,
+          model: providerConfig.model,
+          apiKey: providerConfig.apiKey,
+          baseUrl: providerConfig.baseUrl,
+          role: workspaceRole,
+          locale,
+          sessionId,
+          studentId,
+          parentContext,
+          messages: historyForRequest
+            .filter((item) => !item.failed)
+            .map((item) => ({
+              role: item.role,
+              content: item.content,
+            })),
+        },
+        {
+          signal: controller.signal,
+          onDelta: (delta) => {
+            setTurns((prev) =>
+              prev.map((item) =>
+                item.id === assistantTurnId ? { ...item, content: item.content + delta } : item,
+              ),
+            );
           },
         },
-      ]);
-    } catch {
-      setError(t.ai.errorMessage);
-      setTurns((prev) =>
-        prev.map((item) => (item.id === turnId ? { ...item, failed: true } : item)),
       );
+
+      setSessionId(response.sessionId);
+      setTurns((prev) =>
+        prev.map((item) => {
+          if (item.id === turnId) return { ...item, failed: false };
+          if (item.id === assistantTurnId) {
+            return {
+              id: response.id,
+              role: "assistant",
+              content: response.reply,
+              streaming: false,
+              meta: {
+                provider: response.provider,
+                model: response.model,
+                totalTokens: response.usage.totalTokens,
+                latencyMs: response.usage.latencyMs,
+                usedFallback: response.usedFallback,
+              },
+            };
+          }
+          return item;
+        }),
+      );
+    } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        setTurns((prev) =>
+          prev
+            .map((item) =>
+              item.id === assistantTurnId
+                ? { ...item, streaming: false, stopped: true }
+                : item,
+            )
+            .filter((item) => !(item.id === assistantTurnId && !item.content.trim())),
+        );
+      } else {
+        setError(t.ai.errorMessage);
+        setTurns((prev) =>
+          prev
+            .filter((item) => item.id !== assistantTurnId)
+            .map((item) => (item.id === turnId ? { ...item, failed: true } : item)),
+        );
+      }
     } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
       setLoading(false);
     }
   }
@@ -156,6 +257,10 @@ export function AIChatPanel({
     setSessionId(undefined);
     setError(null);
   }
+
+  const hasStreamingContent = turns.some(
+    (item) => item.role === "assistant" && item.streaming && item.content.length > 0,
+  );
 
   return (
     <section
@@ -254,86 +359,95 @@ export function AIChatPanel({
           </div>
         ) : (
           <>
-            {turns.map((turn) => (
-              <div
-                key={turn.id}
-                className={`flex gap-3 ${turn.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                {turn.role === "assistant" && (
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${
-                      isStudent
-                        ? "bg-emerald-600"
-                        : isParent
-                          ? "bg-[var(--role-primary)]"
-                          : "bg-indigo-600"
-                    }`}
-                  >
-                    <Bot className="h-4 w-4" />
-                  </div>
-                )}
-                <div className="max-w-[85%] space-y-1.5">
-                  <div
-                    className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                      turn.role === "user"
-                        ? turn.failed
-                          ? "border border-rose-300 bg-slate-800 text-white"
+            {turns
+              .filter((turn) => !(turn.role === "assistant" && turn.streaming && !turn.content))
+              .map((turn) => (
+                <div
+                  key={turn.id}
+                  className={`flex gap-3 ${turn.role === "user" ? "justify-end" : "justify-start"}`}
+                >
+                  {turn.role === "assistant" && (
+                    <div
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${
+                        isStudent
+                          ? "bg-emerald-600"
                           : isParent
-                            ? "bg-[var(--parent-accent-bg)] text-white"
-                            : "bg-slate-900 text-white"
-                        : isParent
-                          ? "border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-slate-800"
-                          : "border border-slate-200 bg-slate-50 text-slate-800"
-                    }`}
-                  >
-                    <RichContentRenderer
-                      content={turn.content}
-                      inverted={turn.role === "user"}
-                    />
-                    {!isParent && turn.meta?.usedFallback && (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
-                          {t.ai.fallbackBadge}
+                            ? "bg-[var(--role-primary)]"
+                            : "bg-indigo-600"
+                      }`}
+                    >
+                      <Bot className="h-4 w-4" />
+                    </div>
+                  )}
+                  <div className="max-w-[85%] space-y-1.5">
+                    <div
+                      className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                        turn.role === "user"
+                          ? turn.failed
+                            ? "border border-rose-300 bg-slate-800 text-white"
+                            : isParent
+                              ? "bg-[var(--parent-accent-bg)] text-white"
+                              : "bg-slate-900 text-white"
+                          : isParent
+                            ? "border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-slate-800"
+                            : "border border-slate-200 bg-slate-50 text-slate-800"
+                      }`}
+                    >
+                      <RichContentRenderer
+                        content={turn.content}
+                        inverted={turn.role === "user"}
+                      />
+                      {turn.stopped && (
+                        <p className="mt-2 text-[11px] font-medium text-slate-400">
+                          {t.ai.stoppedNotice}
+                        </p>
+                      )}
+                      {!isParent && turn.meta?.usedFallback && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                            {t.ai.fallbackBadge}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {turn.failed && turn.role === "user" && (
+                      <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+                        <span className="inline-flex items-center gap-1 font-medium text-rose-600">
+                          <AlertCircle className="h-3.5 w-3.5" />
+                          {t.ai.sendFailedTag}
                         </span>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => void submitPrompt(turn.content, turn.id)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                          {t.ai.retrySendBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleRestoreDraft(turn)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Undo2 className="h-3 w-3" />
+                          {t.ai.restoreDraftBtn}
+                        </button>
                       </div>
                     )}
                   </div>
-
-                  {turn.failed && turn.role === "user" && (
-                    <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
-                      <span className="inline-flex items-center gap-1 font-medium text-rose-600">
-                        <AlertCircle className="h-3.5 w-3.5" />
-                        {t.ai.sendFailedTag}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => void submitPrompt(turn.content, turn.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        {t.ai.retrySendBtn}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={loading}
-                        onClick={() => handleRestoreDraft(turn)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                      >
-                        <Undo2 className="h-3 w-3" />
-                        {t.ai.restoreDraftBtn}
-                      </button>
+                  {turn.role === "user" && (
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
+                      <User className="h-4 w-4" />
                     </div>
                   )}
                 </div>
-                {turn.role === "user" && (
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
-                    <User className="h-4 w-4" />
-                  </div>
-                )}
-              </div>
-            ))}
-            {loading && <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />}
+              ))}
+            {loading && !hasStreamingContent && (
+              <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
+            )}
           </>
         )}
       </div>
@@ -348,9 +462,11 @@ export function AIChatPanel({
         value={input}
         onChange={setInput}
         onSubmit={() => void submitPrompt(input)}
+        onStop={handleStop}
         placeholder={placeholder}
         sendLabel={t.ai.send}
         sendingLabel={t.ai.sending}
+        stopLabel={t.ai.stopGenerating}
         hintText={t.ai.composerHint}
         sending={loading}
         accent={accent}

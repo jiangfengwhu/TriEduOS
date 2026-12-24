@@ -1,4 +1,4 @@
-import { Send } from "lucide-react";
+import { Send, Square } from "lucide-react";
 import { useEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 
 export interface ChatScaffoldChip {
@@ -10,9 +10,11 @@ interface ChatComposerProps {
   value: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
+  onStop?: () => void;
   placeholder: string;
   sendLabel: string;
   sendingLabel: string;
+  stopLabel?: string;
   hintText?: string;
   disabled?: boolean;
   sending?: boolean;
@@ -26,9 +28,11 @@ export function ChatComposer({
   value,
   onChange,
   onSubmit,
+  onStop,
   placeholder,
   sendLabel,
   sendingLabel,
+  stopLabel,
   hintText,
   disabled = false,
   sending = false,
@@ -122,14 +126,25 @@ export function ChatComposer({
         />
         <div className="flex shrink-0 items-center gap-2">
           {extraActions}
-          <button
-            type="submit"
-            disabled={disabled || sending || !value.trim()}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${submitBtnClass}`}
-          >
-            <Send className="h-4 w-4" />
-            <span>{sending ? sendingLabel : sendLabel}</span>
-          </button>
+          {sending && onStop ? (
+            <button
+              type="button"
+              onClick={onStop}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+            >
+              <Square className="h-3.5 w-3.5 fill-current" />
+              <span>{stopLabel ?? sendingLabel}</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={disabled || sending || !value.trim()}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${submitBtnClass}`}
+            >
+              <Send className="h-4 w-4" />
+              <span>{sending ? sendingLabel : sendLabel}</span>
+            </button>
+          )}
         </div>
       </div>
 

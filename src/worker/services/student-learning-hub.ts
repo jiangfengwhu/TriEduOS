@@ -926,6 +926,7 @@ export class StudentLearningHubService {
         `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.score, s.feedback,
                 s.status, s.ai_feedback_json,
                 a.class_id, a.course_id, a.title_zh, a.title_en, a.description_zh, a.questions_json, a.max_score,
+                a.textbook_id, a.chapter_id,
                 sc.name_zh AS course_name_zh
          FROM submissions s
          JOIN assignments a ON a.id = s.assignment_id
@@ -951,6 +952,8 @@ export class StudentLearningHubService {
         description_zh: string;
         questions_json: string | null;
         max_score: number;
+        textbook_id: string | null;
+        chapter_id: string | null;
         course_name_zh: string;
       }>();
 
@@ -1044,9 +1047,10 @@ export class StudentLearningHubService {
           .prepare(
             `INSERT INTO student_mistakes (
               id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+              textbook_id, chapter_id,
               subject, knowledge_point, question_text, student_answer, correct_answer,
               error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
           )
           .bind(
             id,
@@ -1056,6 +1060,8 @@ export class StudentLearningHubService {
             sub.course_id,
             sub.assignment_id,
             sub.id,
+            sub.textbook_id ?? null,
+            sub.chapter_id ?? null,
             sub.course_name_zh,
             inferredKnowledgePoint,
             q.prompt,
@@ -1113,9 +1119,10 @@ export class StudentLearningHubService {
       .prepare(
         `INSERT INTO student_mistakes (
           id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+          textbook_id, chapter_id,
           subject, knowledge_point, question_text, student_answer, correct_answer,
           error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
       )
       .bind(
         id,
@@ -1125,6 +1132,8 @@ export class StudentLearningHubService {
         sub.course_id,
         sub.assignment_id,
         sub.id,
+        sub.textbook_id ?? null,
+        sub.chapter_id ?? null,
         sub.course_name_zh,
         inferredKnowledgePoint,
         questionText,
@@ -1497,10 +1506,13 @@ export class StudentLearningHubService {
       }
     }
 
+    let textbookId = input.textbookId?.trim() || null;
+    let chapterId = input.chapterId?.trim() || null;
+
     if (input.assignmentId) {
       const asg = await db
         .prepare(
-          `SELECT a.id, a.class_id, a.title_zh, a.status, sc.name_zh AS course_name_zh
+          `SELECT a.id, a.class_id, a.title_zh, a.status, a.textbook_id, a.chapter_id, sc.name_zh AS course_name_zh
            FROM assignments a
            JOIN subjects_courses sc ON sc.id = a.course_id
            WHERE a.id = ? LIMIT 1`,
@@ -1511,6 +1523,8 @@ export class StudentLearningHubService {
           class_id: string;
           title_zh: string;
           status: string;
+          textbook_id: string | null;
+          chapter_id: string | null;
           course_name_zh: string;
         }>();
       if (!asg || asg.status === "draft") {
@@ -1527,6 +1541,8 @@ export class StudentLearningHubService {
       classId = asg.class_id;
       if (!subject) subject = asg.course_name_zh;
       if (!title) title = `${asg.title_zh} · 苏格拉底引导`;
+      if (!textbookId && asg.textbook_id) textbookId = asg.textbook_id;
+      if (!chapterId && asg.chapter_id) chapterId = asg.chapter_id;
     }
 
     if (input.mistakeId) {
@@ -1534,10 +1550,10 @@ export class StudentLearningHubService {
       if (!classId) classId = mistake.classId;
       if (!subject) subject = mistake.subject;
       if (!title) title = `${mistake.knowledgePoint} · 错题苏格拉底引导`;
+      if (!textbookId && mistake.textbookId) textbookId = mistake.textbookId;
+      if (!chapterId && mistake.chapterId) chapterId = mistake.chapterId;
     }
 
-    let textbookId = input.textbookId?.trim() || null;
-    let chapterId = input.chapterId?.trim() || null;
     const knowledgePoint = input.knowledgePoint?.trim() ?? "";
 
     if (textbookId || chapterId) {
@@ -1979,7 +1995,7 @@ export class StudentLearningHubService {
     const excused = recentAttendance.filter((a) => a.status === "excused").length;
     const attTotal = recentAttendance.length;
     const attendanceRate =
-      attTotal > 0 ? Math.round(((present + late) / attTotal) * 100) : 100;
+      attTotal > 0 ? Math.round((present / attTotal) * 100) : 100;
 
     return {
       overview: {

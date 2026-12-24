@@ -3,15 +3,18 @@ import { cors } from "hono/cors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type {
   AIChatRequest,
+  AIMessage,
   AITestConnectionRequest,
   K12Stage,
   Locale,
+  ParentAIChatContext,
   WorkspaceRole,
 } from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
 import {
   generateParentWeeklyReport,
   generateSocraticTutorReply,
+  generateSocraticTutorReplyStream,
   generateStructuredAssignmentContent,
   generateStructuredLessonPlan,
   generateSubmissionAIGrade,
@@ -37,6 +40,129 @@ import { R2StorageService, type StorageCategory } from "./storage/r2";
 
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
 const VALID_CATEGORIES: readonly StorageCategory[] = ["homework", "lesson-materials", "avatars"];
+
+function formatSSEEvent(event: string, data: unknown): string {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+}
+
+function wantsSSEStream(acceptHeader: string | undefined, bodyStream?: boolean): boolean {
+  return bodyStream === true || Boolean(acceptHeader && acceptHeader.includes("text/event-stream"));
+}
+
+function createSSEResponse(
+  producer: (send: (event: string, data: unknown) => void) => Promise<void>,
+): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(formatSSEEvent(event, data)));
+        } catch {
+          closed = true;
+        }
+      };
+      try {
+        await producer(send);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Stream error";
+        send("error", { error: { code: "AI_ERROR", message } });
+      } finally {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by client abort
+          }
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
+function buildParentAdvisorSystemPrompt(
+  locale: Locale,
+  childInfo: {
+    displayName: string;
+    displayNameEn: string;
+    className: string;
+    classNameEn: string;
+    attendanceRate?: number;
+    averageScore?: number | null;
+    completedAssignments?: number;
+    totalAssignments?: number;
+    weakPoints?: string[];
+  },
+  parentContext?: ParentAIChatContext,
+): string {
+  const childName = locale === "en" ? childInfo.displayNameEn : childInfo.displayName;
+  const className = locale === "en" ? childInfo.classNameEn : childInfo.className;
+  const metrics = parentContext?.metrics;
+  const attRate = metrics?.attendanceRate ?? childInfo.attendanceRate;
+  const avgScore = metrics?.averageScore !== undefined ? metrics.averageScore : childInfo.averageScore;
+  const completed = metrics?.completedAssignments ?? childInfo.completedAssignments;
+  const total = metrics?.totalAssignments ?? childInfo.totalAssignments;
+  const weakList = [
+    ...(parentContext?.weakPoints ?? []),
+    ...(childInfo.weakPoints ?? []),
+  ].filter(Boolean);
+  const uniqueWeak = Array.from(new Set(weakList)).slice(0, 6);
+
+  if (locale === "en") {
+    return [
+      "You are TriEduOS Parent Advisor, helping parents understand their child's learning progress and providing warm, constructive, actionable home-support plans.",
+      `Child: ${childName} (${className}).`,
+      parentContext?.weekStart && parentContext?.weekEnd
+        ? `Weekly Report Period: ${parentContext.weekStart} to ${parentContext.weekEnd}.`
+        : "",
+      attRate !== undefined ? `Attendance Rate: ${attRate}%.` : "",
+      avgScore !== undefined && avgScore !== null ? `Average Score: ${avgScore}.` : "",
+      completed !== undefined && total !== undefined
+        ? `Assignments Completed: ${completed}/${total}.`
+        : "",
+      parentContext?.summary ? `Weekly Report Summary: ${parentContext.summary}` : "",
+      parentContext?.highlights?.length
+        ? `Highlights: ${parentContext.highlights.slice(0, 4).join("; ")}`
+        : "",
+      uniqueWeak.length > 0 ? `Key Weak Points / Unmastered Topics: ${uniqueWeak.join("; ")}` : "",
+      "Reference the child's actual metrics and weak topics directly when answering. Respond in clear, encouraging English.",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  return [
+    "你是 TriEduOS 的 AI 家庭教育顾问，帮助家长客观理解孩子学情并提供温和、具体、可落地的家庭伴学建议。",
+    `当前关注孩子：${childName}（${className}）。`,
+    parentContext?.weekStart && parentContext?.weekEnd
+      ? `所选学情周报周期：${parentContext.weekStart} 至 ${parentContext.weekEnd}。`
+      : "",
+    attRate !== undefined ? `出勤率：${attRate}%。` : "",
+    avgScore !== undefined && avgScore !== null ? `作业均分：${avgScore} 分。` : "",
+    completed !== undefined && total !== undefined ? `作业完成：${completed}/${total}。` : "",
+    parentContext?.summary ? `周报摘要：${parentContext.summary}` : "",
+    parentContext?.highlights?.length
+      ? `本周亮点：${parentContext.highlights.slice(0, 4).join("；")}`
+      : "",
+    uniqueWeak.length > 0 ? `薄弱点与待巩固错题：${uniqueWeak.join("；")}` : "",
+    "请结合上述真实数据与薄弱知识点给出针对性建议。使用清晰、温和、鼓励性的简体中文回答。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
 
 function handleAuthError(
   error: unknown,
@@ -394,7 +520,106 @@ export function createApp() {
         : "student";
     const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
 
+    let chatMessages: AIMessage[] = body.messages;
+
+    // Parent context-aware AI Advisor: verify parent-child link before injecting child metrics
+    if (role === "parent" && body.studentId?.trim()) {
+      const targetStudentId = body.studentId.trim();
+      if (!authUser || (authUser.role !== "parent" && authUser.role !== "admin")) {
+        return c.json(
+          { error: { code: "FORBIDDEN", message: "Parent authentication required to access child learning context" } },
+          403,
+        );
+      }
+      try {
+        const parentHubSvc = new ParentCompanionHubService(c.env.DB);
+        const childHub = await parentHubSvc.getChildHub(authUser, targetStudentId);
+        const weakTopics: string[] = [];
+        for (const subj of childHub.mistakesSummary.bySubject) {
+          for (const item of subj.weakItems ?? []) {
+            weakTopics.push(`${subj.subject}: ${item.knowledgePoint}`);
+          }
+        }
+        const parentSystemPrompt = buildParentAdvisorSystemPrompt(
+          locale,
+          {
+            displayName: childHub.child.displayName,
+            displayNameEn: childHub.child.displayNameEn,
+            className: childHub.child.className,
+            classNameEn: childHub.child.classNameEn,
+            attendanceRate: childHub.attendanceSummary.rate,
+            averageScore: childHub.assignmentSummary.averageScore,
+            completedAssignments: childHub.assignmentSummary.completed,
+            totalAssignments: childHub.assignmentSummary.total,
+            weakPoints: weakTopics,
+          },
+          body.parentContext,
+        );
+        const nonSystemMessages = body.messages.filter((m) => m.role !== "system");
+        chatMessages = [{ role: "system", content: parentSystemPrompt }, ...nonSystemMessages];
+      } catch (error) {
+        if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+          const err = handleAuthError(error);
+          return c.json(err.body, err.status);
+        }
+        // If DB is unavailable in pure memory mode, still allow fallback without leaking unauthorized data
+        return c.json(
+          { error: { code: "FORBIDDEN", message: "Unable to verify parent-child binding" } },
+          403,
+        );
+      }
+    }
+
     const registry = createAIRegistry(c.env);
+    const shouldStream = wantsSSEStream(c.req.header("accept"), body.stream);
+
+    if (shouldStream) {
+      return createSSEResponse(async (send) => {
+        try {
+          const response = await registry.chatStream(
+            {
+              provider: body.provider,
+              model: body.model,
+              apiKey: body.apiKey,
+              baseUrl: body.baseUrl,
+              role,
+              locale,
+              sessionId: body.sessionId,
+              allowFallback: body.allowFallback,
+              messages: chatMessages,
+            },
+            (delta) => {
+              send("delta", { delta });
+            },
+          );
+
+          const repo = new TriEduRepository(c.env.DB);
+          const firstUserMessage =
+            body.messages!.find((m) => m.role === "user")?.content ?? "AI Session";
+          await repo.recordAIUsage({
+            sessionId: response.sessionId,
+            userId: authUser?.id,
+            role,
+            providerId: response.provider,
+            model: response.model,
+            locale,
+            title: firstUserMessage,
+            promptTokens: response.usage.promptTokens,
+            completionTokens: response.usage.completionTokens,
+            totalTokens: response.usage.totalTokens,
+            latencyMs: response.usage.latencyMs,
+            usedFallback: response.usedFallback,
+          });
+
+          send("done", response);
+        } catch (error) {
+          const rawMessage = error instanceof Error ? error.message : "AI request failed";
+          const safeMessage = sanitizeSecret(rawMessage, body.apiKey);
+          send("error", { error: { code: "AI_ERROR", message: safeMessage } });
+        }
+      });
+    }
+
     try {
       const response = await registry.chat({
         provider: body.provider,
@@ -405,7 +630,7 @@ export function createApp() {
         locale,
         sessionId: body.sessionId,
         allowFallback: body.allowFallback,
-        messages: body.messages,
+        messages: chatMessages,
       });
 
       const repo = new TriEduRepository(c.env.DB);
@@ -1846,6 +2071,7 @@ export function createApp() {
     let body: {
       content?: string;
       requestHint?: boolean;
+      stream?: boolean;
       provider?: AIChatRequest["provider"];
       model?: string;
       apiKey?: string;
@@ -1887,7 +2113,8 @@ export function createApp() {
       const hintLevel = body.requestHint ? previousAssistantTurns + 1 : 0;
 
       const registry = createAIRegistry(c.env);
-      const aiResult = await generateSocraticTutorReply(registry, {
+      const shouldStream = wantsSSEStream(c.req.header("accept"), body.stream);
+      const tutorCtx = {
         subject: detail.session.subject,
         contextSummary,
         history: detail.messages.map((m) => ({ role: m.role, content: m.content })),
@@ -1898,8 +2125,45 @@ export function createApp() {
         model: body.model,
         apiKey: body.apiKey,
         baseUrl: body.baseUrl,
-        locale: body.locale === "en" ? "en" : detail.session.locale,
-      });
+        locale: body.locale === "en" ? ("en" as Locale) : detail.session.locale,
+      };
+
+      if (shouldStream) {
+        return createSSEResponse(async (send) => {
+          try {
+            const aiResult = await generateSocraticTutorReplyStream(
+              registry,
+              tutorCtx,
+              (delta) => {
+                send("delta", { delta });
+              },
+            );
+
+            const saved = await studentHub.appendTutorMessages(auth.user, sessionId, {
+              userContent: content,
+              assistantContent: aiResult.reply,
+              hintLevel,
+              aiProvider: aiResult.provider,
+              aiModel: aiResult.model,
+            });
+
+            send("done", {
+              ...saved,
+              provider: aiResult.provider,
+              model: aiResult.model,
+              usedFallback: aiResult.usedFallback,
+            });
+          } catch (error) {
+            const rawMessage =
+              error instanceof Error ? error.message : "Socratic tutor request failed";
+            send("error", {
+              error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) },
+            });
+          }
+        });
+      }
+
+      const aiResult = await generateSocraticTutorReply(registry, tutorCtx);
 
       const saved = await studentHub.appendTutorMessages(auth.user, sessionId, {
         userContent: content,
@@ -2083,6 +2347,20 @@ export function createApp() {
         { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
         502,
       );
+    }
+  });
+
+  app.get("/api/parent/unread-summary", async (c) => {
+    const auth = await requireAuthUser(c, ["parent", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const summary = await parentHub.getUnreadSummaryForParent(auth.user);
+      return c.json(summary);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
     }
   });
 
@@ -2298,17 +2576,23 @@ export function createApp() {
     const grade = gradeParam ? Number(gradeParam) : undefined;
     const svc = new TextbookCurriculumService(c.env.DB);
     try {
-      const textbooks = await svc.listTextbooks({
-        region: c.req.query("region") || undefined,
-        stage: c.req.query("stage") || undefined,
-        schoolSystem: c.req.query("school_system") || c.req.query("schoolSystem") || undefined,
-        grade: grade && Number.isFinite(grade) ? grade : undefined,
-        semester: c.req.query("semester") || undefined,
-        subject: c.req.query("subject") || undefined,
-        publisher: c.req.query("publisher") || undefined,
-        q: c.req.query("q") || undefined,
-      });
-      return c.json({ textbooks });
+      const region = c.req.query("region") || undefined;
+      const stage = c.req.query("stage") || undefined;
+      const q = c.req.query("q") || undefined;
+      const [textbooks, facets] = await Promise.all([
+        svc.listTextbooks({
+          region,
+          stage,
+          schoolSystem: c.req.query("school_system") || c.req.query("schoolSystem") || undefined,
+          grade: grade && Number.isFinite(grade) ? grade : undefined,
+          semester: c.req.query("semester") || undefined,
+          subject: c.req.query("subject") || undefined,
+          publisher: c.req.query("publisher") || undefined,
+          q,
+        }),
+        svc.getTextbookFacets({ region, stage, q }),
+      ]);
+      return c.json({ textbooks, facets });
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);

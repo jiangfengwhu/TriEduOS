@@ -40,6 +40,7 @@ import type {
   ParentChildHubResponse,
   ParentLinkCodeInfo,
   ParentThreadsResponse,
+  ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
   QuizAnswerItem,
   RubricScoreItem,
@@ -56,6 +57,7 @@ import type {
   StudentSubmitAssignmentRequest,
   SubmissionItem,
   TeacherThreadsResponse,
+  TextbookCatalogFacets,
   TextbookDetailResponse,
   TextbookSummary,
   ThreadMessagesResponse,
@@ -135,6 +137,114 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(response.status, message, code);
   }
   return (await response.json()) as T;
+}
+
+async function streamSSEPost<TDone>(
+  path: string,
+  payload: unknown,
+  options: {
+    signal?: AbortSignal;
+    onDelta?: (delta: string) => void;
+  } = {},
+): Promise<TDone> {
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    credentials: "include",
+    signal: options.signal,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text || `Request failed with status ${response.status}`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      if (parsed.error?.message) {
+        message = parsed.error.message;
+        code = parsed.error.code;
+      }
+    } catch {
+      // keep raw text
+    }
+    if (
+      response.status === 401 &&
+      unauthorizedHandler &&
+      !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
+    ) {
+      unauthorizedHandler();
+    }
+    throw new ApiError(response.status, message, code);
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream") || !response.body) {
+    return (await response.json()) as TDone;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let donePayload: TDone | null = null;
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === "delta") {
+      if (typeof parsed.delta === "string" && parsed.delta) {
+        options.onDelta?.(parsed.delta);
+      }
+    } else if (eventName === "done") {
+      donePayload = parsed as unknown as TDone;
+    } else if (eventName === "error") {
+      const errObj = parsed.error as { code?: string; message?: string } | undefined;
+      throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR");
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        if (part.trim()) processBlock(part);
+      }
+    }
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (donePayload === null) {
+    throw new ApiError(502, "Stream ended unexpectedly before completion", "AI_ERROR");
+  }
+  return donePayload;
 }
 
 // -------------------- Auth --------------------
@@ -217,6 +327,13 @@ export function sendAIChat(payload: AIChatRequest): Promise<AIChatResponse> {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function streamAIChat(
+  payload: AIChatRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<AIChatResponse> {
+  return streamSSEPost<AIChatResponse>("/ai/chat", { ...payload, stream: true }, options);
 }
 
 export async function testAIConnection(
@@ -523,7 +640,7 @@ export function requestAIGradeSuggestion(
 
 export function gradeSubmission(
   submissionId: string,
-  payload: { score: number; feedback: string; rubricScores?: RubricScoreItem[] },
+  payload: { score: number; feedback?: string; rubricScores?: RubricScoreItem[] },
 ): Promise<{ submission: SubmissionItem }> {
   return requestJson<{ submission: SubmissionItem }>(
     `/submissions/${encodeURIComponent(submissionId)}/grade`,
@@ -797,20 +914,40 @@ export function createTutorSession(
   });
 }
 
-export function fetchTutorSessionDetail(sessionId: string): Promise<TutorSessionDetail> {
-  return requestJson<TutorSessionDetail>(`/student/tutor/sessions/${encodeURIComponent(sessionId)}`);
+export function fetchTutorSessionDetail(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<TutorSessionDetail> {
+  return requestJson<TutorSessionDetail>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+  );
 }
 
 export function sendTutorMessage(
   sessionId: string,
   payload: SendTutorMessageRequest,
+  signal?: AbortSignal,
 ): Promise<SendTutorMessageResponse> {
   return requestJson<SendTutorMessageResponse>(
     `/student/tutor/sessions/${encodeURIComponent(sessionId)}/messages`,
     {
       method: "POST",
       body: JSON.stringify(payload),
+      signal,
     },
+  );
+}
+
+export function streamTutorMessage(
+  sessionId: string,
+  payload: SendTutorMessageRequest,
+  options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
+): Promise<SendTutorMessageResponse> {
+  return streamSSEPost<SendTutorMessageResponse>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/messages`,
+    { ...payload, stream: true },
+    options,
   );
 }
 
@@ -858,6 +995,12 @@ export function generateParentWeeklyReportApi(
       body: JSON.stringify(payload),
     },
   );
+}
+
+export function fetchParentUnreadSummary(
+  signal?: AbortSignal,
+): Promise<ParentUnreadSummaryResponse> {
+  return requestJson<ParentUnreadSummaryResponse>("/parent/unread-summary", { signal });
 }
 
 export function fetchParentThreads(
@@ -939,19 +1082,24 @@ export function buildStorageDownloadUrl(
 
 // -------------------- Phase 5: Built-in K12 Textbook & Curriculum Catalog --------------------
 
-export function fetchCurriculumRegions(): Promise<{ regions: CurriculumRegionItem[] }> {
-  return requestJson<{ regions: CurriculumRegionItem[] }>("/textbooks/regions");
+export function fetchCurriculumRegions(
+  signal?: AbortSignal,
+): Promise<{ regions: CurriculumRegionItem[] }> {
+  return requestJson<{ regions: CurriculumRegionItem[] }>("/textbooks/regions", { signal });
 }
 
-export function fetchTextbooks(params?: {
-  region?: string;
-  stage?: K12Stage;
-  schoolSystem?: SchoolSystem;
-  grade?: number;
-  subject?: string;
-  publisher?: string;
-  q?: string;
-}): Promise<{ textbooks: TextbookSummary[] }> {
+export function fetchTextbooks(
+  params?: {
+    region?: string;
+    stage?: K12Stage;
+    schoolSystem?: SchoolSystem;
+    grade?: number;
+    subject?: string;
+    publisher?: string;
+    q?: string;
+  },
+  signal?: AbortSignal,
+): Promise<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }> {
   const qs = new URLSearchParams();
   if (params?.region) qs.set("region", params.region);
   if (params?.stage) qs.set("stage", params.stage);
@@ -961,22 +1109,35 @@ export function fetchTextbooks(params?: {
   if (params?.publisher) qs.set("publisher", params.publisher);
   if (params?.q) qs.set("q", params.q);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ textbooks: TextbookSummary[] }>(`/textbooks${suffix}`);
+  return requestJson<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }>(
+    `/textbooks${suffix}`,
+    { signal },
+  );
 }
 
-export function fetchTextbookDetail(textbookId: string): Promise<TextbookDetailResponse> {
-  return requestJson<TextbookDetailResponse>(`/textbooks/${encodeURIComponent(textbookId)}`);
+export function fetchTextbookDetail(
+  textbookId: string,
+  signal?: AbortSignal,
+): Promise<TextbookDetailResponse> {
+  return requestJson<TextbookDetailResponse>(`/textbooks/${encodeURIComponent(textbookId)}`, {
+    signal,
+  });
 }
 
-export function fetchTextbookBindings(params?: {
-  classId?: string;
-  studentId?: string;
-}): Promise<{ bindings: ClassTextbookBindingItem[] }> {
+export function fetchTextbookBindings(
+  params?: {
+    classId?: string;
+    studentId?: string;
+  },
+  signal?: AbortSignal,
+): Promise<{ bindings: ClassTextbookBindingItem[] }> {
   const qs = new URLSearchParams();
   if (params?.classId) qs.set("classId", params.classId);
   if (params?.studentId) qs.set("studentId", params.studentId);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return requestJson<{ bindings: ClassTextbookBindingItem[] }>(`/textbooks/bindings${suffix}`);
+  return requestJson<{ bindings: ClassTextbookBindingItem[] }>(`/textbooks/bindings${suffix}`, {
+    signal,
+  });
 }
 
 export function upsertTextbookBinding(

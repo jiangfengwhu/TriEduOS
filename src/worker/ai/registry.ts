@@ -196,6 +196,94 @@ export class AIProviderRegistry {
     }
   }
 
+  async chatStream(
+    request: AIChatRequest,
+    onDelta: (delta: string, meta?: { provider: AIProviderId }) => void,
+  ): Promise<AIChatResponse> {
+    const startedAt = Date.now();
+    const requestedProvider = request.provider ?? this.defaultProviderId;
+    const adapter = this.providers.get(requestedProvider);
+    const allowFallback = request.allowFallback !== false;
+    const sessionId = request.sessionId || `ais_${crypto.randomUUID().slice(0, 12)}`;
+    const normalizedRequest: AIChatRequest = {
+      ...request,
+      sessionId,
+      messages: injectK12SystemPrompt(
+        request.messages,
+        request.role ?? "student",
+        request.locale ?? "zh-CN",
+      ),
+    };
+
+    if (!adapter) {
+      throw new Error(`Unknown AI provider: ${requestedProvider}`);
+    }
+
+    const isConfigured = adapter.isConfiguredForRequest
+      ? adapter.isConfiguredForRequest(normalizedRequest)
+      : adapter.isConfigured();
+
+    if (isConfigured && adapter.chatStream) {
+      let emitted = false;
+      try {
+        const result = await adapter.chatStream(normalizedRequest, (chunk) => {
+          if (chunk) {
+            emitted = true;
+            onDelta(chunk, { provider: adapter.id });
+          }
+        });
+        if (!emitted && result.reply) {
+          emitTextInChunks(result.reply, (chunk) => onDelta(chunk, { provider: adapter.id }));
+        }
+        return {
+          id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+          sessionId,
+          provider: adapter.id,
+          requestedProvider,
+          model: result.model,
+          reply: result.reply,
+          usedFallback: adapter.id === "mock" && requestedProvider !== "mock",
+          usage: {
+            promptTokens: result.promptTokens,
+            completionTokens: result.completionTokens,
+            totalTokens: result.totalTokens,
+            latencyMs: Math.max(1, Date.now() - startedAt),
+          },
+          createdAt: new Date().toISOString(),
+        };
+      } catch (error) {
+        const rawReason = error instanceof Error ? error.message : "Provider invocation failed";
+        const safeReason = sanitizeSecret(rawReason, request.apiKey);
+        if (emitted || !allowFallback || adapter.id === "mock") {
+          throw new Error(safeReason);
+        }
+        const fallbackResult = await this.mockProvider.chat(normalizedRequest);
+        emitTextInChunks(fallbackResult.reply, (chunk) => onDelta(chunk, { provider: "mock" }));
+        return {
+          id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+          sessionId,
+          provider: "mock",
+          requestedProvider,
+          model: fallbackResult.model,
+          reply: fallbackResult.reply,
+          usedFallback: true,
+          fallbackReason: `${safeReason}; switched to safe local fallback.`,
+          usage: {
+            promptTokens: fallbackResult.promptTokens,
+            completionTokens: fallbackResult.completionTokens,
+            totalTokens: fallbackResult.totalTokens,
+            latencyMs: Math.max(1, Date.now() - startedAt),
+          },
+          createdAt: new Date().toISOString(),
+        };
+      }
+    }
+
+    const response = await this.chat(request);
+    emitTextInChunks(response.reply, (chunk) => onDelta(chunk, { provider: response.provider }));
+    return response;
+  }
+
   async testConnection(request: AITestConnectionRequest): Promise<AITestConnectionResponse> {
     const startedAt = Date.now();
     const adapter = this.providers.get(request.provider);
@@ -280,6 +368,13 @@ function injectK12SystemPrompt(
     { role: "system", content: `${roleDirective[role]} ${languageDirective}` },
     ...messages,
   ];
+}
+
+export function emitTextInChunks(text: string, onDelta: (delta: string) => void, chunkSize = 24): void {
+  if (!text) return;
+  for (let i = 0; i < text.length; i += chunkSize) {
+    onDelta(text.slice(i, i + chunkSize));
+  }
 }
 
 export function createAIRegistry(env: Env): AIProviderRegistry {

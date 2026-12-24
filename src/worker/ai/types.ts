@@ -23,6 +23,10 @@ export interface AIProviderAdapter {
   isConfiguredForRequest?(request: Pick<AIChatRequest, "apiKey" | "baseUrl">): boolean;
   getStatus(isDefault: boolean): AIProviderStatus;
   chat(request: AIChatRequest): Promise<AIProviderInvocationResult>;
+  chatStream?(
+    request: AIChatRequest,
+    onDelta: (delta: string) => void,
+  ): Promise<AIProviderInvocationResult>;
 }
 
 export function estimateTokens(text: string): number {

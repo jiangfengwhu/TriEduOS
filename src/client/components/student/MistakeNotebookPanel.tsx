@@ -41,7 +41,14 @@ import { CardListSkeleton } from "../ui/Skeleton";
 interface MistakeNotebookPanelProps {
   assignments: StudentAssignmentDetail[];
   aiSettings: ClientAISettings;
-  onStartTutor: (opts: { subject?: string; mistakeId?: string }) => void;
+  onRefresh?: () => Promise<void>;
+  onStartTutor: (opts: {
+    subject?: string;
+    mistakeId?: string;
+    textbookId?: string;
+    chapterId?: string;
+    knowledgePoint?: string;
+  }) => void;
 }
 
 function isOptionChecked(selectedValue: string, optionText: string): boolean {
@@ -59,6 +66,7 @@ function isOptionChecked(selectedValue: string, optionText: string): boolean {
 export function MistakeNotebookPanel({
   assignments,
   aiSettings,
+  onRefresh,
   onStartTutor,
 }: MistakeNotebookPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -172,6 +180,7 @@ export function MistakeNotebookPanel({
       setNotes("");
       setShowCreateForm(false);
       await loadData();
+      void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -193,6 +202,7 @@ export function MistakeNotebookPanel({
         setNotice(t.student.mistakeImportedSuccess);
       }
       await loadData();
+      void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -204,6 +214,7 @@ export function MistakeNotebookPanel({
     try {
       await updateStudentMistake(id, { masteryStatus });
       await loadData();
+      void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     }
@@ -219,6 +230,7 @@ export function MistakeNotebookPanel({
     try {
       await deleteStudentMistake(id);
       await loadData();
+      void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     }
@@ -262,6 +274,7 @@ export function MistakeNotebookPanel({
       });
       restorePracticeSession(res.session);
       await loadData();
+      void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -832,7 +845,15 @@ export function MistakeNotebookPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => onStartTutor({ subject: mst.subject, mistakeId: mst.id })}
+                      onClick={() =>
+                        onStartTutor({
+                          subject: mst.subject,
+                          mistakeId: mst.id,
+                          textbookId: mst.textbookId ?? undefined,
+                          chapterId: mst.chapterId ?? undefined,
+                          knowledgePoint: mst.knowledgePoint,
+                        })
+                      }
                       className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                     >
                       {t.student.askTutorBtn}

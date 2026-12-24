@@ -1071,7 +1071,7 @@ describe("Phase 3: Student Super Learning Hub (D1-backed)", () => {
     expect(progress.attendance.total).toBe(3);
     expect(progress.attendance.present).toBe(2);
     expect(progress.attendance.late).toBe(1);
-    expect(progress.attendance.attendanceRate).toBe(100);
+    expect(progress.attendance.attendanceRate).toBe(67);
 
     expect(progress.scoreTrend).toHaveLength(1);
     expect(progress.scoreTrend[0]?.percent).toBe(88);

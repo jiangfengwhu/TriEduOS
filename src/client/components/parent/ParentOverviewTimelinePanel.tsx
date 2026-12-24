@@ -4,6 +4,7 @@ import {
   Award,
   BookOpen,
   CalendarCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
@@ -15,7 +16,9 @@ import {
 import { useMemo, useState } from "react";
 import type { ParentChildHubResponse, ParentTimelineEvent } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { TimelineSkeleton } from "../ui/Skeleton";
@@ -31,6 +34,7 @@ interface ParentOverviewTimelinePanelProps {
   onChildLinked: (studentId: string) => Promise<void>;
   onContactTeacher?: (draft: ParentMessagingDraft) => void;
   onOpenWeeklyReports?: () => void;
+  onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
 }
 
 function getLocalDateKey(date: Date): string {
@@ -49,12 +53,15 @@ export function ParentOverviewTimelinePanel({
   onChildLinked,
   onContactTeacher,
   onOpenWeeklyReports,
+  onAnnouncementAcknowledged,
 }: ParentOverviewTimelinePanelProps) {
   const { locale, t, pick } = useI18n();
   const [timelineFilter, setTimelineFilter] = useState<
     "all" | "attendance" | "grade" | "announcement"
   >("all");
   const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
+  const [ackingId, setAckingId] = useState<string | null>(null);
+  const [ackError, setAckError] = useState<string | null>(null);
 
   const filteredTimeline: ParentTimelineEvent[] = useMemo(
     () =>
@@ -174,9 +181,24 @@ export function ParentOverviewTimelinePanel({
         ? `Hello teacher, ${childName} currently has unmastered mistakes in ${subjectName}${topicText ? ` (${topicText})` : ""}. Could you advise on targeted practice we can do at home?`
         : `老师您好，${childName}在${subjectName}中有尚未掌握的错题${topicText ? `（涉及：${topicText}）` : ""}，想请教一下在家如何安排针对性巩固练习？`;
     onContactTeacher({
+      subjectHint: subjectRaw,
+      subjectHintEn: localizeSubjectName(subjectRaw, "en"),
       subject,
       body,
     });
+  }
+
+  async function handleQuickAcknowledge(announcementId: string) {
+    setAckingId(announcementId);
+    setAckError(null);
+    try {
+      const res = await acknowledgeAnnouncement(announcementId);
+      onAnnouncementAcknowledged?.(announcementId, res.acknowledgedAt);
+    } catch (err) {
+      setAckError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setAckingId(null);
+    }
   }
 
   const nowMs = Date.now();
@@ -230,6 +252,16 @@ export function ParentOverviewTimelinePanel({
                 ))}
               </div>
             </div>
+
+            {ackError && (
+              <div className="mb-3">
+                <InlineErrorAlert
+                  message={ackError}
+                  dismissLabel={t.common.dismiss}
+                  onDismiss={() => setAckError(null)}
+                />
+              </div>
+            )}
 
             {groupedTimeline.length === 0 ? (
               <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] py-8 text-center text-sm text-[var(--ink-secondary)]">
@@ -288,16 +320,42 @@ export function ParentOverviewTimelinePanel({
                               <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                                 {formatLocalDate(event.timestamp, locale)}
                               </p>
-                              {isAbnormal && onContactTeacher && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleTimelineContactTeacher(event)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-amber-50"
-                                >
-                                  <MessageSquareHeart className="h-3 w-3 text-[var(--role-primary)]" />
-                                  <span>{t.parent.contactTeacherBtn}</span>
-                                </button>
-                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {event.type === "announcement" && event.announcementId && (
+                                  event.acknowledgedByMe ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      <span>{t.parent.receiptConfirmedBadge}</span>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={ackingId === event.announcementId}
+                                      onClick={() =>
+                                        void handleQuickAcknowledge(event.announcementId!)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" />
+                                      <span>
+                                        {ackingId === event.announcementId
+                                          ? t.parent.confirmingReceiptBtn
+                                          : t.parent.confirmReceiptBtn}
+                                      </span>
+                                    </button>
+                                  )
+                                )}
+                                {isAbnormal && onContactTeacher && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTimelineContactTeacher(event)}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-amber-50"
+                                  >
+                                    <MessageSquareHeart className="h-3 w-3 text-[var(--role-primary)]" />
+                                    <span>{t.parent.contactTeacherBtn}</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           </article>
                         );

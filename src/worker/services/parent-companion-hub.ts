@@ -14,6 +14,7 @@ import type {
   ParentMistakeSubjectBreakdown,
   ParentThreadsResponse,
   ParentTimelineEvent,
+  ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
   ParentWeeklyReportMetrics,
   SchoolClassSummary,
@@ -898,6 +899,9 @@ export class ParentCompanionHubService {
               ? "Important"
               : "Notice",
         tone: ann.priority === "urgent" ? "rose" : ann.priority === "important" ? "amber" : "slate",
+        announcementId: ann.id,
+        acknowledgedByMe: Boolean(ann.acknowledgedByMe),
+        acknowledgedAt: ann.acknowledgedAt ?? null,
       });
     }
 
@@ -1510,6 +1514,49 @@ export class ParentCompanionHubService {
     });
 
     return { childId: studentId, teachers, totalUnread };
+  }
+
+  async getUnreadSummaryForParent(parent: AuthUser): Promise<ParentUnreadSummaryResponse> {
+    if (parent.role !== "parent" && parent.role !== "admin") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only parents can access this resource");
+    }
+    const db = this.requireDb();
+    const linkedRows = await db
+      .prepare("SELECT student_user_id FROM parent_student_links WHERE parent_user_id = ?")
+      .bind(parent.id)
+      .all<{ student_user_id: string }>();
+
+    const unreadByChild: Record<string, number> = {};
+    const linkedIds = (linkedRows.results ?? []).map((r) => r.student_user_id);
+    for (const sid of linkedIds) {
+      unreadByChild[sid] = 0;
+    }
+
+    if (linkedIds.length === 0) {
+      return { totalUnread: 0, unreadByChild };
+    }
+
+    const placeholders = linkedIds.map(() => "?").join(", ");
+    const rows = await db
+      .prepare(
+        `SELECT student_user_id, COUNT(*) AS cnt
+         FROM home_school_messages
+         WHERE recipient_user_id = ?
+           AND read_at IS NULL
+           AND student_user_id IN (${placeholders})
+         GROUP BY student_user_id`,
+      )
+      .bind(parent.id, ...linkedIds)
+      .all<{ student_user_id: string; cnt: number }>();
+
+    let totalUnread = 0;
+    for (const row of rows.results ?? []) {
+      const count = Number(row.cnt ?? 0);
+      unreadByChild[row.student_user_id] = count;
+      totalUnread += count;
+    }
+
+    return { totalUnread, unreadByChild };
   }
 
   async getParentThreadMessages(

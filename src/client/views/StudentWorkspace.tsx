@@ -320,6 +320,7 @@ export function StudentWorkspace({
         <MistakeNotebookPanel
           assignments={assignments}
           aiSettings={aiSettings}
+          onRefresh={handleRefreshAll}
           onStartTutor={handleStartTutor}
         />
       )}
