@@ -1,3 +1,4 @@
+import type { ApiErrorCode } from "../../shared/error-codes";
 import type {
   AIGradeSuggestion,
   AnnouncementItem,
@@ -35,9 +36,9 @@ import { AuthService, inferStageFromGrade } from "../auth/service";
 
 export class WorkbenchError extends Error {
   readonly status: number;
-  readonly code: string;
+  readonly code: ApiErrorCode;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: ApiErrorCode, message: string) {
     super(message);
     this.status = status;
     this.code = code;
@@ -126,7 +127,7 @@ export class TeacherWorkbenchService {
     }
     const db = this.requireDb();
 
-    const selectSql = `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+    const selectSql = `SELECT lp.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
        FROM lesson_plans lp
        LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
        LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id`;
@@ -206,7 +207,7 @@ export class TeacherWorkbenchService {
 
     const created = await db
       .prepare(
-        `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+        `SELECT lp.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
          FROM lesson_plans lp
          LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id
@@ -298,7 +299,7 @@ export class TeacherWorkbenchService {
 
     const updated = await db
       .prepare(
-        `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+        `SELECT lp.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
          FROM lesson_plans lp
          LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id
@@ -410,7 +411,7 @@ export class TeacherWorkbenchService {
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
                 a.due_at, a.max_score, a.status,
                 a.textbook_id, a.chapter_id, a.knowledge_points_json,
-                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
+                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                 (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count
          FROM assignments a
@@ -445,7 +446,9 @@ export class TeacherWorkbenchService {
       textbookId: row.textbook_id ?? null,
       chapterId: row.chapter_id ?? null,
       textbookTitle: row.textbook_title ?? null,
+      textbookTitleEn: row.textbook_title_en ?? null,
       chapterTitle: row.chapter_title ?? null,
+      chapterTitleEn: row.chapter_title_en ?? null,
       knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
     }));
   }
@@ -1896,7 +1899,9 @@ interface LessonPlanRow {
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
+  textbook_title_en?: string | null;
   chapter_title?: string | null;
+  chapter_title_en?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1926,7 +1931,9 @@ function mapLessonPlanRow(row: LessonPlanRow): LessonPlanItem {
     textbookId: row.textbook_id ?? null,
     chapterId: row.chapter_id ?? null,
     textbookTitle: row.textbook_title ?? null,
+    textbookTitleEn: row.textbook_title_en ?? null,
     chapterTitle: row.chapter_title ?? null,
+    chapterTitleEn: row.chapter_title_en ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1953,7 +1960,9 @@ interface AssignmentRow {
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
+  textbook_title_en?: string | null;
   chapter_title?: string | null;
+  chapter_title_en?: string | null;
   knowledge_points_json?: string;
 }
 

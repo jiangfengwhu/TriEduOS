@@ -32,6 +32,7 @@ import {
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 
 interface AttendanceTimetablePanelProps {
   mode: "attendance" | "timetable";
@@ -483,7 +484,7 @@ export function AttendanceTimetablePanel({
             {attError && <p className="mb-3 text-xs font-medium text-rose-600">{attError}</p>}
 
             {loadingAttendance ? (
-              <p className="py-8 text-center text-sm text-slate-400">{t.common.loading}</p>
+              <TableSkeleton rows={5} cols={3} />
             ) : students.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500">{t.teacher.attNoStudents}</p>
             ) : (
@@ -546,7 +547,7 @@ export function AttendanceTimetablePanel({
                           }))
                         }
                         placeholder={t.teacher.attNotePlaceholder}
-                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
                   );
@@ -696,7 +697,7 @@ export function AttendanceTimetablePanel({
       {mode === "timetable" && (
         <div className="grid gap-6 xl:grid-cols-3">
           {/* Add / Edit Slot Form */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-4 flex items-center gap-2">
               <PlusCircle className="h-4 w-4 text-indigo-600" />
               <h3 className="text-sm font-semibold text-slate-900">
@@ -731,7 +732,7 @@ export function AttendanceTimetablePanel({
                     value={periodLabel}
                     onChange={(e) => setPeriodLabel(e.target.value)}
                     placeholder={t.teacher.ttPeriodPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
               </div>
@@ -773,7 +774,7 @@ export function AttendanceTimetablePanel({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder={t.teacher.subjectPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -786,7 +787,7 @@ export function AttendanceTimetablePanel({
                   value={room}
                   onChange={(e) => setRoom(e.target.value)}
                   placeholder={t.teacher.ttRoomPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -799,7 +800,7 @@ export function AttendanceTimetablePanel({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={t.teacher.ttNotePlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -831,7 +832,7 @@ export function AttendanceTimetablePanel({
           </section>
 
           {/* 2D Weekly Timetable Matrix Grid */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs text-slate-500">{t.teacher.ttClickEmptyHint}</p>
               <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
@@ -846,7 +847,7 @@ export function AttendanceTimetablePanel({
             </div>
 
             {loadingSlots ? (
-              <p className="py-10 text-center text-sm text-slate-400">{t.common.loading}</p>
+              <TimelineSkeleton count={4} />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full min-w-[580px] border-collapse text-left text-xs">

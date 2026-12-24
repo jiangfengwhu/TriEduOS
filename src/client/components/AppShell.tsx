@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   AIProvidersResponse,
   AuthUser,
@@ -56,6 +56,17 @@ interface AppShellProps {
   children: ReactNode;
 }
 
+const DRAWER_FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(", ");
+
+const THEME_CYCLE: readonly AppearanceTheme[] = ["light", "eyecare", "dark"];
+
 export function AppShell({
   authUser,
   role,
@@ -74,18 +85,59 @@ export function AppShell({
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const selectedProvider = aiSettings.activeProvider;
 
-  // Escape key & body scroll lock for mobile drawer + auto-close on resize to lg
+  // Escape key, focus trap, focus restoration, body scroll lock & resize close for mobile drawer
   useEffect(() => {
     if (!mobileMenuOpen) return;
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
 
+    const focusTimer = window.setTimeout(() => {
+      const drawer = drawerRef.current;
+      if (!drawer) return;
+      const focusables = drawer.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE_SELECTOR);
+      if (focusables.length > 0) {
+        focusables[0].focus();
+      } else {
+        drawer.focus();
+      }
+    }, 0);
+
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        e.preventDefault();
         setMobileMenuOpen(false);
+        return;
+      }
+      if (e.key === "Tab" && drawerRef.current) {
+        const focusables = Array.from(
+          drawerRef.current.querySelectorAll<HTMLElement>(DRAWER_FOCUSABLE_SELECTOR),
+        ).filter((el) => el.offsetParent !== null);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey) {
+          if (
+            document.activeElement === first ||
+            !drawerRef.current.contains(document.activeElement)
+          ) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (
+          document.activeElement === last ||
+          !drawerRef.current.contains(document.activeElement)
+        ) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     }
 
@@ -95,13 +147,16 @@ export function AppShell({
       }
     }
 
+    const triggerButton = menuButtonRef.current;
     document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("resize", handleResize);
 
     return () => {
+      window.clearTimeout(focusTimer);
       document.body.style.overflow = prevOverflow;
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("resize", handleResize);
+      triggerButton?.focus();
     };
   }, [mobileMenuOpen]);
 
@@ -146,25 +201,19 @@ export function AppShell({
   const roleAccent: Record<WorkspaceRole, string> = {
     teacher: "bg-indigo-600 text-white",
     student: "bg-emerald-600 text-white",
-    parent: "bg-[#C86D2D] text-white",
+    parent: "bg-[var(--role-primary)] text-white",
   };
 
   const navActiveAccent: Record<WorkspaceRole, string> = {
     teacher: "bg-indigo-600 text-white",
     student: "bg-emerald-600 text-white",
-    parent: "bg-[#4A2E1B] text-white",
+    parent: "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)]",
   };
 
   const roleBrandGradient: Record<WorkspaceRole, string> = {
     teacher: "from-indigo-600 to-sky-500",
     student: "from-emerald-600 to-teal-500",
-    parent: "from-[#C86D2D] to-[#6E4226]",
-  };
-
-  const roleSoftBadge: Record<WorkspaceRole, string> = {
-    teacher: "bg-indigo-50 text-indigo-700",
-    student: "bg-emerald-50 text-emerald-700",
-    parent: "bg-[#F4EFE6] text-[#6E4226]",
+    parent: "from-amber-600 to-amber-800",
   };
 
   const activeProviderObj = providersData?.providers.find((p) => p.id === selectedProvider);
@@ -174,8 +223,18 @@ export function AppShell({
   const themeOptions: Array<{ id: AppearanceTheme; title: string; icon: typeof Sun; activeClass: string }> = [
     { id: "light", title: t.theme.light, icon: Sun, activeClass: "text-amber-500" },
     { id: "eyecare", title: t.theme.eyecare, icon: Eye, activeClass: "text-amber-700" },
-    { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-indigo-500" },
+    { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-indigo-400" },
   ];
+
+  const currentThemeOption =
+    themeOptions.find((opt) => opt.id === theme) ?? themeOptions[0];
+  const CurrentThemeIcon = currentThemeOption.icon;
+
+  function cycleTheme() {
+    const idx = THEME_CYCLE.indexOf(theme);
+    const next = THEME_CYCLE[(idx + 1) % THEME_CYCLE.length];
+    setTheme(next);
+  }
 
   const sidebarContent = (
     <div className="space-y-4">
@@ -183,28 +242,28 @@ export function AppShell({
       <div className="k12-card-surface rounded-2xl p-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${roleSoftBadge[role]}`}>
+            <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
               {t.roles[role]}
             </span>
             {authUser.isDemo && (
-              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+              <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                 {t.auth.demoBadge}
               </span>
             )}
           </div>
         </div>
-        <p className="mt-2.5 truncate text-sm font-semibold text-slate-900">
+        <p className="mt-2.5 truncate text-sm font-semibold text-[var(--ink-primary)]">
           {dashboard
             ? pick(dashboard.currentUser.displayName, dashboard.currentUser.displayNameEn)
             : t.roles[role]}
         </p>
-        <p className="mt-0.5 truncate text-xs text-slate-500">
+        <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
           {dashboard
             ? pick(dashboard.school.name, dashboard.school.nameEn)
             : t.brand.subtitle}
         </p>
         {dashboard?.currentUser.className && (
-          <p className="mt-2 inline-block max-w-full truncate rounded-lg bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-600">
+          <p className="mt-2 inline-block max-w-full truncate rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
             {pick(
               dashboard.currentUser.className,
               dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
@@ -214,10 +273,7 @@ export function AppShell({
       </div>
 
       {/* Role Navigation */}
-      <nav
-        aria-label={t.roles[role]}
-        className="k12-card-surface rounded-2xl p-2"
-      >
+      <nav aria-label={t.roles[role]} className="k12-card-surface rounded-2xl p-2">
         <ul className="space-y-1">
           {navItems.map((item) => {
             const active = activeTab === item.id;
@@ -225,6 +281,7 @@ export function AppShell({
               <li key={item.id}>
                 <button
                   type="button"
+                  aria-current={active ? "page" : undefined}
                   onClick={() => {
                     onChangeTab(item.id);
                     setMobileMenuOpen(false);
@@ -232,9 +289,7 @@ export function AppShell({
                   className={`flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition ${
                     active
                       ? `${navActiveAccent[role]} shadow-xs`
-                      : role === "parent"
-                        ? "text-[#6E655C] hover:bg-[#F4EFE6] hover:text-[#2D2620]"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
@@ -257,13 +312,13 @@ export function AppShell({
       </nav>
 
       {/* Mobile Drawer Footer Utilities (Appearance + Account Security + Sign Out) */}
-      <div className="space-y-2 border-t border-slate-200 pt-3 lg:hidden">
+      <div className="space-y-2 border-t border-[var(--surface-border)] pt-3 lg:hidden">
         <div className="flex items-center justify-between px-1">
-          <span className="text-xs font-medium text-slate-500">{t.theme.label}</span>
+          <span className="text-xs font-medium text-[var(--ink-muted)]">{t.theme.label}</span>
           <div
             role="group"
             aria-label={t.theme.label}
-            className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100/90 p-0.5"
+            className="inline-flex items-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5"
           >
             {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
               const active = theme === id;
@@ -276,7 +331,7 @@ export function AppShell({
                   aria-label={title}
                   aria-pressed={active}
                   className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
-                    active ? `bg-white shadow-xs ${activeClass}` : "text-slate-400"
+                    active ? `bg-[var(--surface-card)] shadow-xs ${activeClass}` : "text-[var(--ink-muted)]"
                   }`}
                 >
                   <Icon className="h-3.5 w-3.5" />
@@ -293,9 +348,9 @@ export function AppShell({
               setMobileMenuOpen(false);
               onOpenChangePassword();
             }}
-            className="flex w-full items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            className="flex w-full items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
           >
-            <KeyRound className="h-4 w-4 text-slate-500" />
+            <KeyRound className="h-4 w-4 text-[var(--ink-muted)]" />
             <span>{t.auth.accountSecurityButton}</span>
           </button>
         )}
@@ -306,7 +361,7 @@ export function AppShell({
             setMobileMenuOpen(false);
             onSignOut();
           }}
-          className="flex w-full items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3.5 py-2 text-xs font-medium text-rose-700 hover:bg-rose-100"
+          className="flex w-full items-center gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2 text-xs font-medium text-[var(--tone-danger-ink)] hover:opacity-90"
         >
           <LogOut className="h-4 w-4" />
           <span>{t.auth.signOut}</span>
@@ -316,19 +371,24 @@ export function AppShell({
   );
 
   return (
-    <div
-      className={`min-h-screen text-slate-900 ${
-        role === "parent" ? "bg-[var(--surface-canvas)]" : "bg-slate-50"
-      }`}
-    >
+    <div className="min-h-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+      {/* Skip to Main Content Link */}
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[70] focus:rounded-xl focus:bg-[var(--role-primary)] focus:px-4 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        {t.common.skipToMain}
+      </a>
+
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-[var(--surface-border)] bg-[var(--surface-card)]/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <button
+              ref={menuButtonRef}
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="shrink-0 rounded-lg p-2 text-slate-600 hover:bg-slate-100 lg:hidden"
+              className="shrink-0 rounded-lg p-2 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
               aria-label={mobileMenuOpen ? t.common.closeMenu : t.common.toggleMenu}
               aria-expanded={mobileMenuOpen}
               aria-controls="mobile-nav-drawer"
@@ -346,14 +406,16 @@ export function AppShell({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-sm font-bold tracking-tight text-slate-900 sm:text-base">
+                  <span className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
                     {t.brand.name}
                   </span>
-                  <span className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold sm:inline-block ${roleSoftBadge[role]}`}>
+                  <span className="hidden shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] sm:inline-block">
                     {t.brand.k12Badge}
                   </span>
                 </div>
-                <p className="hidden truncate text-xs text-slate-500 xl:block">{t.brand.subtitle}</p>
+                <p className="hidden truncate text-xs text-[var(--ink-muted)] xl:block">
+                  {t.brand.subtitle}
+                </p>
               </div>
             </div>
           </div>
@@ -361,7 +423,7 @@ export function AppShell({
           {/* Demo Persona Switcher (shown in Demo Mode) or Active Role Pill */}
           {authUser.isDemo ? (
             <div
-              className="hidden shrink-0 items-center rounded-xl border border-slate-200 bg-slate-100/80 p-1 md:flex"
+              className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 md:flex"
               role="tablist"
               aria-label={t.roles.switchWorkspace}
             >
@@ -377,7 +439,7 @@ export function AppShell({
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition lg:text-sm ${
                       active
                         ? `${roleAccent[item]} shadow-xs`
-                        : "text-slate-600 hover:text-slate-900"
+                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     {item === "teacher" && <School className="h-4 w-4" />}
@@ -389,11 +451,11 @@ export function AppShell({
               })}
             </div>
           ) : (
-            <div className="hidden min-w-0 items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 md:flex">
+            <div className="hidden min-w-0 items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] md:flex">
               <span className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-xs ${roleAccent[role]}`}>
                 {t.roles[role]}
               </span>
-              <span className="truncate text-slate-500">{authUser.email}</span>
+              <span className="truncate text-[var(--ink-muted)]">{authUser.email}</span>
             </div>
           )}
 
@@ -405,19 +467,30 @@ export function AppShell({
                 onClick={onOpenAIModal}
                 title={t.ai.friendlyEngineName}
                 aria-label={t.ai.friendlyEngineName}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 shadow-2xs transition hover:border-indigo-300 hover:bg-indigo-50/40 sm:px-3"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:px-3"
               >
                 {providerIsReady && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
-                <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                 <span className="hidden sm:inline">{t.ai.friendlyEngineName}</span>
               </button>
             )}
+
+            {/* Mobile Top-Bar Compact Theme Cycle Button */}
+            <button
+              type="button"
+              onClick={cycleTheme}
+              title={`${t.common.switchTheme}: ${currentThemeOption.title}`}
+              aria-label={`${t.common.switchTheme}: ${currentThemeOption.title}`}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] lg:hidden"
+            >
+              <CurrentThemeIcon className={`h-4 w-4 ${currentThemeOption.activeClass}`} />
+            </button>
 
             {/* Desktop Appearance Toggle */}
             <div
               role="group"
               aria-label={t.theme.label}
-              className="hidden shrink-0 items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 lg:inline-flex"
+              className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 lg:inline-flex"
             >
               {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
                 const active = theme === id;
@@ -431,8 +504,8 @@ export function AppShell({
                     aria-pressed={active}
                     className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
                       active
-                        ? `bg-white shadow-2xs ${activeClass}`
-                        : "text-slate-500 hover:text-slate-800"
+                        ? `bg-[var(--surface-card)] shadow-2xs ${activeClass}`
+                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
@@ -443,28 +516,31 @@ export function AppShell({
 
             {/* Compact Single-Line Language Switcher */}
             <div
-              className="inline-flex shrink-0 items-center rounded-xl border border-slate-200 bg-slate-100/80 p-0.5 text-xs font-medium whitespace-nowrap"
-              aria-label={t.locale.label}
+              role="group"
+              aria-label={t.common.languageGroup}
+              className="inline-flex shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap"
             >
-              <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-slate-500 sm:block" />
+              <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
               <button
                 type="button"
+                aria-pressed={locale === "zh-CN"}
                 onClick={() => setLocale("zh-CN")}
                 className={`rounded-lg px-2 py-1 whitespace-nowrap transition sm:px-2.5 ${
                   locale === "zh-CN"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {t.locale.zhCN}
               </button>
               <button
                 type="button"
+                aria-pressed={locale === "en"}
                 onClick={() => setLocale("en")}
                 className={`rounded-lg px-2 py-1 whitespace-nowrap transition sm:px-2.5 ${
                   locale === "en"
-                    ? "bg-white text-slate-900 shadow-2xs"
-                    : "text-slate-600 hover:text-slate-900"
+                    ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 {t.locale.en}
@@ -478,7 +554,7 @@ export function AppShell({
                 onClick={onOpenChangePassword}
                 title={t.auth.accountSecurityButton}
                 aria-label={t.auth.accountSecurityButton}
-                className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-slate-600 transition hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-700 sm:inline-flex"
+                className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] sm:inline-flex"
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 <span className="hidden lg:inline">{t.auth.accountSecurityButton}</span>
@@ -490,7 +566,7 @@ export function AppShell({
               onClick={onSignOut}
               title={t.auth.signOut}
               aria-label={t.auth.signOut}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs font-medium whitespace-nowrap text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 sm:px-2.5"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:px-2.5"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t.auth.signOut}</span>
@@ -500,16 +576,22 @@ export function AppShell({
 
         {/* Mobile Demo Persona Switcher */}
         {authUser.isDemo && (
-          <div className="flex items-center justify-center gap-1 border-t border-slate-100 bg-slate-50/80 px-3 py-2 md:hidden">
+          <div
+            role="tablist"
+            aria-label={t.roles.switchWorkspace}
+            className="flex items-center justify-center gap-1 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/80 px-3 py-2 md:hidden"
+          >
             {(["teacher", "student", "parent"] as const).map((item) => {
               const active = role === item;
               return (
                 <button
                   key={item}
                   type="button"
+                  role="tab"
+                  aria-selected={active}
                   onClick={() => onSwitchDemoRole(item)}
                   className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${
-                    active ? roleAccent[item] : "bg-white text-slate-600"
+                    active ? roleAccent[item] : "bg-[var(--surface-card)] text-[var(--ink-secondary)]"
                   }`}
                 >
                   {t.roles[item]}
@@ -523,7 +605,7 @@ export function AppShell({
       {/* Mobile Overlay Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-900/45 backdrop-blur-xs lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
           aria-hidden="true"
           onClick={() => setMobileMenuOpen(false)}
         />
@@ -533,20 +615,25 @@ export function AppShell({
       <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-6 lg:flex-row">
         {/* Mobile Overlay Drawer / Desktop Static Sidebar */}
         <aside
+          ref={drawerRef}
           id="mobile-nav-drawer"
+          tabIndex={mobileMenuOpen ? -1 : undefined}
+          role={mobileMenuOpen ? "dialog" : undefined}
+          aria-modal={mobileMenuOpen ? true : undefined}
+          aria-label={mobileMenuOpen ? t.roles[role] : undefined}
           className={`${
             mobileMenuOpen
-              ? "fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-slate-50 p-4 shadow-2xl"
+              ? "fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-[var(--surface-canvas)] p-4 shadow-2xl outline-none"
               : "hidden"
-          } shrink-0 lg:static lg:z-auto lg:block lg:w-64 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
+          } shrink-0 lg:static lg:z-auto lg:block lg:w-72 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
         >
           <div className="mb-3 flex items-center justify-between lg:hidden">
-            <span className="text-sm font-bold text-slate-900">{t.brand.name}</span>
+            <span className="text-sm font-bold text-[var(--ink-primary)]">{t.brand.name}</span>
             <button
               type="button"
               onClick={() => setMobileMenuOpen(false)}
               aria-label={t.common.closeMenu}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-200/70"
+              className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -555,7 +642,9 @@ export function AppShell({
         </aside>
 
         {/* Workspace Content */}
-        <main className="min-w-0 flex-1">{children}</main>
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+          {children}
+        </main>
       </div>
     </div>
   );

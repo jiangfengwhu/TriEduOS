@@ -1,5 +1,5 @@
 import { CheckCircle2, Eye, Megaphone, Pin, PinOff, Trash2, Users, X } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
@@ -16,6 +16,8 @@ import {
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 interface AnnouncementsPanelProps {
   classes: SchoolClassSummary[];
@@ -30,6 +32,7 @@ export function AnnouncementsPanel({
 }: AnnouncementsPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const receiptsTitleId = useId();
 
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(initialAnnouncements);
   const [filterClassId, setFilterClassId] = useState<string>("");
@@ -201,7 +204,7 @@ export function AnnouncementsPanel({
               value={annTitle}
               onChange={(e) => setAnnTitle(e.target.value)}
               placeholder={t.teacher.announcementTitlePlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
@@ -215,7 +218,7 @@ export function AnnouncementsPanel({
               value={annBody}
               onChange={(e) => setAnnBody(e.target.value)}
               placeholder={t.teacher.announcementBodyPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
@@ -297,7 +300,7 @@ export function AnnouncementsPanel({
         </div>
 
         {loading ? (
-          <p className="py-8 text-center text-sm text-slate-400">{t.common.loading}</p>
+          <CardListSkeleton count={3} />
         ) : announcements.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-500">{t.teacher.annEmpty}</p>
         ) : (
@@ -422,14 +425,19 @@ export function AnnouncementsPanel({
       </section>
 
       {/* Announcement Receipts Drawer / Modal */}
-      {receiptModalAnn && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
-          <div className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
-            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+      <Dialog
+        open={Boolean(receiptModalAnn)}
+        onClose={() => setReceiptModalAnn(null)}
+        labelledBy={receiptsTitleId}
+        maxWidthClassName="max-w-lg"
+      >
+        {receiptModalAnn && (
+          <div className="flex max-h-[82vh] flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <Users className="h-4 w-4 text-indigo-600" />
-                  <h3 className="text-sm font-semibold text-slate-900">
+                  <h3 id={receiptsTitleId} className="text-sm font-semibold text-slate-900">
                     {t.teacher.annReceiptsModalTitle}
                   </h3>
                 </div>
@@ -439,6 +447,7 @@ export function AnnouncementsPanel({
               </div>
               <button
                 type="button"
+                aria-label={t.common.closeDialog}
                 onClick={() => setReceiptModalAnn(null)}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
@@ -447,7 +456,9 @@ export function AnnouncementsPanel({
             </div>
 
             {loadingReceipts ? (
-              <p className="py-12 text-center text-sm text-slate-400">{t.common.loading}</p>
+              <div className="p-5">
+                <CardListSkeleton count={3} />
+              </div>
             ) : !receiptsData || receiptsData.targetParentCount === 0 ? (
               <p className="py-12 text-center text-sm text-slate-500">
                 {t.teacher.annReceiptsNoTargetParents}
@@ -542,8 +553,8 @@ export function AnnouncementsPanel({
               </>
             )}
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

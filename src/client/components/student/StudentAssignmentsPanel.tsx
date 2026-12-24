@@ -22,6 +22,7 @@ import {
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { SplitWorkbenchSkeleton } from "../ui/Skeleton";
 
 const MAX_STUDENT_UPLOAD_BYTES = 10 * 1024 * 1024;
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
@@ -367,9 +368,7 @@ export function StudentAssignmentsPanel({
       </div>
 
       {loading && assignments.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-          {t.common.loading}
-        </div>
+        <SplitWorkbenchSkeleton />
       ) : filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
           {t.common.noData}
@@ -671,7 +670,7 @@ export function StudentAssignmentsPanel({
                             setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
                           }}
                           placeholder={t.student.quizAnswerPlaceholder}
-                          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
+                          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
                         />
                       </div>
                     );
@@ -699,7 +698,7 @@ export function StudentAssignmentsPanel({
                     setAnswerText(e.target.value);
                   }}
                   placeholder={t.student.answerTextPlaceholder}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none disabled:bg-slate-100"
+                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
                 />
               </div>
 

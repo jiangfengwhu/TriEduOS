@@ -70,19 +70,19 @@ export function ChatComposer({
     accent === "emerald"
       ? "focus:border-emerald-500"
       : accent === "amber"
-        ? "focus:border-[#C86D2D]"
+        ? "focus:border-[var(--role-primary)]"
         : "focus:border-indigo-500";
   const submitBtnClass =
     accent === "emerald"
       ? "bg-emerald-600 hover:bg-emerald-700"
       : accent === "amber"
-        ? "bg-[#C86D2D] hover:bg-[#6E4226]"
+        ? "bg-[var(--role-primary)] hover:bg-[var(--parent-accent-hover)]"
         : "bg-indigo-600 hover:bg-indigo-700";
   const chipClass =
     accent === "emerald"
       ? "border-emerald-200 bg-emerald-50/60 text-emerald-800 hover:bg-emerald-100/80"
       : accent === "amber"
-        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226] hover:bg-[#F4EFE6]"
+        ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
         : "border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:bg-indigo-100/80";
 
   return (
@@ -118,7 +118,7 @@ export function ChatComposer({
           }}
           placeholder={placeholder}
           disabled={disabled || sending}
-          className={`max-h-36 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none disabled:opacity-60 ${focusBorder}`}
+          className={`max-h-36 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:opacity-60 ${focusBorder}`}
         />
         <div className="flex shrink-0 items-center gap-2">
           {extraActions}

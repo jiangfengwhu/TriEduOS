@@ -19,6 +19,7 @@ import {
   fetchTeacherThreadMessages,
   sendTeacherThreadMessageApi,
 } from "../../lib/api";
+import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 
 interface TeacherMessagesPanelProps {
   classes: SchoolClassSummary[];
@@ -321,11 +322,11 @@ export function TeacherMessagesPanel({
               value={contactSearch}
               onChange={(e) => setContactSearch(e.target.value)}
               placeholder={t.teacher.messagesSearchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
           {loadingContacts ? (
-            <p className="py-6 text-center text-xs text-slate-500">{t.common.loading}</p>
+            <CardListSkeleton count={4} />
           ) : filteredContacts.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
               {t.teacher.messagesNoContacts}
@@ -425,7 +426,7 @@ export function TeacherMessagesPanel({
                 className="flex-1 space-y-3 overflow-y-auto bg-slate-50/40 p-5"
               >
                 {loadingMessages ? (
-                  <p className="py-8 text-center text-xs text-slate-500">{t.common.loading}</p>
+                  <TimelineSkeleton count={4} />
                 ) : messages.length === 0 ? (
                   <p className="py-12 text-center text-xs text-slate-500">
                     {t.teacher.messagesEmptyThread}
@@ -489,7 +490,7 @@ export function TeacherMessagesPanel({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder={t.teacher.messagesSubjectPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <div className="flex items-end gap-2">
                   <textarea
@@ -497,7 +498,7 @@ export function TeacherMessagesPanel({
                     value={body}
                     onChange={(e) => setBody(e.target.value)}
                     placeholder={t.teacher.messagesBodyPlaceholder}
-                    className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                   <button
                     type="submit"

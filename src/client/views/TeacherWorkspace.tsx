@@ -36,6 +36,7 @@ import {
   type TextbookPrepLaunchPayload,
 } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
+import { CardListSkeleton, Skeleton } from "../components/ui/Skeleton";
 import { useI18n } from "../i18n/context";
 import {
   createClass,
@@ -259,13 +260,13 @@ export function TeacherWorkspace({
       {isOverview ? (
         <section className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-600 to-sky-600 p-5 text-white shadow-sm sm:p-6">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
                 {t.teacher.welcomeTitle}
               </h1>
               <p className="mt-1 max-w-2xl text-sm text-indigo-100">{t.teacher.welcomeSubtitle}</p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setOverviewStatsExpanded((prev) => !prev)}
@@ -339,14 +340,16 @@ export function TeacherWorkspace({
                   {subtabStatsExpanded ? t.teacher.collapseStatsBtn : t.teacher.expandStatsBtn}
                 </span>
               </button>
-              <button
-                type="button"
-                onClick={handleQuickNewAssignment}
-                className="inline-flex items-center gap-1 rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t.teacher.quickNewAssignmentBtn}</span>
-              </button>
+              {activeTab !== "grading" && (
+                <button
+                  type="button"
+                  onClick={handleQuickNewAssignment}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t.teacher.quickNewAssignmentBtn}</span>
+                </button>
+              )}
             </div>
           </div>
           {showExpandedStats && (
@@ -479,7 +482,7 @@ export function TeacherWorkspace({
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </p>
                         </div>
-                        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 tabular-nums">
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 tabular-nums">
                           {t.teacher.submittedProgress}: {asg.submittedCount ?? 0}/
                           {asg.totalStudents ?? 40}
                         </span>
@@ -605,7 +608,7 @@ export function TeacherWorkspace({
                       value={newClassName}
                       onChange={(e) => setNewClassName(e.target.value)}
                       placeholder={t.teacher.classNamePlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div>
@@ -633,7 +636,7 @@ export function TeacherWorkspace({
                       value={newSubject}
                       onChange={(e) => setNewSubject(e.target.value)}
                       placeholder={t.teacher.subjectPlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div>
@@ -644,7 +647,7 @@ export function TeacherWorkspace({
                       type="text"
                       value={newAcademicYear}
                       onChange={(e) => setNewAcademicYear(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2 lg:col-span-5">
@@ -799,15 +802,12 @@ export function TeacherWorkspace({
                                       }))
                                     }
                                     placeholder={t.teacher.rosterSearchPlaceholder}
-                                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                                    className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                                   />
                                 </div>
 
                                 {isRosterLoading ? (
-                                  <div className="flex items-center justify-center py-4 text-xs text-slate-500">
-                                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin text-indigo-600" />
-                                    {t.common.loading}
-                                  </div>
+                                  <CardListSkeleton count={3} className="py-2" />
                                 ) : filteredRoster.length === 0 ? (
                                   <p className="py-3 text-center text-xs text-slate-500">
                                     {t.teacher.rosterEmpty}
@@ -856,9 +856,9 @@ export function TeacherWorkspace({
                                           {isCodeOpen && (
                                             <div className="mt-2 rounded-lg border border-indigo-100 bg-white p-2.5 text-xs">
                                               {isCodeLoading ? (
-                                                <div className="flex items-center gap-1.5 text-slate-500">
-                                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-                                                  <span>{t.common.loading}</span>
+                                                <div className="space-y-1.5 py-1" aria-busy="true">
+                                                  <Skeleton className="h-4 w-28" />
+                                                  <Skeleton className="h-3 w-40" />
                                                 </div>
                                               ) : activeCode ? (
                                                 <div className="space-y-2">

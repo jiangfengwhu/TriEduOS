@@ -6,6 +6,7 @@ import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 interface ParentTimetableNoticesPanelProps {
@@ -85,8 +86,8 @@ export function ParentTimetableNoticesPanel({
 
   if (loading && !hub) {
     return (
-      <div className="flex min-h-[200px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-sm text-slate-500">
-        {t.common.loading}
+      <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5">
+        <CardListSkeleton count={3} />
       </div>
     );
   }

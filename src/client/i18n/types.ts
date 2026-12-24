@@ -1,3 +1,7 @@
+import type { ApiErrorCode } from "../../shared/error-codes";
+
+export type { Locale } from "../../shared/types";
+
 export interface TranslationDictionary {
   brand: {
     name: string;
@@ -183,6 +187,15 @@ export interface TranslationDictionary {
     changePasswordSubmit: string;
     changePasswordSubmitting: string;
     changePasswordSuccess: string;
+    passwordMinLengthHint: string;
+    reauthTitle: string;
+    reauthSubtitle: string;
+    reauthEmailLabel: string;
+    reauthSubmit: string;
+    reauthSubmitting: string;
+    reauthDemoBtn: string;
+    reauthSwitchAccount: string;
+    reauthSwitchHint: string;
   };
   confirm: {
     cancel: string;
@@ -205,37 +218,20 @@ export interface TranslationDictionary {
     resetAISettingsTitle: string;
     resetAISettingsDesc: string;
   };
-  errors: {
-    GENERIC: string;
-    NETWORK_ERROR: string;
-    INVALID_JSON: string;
-    INVALID_EMAIL: string;
-    WEAK_PASSWORD: string;
-    INVALID_NAME: string;
-    INVALID_ROLE: string;
-    EMAIL_EXISTS: string;
-    MISSING_CREDENTIALS: string;
-    INVALID_CREDENTIALS: string;
-    UNAUTHORIZED: string;
-    FORBIDDEN: string;
-    NOT_FOUND: string;
-    VALIDATION_ERROR: string;
-    INVALID_SCORE: string;
-    INVALID_CODE: string;
-    EXPIRED_CODE: string;
-    DEMO_ACCOUNT_RESTRICTED: string;
-    INVALID_RESET_TOKEN: string;
-    EXPIRED_RESET_TOKEN: string;
-    INVALID_CURRENT_PASSWORD: string;
-    RATE_LIMITED: string;
-    INTERNAL_ERROR: string;
-  };
+  errors: Record<ApiErrorCode, string>;
   common: {
     loading: string;
     retry: string;
     dismiss: string;
     toggleMenu: string;
     closeMenu: string;
+    skipToMain: string;
+    closeDialog: string;
+    imagePreviewAlt: string;
+    switchTheme: string;
+    languageGroup: string;
+    radarChartAriaLabel: string;
+    trendChartAriaLabel: string;
     dataSourceD1: string;
     dataSourceFallback: string;
     studentsUnit: string;
@@ -949,5 +945,8 @@ export interface TranslationDictionary {
     knowledgePointsLabel: string;
     knowledgePointsPlaceholder: string;
     alignedBadge: string;
+    curriculumBannerBadge: string;
+    bindFailed: string;
+    unbindFailed: string;
   };
 }

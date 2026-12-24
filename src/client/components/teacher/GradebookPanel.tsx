@@ -8,7 +8,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
 import type {
   GradebookAssignmentSummary,
   GradebookResponse,
@@ -20,6 +20,8 @@ import { fetchClassGradebook, gradeSubmission } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { Dialog } from "../ui/Dialog";
+import { TableSkeleton } from "../ui/Skeleton";
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
@@ -46,6 +48,7 @@ export function GradebookPanel({
   onCreateRemediationLesson,
 }: GradebookPanelProps) {
   const { t, pick } = useI18n();
+  const inlineGradeTitleId = useId();
   const [localClassId, setLocalClassId] = useState<string>(
     controlledClassId || classes[0]?.id || "",
   );
@@ -290,9 +293,7 @@ export function GradebookPanel({
       )}
 
       {loading ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          {t.common.loading}
-        </div>
+        <TableSkeleton rows={5} cols={4} />
       ) : !gradebook || gradebook.students.length === 0 ? (
         !loadError ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
@@ -355,7 +356,7 @@ export function GradebookPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t.teacher.gbSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -394,7 +395,7 @@ export function GradebookPanel({
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">
                   <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-slate-600 shadow-2xs">
                     <tr>
-                      <th className="sticky left-0 z-30 bg-slate-50 px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
+                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-slate-50 px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
                         {t.teacher.gbStudentCol}
                       </th>
                       {gradebook.assignments.map((asg) => (
@@ -588,12 +589,19 @@ export function GradebookPanel({
       )}
 
       {/* Inline Quick Grading Popover Modal */}
-      {inlineCell && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
-            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+      <Dialog
+        open={Boolean(inlineCell)}
+        onClose={() => setInlineCell(null)}
+        labelledBy={inlineGradeTitleId}
+        maxWidthClassName="max-w-md"
+      >
+        {inlineCell && (
+          <div className="p-5">
+            <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] pb-3">
               <div>
-                <h3 className="text-sm font-bold text-slate-900">{t.teacher.gbInlineGradeTitle}</h3>
+                <h3 id={inlineGradeTitleId} className="text-sm font-bold text-slate-900">
+                  {t.teacher.gbInlineGradeTitle}
+                </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
                   {pick(inlineCell.student.displayName, inlineCell.student.displayNameEn)} ·{" "}
                   {pick(inlineCell.assignment.titleZh, inlineCell.assignment.titleEn)}
@@ -601,6 +609,7 @@ export function GradebookPanel({
               </div>
               <button
                 type="button"
+                aria-label={t.common.closeDialog}
                 onClick={() => setInlineCell(null)}
                 className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
               >
@@ -620,7 +629,7 @@ export function GradebookPanel({
                   required
                   value={inlineCell.score}
                   onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
@@ -632,7 +641,7 @@ export function GradebookPanel({
                   value={inlineCell.feedback}
                   onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
                   placeholder={t.teacher.subFeedbackPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
@@ -673,8 +682,8 @@ export function GradebookPanel({
               </div>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

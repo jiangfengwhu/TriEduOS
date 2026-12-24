@@ -190,7 +190,7 @@ export function TextbookChapterSelector({
           <select
             value={textbookId ?? ""}
             onChange={(e) => handleSelectTextbook(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus:outline-none"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
             <option value="">{t.textbooks.selectorNone}</option>
             {boundTextbooks.length > 0 && (
@@ -224,7 +224,7 @@ export function TextbookChapterSelector({
             value={chapterId ?? ""}
             disabled={!textbookId || loadingChapters}
             onChange={(e) => handleSelectChapter(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus:outline-none disabled:bg-slate-100 disabled:text-slate-400"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100 disabled:text-slate-400"
           >
             <option value="">
               {loadingChapters ? t.common.loading : t.textbooks.selectorNone}

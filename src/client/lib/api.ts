@@ -222,48 +222,29 @@ export function sendAIChat(payload: AIChatRequest): Promise<AIChatResponse> {
 export async function testAIConnection(
   payload: AITestConnectionRequest,
 ): Promise<AITestConnectionResponse> {
-  const response = await fetch(`${API_BASE}/ai/test`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-
-  const text = await response.text();
-  let parsed: Omit<Partial<AITestConnectionResponse>, "error"> & {
-    error?: { message?: string } | string;
-  } = {};
   try {
-    parsed = JSON.parse(text) as typeof parsed;
-  } catch {
+    return await requestJson<AITestConnectionResponse>("/ai/test", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    if (err instanceof ApiError) {
+      return {
+        ok: false,
+        provider: payload.provider,
+        model: payload.model ?? "",
+        latencyMs: 0,
+        error: err.message,
+      };
+    }
     return {
       ok: false,
       provider: payload.provider,
       model: payload.model ?? "",
       latencyMs: 0,
-      error: text || `Request failed with status ${response.status}`,
+      error: err instanceof Error ? err.message : "Connection test failed",
     };
   }
-
-  if (typeof parsed.ok === "boolean") {
-    return parsed as AITestConnectionResponse;
-  }
-
-  if (!response.ok) {
-    const errMsg =
-      typeof parsed.error === "string"
-        ? parsed.error
-        : parsed.error?.message || `Request failed with status ${response.status}`;
-    return {
-      ok: false,
-      provider: payload.provider,
-      model: payload.model ?? "",
-      latencyMs: 0,
-      error: errMsg,
-    };
-  }
-
-  return parsed as AITestConnectionResponse;
 }
 
 // -------------------- Workspace & Classes --------------------
@@ -914,9 +895,12 @@ export function sendParentThreadMessageApi(
   );
 }
 
-export function fetchTeacherMessageThreads(classId?: string): Promise<TeacherThreadsResponse> {
+export function fetchTeacherMessageThreads(
+  classId?: string,
+  signal?: AbortSignal,
+): Promise<TeacherThreadsResponse> {
   const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
-  return requestJson<TeacherThreadsResponse>(`/teacher/messages/threads${qs}`);
+  return requestJson<TeacherThreadsResponse>(`/teacher/messages/threads${qs}`, { signal });
 }
 
 export function fetchTeacherThreadMessages(

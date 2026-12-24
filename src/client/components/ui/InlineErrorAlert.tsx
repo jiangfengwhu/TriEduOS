@@ -20,10 +20,10 @@ export function InlineErrorAlert({
   return (
     <div
       role="alert"
-      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50/90 px-4 py-3 text-sm text-rose-800 ${className}`}
+      className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-3 text-sm text-[var(--tone-danger-ink)] ${className}`}
     >
       <div className="flex min-w-0 items-start gap-2.5">
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--tone-danger-ink)]" />
         <p className="min-w-0 break-words">{message}</p>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -41,7 +41,7 @@ export function InlineErrorAlert({
           <button
             type="button"
             onClick={onDismiss}
-            className="rounded-xl border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-medium text-rose-700 transition hover:bg-rose-100"
+            className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--surface-hover)]"
           >
             {dismissLabel}
           </button>

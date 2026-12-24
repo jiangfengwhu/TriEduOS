@@ -10,6 +10,7 @@ import { AIProviderModal } from "./components/AIProviderModal";
 import { AppShell } from "./components/AppShell";
 import { AuthScreen } from "./components/AuthScreen";
 import { ChangePasswordModal } from "./components/ChangePasswordModal";
+import { ReAuthModal } from "./components/ReAuthModal";
 import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
@@ -43,6 +44,7 @@ function TriEduOSAppInner() {
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
+  const [reauthRequired, setReauthRequired] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
@@ -56,8 +58,11 @@ function TriEduOSAppInner() {
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
+  const unreadAbortRef = useRef<AbortController | null>(null);
   const workspaceSeqRef = useRef(0);
   const unreadSeqRef = useRef(0);
+  const authUserRef = useRef<AuthUser | null>(null);
+  authUserRef.current = authUser;
 
   const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
 
@@ -68,19 +73,16 @@ function TriEduOSAppInner() {
     }
   }, [role]);
 
-  // Global 401 handler -> clear expired session and return to AuthScreen with banner
+  // Global 401 handler -> open in-place ReAuthModal preserving mounted workspace & drafts
   useEffect(() => {
     setUnauthorizedHandler(() => {
       workspaceAbortRef.current?.abort();
-      setAuthUser(null);
-      setDashboard(null);
-      setSelectedChildId(undefined);
-      setActiveTab("overview");
-      setError(null);
-      setAIModalOpen(false);
-      setChangePasswordOpen(false);
-      setUnreadMessageCount(0);
-      setSessionExpired(true);
+      unreadAbortRef.current?.abort();
+      if (authUserRef.current) {
+        setReauthRequired(true);
+      } else {
+        setSessionExpired(true);
+      }
     });
     return () => {
       setUnauthorizedHandler(null);
@@ -129,36 +131,42 @@ function TriEduOSAppInner() {
       });
   }, []);
 
-  // Load workspace whenever authenticated user or selected child changes
+  // Load workspace whenever authenticated user ID or selected child changes
+  const authUserId = authUser?.id ?? null;
+  const authUserRole = authUser?.role ?? null;
   useEffect(() => {
-    if (!authUser) {
+    if (!authUserId || !authUserRole) {
       workspaceAbortRef.current?.abort();
       setDashboard(null);
       return;
     }
-    const targetRole = toWorkspaceRole(authUser.role);
+    const targetRole = toWorkspaceRole(authUserRole);
     void loadWorkspace(targetRole, targetRole === "parent" ? selectedChildId : undefined);
     return () => {
       workspaceAbortRef.current?.abort();
     };
-  }, [authUser, selectedChildId, loadWorkspace]);
+  }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
 
   // Load & sync unread home-school message badge count for parent & teacher roles
   const refreshUnreadCount = useCallback(
-    async (targetRole: WorkspaceRole, childId?: string, signal?: AbortSignal) => {
+    async (targetRole: WorkspaceRole, childId?: string) => {
+      unreadAbortRef.current?.abort();
+      const controller = new AbortController();
+      unreadAbortRef.current = controller;
       const seq = ++unreadSeqRef.current;
+
       try {
         if (targetRole === "parent") {
           if (!childId) {
             if (seq === unreadSeqRef.current) setUnreadMessageCount(0);
             return;
           }
-          const res = await fetchParentThreads(childId, signal);
-          if (signal?.aborted || seq !== unreadSeqRef.current) return;
+          const res = await fetchParentThreads(childId, controller.signal);
+          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
           setUnreadMessageCount(res.totalUnread);
         } else if (targetRole === "teacher") {
-          const res = await fetchTeacherMessageThreads();
-          if (signal?.aborted || seq !== unreadSeqRef.current) return;
+          const res = await fetchTeacherMessageThreads(undefined, controller.signal);
+          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
           setUnreadMessageCount(res.totalUnread);
         } else {
           setUnreadMessageCount(0);
@@ -176,8 +184,11 @@ function TriEduOSAppInner() {
       : undefined;
 
   useEffect(() => {
-    if (!authUser || (role !== "parent" && role !== "teacher")) {
-      setUnreadMessageCount(0);
+    if (!authUser || reauthRequired || (role !== "parent" && role !== "teacher")) {
+      unreadAbortRef.current?.abort();
+      if (!authUser || (role !== "parent" && role !== "teacher")) {
+        setUnreadMessageCount(0);
+      }
       return;
     }
     if (role === "parent" && !activeParentChildId) {
@@ -185,8 +196,7 @@ function TriEduOSAppInner() {
       return;
     }
 
-    const controller = new AbortController();
-    void refreshUnreadCount(role, activeParentChildId, controller.signal);
+    void refreshUnreadCount(role, activeParentChildId);
 
     const intervalId = window.setInterval(() => {
       if (document.hidden) return;
@@ -203,23 +213,33 @@ function TriEduOSAppInner() {
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
 
     return () => {
-      controller.abort();
+      unreadAbortRef.current?.abort();
       window.clearInterval(intervalId);
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [authUser, role, activeParentChildId, refreshUnreadCount]);
+  }, [authUser, reauthRequired, role, activeParentChildId, refreshUnreadCount]);
 
-  // Load server-side AI provider health
+  // Load server-side AI provider health only when authenticated as teacher
   useEffect(() => {
+    if (!authUser || reauthRequired || role !== "teacher") {
+      if (!authUser || role !== "teacher") {
+        setProvidersData(null);
+      }
+      return;
+    }
+    let cancelled = false;
     void fetchAIProviders()
       .then((data) => {
-        setProvidersData(data);
+        if (!cancelled) setProvidersData(data);
       })
       .catch(() => {
         // Keep local settings if offline
       });
-  }, []);
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, reauthRequired, role]);
 
   function handleSaveAISettings(next: ClientAISettings) {
     setAISettings(next);
@@ -228,11 +248,23 @@ function TriEduOSAppInner() {
 
   function handleAuthenticated(user: AuthUser) {
     setSessionExpired(false);
+    setReauthRequired(false);
     setError(null);
     setAuthUser(user);
     setActiveTab("overview");
     setSelectedChildId(undefined);
     setDashboard(null);
+  }
+
+  function handleReauthenticated(user: AuthUser) {
+    setReauthRequired(false);
+    setSessionExpired(false);
+    setError(null);
+    // Keep same-account workspace mounted without clearing dashboard or activeTab
+    if (authUser && user.id === authUser.id) {
+      return;
+    }
+    handleAuthenticated(user);
   }
 
   async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
@@ -247,6 +279,7 @@ function TriEduOSAppInner() {
 
   async function handleSignOut() {
     workspaceAbortRef.current?.abort();
+    unreadAbortRef.current?.abort();
     try {
       await logoutAccount();
     } catch {
@@ -254,9 +287,13 @@ function TriEduOSAppInner() {
     } finally {
       setAuthUser(null);
       setDashboard(null);
+      setProvidersData(null);
       setSelectedChildId(undefined);
       setActiveTab("overview");
       setSessionExpired(false);
+      setReauthRequired(false);
+      setAIModalOpen(false);
+      setChangePasswordOpen(false);
       setUnreadMessageCount(0);
       setError(null);
     }
@@ -264,8 +301,10 @@ function TriEduOSAppInner() {
 
   if (authChecking) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-        {t.common.loading}
+      <div className="min-h-screen bg-[var(--surface-canvas)] p-6">
+        <div className="mx-auto max-w-6xl">
+          <WorkspaceSkeleton />
+        </div>
       </div>
     );
   }
@@ -309,18 +348,21 @@ function TriEduOSAppInner() {
       {loading && !dashboard ? (
         <WorkspaceSkeleton />
       ) : error && !dashboard ? (
-        <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-rose-200 bg-rose-50/50 p-6 text-center">
-          <p className="text-sm text-rose-700">{error}</p>
+        <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-6 text-center">
+          <p className="text-sm text-[var(--tone-danger-ink)]">{error}</p>
           <button
             type="button"
             onClick={() => void loadWorkspace(role, selectedChildId)}
-            className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
+            className="k12-btn-primary rounded-xl px-4 py-2 text-sm font-medium text-white transition"
           >
             {t.common.retry}
           </button>
         </div>
       ) : dashboard ? (
-        <ErrorBoundary key={`${role}-${activeTab}`}>
+        <ErrorBoundary
+          key={`${role}-${activeTab}`}
+          onReset={() => void loadWorkspace(role, selectedChildId)}
+        >
           {role === "teacher" && (
             <TeacherWorkspace
               activeTab={activeTab}
@@ -371,6 +413,14 @@ function TriEduOSAppInner() {
           onClose={() => setChangePasswordOpen(false)}
         />
       )}
+
+      <ReAuthModal
+        open={reauthRequired}
+        authUser={authUser}
+        role={role}
+        onReauthenticated={handleReauthenticated}
+        onSwitchAccount={() => void handleSignOut()}
+      />
     </AppShell>
   );
 }
@@ -380,9 +430,7 @@ export function App() {
     <ThemeProvider>
       <I18nProvider>
         <ConfirmProvider>
-          <ErrorBoundary>
-            <TriEduOSAppInner />
-          </ErrorBoundary>
+          <TriEduOSAppInner />
         </ConfirmProvider>
       </I18nProvider>
     </ThemeProvider>

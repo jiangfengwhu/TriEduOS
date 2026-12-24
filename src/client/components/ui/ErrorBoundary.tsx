@@ -51,16 +51,16 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         this.props.retryLabel ?? (isZh ? "重新加载" : "Reload Workspace");
 
       return (
-        <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-sm">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+        <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] p-8 text-center shadow-sm">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]">
             <AlertTriangle className="h-6 w-6" />
           </div>
-          <h2 className="mt-4 text-lg font-bold text-slate-900">{title}</h2>
-          <p className="mt-2 max-w-md text-sm text-slate-600">{description}</p>
+          <h2 className="mt-4 text-lg font-bold text-[var(--ink-primary)]">{title}</h2>
+          <p className="mt-2 max-w-md text-sm text-[var(--ink-secondary)]">{description}</p>
           <button
             type="button"
             onClick={this.handleReset}
-            className="mt-5 inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800"
+            className="k12-btn-primary mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition"
           >
             <RotateCcw className="h-4 w-4" />
             <span>{retryLabel}</span>

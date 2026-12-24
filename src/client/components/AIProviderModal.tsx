@@ -368,7 +368,7 @@ export function AIProviderModal({
                     value={currentConfig.model}
                     onChange={(e) => updateField("model", e.target.value)}
                     placeholder={DEFAULT_PROVIDER_MODELS[selectedId]}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
 
@@ -388,7 +388,7 @@ export function AIProviderModal({
                         value={currentConfig.apiKey}
                         onChange={(e) => updateField("apiKey", e.target.value)}
                         placeholder={t.ai.apiKeyPlaceholder}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                       <button
                         type="button"
@@ -431,7 +431,7 @@ export function AIProviderModal({
                     value={currentConfig.baseUrl}
                     onChange={(e) => updateField("baseUrl", e.target.value)}
                     placeholder={t.ai.baseUrlPlaceholder}
-                    className={`w-full rounded-xl border bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:outline-none ${
+                    className={`w-full rounded-xl border bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
                       baseUrlError
                         ? "border-rose-400 focus:border-rose-500"
                         : "border-slate-200 focus:border-indigo-500"

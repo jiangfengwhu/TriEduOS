@@ -10,19 +10,19 @@ export function ThinkingBubble({ label, accent = "emerald" }: ThinkingBubbleProp
     accent === "emerald"
       ? "bg-emerald-100 text-emerald-700"
       : accent === "amber"
-        ? "bg-[#C86D2D] text-white"
+        ? "bg-[var(--role-primary)] text-white"
         : "bg-indigo-600 text-white";
   const bubbleCls =
     accent === "emerald"
       ? "border-emerald-100 bg-emerald-50/50 text-emerald-800"
       : accent === "amber"
-        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226]"
+        ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)]"
         : "border-slate-200 bg-slate-50 text-slate-600";
   const dotCls =
     accent === "emerald"
       ? "bg-emerald-500"
       : accent === "amber"
-        ? "bg-[#C86D2D]"
+        ? "bg-[var(--role-primary)]"
         : "bg-indigo-500";
 
   return (
