@@ -1,12 +1,12 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
 import {
-  estimateTokens,
   normalizeBaseUrl,
   sanitizeSecret,
   type AIProviderAdapter,
   type AIProviderInvocationResult,
 } from "../types";
+import { buildInvocationResult, buildProviderStatus } from "./shared";
 
 export class AnthropicProvider implements AIProviderAdapter {
   readonly id = "anthropic" as const;
@@ -36,18 +36,10 @@ export class AnthropicProvider implements AIProviderAdapter {
   }
 
   getStatus(isDefault: boolean): AIProviderStatus {
-    const configured = this.isConfigured();
-    return {
-      id: this.id,
-      name: this.name,
-      model: this.defaultModel,
-      configured,
-      healthy: configured,
-      isDefault,
-      mode: this.mode,
-      capabilities: this.capabilities,
-      reason: configured ? "API key configured" : "ANTHROPIC_API_KEY is not set",
-    };
+    return buildProviderStatus(this, isDefault, {
+      configured: "API key configured",
+      unconfigured: "ANTHROPIC_API_KEY is not set",
+    });
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
@@ -109,17 +101,14 @@ export class AnthropicProvider implements AIProviderAdapter {
       throw new Error("Anthropic returned an empty response");
     }
 
-    const promptTokens =
-      data.usage?.input_tokens ??
-      request.messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    const completionTokens = data.usage?.output_tokens ?? estimateTokens(reply);
-
-    return {
+    return buildInvocationResult({
       reply,
       model,
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-    };
+      messages: request.messages,
+      usage: {
+        promptTokens: data.usage?.input_tokens,
+        completionTokens: data.usage?.output_tokens,
+      },
+    });
   }
 }

@@ -1,12 +1,12 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
 import {
-  estimateTokens,
   normalizeBaseUrl,
   sanitizeSecret,
   type AIProviderAdapter,
   type AIProviderInvocationResult,
 } from "../types";
+import { buildInvocationResult, buildProviderStatus } from "./shared";
 
 export class GeminiProvider implements AIProviderAdapter {
   readonly id = "gemini" as const;
@@ -36,18 +36,10 @@ export class GeminiProvider implements AIProviderAdapter {
   }
 
   getStatus(isDefault: boolean): AIProviderStatus {
-    const configured = this.isConfigured();
-    return {
-      id: this.id,
-      name: this.name,
-      model: this.defaultModel,
-      configured,
-      healthy: configured,
-      isDefault,
-      mode: this.mode,
-      capabilities: this.capabilities,
-      reason: configured ? "API key configured" : "GEMINI_API_KEY is not set",
-    };
+    return buildProviderStatus(this, isDefault, {
+      configured: "API key configured",
+      unconfigured: "GEMINI_API_KEY is not set",
+    });
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
@@ -102,17 +94,15 @@ export class GeminiProvider implements AIProviderAdapter {
       throw new Error("Gemini returned an empty response");
     }
 
-    const promptTokens =
-      data.usageMetadata?.promptTokenCount ??
-      request.messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    const completionTokens = data.usageMetadata?.candidatesTokenCount ?? estimateTokens(reply);
-
-    return {
+    return buildInvocationResult({
       reply,
       model,
-      promptTokens,
-      completionTokens,
-      totalTokens: data.usageMetadata?.totalTokenCount ?? promptTokens + completionTokens,
-    };
+      messages: request.messages,
+      usage: {
+        promptTokens: data.usageMetadata?.promptTokenCount,
+        completionTokens: data.usageMetadata?.candidatesTokenCount,
+        totalTokens: data.usageMetadata?.totalTokenCount,
+      },
+    });
   }
 }

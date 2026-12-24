@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAIRegistry } from "../src/worker/ai/registry";
+import { AIProviderRegistry, createAIRegistry } from "../src/worker/ai/registry";
+import { estimateTokens, type AIProviderAdapter } from "../src/worker/ai/types";
 import type { Env } from "../src/worker/env";
 
 describe("Multi-Provider AI Engine", () => {
@@ -130,5 +131,248 @@ describe("Multi-Provider AI Engine", () => {
         messages: [{ role: "user", content: "Hello" }],
       }),
     ).rejects.toThrow('AI provider "anthropic" is not configured');
+  });
+
+  it("preserves provider-specific error prefixes, secret redaction, and 200-char truncation for OpenAI and Custom providers", async () => {
+    const openaiSecret = "sk-openai-secret-987654";
+    const customSecret = "sk-custom-secret-654321";
+    const longDetail = "x".repeat(260);
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(`Upstream rejected ${openaiSecret} ${longDetail}`, { status: 500 }),
+      )
+      .mockResolvedValueOnce(
+        new Response(`Upstream rejected ${customSecret} ${longDetail}`, { status: 502 }),
+      );
+
+    const registry = createAIRegistry({});
+
+    let openaiError = "";
+    try {
+      await registry.chat({
+        provider: "openai",
+        apiKey: openaiSecret,
+        allowFallback: false,
+        messages: [{ role: "user", content: "Ping" }],
+      });
+    } catch (error) {
+      openaiError = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(openaiError).toMatch(/^OpenAI API error \(500\): /);
+    expect(openaiError).not.toContain(openaiSecret);
+    expect(openaiError).toContain("[REDACTED]");
+    expect(openaiError.length).toBeLessThanOrEqual("OpenAI API error (500): ".length + 200);
+
+    let customError = "";
+    try {
+      await registry.chat({
+        provider: "custom",
+        baseUrl: "https://llm.example.com/v1",
+        apiKey: customSecret,
+        allowFallback: false,
+        messages: [{ role: "user", content: "Ping" }],
+      });
+    } catch (error) {
+      customError = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(customError).toMatch(/^Custom LLM API error \(502\): /);
+    expect(customError).not.toContain(customSecret);
+    expect(customError).toContain("[REDACTED]");
+    expect(customError.length).toBeLessThanOrEqual("Custom LLM API error (502): ".length + 200);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("omits Authorization header for Custom provider when apiKey is not supplied and preserves empty-reply errors", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "Local vLLM reply" } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: "   " } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const registry = createAIRegistry({});
+
+    const customRes = await registry.chat({
+      provider: "custom",
+      baseUrl: "http://localhost:8000/v1/chat/completions",
+      model: "qwen2.5-7b",
+      messages: [{ role: "user", content: "Explain photosynthesis" }],
+    });
+
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("http://localhost:8000/v1/chat/completions");
+    expect((init?.headers as Record<string, string>).Authorization).toBeUndefined();
+    expect(customRes.reply).toBe("Local vLLM reply");
+
+    await expect(
+      registry.chat({
+        provider: "openai",
+        apiKey: "sk-test-openai-1234",
+        allowFallback: false,
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    ).rejects.toThrow("OpenAI returned an empty completion");
+
+    await expect(
+      registry.chat({
+        provider: "custom",
+        baseUrl: "http://localhost:8000/v1",
+        allowFallback: false,
+        messages: [{ role: "user", content: "Hello" }],
+      }),
+    ).rejects.toThrow("Custom LLM returned an empty completion");
+  });
+
+  it("falls back to estimateTokens when upstream providers omit usage metadata", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "OpenAI estimated reply." } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            content: [{ type: "text", text: "Anthropic estimated reply." }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: "Gemini estimated reply." }] } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const registry = createAIRegistry({});
+    const messages = [
+      { role: "system" as const, content: "You are a tutor." },
+      { role: "user" as const, content: "What is 2 + 2?" },
+    ];
+    const expectedPromptTokens =
+      estimateTokens(messages[0].content) + estimateTokens(messages[1].content);
+
+    const openaiRes = await registry.chat({
+      provider: "openai",
+      apiKey: "sk-openai-usage-1234",
+      messages,
+    });
+    expect(openaiRes.usage.promptTokens).toBe(expectedPromptTokens);
+    expect(openaiRes.usage.completionTokens).toBe(estimateTokens("OpenAI estimated reply."));
+    expect(openaiRes.usage.totalTokens).toBe(
+      openaiRes.usage.promptTokens + openaiRes.usage.completionTokens,
+    );
+
+    const anthropicRes = await registry.chat({
+      provider: "anthropic",
+      apiKey: "sk-ant-usage-1234",
+      messages,
+    });
+    expect(anthropicRes.usage.promptTokens).toBe(expectedPromptTokens);
+    expect(anthropicRes.usage.completionTokens).toBe(estimateTokens("Anthropic estimated reply."));
+    expect(anthropicRes.usage.totalTokens).toBe(
+      anthropicRes.usage.promptTokens + anthropicRes.usage.completionTokens,
+    );
+
+    const geminiRes = await registry.chat({
+      provider: "gemini",
+      apiKey: "gem-usage-1234",
+      messages,
+    });
+    expect(geminiRes.usage.promptTokens).toBe(expectedPromptTokens);
+    expect(geminiRes.usage.completionTokens).toBe(estimateTokens("Gemini estimated reply."));
+    expect(geminiRes.usage.totalTokens).toBe(
+      geminiRes.usage.promptTokens + geminiRes.usage.completionTokens,
+    );
+  });
+
+  it("handles chatStream fallback to mock with sanitized reason when streaming fails before emission", async () => {
+    const streamSecret = "sk-stream-secret-5555";
+    const failingStreamAdapter: AIProviderAdapter = {
+      id: "openai",
+      name: "Mock Streaming OpenAI",
+      mode: "external-api",
+      defaultModel: "gpt-4o-mini",
+      capabilities: {
+        chat: true,
+        streaming: true,
+        systemPrompt: true,
+        maxContextTokens: 128000,
+      },
+      isConfigured: () => true,
+      getStatus: (isDefault) => ({
+        id: "openai",
+        name: "Mock Streaming OpenAI",
+        model: "gpt-4o-mini",
+        configured: true,
+        healthy: true,
+        isDefault,
+        mode: "external-api",
+        capabilities: {
+          chat: true,
+          streaming: true,
+          systemPrompt: true,
+          maxContextTokens: 128000,
+        },
+        reason: "Configured for stream test",
+      }),
+      chat: async () => {
+        throw new Error("Should not call non-streaming chat");
+      },
+      chatStream: async () => {
+        throw new Error(`OpenAI stream failed for Bearer ${streamSecret}`);
+      },
+    };
+
+    const registry = new AIProviderRegistry([failingStreamAdapter], "openai");
+    const chunks: Array<{ delta: string; provider?: string }> = [];
+
+    const response = await registry.chatStream(
+      {
+        provider: "openai",
+        apiKey: streamSecret,
+        role: "student",
+        locale: "en",
+        messages: [{ role: "user", content: "Help me with fractions" }],
+      },
+      (delta, meta) => {
+        chunks.push({ delta, provider: meta?.provider });
+      },
+    );
+
+    expect(response.provider).toBe("mock");
+    expect(response.requestedProvider).toBe("openai");
+    expect(response.usedFallback).toBe(true);
+    expect(response.fallbackReason).toContain("switched to safe local fallback.");
+    expect(response.fallbackReason).not.toContain(streamSecret);
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks.every((c) => c.provider === "mock")).toBe(true);
+    expect(chunks.map((c) => c.delta).join("")).toBe(response.reply);
   });
 });
