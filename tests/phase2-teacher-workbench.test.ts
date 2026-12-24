@@ -923,6 +923,11 @@ describe("Phase 2: Teacher Super Workbench & School Operations (D1-backed)", () 
     const subSql = metrics.executedSqls.find((s) => s.includes("FROM submissions"));
     expect(subSql).toBeTruthy();
     expect(subSql).toContain("json_valid");
+    expect(subSql).toContain("has_rubric_scores");
+    expect(subSql).toContain("ai_knowledge_gaps_json");
+    // Ensure ensureTeacherOwnsClass was not executed redundantly inside listClassStudents
+    const ownerChecks = metrics.executedSqls.filter((s) => s.includes("homeroom_teacher_id"));
+    expect(ownerChecks.length).toBe(1);
   });
 
   it("uses chunked db.batch() for bulk attendance, batch student import, multi-class assignment creation, and clone", async () => {
@@ -1006,6 +1011,26 @@ describe("Phase 2: Teacher Super Workbench & School Operations (D1-backed)", () 
     // 55 students * 2 statements = 110 statements -> 3 chunks of <= 50
     expect(metrics.batchCalls).toBeGreaterThanOrEqual(3);
 
+    // Re-importing already enrolled students should skip db.batch()
+    metrics.reset();
+    const reImportRes = await app.request(
+      `/api/classes/${classIds[0]}/students/import`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({ emails: emails.slice(0, 5) }),
+      },
+      env,
+    );
+    expect(reImportRes.status).toBe(200);
+    const reImportData = (await reImportRes.json()) as {
+      added: Array<{ studentId: string }>;
+      alreadyEnrolled: string[];
+    };
+    expect(reImportData.added).toHaveLength(0);
+    expect(reImportData.alreadyEnrolled).toHaveLength(5);
+    expect(metrics.batchCalls).toBe(0);
+
     // 2. bulkUpsertAttendance invalid entry pre-validation -> 400 with ZERO partial writes
     const badAttRes = await app.request(
       `/api/classes/${classIds[0]}/attendance/bulk`,
@@ -1071,7 +1096,9 @@ describe("Phase 2: Teacher Super Workbench & School Operations (D1-backed)", () 
       createdAssignments: AssignmentItem[];
     };
     expect(multiAsg.createdAssignments).toHaveLength(3);
+    expect(multiAsg.createdAssignments.map((a) => a.classId)).toEqual(classIds);
     expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    expect(metrics.executedSqls.some((s) => s.includes("WHERE a.id IN"))).toBe(true);
 
     metrics.reset();
     const cloneRes = await app.request(
