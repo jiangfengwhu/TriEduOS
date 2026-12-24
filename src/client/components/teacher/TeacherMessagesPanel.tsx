@@ -1,11 +1,17 @@
 import {
   Check,
   CheckCheck,
+  Download,
+  FileText,
+  Languages,
   MessageSquareHeart,
+  Paperclip,
   RefreshCw,
   Search,
   Send,
+  Undo2,
   UserRound,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
@@ -15,10 +21,16 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
+  buildStorageDownloadUrl,
   fetchTeacherMessageThreads,
   fetchTeacherThreadMessages,
+  recallMessageApi,
   sendTeacherThreadMessageApi,
+  translateMessageApi,
+  uploadStorageFile,
 } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 
 interface TeacherMessagesPanelProps {
@@ -36,7 +48,12 @@ export function TeacherMessagesPanel({
   onSelectClassId,
   onUnreadChange,
 }: TeacherMessagesPanelProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
+  const l9 = t.loop9;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const onUnreadChangeRef = useRef(onUnreadChange);
+  onUnreadChangeRef.current = onUnreadChange;
   const [localClassId, setLocalClassId] = useState<string>(controlledClassId ?? "");
   const selectedClassId = controlledClassId !== undefined ? controlledClassId : localClassId;
   const setSelectedClassId = (next: string) => {
@@ -52,8 +69,21 @@ export function TeacherMessagesPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    key: string;
+    name: string;
+    mime: string;
+    size: number;
+  } | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recallingId, setRecallingId] = useState<string | null>(null);
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [visibleTranslations, setVisibleTranslations] = useState<
+    Record<string, { text: string; locale: "zh-CN" | "en" }>
+  >({});
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const contactsRef = useRef<HomeSchoolContactParent[]>([]);
@@ -89,7 +119,7 @@ export function TeacherMessagesPanel({
         const res = await fetchTeacherMessageThreads(classId || undefined);
         if (seq !== contactsSeqRef.current) return;
         setContacts(res.contacts);
-        onUnreadChange?.(res.totalUnread);
+        onUnreadChangeRef.current?.(res.totalUnread);
         setSelectedKey((prev) =>
           prev && res.contacts.some((c) => contactKey(c) === prev)
             ? prev
@@ -108,7 +138,7 @@ export function TeacherMessagesPanel({
         }
       }
     },
-    [t.common.retry, onUnreadChange],
+    [t.common.retry],
   );
 
   useEffect(() => {
@@ -152,7 +182,7 @@ export function TeacherMessagesPanel({
           );
           setContacts(nextContacts);
           const nextUnread = nextContacts.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
-          onUnreadChange?.(nextUnread);
+          onUnreadChangeRef.current?.(nextUnread);
         }
         if (
           forceScrollNextRef.current ||
@@ -173,7 +203,7 @@ export function TeacherMessagesPanel({
         }
       }
     },
-    [t.common.retry, isNearBottom, scrollToBottom, onUnreadChange],
+    [t.common.retry, isNearBottom, scrollToBottom],
   );
 
   useEffect(() => {
@@ -224,9 +254,109 @@ export function TeacherMessagesPanel({
     }
   }
 
+  async function handleAttachFile(file: File) {
+    setUploadingFile(true);
+    setError(null);
+    try {
+      const uploaded = await uploadStorageFile({
+        file,
+        category: "messages",
+        scopeId: currentUserId,
+      });
+      setPendingAttachment({
+        key: uploaded.object.key,
+        name: file.name,
+        mime: file.type || "application/octet-stream",
+        size: file.size,
+      });
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUploadingFile(false);
+    }
+  }
+
+  async function handleRecall(msg: HomeSchoolThreadMessage) {
+    const ok = await confirm({
+      title: l9.msgRecallConfirmTitle,
+      description: l9.msgRecallConfirmDesc,
+      confirmLabel: l9.msgRecallBtn,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setRecallingId(msg.id);
+    setError(null);
+    try {
+      const res = await recallMessageApi(msg.id);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                isRecalled: true,
+                recalledAt: res.recalledAt,
+                body: "",
+                attachmentKey: null,
+                attachmentName: null,
+                attachmentMime: null,
+                attachmentSize: null,
+              }
+            : m,
+        ),
+      );
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setRecallingId(null);
+    }
+  }
+
+  async function handleTranslate(msg: HomeSchoolThreadMessage) {
+    if (visibleTranslations[msg.id]) {
+      setVisibleTranslations((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      return;
+    }
+    const targetLocale: "zh-CN" | "en" = locale === "zh-CN" ? "en" : "zh-CN";
+    const cached = msg.translations?.[targetLocale];
+    if (cached) {
+      setVisibleTranslations((prev) => ({
+        ...prev,
+        [msg.id]: { text: cached, locale: targetLocale },
+      }));
+      return;
+    }
+    setTranslatingId(msg.id);
+    setError(null);
+    try {
+      const res = await translateMessageApi(msg.id, { targetLocale });
+      setVisibleTranslations((prev) => ({
+        ...prev,
+        [msg.id]: { text: res.translatedText, locale: targetLocale },
+      }));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                translations: { ...(m.translations ?? {}), [targetLocale]: res.translatedText },
+              }
+            : m,
+        ),
+      );
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setTranslatingId(null);
+    }
+  }
+
   async function handleSend(e: FormEvent) {
     e.preventDefault();
-    if (!activeContact || !body.trim()) return;
+    if (!activeContact || (!body.trim() && !pendingAttachment)) return;
     setSending(true);
     setError(null);
     try {
@@ -237,6 +367,10 @@ export function TeacherMessagesPanel({
           subject: subject.trim() || undefined,
           body: body.trim(),
           classId: activeContact.classId,
+          attachmentKey: pendingAttachment?.key,
+          attachmentName: pendingAttachment?.name,
+          attachmentMime: pendingAttachment?.mime,
+          attachmentSize: pendingAttachment?.size,
         },
       );
       setMessages((prev) => {
@@ -251,15 +385,18 @@ export function TeacherMessagesPanel({
             ? {
                 ...c,
                 lastMessageAt: res.message.createdAt,
-                lastMessagePreview: res.message.body.slice(0, 80),
+                lastMessagePreview:
+                  res.message.body.slice(0, 80) ||
+                  (res.message.attachmentName ? `[${res.message.attachmentName}]` : ""),
               }
             : c,
         ),
       );
       setSubject("");
       setBody("");
+      setPendingAttachment(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSending(false);
     }
@@ -434,34 +571,106 @@ export function TeacherMessagesPanel({
                 ) : (
                   messages.map((msg) => {
                     const isMine = msg.senderId === currentUserId;
+                    const withinRecallWindow =
+                      isMine &&
+                      !msg.isRecalled &&
+                      Date.now() - new Date(msg.createdAt).getTime() <= 120_000;
+                    const shownTranslation = visibleTranslations[msg.id];
+                    const isImageAttachment = Boolean(
+                      msg.attachmentKey && msg.attachmentMime?.startsWith("image/"),
+                    );
                     return (
                       <div
                         key={msg.id}
                         className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
                       >
-                        <div
-                          className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
-                            isMine
-                              ? "bg-indigo-600 text-white"
-                              : "border border-slate-200 bg-white text-slate-800"
-                          }`}
-                        >
-                          {msg.subject && (
-                            <p
-                              className={`mb-1 text-xs font-semibold ${
-                                isMine ? "text-indigo-100" : "text-slate-900"
-                              }`}
-                            >
-                              {msg.subject}
-                            </p>
-                          )}
-                          <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.body}</p>
-                        </div>
-                        <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400">
+                        {msg.isRecalled ? (
+                          <div className="max-w-[85%] rounded-2xl border border-dashed border-slate-200 bg-slate-100 px-4 py-2 text-xs italic text-slate-400">
+                            {isMine ? l9.msgRecalledMine : l9.msgRecalledOther}
+                          </div>
+                        ) : (
+                          <div
+                            className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
+                              isMine
+                                ? "bg-indigo-600 text-white"
+                                : "border border-slate-200 bg-white text-slate-800"
+                            }`}
+                          >
+                            {msg.subject && (
+                              <p
+                                className={`mb-1 text-xs font-semibold ${
+                                  isMine ? "text-indigo-100" : "text-slate-900"
+                                }`}
+                              >
+                                {msg.subject}
+                              </p>
+                            )}
+                            {msg.body && (
+                              <p className="whitespace-pre-wrap text-xs leading-relaxed">
+                                {msg.body}
+                              </p>
+                            )}
+                            {msg.attachmentKey && (
+                              <div className="mt-2">
+                                {isImageAttachment ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setLightboxUrl(
+                                        buildStorageDownloadUrl(msg.attachmentKey!, "inline"),
+                                      )
+                                    }
+                                    className="block overflow-hidden rounded-xl border border-black/10"
+                                  >
+                                    <img
+                                      src={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                      alt={msg.attachmentName || t.common.imagePreviewAlt}
+                                      className="max-h-48 max-w-full object-cover"
+                                    />
+                                  </button>
+                                ) : (
+                                  <a
+                                    href={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                                      isMine
+                                        ? "border-white/30 bg-white/15 text-white hover:bg-white/25"
+                                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                                    <span className="truncate max-w-[180px]">
+                                      {msg.attachmentName || l9.msgDownloadAttachment}
+                                    </span>
+                                    <Download className="h-3 w-3 shrink-0" />
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                            {shownTranslation && (
+                              <div
+                                className={`mt-2 rounded-xl border px-3 py-2 text-xs ${
+                                  isMine
+                                    ? "border-white/25 bg-black/15 text-indigo-50"
+                                    : "border-indigo-200 bg-indigo-50/70 text-slate-700"
+                                }`}
+                              >
+                                <p className="mb-0.5 text-[10px] font-semibold opacity-80">
+                                  {l9.msgTranslationLabel}
+                                </p>
+                                <p className="whitespace-pre-wrap leading-relaxed">
+                                  {shownTranslation.text}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
                           <span>{pick(msg.senderName, msg.senderNameEn)}</span>
                           <span>·</span>
                           <span>{msg.createdAt.slice(0, 16).replace("T", " ")}</span>
-                          {isMine && (
+                          {isMine && !msg.isRecalled && (
                             <span className="inline-flex items-center gap-0.5">
                               {msg.readAt ? (
                                 <>
@@ -476,6 +685,34 @@ export function TeacherMessagesPanel({
                               )}
                             </span>
                           )}
+                          {!msg.isRecalled && msg.body.trim() && (
+                            <button
+                              type="button"
+                              disabled={translatingId === msg.id}
+                              onClick={() => void handleTranslate(msg)}
+                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50"
+                            >
+                              <Languages className="h-3 w-3" />
+                              <span>
+                                {translatingId === msg.id
+                                  ? l9.msgTranslating
+                                  : shownTranslation
+                                    ? l9.msgHideTranslationBtn
+                                    : l9.msgTranslateBtn}
+                              </span>
+                            </button>
+                          )}
+                          {withinRecallWindow && (
+                            <button
+                              type="button"
+                              disabled={recallingId === msg.id}
+                              onClick={() => void handleRecall(msg)}
+                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              <Undo2 className="h-3 w-3" />
+                              <span>{l9.msgRecallBtn}</span>
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -485,6 +722,22 @@ export function TeacherMessagesPanel({
 
               <form onSubmit={handleSend} className="space-y-2.5 border-t border-slate-100 p-4">
                 {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+                {pendingAttachment && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-indigo-900">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{pendingAttachment.name}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingAttachment(null)}
+                      aria-label={l9.msgRemoveAttachment}
+                      className="text-rose-600 hover:text-rose-800"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 <input
                   type="text"
                   value={subject}
@@ -493,6 +746,27 @@ export function TeacherMessagesPanel({
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <div className="flex items-end gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleAttachFile(f);
+                      e.target.value = "";
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingFile}
+                    onClick={() => fileInputRef.current?.click()}
+                    title={l9.msgAttachBtn}
+                    aria-label={l9.msgAttachBtn}
+                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 disabled:opacity-50"
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </button>
                   <textarea
                     rows={2}
                     value={body}
@@ -502,7 +776,7 @@ export function TeacherMessagesPanel({
                   />
                   <button
                     type="submit"
-                    disabled={sending || !body.trim()}
+                    disabled={sending || uploadingFile || (!body.trim() && !pendingAttachment)}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
                   >
                     <Send className="h-3.5 w-3.5" />
@@ -510,6 +784,21 @@ export function TeacherMessagesPanel({
                   </button>
                 </div>
               </form>
+
+              {lightboxUrl && (
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+                  onClick={() => setLightboxUrl(null)}
+                >
+                  <img
+                    src={lightboxUrl}
+                    alt={t.common.imagePreviewAlt}
+                    className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
+                  />
+                </div>
+              )}
             </>
           )}
         </section>

@@ -35,6 +35,7 @@ import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
 import { KnowledgeOerService } from "./services/knowledge-oer";
+import { NotificationService, type CreateNotificationInput } from "./services/notification-service";
 import { ParentCompanionHubService } from "./services/parent-companion-hub";
 import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
@@ -49,6 +50,8 @@ const VALID_CATEGORIES: readonly StorageCategory[] = [
   "avatars",
   "announcements",
   "mistake-photos",
+  "leave-attachments",
+  "messages",
 ];
 
 function formatSSEEvent(event: string, data: unknown): string {
@@ -473,6 +476,181 @@ export function createApp() {
       return c.json(result);
     } catch (error) {
       const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.patch("/api/auth/profile", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      displayName?: string;
+      displayNameEn?: string;
+      phone?: string | null;
+      avatarKey?: string | null;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const user = await authService.updateUserProfile(auth.user, body);
+      return c.json({ user });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/auth/sessions", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const authService = new AuthService(c.env.DB);
+    const currentToken = extractSessionToken(c);
+    try {
+      const data = await authService.listActiveSessions(auth.user, currentToken);
+      return c.json(data);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/sessions/revoke-all", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    let body: { keepCurrent?: boolean } = {};
+    try {
+      body = await c.req.json();
+    } catch {
+      body = {};
+    }
+
+    const keepCurrent = Boolean(body.keepCurrent);
+    const currentToken = extractSessionToken(c);
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.revokeAllUserSessions(auth.user, keepCurrent, currentToken);
+      if (!keepCurrent) {
+        c.header(
+          "Set-Cookie",
+          buildClearSessionCookie(c.req.url, c.req.header("x-forwarded-proto")),
+        );
+      }
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Persistent Notification Center & Preferences --------------------
+
+  app.get("/api/notifications", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const unreadOnlyParam = c.req.query("unreadOnly");
+    const unreadOnly = unreadOnlyParam === "1" || unreadOnlyParam === "true";
+    const category = c.req.query("category") || undefined;
+    const limitParam = c.req.query("limit");
+    const offsetParam = c.req.query("offset");
+
+    const svc = new NotificationService(c.env.DB);
+    try {
+      const data = await svc.listNotifications(auth.user, {
+        unreadOnly,
+        category,
+        limit: limitParam ? Number(limitParam) : undefined,
+        offset: offsetParam ? Number(offsetParam) : undefined,
+      });
+      return c.json(data);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/notifications/read-all", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new NotificationService(c.env.DB);
+    try {
+      const result = await svc.markAllRead(auth.user);
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/notifications/:id/read", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new NotificationService(c.env.DB);
+    try {
+      const notification = await svc.markRead(auth.user, c.req.param("id"));
+      return c.json({ notification });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/notification-preferences", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new NotificationService(c.env.DB);
+    try {
+      const preferences = await svc.getPreferences(auth.user.id);
+      return c.json({ preferences });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/notification-preferences", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      enableGradeAlerts?: boolean;
+      gradeThreshold?: number;
+      enableAssignmentAlerts?: boolean;
+      enableAnnouncementAlerts?: boolean;
+      enableAttendanceAlerts?: boolean;
+      enableMessageAlerts?: boolean;
+      quietHoursStart?: string | null;
+      quietHoursEnd?: string | null;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const svc = new NotificationService(c.env.DB);
+    try {
+      const preferences = await svc.updatePreferences(auth.user, body);
+      return c.json({ preferences });
+    } catch (error) {
+      const err = handleAuthError(error);
       return c.json(err.body, err.status);
     }
   });
@@ -955,6 +1133,48 @@ export function createApp() {
     return c.json({ children });
   });
 
+  app.patch("/api/parent/children/:studentId", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { relationship?: "mother" | "father" | "guardian" };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.updateParentChildRelationship(
+        auth.user,
+        c.req.param("studentId"),
+        body.relationship as "mother" | "father" | "guardian",
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/parent/children/:studentId", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.unlinkParentChild(auth.user, c.req.param("studentId"));
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.get("/api/parent/children/:studentId/overview", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
@@ -1060,6 +1280,100 @@ export function createApp() {
       attachmentName: (body as { attachmentName?: string | null }).attachmentName ?? null,
       attachmentMime: (body as { attachmentMime?: string | null }).attachmentMime ?? null,
     });
+
+    // Non-blocking notification dispatch for announcement audience
+    if (c.env.DB) {
+      try {
+        const audience = body.audience || "all";
+        const severity =
+          body.priority === "urgent" ? "urgent" : body.priority === "important" ? "warning" : "info";
+        const notifications: CreateNotificationInput[] = [];
+
+        if (body.classId) {
+          const studentsRes = await c.env.DB
+            .prepare("SELECT student_user_id FROM class_enrollments WHERE class_id = ?")
+            .bind(body.classId)
+            .all<{ student_user_id: string }>();
+          const studentIds = (studentsRes.results ?? []).map((r) => r.student_user_id);
+
+          if (audience === "all" || audience === "students") {
+            for (const sid of studentIds) {
+              notifications.push({
+                schoolId: auth.user.schoolId,
+                userId: sid,
+                role: "student",
+                category: "announcement",
+                severity,
+                title: `新公告：${created.titleZh}`,
+                body: created.bodyZh.slice(0, 140),
+                targetView: "overview",
+                targetEntityId: created.id,
+              });
+            }
+          }
+          if ((audience === "all" || audience === "parents") && studentIds.length > 0) {
+            const ph = studentIds.map(() => "?").join(", ");
+            const parentsRes = await c.env.DB
+              .prepare(
+                `SELECT DISTINCT parent_user_id, student_user_id FROM parent_student_links WHERE student_user_id IN (${ph})`,
+              )
+              .bind(...studentIds)
+              .all<{ parent_user_id: string; student_user_id: string }>();
+            const seenParents = new Set<string>();
+            for (const p of parentsRes.results ?? []) {
+              if (seenParents.has(p.parent_user_id)) continue;
+              seenParents.add(p.parent_user_id);
+              notifications.push({
+                schoolId: auth.user.schoolId,
+                userId: p.parent_user_id,
+                role: "parent",
+                category: "announcement",
+                severity,
+                title: `班级公告：${created.titleZh}`,
+                body: created.bodyZh.slice(0, 140),
+                targetView: "attendance",
+                targetEntityId: created.id,
+                childStudentId: p.student_user_id,
+              });
+            }
+          }
+        } else {
+          const rolesToNotify: string[] =
+            audience === "students"
+              ? ["student"]
+              : audience === "parents"
+                ? ["parent"]
+                : audience === "teachers"
+                  ? ["teacher"]
+                  : ["student", "parent", "teacher"];
+          const ph = rolesToNotify.map(() => "?").join(", ");
+          const usersRes = await c.env.DB
+            .prepare(
+              `SELECT id, role FROM users WHERE school_id = ? AND status = 'active' AND role IN (${ph}) AND id != ?`,
+            )
+            .bind(auth.user.schoolId, ...rolesToNotify, auth.user.id)
+            .all<{ id: string; role: "teacher" | "student" | "parent" | "admin" }>();
+          for (const u of usersRes.results ?? []) {
+            notifications.push({
+              schoolId: auth.user.schoolId,
+              userId: u.id,
+              role: u.role,
+              category: "announcement",
+              severity,
+              title: `学校公告：${created.titleZh}`,
+              body: created.bodyZh.slice(0, 140),
+              targetView: u.role === "parent" ? "attendance" : u.role === "teacher" ? "admin" : "overview",
+              targetEntityId: created.id,
+            });
+          }
+        }
+
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely(notifications);
+      } catch (err) {
+        console.error("[Notifications] announcement hook failed:", err);
+      }
+    }
 
     return c.json({ announcement: created }, 201);
   });
@@ -1719,6 +2033,60 @@ export function createApp() {
         feedback: body.feedback,
         rubricScores: body.rubricScores,
       });
+
+      // Non-blocking notification dispatch for student and linked parents
+      if (c.env.DB && typeof submission.score === "number") {
+        try {
+          const assignmentRow = await c.env.DB
+            .prepare("SELECT title_zh, max_score FROM assignments WHERE id = ? LIMIT 1")
+            .bind(submission.assignmentId)
+            .first<{ title_zh: string; max_score: number }>();
+          const maxScore = assignmentRow?.max_score || 100;
+          const normalizedPct = Math.round((submission.score / maxScore) * 100);
+          const titleZh = assignmentRow?.title_zh || "作业";
+
+          const inputs: CreateNotificationInput[] = [
+            {
+              schoolId: auth.user.schoolId,
+              userId: submission.studentUserId,
+              role: "student",
+              category: "grade",
+              severity: "info",
+              title: `成绩已发布：${titleZh}（${submission.score}/${maxScore}）`,
+              body: submission.feedback?.slice(0, 140) || `教师已完成批改，得分 ${submission.score} 分。`,
+              targetView: "homework",
+              targetEntityId: submission.assignmentId,
+              gradeScore: normalizedPct,
+            },
+          ];
+
+          const links = await c.env.DB
+            .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
+            .bind(submission.studentUserId)
+            .all<{ parent_user_id: string }>();
+          for (const link of links.results ?? []) {
+            inputs.push({
+              schoolId: auth.user.schoolId,
+              userId: link.parent_user_id,
+              role: "parent",
+              category: "grade",
+              severity: "info",
+              title: `孩子成绩更新：${submission.studentName} · ${titleZh}（${submission.score}/${maxScore}）`,
+              body: submission.feedback?.slice(0, 140) || `作业得分 ${submission.score}/${maxScore}。`,
+              targetView: "overview",
+              targetEntityId: submission.assignmentId,
+              childStudentId: submission.studentUserId,
+              gradeScore: normalizedPct,
+            });
+          }
+
+          const notifSvc = new NotificationService(c.env.DB);
+          await notifSvc.dispatchSafely(inputs);
+        } catch (err) {
+          console.error("[Notifications] grade hook failed:", err);
+        }
+      }
+
       return c.json({ submission });
     } catch (error) {
       const err = handleAuthError(error);
@@ -1864,7 +2232,112 @@ export function createApp() {
     let body: {
       recordDate?: string;
       records?: Parameters<TeacherWorkbenchService["bulkUpsertAttendance"]>[3];
+      notifyGuardiansOnAnomaly?: boolean;
     };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const classId = c.req.param("classId");
+    const recordDate = body.recordDate ?? "";
+    const records = body.records ?? [];
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const data = await workbench.bulkUpsertAttendance(
+        auth.user,
+        classId,
+        recordDate,
+        records,
+        Boolean(body.notifyGuardiansOnAnomaly),
+      );
+
+      // Non-blocking notification dispatch for absent / late students and their linked parents
+      if (c.env.DB) {
+        try {
+          const anomalies = records.filter((r) => r.status === "absent" || r.status === "late");
+          if (anomalies.length > 0) {
+            const studentMap = new Map(data.students.map((s) => [s.studentId, s]));
+            const inputs: CreateNotificationInput[] = [];
+            for (const entry of anomalies) {
+              const stu = studentMap.get(entry.studentUserId);
+              const label = entry.status === "absent" ? "缺勤" : "迟到";
+              inputs.push({
+                schoolId: auth.user.schoolId,
+                userId: entry.studentUserId,
+                role: "student",
+                category: "attendance",
+                severity: entry.status === "absent" ? "warning" : "info",
+                title: `考勤异常提醒（${recordDate}）：${label}`,
+                body: entry.noteZh?.trim() || `${recordDate} 考勤记录为${label}。`,
+                targetView: "overview",
+                targetEntityId: classId,
+              });
+
+              const links = await c.env.DB
+                .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
+                .bind(entry.studentUserId)
+                .all<{ parent_user_id: string }>();
+              for (const link of links.results ?? []) {
+                inputs.push({
+                  schoolId: auth.user.schoolId,
+                  userId: link.parent_user_id,
+                  role: "parent",
+                  category: "attendance",
+                  severity: entry.status === "absent" ? "urgent" : "warning",
+                  title: `孩子考勤异常：${stu?.displayName ?? entry.studentUserId}（${label}）`,
+                  body: `${recordDate} 考勤标记为「${label}」${entry.noteZh?.trim() ? `：${entry.noteZh.trim()}` : ""}。`,
+                  targetView: "attendance",
+                  targetEntityId: classId,
+                  childStudentId: entry.studentUserId,
+                });
+              }
+            }
+            const notifSvc = new NotificationService(c.env.DB);
+            await notifSvc.dispatchSafely(inputs);
+          }
+        } catch (err) {
+          console.error("[Notifications] attendance hook failed:", err);
+        }
+      }
+
+      return c.json(data);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Student Leave Requests (Teacher Review) --------------------
+
+  app.get("/api/classes/:classId/leave-requests", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const status = c.req.query("status") || undefined;
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const leaveRequests = await workbench.listClassLeaveRequests(
+        auth.user,
+        c.req.param("classId"),
+        status,
+      );
+      return c.json({ leaveRequests });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.patch("/api/classes/:classId/leave-requests/:requestId/review", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { decision?: "approved" | "rejected"; reviewNote?: string };
     try {
       body = await c.req.json();
     } catch {
@@ -1876,13 +2349,38 @@ export function createApp() {
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
     try {
-      const data = await workbench.bulkUpsertAttendance(
+      const result = await workbench.reviewClassLeaveRequest(
         auth.user,
         c.req.param("classId"),
-        body.recordDate ?? "",
-        body.records ?? [],
+        c.req.param("requestId"),
+        {
+          decision: body.decision as "approved" | "rejected",
+          reviewNote: body.reviewNote,
+        },
       );
-      return c.json(data);
+
+      // Non-blocking notification to parent
+      if (c.env.DB) {
+        const lr = result.leaveRequest;
+        const statusZh = lr.status === "approved" ? "已批准" : "已驳回";
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely([
+          {
+            schoolId: auth.user.schoolId,
+            userId: lr.parentId,
+            role: "parent",
+            category: "attendance",
+            severity: lr.status === "approved" ? "info" : "warning",
+            title: `请假审批结果：${lr.studentName ?? ""} ${statusZh}`,
+            body: `${lr.startDate} 至 ${lr.endDate} 请假申请${statusZh}${lr.reviewNote ? `（${lr.reviewNote}）` : ""}。`,
+            targetView: "attendance",
+            targetEntityId: lr.id,
+            childStudentId: lr.studentId,
+          },
+        ]);
+      }
+
+      return c.json(result);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
@@ -2906,11 +3404,138 @@ export function createApp() {
     }
   });
 
+  // -------------------- Parent Student Leave Requests --------------------
+
+  app.get("/api/parent/children/:studentId/leave-requests", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const leaveRequests = await parentHub.listParentLeaveRequests(
+        auth.user,
+        c.req.param("studentId"),
+      );
+      return c.json({ leaveRequests });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/parent/children/:studentId/leave-requests", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      classId?: string;
+      leaveType?: "sick" | "personal";
+      startDate?: string;
+      endDate?: string;
+      reason?: string;
+      attachmentKey?: string | null;
+      attachmentName?: string | null;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const leaveRequest = await parentHub.createParentLeaveRequest(
+        auth.user,
+        c.req.param("studentId"),
+        {
+          classId: body.classId,
+          leaveType: body.leaveType as "sick" | "personal",
+          startDate: body.startDate ?? "",
+          endDate: body.endDate ?? "",
+          reason: body.reason ?? "",
+          attachmentKey: body.attachmentKey ?? null,
+          attachmentName: body.attachmentName ?? null,
+        },
+      );
+
+      // Non-blocking notification to class homeroom / subject teachers
+      if (c.env.DB) {
+        try {
+          const teacherIds = new Set<string>();
+          const cls = await c.env.DB
+            .prepare("SELECT homeroom_teacher_id FROM grades_classes WHERE id = ? LIMIT 1")
+            .bind(leaveRequest.classId)
+            .first<{ homeroom_teacher_id: string | null }>();
+          if (cls?.homeroom_teacher_id) teacherIds.add(cls.homeroom_teacher_id);
+
+          const courses = await c.env.DB
+            .prepare("SELECT DISTINCT teacher_user_id FROM subjects_courses WHERE class_id = ?")
+            .bind(leaveRequest.classId)
+            .all<{ teacher_user_id: string }>();
+          for (const row of courses.results ?? []) {
+            teacherIds.add(row.teacher_user_id);
+          }
+
+          const notifSvc = new NotificationService(c.env.DB);
+          await notifSvc.dispatchSafely(
+            Array.from(teacherIds).map((tid) => ({
+              schoolId: auth.user.schoolId,
+              userId: tid,
+              role: "teacher",
+              category: "attendance",
+              severity: "info",
+              title: `新请假申请：${leaveRequest.studentName ?? ""}`,
+              body: `${leaveRequest.startDate} 至 ${leaveRequest.endDate}（${leaveRequest.leaveType === "sick" ? "病假" : "事假"}）：${leaveRequest.reason.slice(0, 100)}`,
+              targetView: "attendance",
+              targetEntityId: leaveRequest.id,
+            })),
+          );
+        } catch (err) {
+          console.error("[Notifications] leave create hook failed:", err);
+        }
+      }
+
+      return c.json({ leaveRequest }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.patch("/api/parent/children/:studentId/leave-requests/:requestId/cancel", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const leaveRequest = await parentHub.cancelParentLeaveRequest(
+        auth.user,
+        c.req.param("studentId"),
+        c.req.param("requestId"),
+      );
+      return c.json({ leaveRequest });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.post("/api/parent/children/:studentId/threads/:teacherId/messages", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: { subject?: string; body?: string; classId?: string | null };
+    let body: {
+      subject?: string;
+      body?: string;
+      classId?: string | null;
+      attachmentKey?: string | null;
+      attachmentName?: string | null;
+      attachmentMime?: string | null;
+      attachmentSize?: number | null;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -2928,7 +3553,29 @@ export function createApp() {
         subject: body.subject,
         body: body.body ?? "",
         classId: body.classId,
+        attachmentKey: body.attachmentKey ?? null,
+        attachmentName: body.attachmentName ?? null,
+        attachmentMime: body.attachmentMime ?? null,
+        attachmentSize: body.attachmentSize ?? null,
       });
+
+      if (c.env.DB) {
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely([
+          {
+            schoolId: auth.user.schoolId,
+            userId: teacherId,
+            role: "teacher",
+            category: "message",
+            severity: "info",
+            title: `新家校私信：${auth.user.displayName}`,
+            body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
+            targetView: "messages",
+            targetEntityId: message.id,
+          },
+        ]);
+      }
+
       return c.json({ message }, 201);
     } catch (error) {
       const err = handleAuthError(error);
@@ -2972,7 +3619,15 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { subject?: string; body?: string; classId?: string | null };
+    let body: {
+      subject?: string;
+      body?: string;
+      classId?: string | null;
+      attachmentKey?: string | null;
+      attachmentName?: string | null;
+      attachmentMime?: string | null;
+      attachmentSize?: number | null;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -2990,11 +3645,96 @@ export function createApp() {
         subject: body.subject,
         body: body.body ?? "",
         classId: body.classId,
+        attachmentKey: body.attachmentKey ?? null,
+        attachmentName: body.attachmentName ?? null,
+        attachmentMime: body.attachmentMime ?? null,
+        attachmentSize: body.attachmentSize ?? null,
       });
+
+      if (c.env.DB) {
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely([
+          {
+            schoolId: auth.user.schoolId,
+            userId: parentId,
+            role: "parent",
+            category: "message",
+            severity: "info",
+            title: `教师私信：${auth.user.displayName}`,
+            body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
+            targetView: "communication",
+            targetEntityId: message.id,
+            childStudentId: studentId,
+          },
+        ]);
+      }
+
       return c.json({ message }, 201);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/messages/:messageId/recall", async (c) => {
+    const auth = await requireAuthUser(c, ["parent", "teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const result = await parentHub.recallMessage(auth.user, c.req.param("messageId"));
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/messages/:messageId/translate", async (c) => {
+    const auth = await requireAuthUser(c, ["parent", "teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      targetLocale?: Locale;
+      provider?: string;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const result = await parentHub.translateMessage(
+        auth.user,
+        c.req.param("messageId"),
+        body.targetLocale as Locale,
+        c.env,
+        {
+          provider: isValidProviderId(body.provider) ? body.provider : undefined,
+          model: body.model,
+          apiKey: body.apiKey,
+          baseUrl: body.baseUrl,
+        },
+      );
+      return c.json(result);
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "Translation failed";
+      return c.json(
+        { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
+        502,
+      );
     }
   });
 
@@ -3450,6 +4190,18 @@ export function createApp() {
         );
       }
 
+      if (
+        (category === "leave-attachments" || category === "messages") &&
+        auth.user.role !== "parent" &&
+        auth.user.role !== "teacher" &&
+        auth.user.role !== "admin"
+      ) {
+        return c.json(
+          { error: { code: "FORBIDDEN", message: `Not authorized to upload to ${category}` } },
+          403,
+        );
+      }
+
       const fileEntry = formData.get("file");
       if (!fileEntry || typeof fileEntry === "string") {
         return c.json(
@@ -3475,12 +4227,29 @@ export function createApp() {
         lowerName.endsWith(".webp");
 
       const IMAGE_ONLY_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+      const LEAVE_ATTACHMENT_MIME_TYPES = new Set([
+        "image/png",
+        "image/jpeg",
+        "image/webp",
+        "application/pdf",
+      ]);
       if (category === "mistake-photos" && !IMAGE_ONLY_MIME_TYPES.has(mimeType)) {
         return c.json(
           {
             error: {
               code: "UNSUPPORTED_MEDIA_TYPE",
               message: `mistake-photos only allows PNG, JPEG, or WebP images (got ${mimeType})`,
+            },
+          },
+          400,
+        );
+      }
+      if (category === "leave-attachments" && !LEAVE_ATTACHMENT_MIME_TYPES.has(mimeType)) {
+        return c.json(
+          {
+            error: {
+              code: "UNSUPPORTED_MEDIA_TYPE",
+              message: `leave-attachments only allows JPEG, PNG, WebP, or PDF files (got ${mimeType})`,
             },
           },
           400,
@@ -3500,7 +4269,9 @@ export function createApp() {
       }
 
       const scopeId =
-        category === "mistake-photos"
+        category === "mistake-photos" ||
+        category === "leave-attachments" ||
+        category === "messages"
           ? auth.user.id
           : String(formData.get("scopeId") ?? "crs_math_8a").trim() || "crs_math_8a";
       try {
@@ -3601,6 +4372,98 @@ export function createApp() {
             error: {
               code: "FORBIDDEN",
               message: "Not authorized to access another student's mistake photo",
+            },
+          },
+          403,
+        );
+      }
+    }
+
+    // Strict ownership & class-teacher isolation for leave-attachments
+    if (key.includes("/leave-attachments/") && auth.user.role !== "admin") {
+      const ownPrefix = `schools/${auth.user.schoolId}/leave-attachments/${auth.user.id}/`;
+      let authorized = false;
+      if (c.env.DB) {
+        const leaveRow = await c.env.DB
+          .prepare("SELECT parent_id, class_id FROM leave_requests WHERE attachment_key = ? LIMIT 1")
+          .bind(key)
+          .first<{ parent_id: string; class_id: string }>();
+        if (leaveRow) {
+          if (leaveRow.parent_id === auth.user.id) {
+            authorized = true;
+          } else if (auth.user.role === "teacher") {
+            const authService = new AuthService(c.env.DB);
+            authorized = await authService.isTeacherOfClass(auth.user, leaveRow.class_id);
+          }
+        } else if (key.startsWith(ownPrefix)) {
+          // Pre-submission preview by the uploader
+          authorized = true;
+        }
+      } else if (key.startsWith(ownPrefix)) {
+        authorized = true;
+      }
+
+      if (!authorized) {
+        return c.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "Not authorized to access this leave attachment",
+            },
+          },
+          403,
+        );
+      }
+    }
+
+    // Strict participant isolation & recalled-message block for messages attachments
+    if (key.includes("/messages/")) {
+      const ownPrefix = `schools/${auth.user.schoolId}/messages/${auth.user.id}/`;
+      let authorized = false;
+      if (c.env.DB) {
+        const msgRow = await c.env.DB
+          .prepare(
+            "SELECT sender_user_id, recipient_user_id, recalled_at FROM home_school_messages WHERE attachment_key = ? LIMIT 1",
+          )
+          .bind(key)
+          .first<{
+            sender_user_id: string;
+            recipient_user_id: string;
+            recalled_at: string | null;
+          }>();
+
+        if (msgRow) {
+          if (msgRow.recalled_at) {
+            return c.json(
+              {
+                error: {
+                  code: "MESSAGE_RECALLED",
+                  message: "Attachment is unavailable because the message was recalled",
+                },
+              },
+              410,
+            );
+          }
+          if (
+            auth.user.role === "admin" ||
+            msgRow.sender_user_id === auth.user.id ||
+            msgRow.recipient_user_id === auth.user.id
+          ) {
+            authorized = true;
+          }
+        } else if (auth.user.role === "admin" || key.startsWith(ownPrefix)) {
+          authorized = true;
+        }
+      } else if (auth.user.role === "admin" || key.startsWith(ownPrefix)) {
+        authorized = true;
+      }
+
+      if (!authorized) {
+        return c.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "Not authorized to access this message attachment",
             },
           },
           403,

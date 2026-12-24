@@ -9,7 +9,9 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Download,
   Edit3,
+  FileCheck2,
   Plus,
   PlusCircle,
   Save,
@@ -33,6 +35,7 @@ import type {
   BulkAttendanceEntry,
   ClassStudentSummary,
   DayOfWeek,
+  LeaveRequest,
   SchoolClassSummary,
   TeacherQuotaAllocationResult,
   TimetableConflict,
@@ -42,13 +45,16 @@ import { useI18n } from "../../i18n/context";
 import {
   allocateTeacherQuotas,
   ApiError,
+  buildStorageDownloadUrl,
   bulkMarkAttendance,
   bulkSaveSchoolTimetable,
   createTimetableSlot,
   deleteTimetableSlot,
   fetchClassAttendance,
+  fetchClassLeaveRequests,
   listClassTimetable,
   listSchoolTimetable,
+  reviewClassLeaveRequestApi,
   updateTimetableSlot,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
@@ -133,8 +139,26 @@ export function AttendanceTimetablePanel({
   >({});
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [savingAttendance, setSavingAttendance] = useState(false);
+  const [notifyGuardiansOnAnomaly, setNotifyGuardiansOnAnomaly] = useState(true);
   const [attNotice, setAttNotice] = useState<string | null>(null);
   const [attError, setAttError] = useState<string | null>(null);
+
+  // Leave Review Queue State
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+  const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
+  const [leaveFeedback, setLeaveFeedback] = useState<string | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
+
+  const loadClassLeaves = useCallback(async () => {
+    if (!selectedClassId) return;
+    try {
+      const res = await fetchClassLeaveRequests(selectedClassId);
+      setLeaveRequests(res.leaveRequests);
+    } catch {
+      // ignore transient leave queue fetch errors
+    }
+  }, [selectedClassId]);
 
   const loadAttendance = useCallback(async () => {
     if (!selectedClassId) return;
@@ -177,8 +201,36 @@ export function AttendanceTimetablePanel({
   useEffect(() => {
     if (mode === "attendance" && selectedClassId) {
       void loadAttendance();
+      void loadClassLeaves();
     }
-  }, [mode, selectedClassId, recordDate, loadAttendance]);
+  }, [mode, selectedClassId, recordDate, loadAttendance, loadClassLeaves]);
+
+  async function handleReviewLeave(leaveId: string, decision: "approved" | "rejected") {
+    if (!selectedClassId) return;
+    setReviewingLeaveId(leaveId);
+    setLeaveFeedback(null);
+    setLeaveError(null);
+    try {
+      const res = await reviewClassLeaveRequestApi(selectedClassId, leaveId, {
+        decision,
+        reviewNote: reviewNotes[leaveId]?.trim() || undefined,
+      });
+      setLeaveFeedback(
+        decision === "approved"
+          ? t.loop9.leaveApprovedSuccess.replace("{days}", String(res.syncedAttendanceDays))
+          : t.loop9.leaveRejectedSuccess,
+      );
+      await loadClassLeaves();
+      if (decision === "approved") {
+        await loadAttendance();
+        await onRefreshDashboard();
+      }
+    } catch (err) {
+      setLeaveError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReviewingLeaveId(null);
+    }
+  }
 
   const hasUnsavedAttendance = useMemo(() => {
     if (mode !== "attendance") return false;
@@ -249,6 +301,7 @@ export function AttendanceTimetablePanel({
       await bulkMarkAttendance(selectedClassId, {
         recordDate,
         records,
+        notifyGuardiansOnAnomaly,
       });
       setAttNotice(t.teacher.attSavedSuccess);
       await loadAttendance();
@@ -808,14 +861,152 @@ export function AttendanceTimetablePanel({
 
       {/* Attendance Mode */}
       {mode === "attendance" && (
-        <div className="grid gap-6 xl:grid-cols-5">
+        <div className="space-y-6">
+          {/* Teacher Pending Leave Requests Queue */}
+          <section
+            data-testid="teacher-leave-queue"
+            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <FileCheck2 className="h-5 w-5 text-indigo-600" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {t.loop9.leaveReviewQueueTitle}
+                </h3>
+                {leaveRequests.filter((r) => r.status === "pending").length > 0 && (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 tabular-nums">
+                    {leaveRequests.filter((r) => r.status === "pending").length}{" "}
+                    {t.loop9.leavePendingBadge}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {leaveFeedback && (
+              <p className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                {leaveFeedback}
+              </p>
+            )}
+            {leaveError && (
+              <p className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                {leaveError}
+              </p>
+            )}
+
+            {leaveRequests.length === 0 ? (
+              <p className="text-xs text-slate-500">{t.loop9.leaveEmpty}</p>
+            ) : (
+              <div className="space-y-2.5">
+                {leaveRequests.map((lr) => {
+                  const isPending = lr.status === "pending";
+                  const statusBadge =
+                    lr.status === "approved"
+                      ? "bg-emerald-100 text-emerald-700"
+                      : lr.status === "rejected"
+                        ? "bg-rose-100 text-rose-700"
+                        : lr.status === "cancelled"
+                          ? "bg-slate-100 text-slate-500"
+                          : "bg-amber-100 text-amber-800";
+                  const statusText =
+                    lr.status === "approved"
+                      ? t.loop9.leaveStatusApproved
+                      : lr.status === "rejected"
+                        ? t.loop9.leaveStatusRejected
+                        : lr.status === "cancelled"
+                          ? t.loop9.leaveStatusCancelled
+                          : t.loop9.leaveStatusPending;
+                  return (
+                    <div
+                      key={lr.id}
+                      className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-slate-900">
+                              {pick(lr.studentName ?? lr.studentId, lr.studentNameEn ?? lr.studentName ?? lr.studentId)}
+                            </span>
+                            <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                              {lr.leaveType === "sick"
+                                ? t.loop9.leaveTypeSick
+                                : t.loop9.leaveTypePersonal}
+                            </span>
+                            <span className="text-xs text-slate-600 tabular-nums">
+                              {lr.startDate} ~ {lr.endDate}
+                            </span>
+                            <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
+                              {statusText}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700">{lr.reason}</p>
+                          {lr.attachmentKey && (
+                            <a
+                              href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                            >
+                              <Download className="h-3 w-3" />
+                              <span>{lr.attachmentName || t.loop9.leaveViewAttachment}</span>
+                            </a>
+                          )}
+                        </div>
+
+                        {isPending && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={reviewNotes[lr.id] ?? ""}
+                              onChange={(e) =>
+                                setReviewNotes((prev) => ({ ...prev, [lr.id]: e.target.value }))
+                              }
+                              placeholder={t.loop9.leaveReviewNotePlaceholder}
+                              className="w-44 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-800"
+                            />
+                            <button
+                              type="button"
+                              disabled={reviewingLeaveId === lr.id}
+                              onClick={() => void handleReviewLeave(lr.id, "approved")}
+                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {t.loop9.leaveApproveBtn}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={reviewingLeaveId === lr.id}
+                              onClick={() => void handleReviewLeave(lr.id, "rejected")}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              {t.loop9.leaveRejectBtn}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          <div className="grid gap-6 xl:grid-cols-5">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-3">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div className="text-sm font-semibold text-slate-900">
                 {activeClass ? pick(activeClass.className, activeClass.classNameEn) : ""} ·{" "}
                 {recordDate}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    data-testid="notify-guardians-checkbox"
+                    checked={notifyGuardiansOnAnomaly}
+                    onChange={(e) => setNotifyGuardiansOnAnomaly(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-indigo-600"
+                  />
+                  <span>{t.loop9.attNotifyGuardiansLabel}</span>
+                </label>
                 <button
                   type="button"
                   onClick={handleMarkAllPresent}
@@ -1052,6 +1243,7 @@ export function AttendanceTimetablePanel({
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
 

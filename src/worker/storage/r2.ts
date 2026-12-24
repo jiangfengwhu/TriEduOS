@@ -6,7 +6,9 @@ export type StorageCategory =
   | "lesson-materials"
   | "avatars"
   | "announcements"
-  | "mistake-photos";
+  | "mistake-photos"
+  | "leave-attachments"
+  | "messages";
 
 export interface BuildObjectKeyParams {
   schoolId?: string;
@@ -52,6 +54,8 @@ export function parseCategoryFromKey(key: string): StorageCategory {
   if (key.includes("/avatars/")) return "avatars";
   if (key.includes("/announcements/")) return "announcements";
   if (key.includes("/mistake-photos/")) return "mistake-photos";
+  if (key.includes("/leave-attachments/")) return "leave-attachments";
+  if (key.includes("/messages/")) return "messages";
   return "lesson-materials";
 }
 

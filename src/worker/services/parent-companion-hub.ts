@@ -1,13 +1,18 @@
 import type {
   AIGradeSuggestion,
+  AIRequestProviderConfig,
   AnnouncementItem,
   AttendanceItem,
   AuthUser,
+  CreateLeaveRequestInput,
   DayOfWeek,
   HomeSchoolContactParent,
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
   K12Stage,
+  LeaveRequest,
+  LeaveRequestStatus,
+  LeaveType,
   Locale,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
@@ -22,9 +27,12 @@ import type {
   StudentTimetableSlot,
   TeacherThreadsResponse,
   ThreadMessagesResponse,
+  TranslateMessageResponse,
   UserRole,
 } from "../../shared/types";
+import { createAIRegistry } from "../ai/registry";
 import type { ParentWeeklyReportAIContext, ParentWeeklyReportAIResult } from "../ai/structured";
+import type { Env } from "../env";
 import { WorkbenchError } from "./teacher-workbench";
 
 const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -1501,7 +1509,7 @@ export class ParentCompanionHubService {
 
       const latestRow = await db
         .prepare(
-          `SELECT body, created_at
+          `SELECT body, attachment_name, recalled_at, created_at
            FROM home_school_messages
            WHERE student_user_id = ?
              AND (
@@ -1512,10 +1520,25 @@ export class ParentCompanionHubService {
            LIMIT 1`,
         )
         .bind(studentId, parent.id, teacher.teacherId, teacher.teacherId, parent.id)
-        .first<{ body: string; created_at: string }>();
+        .first<{
+          body: string;
+          attachment_name: string | null;
+          recalled_at: string | null;
+          created_at: string;
+        }>();
 
       const unreadCount = Number(unreadRow?.cnt ?? 0);
       totalUnread += unreadCount;
+
+      const latestPreview = latestRow
+        ? latestRow.recalled_at
+          ? "[已撤回 / Recalled]"
+          : latestRow.body
+            ? latestRow.body.slice(0, 80)
+            : latestRow.attachment_name
+              ? `[附件] ${latestRow.attachment_name}`.slice(0, 80)
+              : null
+        : null;
 
       teachers.push({
         teacherId: teacher.teacherId,
@@ -1529,7 +1552,7 @@ export class ParentCompanionHubService {
         subjectsEn: teacher.subjectsEn,
         unreadCount,
         lastMessageAt: latestRow?.created_at ?? null,
-        lastMessagePreview: latestRow?.body ? latestRow.body.slice(0, 80) : null,
+        lastMessagePreview: latestPreview,
       });
     }
 
@@ -1606,9 +1629,21 @@ export class ParentCompanionHubService {
     const childLink = await this.ensureParentLinkedToChild(parent, studentId);
     const { classId } = await this.ensureTeacherEligibleForChild(studentId, teacherId);
 
-    const body = req.body?.trim();
-    if (!body) {
-      throw new WorkbenchError(400, "VALIDATION_ERROR", "Message body is required");
+    const body = req.body?.trim() ?? "";
+    const attachmentKey = req.attachmentKey?.trim() || null;
+    if (!body && !attachmentKey) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Message body or attachment is required",
+      );
+    }
+    if (
+      attachmentKey &&
+      (!attachmentKey.startsWith(`schools/${parent.schoolId}/messages/`) ||
+        attachmentKey.includes(".."))
+    ) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Invalid message attachment key");
     }
     const subject = req.subject?.trim() ?? "";
 
@@ -1620,6 +1655,10 @@ export class ParentCompanionHubService {
       studentUserId: studentId,
       subject,
       body,
+      attachmentKey,
+      attachmentName: attachmentKey ? req.attachmentName?.trim() || null : null,
+      attachmentMime: attachmentKey ? req.attachmentMime?.trim() || null : null,
+      attachmentSize: attachmentKey && typeof req.attachmentSize === "number" ? req.attachmentSize : null,
     });
   }
 
@@ -1710,7 +1749,7 @@ export class ParentCompanionHubService {
 
       const latestRow = await db
         .prepare(
-          `SELECT body, created_at
+          `SELECT body, attachment_name, recalled_at, created_at
            FROM home_school_messages
            WHERE student_user_id = ?
              AND (
@@ -1721,10 +1760,25 @@ export class ParentCompanionHubService {
            LIMIT 1`,
         )
         .bind(r.student_id, teacher.id, r.parent_id, r.parent_id, teacher.id)
-        .first<{ body: string; created_at: string }>();
+        .first<{
+          body: string;
+          attachment_name: string | null;
+          recalled_at: string | null;
+          created_at: string;
+        }>();
 
       const unreadCount = Number(unreadRow?.cnt ?? 0);
       totalUnread += unreadCount;
+
+      const latestPreview = latestRow
+        ? latestRow.recalled_at
+          ? "[已撤回 / Recalled]"
+          : latestRow.body
+            ? latestRow.body.slice(0, 80)
+            : latestRow.attachment_name
+              ? `[附件] ${latestRow.attachment_name}`.slice(0, 80)
+              : null
+        : null;
 
       contacts.push({
         parentId: r.parent_id,
@@ -1740,7 +1794,7 @@ export class ParentCompanionHubService {
         classNameEn: r.class_name_en,
         unreadCount,
         lastMessageAt: latestRow?.created_at ?? null,
-        lastMessagePreview: latestRow?.body ? latestRow.body.slice(0, 80) : null,
+        lastMessagePreview: latestPreview,
       });
     }
 
@@ -1772,9 +1826,21 @@ export class ParentCompanionHubService {
   ): Promise<HomeSchoolThreadMessage> {
     const { classId } = await this.ensureTeacherCanMessageParent(teacher, studentId, parentId);
 
-    const body = req.body?.trim();
-    if (!body) {
-      throw new WorkbenchError(400, "VALIDATION_ERROR", "Message body is required");
+    const body = req.body?.trim() ?? "";
+    const attachmentKey = req.attachmentKey?.trim() || null;
+    if (!body && !attachmentKey) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Message body or attachment is required",
+      );
+    }
+    if (
+      attachmentKey &&
+      (!attachmentKey.startsWith(`schools/${teacher.schoolId}/messages/`) ||
+        attachmentKey.includes(".."))
+    ) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Invalid message attachment key");
     }
     const subject = req.subject?.trim() ?? "";
 
@@ -1786,7 +1852,400 @@ export class ParentCompanionHubService {
       studentUserId: studentId,
       subject,
       body,
+      attachmentKey,
+      attachmentName: attachmentKey ? req.attachmentName?.trim() || null : null,
+      attachmentMime: attachmentKey ? req.attachmentMime?.trim() || null : null,
+      attachmentSize: attachmentKey && typeof req.attachmentSize === "number" ? req.attachmentSize : null,
     });
+  }
+
+  async recallMessage(user: AuthUser, messageId: string): Promise<{ id: string; recalledAt: string; recalledBy: string }> {
+    const db = this.requireDb();
+    const row = await db
+      .prepare(
+        `SELECT id, sender_user_id, created_at, recalled_at
+         FROM home_school_messages
+         WHERE id = ?
+         LIMIT 1`,
+      )
+      .bind(messageId)
+      .first<{
+        id: string;
+        sender_user_id: string;
+        created_at: string;
+        recalled_at: string | null;
+      }>();
+
+    if (!row) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Message not found");
+    }
+    if (row.sender_user_id !== user.id) {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only the sender can recall this message");
+    }
+    if (row.recalled_at) {
+      return { id: row.id, recalledAt: row.recalled_at, recalledBy: user.id };
+    }
+
+    const createdMs = Date.parse(row.created_at);
+    const elapsedMs = Date.now() - createdMs;
+    if (Number.isFinite(createdMs) && elapsedMs > 120_000) {
+      throw new WorkbenchError(
+        409,
+        "RECALL_WINDOW_EXPIRED",
+        "Messages can only be recalled within 2 minutes of sending",
+      );
+    }
+
+    const recalledAt = new Date().toISOString();
+    await db
+      .prepare("UPDATE home_school_messages SET recalled_at = ?, recalled_by = ? WHERE id = ?")
+      .bind(recalledAt, user.id, messageId)
+      .run();
+
+    return { id: row.id, recalledAt, recalledBy: user.id };
+  }
+
+  async translateMessage(
+    user: AuthUser,
+    messageId: string,
+    targetLocale: Locale,
+    env: Env,
+    aiConfig?: AIRequestProviderConfig,
+  ): Promise<TranslateMessageResponse> {
+    if (targetLocale !== "zh-CN" && targetLocale !== "en") {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "targetLocale must be 'zh-CN' or 'en'");
+    }
+
+    const db = this.requireDb();
+    const row = await db
+      .prepare(
+        `SELECT id, sender_user_id, recipient_user_id, body, recalled_at, translations_json
+         FROM home_school_messages
+         WHERE id = ?
+         LIMIT 1`,
+      )
+      .bind(messageId)
+      .first<{
+        id: string;
+        sender_user_id: string;
+        recipient_user_id: string;
+        body: string;
+        recalled_at: string | null;
+        translations_json: string | null;
+      }>();
+
+    if (!row) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Message not found");
+    }
+    if (row.sender_user_id !== user.id && row.recipient_user_id !== user.id && user.role !== "admin") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Not authorized to translate this message");
+    }
+    if (row.recalled_at) {
+      throw new WorkbenchError(410, "MESSAGE_RECALLED", "Cannot translate a recalled message");
+    }
+
+    const body = row.body.trim();
+    if (!body) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Message has no text content to translate");
+    }
+    if (body.length > 2000) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Message exceeds maximum translation length of 2000 characters",
+      );
+    }
+
+    const cachedTranslations = safeParseJson<Partial<Record<Locale, string>>>(
+      row.translations_json,
+      {},
+    );
+    const existing = cachedTranslations[targetLocale];
+    if (typeof existing === "string" && existing.trim().length > 0) {
+      return {
+        messageId: row.id,
+        targetLocale,
+        translatedText: existing,
+        cached: true,
+      };
+    }
+
+    const registry = createAIRegistry(env);
+    const hasCustomKey = Boolean(aiConfig?.apiKey?.trim());
+    const activeProvider = registry.getActiveProviderId();
+    const explicitMockMode = env.AI_DEFAULT_PROVIDER === "mock";
+    if (activeProvider === "mock" && !explicitMockMode && !hasCustomKey) {
+      throw new WorkbenchError(
+        503,
+        "AI_NOT_CONFIGURED",
+        "AI translation service is not configured in this environment",
+      );
+    }
+
+    const targetLanguageLabel = targetLocale === "zh-CN" ? "Simplified Chinese (简体中文)" : "English";
+    const providerToUse =
+      aiConfig?.provider && aiConfig.provider !== "mock" ? aiConfig.provider : activeProvider;
+
+    const aiRes = await registry.chat({
+      provider: providerToUse,
+      model: aiConfig?.model,
+      apiKey: aiConfig?.apiKey,
+      baseUrl: aiConfig?.baseUrl,
+      role: user.role === "teacher" ? "teacher" : "parent",
+      locale: targetLocale,
+      allowFallback: false,
+      messages: [
+        {
+          role: "system",
+          content: `You are a precise K-12 home-school translator. Translate the user's message faithfully into ${targetLanguageLabel}. Output ONLY the translated text without explanations or markdown quotes.`,
+        },
+        {
+          role: "user",
+          content: body,
+        },
+      ],
+    });
+
+    const translatedText = aiRes.reply.trim();
+    const updatedCache: Partial<Record<Locale, string>> = {
+      ...cachedTranslations,
+      [targetLocale]: translatedText,
+    };
+
+    await db
+      .prepare("UPDATE home_school_messages SET translations_json = ? WHERE id = ?")
+      .bind(JSON.stringify(updatedCache), row.id)
+      .run();
+
+    return {
+      messageId: row.id,
+      targetLocale,
+      translatedText,
+      cached: false,
+      provider: aiRes.provider,
+    };
+  }
+
+  // ==================== 4. Parent Student Leave Requests ====================
+
+  async listParentLeaveRequests(parent: AuthUser, studentId: string): Promise<LeaveRequest[]> {
+    await this.ensureParentLinkedToChild(parent, studentId);
+    const db = this.requireDb();
+    const rows = await db
+      .prepare(
+        `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                rv.display_name AS reviewer_name, rv.display_name_en AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         LEFT JOIN users rv ON rv.id = lr.reviewer_id
+         WHERE lr.student_id = ? AND lr.parent_id = ?
+         ORDER BY lr.created_at DESC
+         LIMIT 50`,
+      )
+      .bind(studentId, parent.id)
+      .all<LeaveRequestJoinRow>();
+
+    return (rows.results ?? []).map(mapLeaveRequestRow);
+  }
+
+  async createParentLeaveRequest(
+    parent: AuthUser,
+    studentId: string,
+    input: CreateLeaveRequestInput,
+  ): Promise<LeaveRequest> {
+    const childLink = await this.ensureParentLinkedToChild(parent, studentId);
+    const db = this.requireDb();
+
+    if (input.leaveType !== "sick" && input.leaveType !== "personal") {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "leaveType must be 'sick' or 'personal'");
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.endDate)) {
+      throw new WorkbenchError(400, "INVALID_DATE", "startDate and endDate must be YYYY-MM-DD");
+    }
+    const startMs = Date.parse(`${input.startDate}T00:00:00Z`);
+    const endMs = Date.parse(`${input.endDate}T00:00:00Z`);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || startMs > endMs) {
+      throw new WorkbenchError(400, "INVALID_DATE_RANGE", "startDate must be on or before endDate");
+    }
+    const daySpan = Math.floor((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1;
+    if (daySpan > 30) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_DATE_RANGE",
+        "A single leave request cannot exceed 30 days",
+      );
+    }
+
+    const reason = input.reason?.trim() ?? "";
+    if (!reason || reason.length > 1000) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Leave reason is required and must be at most 1000 characters",
+      );
+    }
+
+    const attachmentKey = input.attachmentKey?.trim() || null;
+    if (
+      attachmentKey &&
+      (!attachmentKey.startsWith(`schools/${parent.schoolId}/leave-attachments/`) ||
+        attachmentKey.includes(".."))
+    ) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Invalid leave attachment key");
+    }
+    const attachmentName = attachmentKey ? input.attachmentName?.trim() || null : null;
+
+    // Resolve enrolled class for the student
+    const enrolledClasses = await db
+      .prepare(
+        `SELECT ce.class_id, gc.class_name, gc.class_name_en
+         FROM class_enrollments ce
+         JOIN grades_classes gc ON gc.id = ce.class_id
+         WHERE ce.student_user_id = ?
+         ORDER BY ce.created_at ASC`,
+      )
+      .bind(studentId)
+      .all<{ class_id: string; class_name: string; class_name_en: string }>();
+
+    const classList = enrolledClasses.results ?? [];
+    let resolvedClass = input.classId
+      ? classList.find((c) => c.class_id === input.classId)
+      : classList[0];
+
+    if (!resolvedClass && !input.classId) {
+      // Fallback to role_profiles.class_id if enrollment row wasn't present
+      const rp = await db
+        .prepare(
+          `SELECT rp.class_id, gc.class_name, gc.class_name_en
+           FROM role_profiles rp
+           JOIN grades_classes gc ON gc.id = rp.class_id
+           WHERE rp.user_id = ? AND rp.class_id IS NOT NULL
+           LIMIT 1`,
+        )
+        .bind(studentId)
+        .first<{ class_id: string; class_name: string; class_name_en: string }>();
+      if (rp) resolvedClass = rp;
+    }
+
+    if (!resolvedClass) {
+      throw new WorkbenchError(
+        400,
+        "STUDENT_NOT_IN_CLASS",
+        "Student is not enrolled in the specified class",
+      );
+    }
+
+    const id = `lv_${crypto.randomUUID().slice(0, 12)}`;
+    const nowIso = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO leave_requests (
+           id, school_id, class_id, student_id, parent_id, leave_type,
+           start_date, end_date, reason, attachment_key, attachment_name,
+           status, reviewer_id, review_note, reviewed_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, '', NULL, ?, ?)`,
+      )
+      .bind(
+        id,
+        childLink.schoolId,
+        resolvedClass.class_id,
+        studentId,
+        parent.id,
+        input.leaveType,
+        input.startDate,
+        input.endDate,
+        reason,
+        attachmentKey,
+        attachmentName,
+        nowIso,
+        nowIso,
+      )
+      .run();
+
+    const row = await db
+      .prepare(
+        `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                NULL AS reviewer_name, NULL AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         WHERE lr.id = ?
+         LIMIT 1`,
+      )
+      .bind(id)
+      .first<LeaveRequestJoinRow>();
+
+    if (!row) {
+      throw new WorkbenchError(500, "INTERNAL_ERROR", "Failed to load created leave request");
+    }
+    return mapLeaveRequestRow(row);
+  }
+
+  async cancelParentLeaveRequest(
+    parent: AuthUser,
+    studentId: string,
+    requestId: string,
+  ): Promise<LeaveRequest> {
+    await this.ensureParentLinkedToChild(parent, studentId);
+    const db = this.requireDb();
+
+    const existing = await db
+      .prepare("SELECT id, parent_id, student_id, status FROM leave_requests WHERE id = ? LIMIT 1")
+      .bind(requestId)
+      .first<{ id: string; parent_id: string; student_id: string; status: LeaveRequestStatus }>();
+
+    if (!existing || existing.student_id !== studentId) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Leave request not found");
+    }
+    if (existing.parent_id !== parent.id) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You can only cancel your own leave requests");
+    }
+    if (existing.status !== "pending") {
+      throw new WorkbenchError(
+        409,
+        "LEAVE_CANNOT_CANCEL",
+        "Only pending leave requests can be cancelled",
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare("UPDATE leave_requests SET status = 'cancelled', updated_at = ? WHERE id = ?")
+      .bind(nowIso, requestId)
+      .run();
+
+    const row = await db
+      .prepare(
+        `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                rv.display_name AS reviewer_name, rv.display_name_en AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         LEFT JOIN users rv ON rv.id = lr.reviewer_id
+         WHERE lr.id = ?
+         LIMIT 1`,
+      )
+      .bind(requestId)
+      .first<LeaveRequestJoinRow>();
+
+    if (!row) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Leave request not found");
+    }
+    return mapLeaveRequestRow(row);
   }
 
   private async fetchAndMarkThreadMessages(
@@ -1815,6 +2274,8 @@ export class ParentCompanionHubService {
       .prepare(
         `SELECT m.id, m.class_id, m.student_user_id, m.sender_user_id, m.recipient_user_id,
                 m.subject, m.body, m.read_at, m.created_at,
+                m.attachment_key, m.attachment_name, m.attachment_mime, m.attachment_size,
+                m.recalled_at, m.recalled_by, m.translations_json,
                 su.display_name AS sender_name, su.display_name_en AS sender_name_en, su.role AS sender_role,
                 ru.display_name AS recipient_name, ru.display_name_en AS recipient_name_en
          FROM home_school_messages m
@@ -1838,6 +2299,13 @@ export class ParentCompanionHubService {
         body: string;
         read_at: string | null;
         created_at: string;
+        attachment_key: string | null;
+        attachment_name: string | null;
+        attachment_mime: string | null;
+        attachment_size: number | null;
+        recalled_at: string | null;
+        recalled_by: string | null;
+        translations_json: string | null;
         sender_name: string;
         sender_name_en: string;
         sender_role: UserRole;
@@ -1845,22 +2313,35 @@ export class ParentCompanionHubService {
         recipient_name_en: string;
       }>();
 
-    const messages: HomeSchoolThreadMessage[] = (rows.results ?? []).map((r) => ({
-      id: r.id,
-      classId: r.class_id,
-      studentUserId: r.student_user_id,
-      senderId: r.sender_user_id,
-      senderName: r.sender_name,
-      senderNameEn: r.sender_name_en,
-      senderRole: r.sender_role,
-      recipientId: r.recipient_user_id,
-      recipientName: r.recipient_name,
-      recipientNameEn: r.recipient_name_en,
-      subject: r.subject,
-      body: r.body,
-      readAt: r.read_at,
-      createdAt: r.created_at,
-    }));
+    const messages: HomeSchoolThreadMessage[] = (rows.results ?? []).map((r) => {
+      const isRecalled = Boolean(r.recalled_at);
+      return {
+        id: r.id,
+        classId: r.class_id,
+        studentUserId: r.student_user_id,
+        senderId: r.sender_user_id,
+        senderName: r.sender_name,
+        senderNameEn: r.sender_name_en,
+        senderRole: r.sender_role,
+        recipientId: r.recipient_user_id,
+        recipientName: r.recipient_name,
+        recipientNameEn: r.recipient_name_en,
+        subject: isRecalled ? "" : r.subject,
+        body: isRecalled ? "" : r.body,
+        readAt: r.read_at,
+        createdAt: r.created_at,
+        attachmentKey: isRecalled ? null : r.attachment_key,
+        attachmentName: isRecalled ? null : r.attachment_name,
+        attachmentMime: isRecalled ? null : r.attachment_mime,
+        attachmentSize: isRecalled ? null : r.attachment_size,
+        recalledAt: r.recalled_at,
+        recalledBy: r.recalled_by,
+        isRecalled,
+        translations: isRecalled
+          ? undefined
+          : safeParseJson<Partial<Record<Locale, string>>>(r.translations_json, {}),
+      };
+    });
 
     return {
       studentId,
@@ -1878,6 +2359,10 @@ export class ParentCompanionHubService {
     studentUserId: string;
     subject: string;
     body: string;
+    attachmentKey?: string | null;
+    attachmentName?: string | null;
+    attachmentMime?: string | null;
+    attachmentSize?: number | null;
   }): Promise<HomeSchoolThreadMessage> {
     const db = this.requireDb();
     const recipient = await db
@@ -1896,8 +2381,9 @@ export class ParentCompanionHubService {
       .prepare(
         `INSERT INTO home_school_messages (
            id, school_id, class_id, sender_user_id, recipient_user_id,
-           student_user_id, subject, body, read_at, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+           student_user_id, subject, body, read_at, created_at,
+           attachment_key, attachment_name, attachment_mime, attachment_size
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -1909,6 +2395,10 @@ export class ParentCompanionHubService {
         input.subject,
         input.body,
         nowIso,
+        input.attachmentKey ?? null,
+        input.attachmentName ?? null,
+        input.attachmentMime ?? null,
+        input.attachmentSize ?? null,
       )
       .run();
 
@@ -1927,6 +2417,72 @@ export class ParentCompanionHubService {
       body: input.body,
       readAt: null,
       createdAt: nowIso,
+      attachmentKey: input.attachmentKey ?? null,
+      attachmentName: input.attachmentName ?? null,
+      attachmentMime: input.attachmentMime ?? null,
+      attachmentSize: input.attachmentSize ?? null,
+      recalledAt: null,
+      recalledBy: null,
+      isRecalled: false,
+      translations: {},
     };
   }
+}
+
+interface LeaveRequestJoinRow {
+  id: string;
+  school_id: string;
+  class_id: string;
+  class_name: string;
+  class_name_en: string;
+  student_id: string;
+  student_name: string;
+  student_name_en: string;
+  parent_id: string;
+  parent_name: string;
+  parent_name_en: string;
+  leave_type: LeaveType;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  attachment_key: string | null;
+  attachment_name: string | null;
+  status: LeaveRequestStatus;
+  reviewer_id: string | null;
+  reviewer_name: string | null;
+  reviewer_name_en: string | null;
+  review_note: string;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapLeaveRequestRow(row: LeaveRequestJoinRow): LeaveRequest {
+  return {
+    id: row.id,
+    schoolId: row.school_id,
+    classId: row.class_id,
+    className: row.class_name,
+    classNameEn: row.class_name_en,
+    studentId: row.student_id,
+    studentName: row.student_name,
+    studentNameEn: row.student_name_en,
+    parentId: row.parent_id,
+    parentName: row.parent_name,
+    parentNameEn: row.parent_name_en,
+    leaveType: row.leave_type,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    reason: row.reason,
+    attachmentKey: row.attachment_key,
+    attachmentName: row.attachment_name,
+    status: row.status,
+    reviewerId: row.reviewer_id,
+    reviewerName: row.reviewer_name,
+    reviewerNameEn: row.reviewer_name_en,
+    reviewNote: row.review_note ?? "",
+    reviewedAt: row.reviewed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }

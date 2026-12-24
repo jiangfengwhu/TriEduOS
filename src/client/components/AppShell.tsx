@@ -32,6 +32,7 @@ import type {
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
 import { useTheme, type AppearanceTheme } from "../theme/context";
+import { NotificationCenterPopover } from "./NotificationCenterPopover";
 
 export interface NavItem {
   id: string;
@@ -53,6 +54,9 @@ interface AppShellProps {
   onOpenAIModal: () => void;
   onOpenChangePassword?: () => void;
   unreadMessageCount?: number;
+  unreadNotificationCount?: number;
+  onUnreadNotificationCountChange?: (count: number) => void;
+  onNavigateNotification?: (targetView: string | null, childStudentId?: string | null) => void;
   children: ReactNode;
 }
 
@@ -80,6 +84,9 @@ export function AppShell({
   onOpenAIModal,
   onOpenChangePassword,
   unreadMessageCount = 0,
+  unreadNotificationCount = 0,
+  onUnreadNotificationCountChange,
+  onNavigateNotification,
   children,
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
@@ -341,7 +348,7 @@ export function AppShell({
           </div>
         </div>
 
-        {!authUser.isDemo && onOpenChangePassword && (
+        {onOpenChangePassword && (
           <button
             type="button"
             onClick={() => {
@@ -547,10 +554,19 @@ export function AppShell({
               </button>
             </div>
 
-            {/* Non-demo Account Security Button */}
-            {!authUser.isDemo && onOpenChangePassword && (
+            {/* Notification Center Bell (All 3 Roles) */}
+            <NotificationCenterPopover
+              role={role}
+              unreadCount={unreadNotificationCount}
+              onUnreadCountChange={(count) => onUnreadNotificationCountChange?.(count)}
+              onNavigate={onNavigateNotification}
+            />
+
+            {/* Account & Security Button */}
+            {onOpenChangePassword && (
               <button
                 type="button"
+                data-testid="account-settings-button"
                 onClick={onOpenChangePassword}
                 title={t.auth.accountSecurityButton}
                 aria-label={t.auth.accountSecurityButton}

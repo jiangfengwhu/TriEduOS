@@ -20,6 +20,7 @@ import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
 import {
   fetchAIProviders,
   fetchCurrentUser,
+  fetchNotificationsApi,
   fetchParentUnreadSummary,
   fetchTeacherMessageThreads,
   fetchWorkspace,
@@ -56,6 +57,7 @@ function TriEduOSAppInner() {
   const [aiModalOpen, setAIModalOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
@@ -162,7 +164,7 @@ function TriEduOSAppInner() {
     };
   }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
 
-  // Load & sync unread home-school message badge count for parent & teacher roles
+  // Load & sync unread notifications (all 3 roles) + home-school message badge (parent & teacher)
   const refreshUnreadCount = useCallback(async (targetRole: WorkspaceRole) => {
     unreadAbortRef.current?.abort();
     const controller = new AbortController();
@@ -170,16 +172,37 @@ function TriEduOSAppInner() {
     const seq = ++unreadSeqRef.current;
 
     try {
+      const notifPromise = fetchNotificationsApi(
+        { unreadOnly: true, limit: 1 },
+        controller.signal,
+      )
+        .then((res) => {
+          if (!controller.signal.aborted && seq === unreadSeqRef.current) {
+            setUnreadNotificationCount(res.unreadCount);
+          }
+        })
+        .catch(() => {
+          // Ignore transient notification polling errors
+        });
+
       if (targetRole === "parent") {
-        const res = await fetchParentUnreadSummary(controller.signal);
+        const [res] = await Promise.all([
+          fetchParentUnreadSummary(controller.signal),
+          notifPromise,
+        ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
         setUnreadMessageCount(res.totalUnread);
         setUnreadByChild(res.unreadByChild ?? {});
       } else if (targetRole === "teacher") {
-        const res = await fetchTeacherMessageThreads(undefined, controller.signal);
+        const [res] = await Promise.all([
+          fetchTeacherMessageThreads(undefined, controller.signal),
+          notifPromise,
+        ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
         setUnreadMessageCount(res.totalUnread);
       } else {
+        await notifPromise;
+        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
         setUnreadMessageCount(0);
         setUnreadByChild({});
       }
@@ -189,10 +212,11 @@ function TriEduOSAppInner() {
   }, []);
 
   useEffect(() => {
-    if (!authUser || reauthRequired || (role !== "parent" && role !== "teacher")) {
+    if (!authUser || reauthRequired) {
       unreadAbortRef.current?.abort();
-      if (!authUser || (role !== "parent" && role !== "teacher")) {
+      if (!authUser) {
         setUnreadMessageCount(0);
+        setUnreadNotificationCount(0);
         setUnreadByChild({});
       }
       return;
@@ -297,7 +321,20 @@ function TriEduOSAppInner() {
       setAIModalOpen(false);
       setChangePasswordOpen(false);
       setUnreadMessageCount(0);
+      setUnreadNotificationCount(0);
       setError(null);
+    }
+  }
+
+  function handleNavigateNotification(
+    targetView: string | null,
+    childStudentId?: string | null,
+  ) {
+    if (role === "parent" && childStudentId) {
+      setSelectedChildId(childStudentId);
+    }
+    if (targetView) {
+      setActiveTab(targetView);
     }
   }
 
@@ -335,6 +372,9 @@ function TriEduOSAppInner() {
       onOpenAIModal={() => setAIModalOpen(true)}
       onOpenChangePassword={() => setChangePasswordOpen(true)}
       unreadMessageCount={unreadMessageCount}
+      unreadNotificationCount={unreadNotificationCount}
+      onUnreadNotificationCountChange={setUnreadNotificationCount}
+      onNavigateNotification={handleNavigateNotification}
     >
       {error && dashboard && (
         <InlineErrorAlert
@@ -425,12 +465,16 @@ function TriEduOSAppInner() {
         />
       )}
 
-      {!authUser.isDemo && (
-        <ChangePasswordModal
-          open={changePasswordOpen}
-          onClose={() => setChangePasswordOpen(false)}
-        />
-      )}
+      <ChangePasswordModal
+        open={changePasswordOpen}
+        onClose={() => setChangePasswordOpen(false)}
+        authUser={authUser}
+        onUserUpdated={(updatedUser) => {
+          setAuthUser(updatedUser);
+          void loadWorkspace(role, selectedChildId);
+        }}
+        onSignOut={() => void handleSignOut()}
+      />
 
       <ReAuthModal
         open={reauthRequired}

@@ -1,4 +1,5 @@
 import type {
+  ActiveSessionsResponse,
   AIChatRequest,
   AIChatResponse,
   AIGradeSuggestion,
@@ -10,6 +11,7 @@ import type {
   AnnouncementReceiptsResponse,
   AssignmentItem,
   AuthSessionResponse,
+  AuthUser,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BulkAttendanceRequest,
@@ -20,6 +22,7 @@ import type {
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
   CreateAssignmentRequest,
+  CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
   CreateTimetableSlotRequest,
@@ -41,13 +44,23 @@ import type {
   ImportOerSourceRequest,
   K12Stage,
   KnowledgeGraphResponse,
+  LeaveRequest,
   LessonPlanItem,
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
+  NotificationItem,
+  NotificationListResponse,
+  NotificationPreferences,
   OerQuestionItem,
   OerSourceItem,
   ParentChildHubResponse,
+  ReviewLeaveRequestInput,
+  ReviewLeaveRequestResponse,
+  TranslateMessageRequest,
+  TranslateMessageResponse,
+  UpdateNotificationPreferencesRequest,
+  UpdateProfileRequest,
   ParentLinkCodeInfo,
   ParentThreadsResponse,
   ParentUnreadSummaryResponse,
@@ -579,7 +592,14 @@ export function uploadStorageMaterial(payload: {
 
 export async function uploadStorageFile(payload: {
   file: File;
-  category: "homework" | "lesson-materials" | "avatars" | "announcements" | "mistake-photos";
+  category:
+    | "homework"
+    | "lesson-materials"
+    | "avatars"
+    | "announcements"
+    | "mistake-photos"
+    | "leave-attachments"
+    | "messages";
   scopeId: string;
 }): Promise<{ object: StorageObjectSummary }> {
   const formData = new FormData();
@@ -1476,6 +1496,180 @@ export function importOerSourceApi(
 ): Promise<{ source: OerSourceItem; importedQuestions: number; createdNodes: number }> {
   return requestJson("/oer/import", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+// -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
+
+export function fetchParentLeaveRequests(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<{ leaveRequests: LeaveRequest[] }> {
+  return requestJson<{ leaveRequests: LeaveRequest[] }>(
+    `/parent/children/${encodeURIComponent(studentId)}/leave-requests`,
+    { signal },
+  );
+}
+
+export function createParentLeaveRequestApi(
+  studentId: string,
+  payload: CreateLeaveRequestInput,
+): Promise<{ leaveRequest: LeaveRequest }> {
+  return requestJson<{ leaveRequest: LeaveRequest }>(
+    `/parent/children/${encodeURIComponent(studentId)}/leave-requests`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function cancelParentLeaveRequestApi(
+  studentId: string,
+  requestId: string,
+): Promise<{ leaveRequest: LeaveRequest }> {
+  return requestJson<{ leaveRequest: LeaveRequest }>(
+    `/parent/children/${encodeURIComponent(studentId)}/leave-requests/${encodeURIComponent(requestId)}/cancel`,
+    { method: "PATCH" },
+  );
+}
+
+export function fetchClassLeaveRequests(
+  classId: string,
+  status?: string,
+  signal?: AbortSignal,
+): Promise<{ leaveRequests: LeaveRequest[] }> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return requestJson<{ leaveRequests: LeaveRequest[] }>(
+    `/classes/${encodeURIComponent(classId)}/leave-requests${qs}`,
+    { signal },
+  );
+}
+
+export function reviewClassLeaveRequestApi(
+  classId: string,
+  requestId: string,
+  payload: ReviewLeaveRequestInput,
+): Promise<ReviewLeaveRequestResponse> {
+  return requestJson<ReviewLeaveRequestResponse>(
+    `/classes/${encodeURIComponent(classId)}/leave-requests/${encodeURIComponent(requestId)}/review`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function recallMessageApi(
+  messageId: string,
+): Promise<{ id: string; recalledAt: string; recalledBy: string }> {
+  return requestJson<{ id: string; recalledAt: string; recalledBy: string }>(
+    `/messages/${encodeURIComponent(messageId)}/recall`,
+    { method: "DELETE" },
+  );
+}
+
+export function translateMessageApi(
+  messageId: string,
+  payload: TranslateMessageRequest,
+): Promise<TranslateMessageResponse> {
+  return requestJson<TranslateMessageResponse>(
+    `/messages/${encodeURIComponent(messageId)}/translate`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateParentChildRelationshipApi(
+  studentId: string,
+  relationship: "mother" | "father" | "guardian",
+): Promise<{ studentId: string; relationship: "mother" | "father" | "guardian" }> {
+  return requestJson<{ studentId: string; relationship: "mother" | "father" | "guardian" }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ relationship }),
+    },
+  );
+}
+
+export function unlinkParentChildApi(
+  studentId: string,
+): Promise<{ unlinked: boolean; studentId: string }> {
+  return requestJson<{ unlinked: boolean; studentId: string }>(
+    `/parent/children/${encodeURIComponent(studentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function updateUserProfileApi(
+  payload: UpdateProfileRequest,
+): Promise<{ user: AuthUser }> {
+  return requestJson<{ user: AuthUser }>("/auth/profile", {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchActiveSessionsApi(
+  signal?: AbortSignal,
+): Promise<ActiveSessionsResponse> {
+  return requestJson<ActiveSessionsResponse>("/auth/sessions", { signal });
+}
+
+export function revokeAllSessionsApi(
+  keepCurrent: boolean,
+): Promise<{ ok: boolean; keepCurrent: boolean }> {
+  return requestJson<{ ok: boolean; keepCurrent: boolean }>("/auth/sessions/revoke-all", {
+    method: "POST",
+    body: JSON.stringify({ keepCurrent }),
+  });
+}
+
+export function fetchNotificationsApi(
+  params?: { unreadOnly?: boolean; category?: string; limit?: number; offset?: number },
+  signal?: AbortSignal,
+): Promise<NotificationListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.unreadOnly) qs.set("unreadOnly", "1");
+  if (params?.category) qs.set("category", params.category);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  if (typeof params?.offset === "number") qs.set("offset", String(params.offset));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<NotificationListResponse>(`/notifications${suffix}`, { signal });
+}
+
+export function markNotificationReadApi(
+  id: string,
+): Promise<{ notification: NotificationItem }> {
+  return requestJson<{ notification: NotificationItem }>(
+    `/notifications/${encodeURIComponent(id)}/read`,
+    { method: "POST" },
+  );
+}
+
+export function markAllNotificationsReadApi(): Promise<{ markedCount: number }> {
+  return requestJson<{ markedCount: number }>("/notifications/read-all", {
+    method: "POST",
+  });
+}
+
+export function fetchNotificationPreferencesApi(
+  signal?: AbortSignal,
+): Promise<{ preferences: NotificationPreferences }> {
+  return requestJson<{ preferences: NotificationPreferences }>("/notification-preferences", {
+    signal,
+  });
+}
+
+export function updateNotificationPreferencesApi(
+  payload: UpdateNotificationPreferencesRequest,
+): Promise<{ preferences: NotificationPreferences }> {
+  return requestJson<{ preferences: NotificationPreferences }>("/notification-preferences", {
+    method: "PUT",
     body: JSON.stringify(payload),
   });
 }

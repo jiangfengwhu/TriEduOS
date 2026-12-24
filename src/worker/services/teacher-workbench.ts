@@ -32,12 +32,17 @@ import type {
   GradebookStudentRow,
   GradebookWeakPoint,
   K12Stage,
+  LeaveRequest,
+  LeaveRequestStatus,
+  LeaveType,
   LessonPlanExercise,
   LessonPlanFlowStep,
   LessonPlanItem,
   QuizAnswerItem,
   RemindAnnouncementUnreadResponse,
   RemindMissingSubmissionsResponse,
+  ReviewLeaveRequestInput,
+  ReviewLeaveRequestResponse,
   RubricScoreItem,
   SubmissionItem,
   SubmissionStatus,
@@ -1880,6 +1885,7 @@ export class TeacherWorkbenchService {
     classId: string,
     recordDate: string,
     entries: BulkAttendanceEntry[],
+    notifyGuardiansOnAnomaly = false,
   ): Promise<ClassAttendanceResponse> {
     await this.ensureTeacherOwnsClass(user, classId);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(recordDate)) {
@@ -1891,10 +1897,10 @@ export class TeacherWorkbenchService {
 
     const db = this.requireDb();
     const enrolledStudents = await this.listClassStudents(user, classId);
-    const enrolledIds = new Set(enrolledStudents.map((s) => s.studentId));
+    const enrolledById = new Map(enrolledStudents.map((s) => [s.studentId, s]));
 
     for (const entry of entries) {
-      if (!entry.studentUserId || !enrolledIds.has(entry.studentUserId)) {
+      if (!entry.studentUserId || !enrolledById.has(entry.studentUserId)) {
         throw new WorkbenchError(
           400,
           "STUDENT_NOT_IN_CLASS",
@@ -1923,7 +1929,260 @@ export class TeacherWorkbenchService {
         .run();
     }
 
-    return this.getClassAttendance(user, classId, recordDate);
+    let notifiedParentsCount = 0;
+    if (notifyGuardiansOnAnomaly) {
+      const anomalyEntries = entries.filter(
+        (e) => e.status === "absent" || e.status === "late",
+      );
+      if (anomalyEntries.length > 0) {
+        const clsRow = await db
+          .prepare("SELECT class_name, class_name_en FROM grades_classes WHERE id = ? LIMIT 1")
+          .bind(classId)
+          .first<{ class_name: string; class_name_en: string }>();
+        const className = clsRow?.class_name ?? classId;
+        const nowIso = new Date().toISOString();
+
+        for (const anomaly of anomalyEntries) {
+          const student = enrolledById.get(anomaly.studentUserId);
+          const links = await db
+            .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
+            .bind(anomaly.studentUserId)
+            .all<{ parent_user_id: string }>();
+
+          const statusLabelZh = anomaly.status === "absent" ? "缺勤" : "迟到";
+          const statusLabelEn = anomaly.status === "absent" ? "Absent" : "Late";
+          const noteSuffix = anomaly.noteZh?.trim() ? `（备注：${anomaly.noteZh.trim()}）` : "";
+
+          for (const link of links.results ?? []) {
+            const msgId = `msg_${crypto.randomUUID().slice(0, 12)}`;
+            await db
+              .prepare(
+                `INSERT INTO home_school_messages (
+                   id, school_id, class_id, sender_user_id, recipient_user_id,
+                   student_user_id, subject, body, read_at, created_at
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+              )
+              .bind(
+                msgId,
+                user.schoolId,
+                classId,
+                user.id,
+                link.parent_user_id,
+                anomaly.studentUserId,
+                `考勤提醒 / Attendance Alert (${recordDate})`,
+                `${student?.displayName ?? anomaly.studentUserId} 于 ${recordDate} 在 ${className} 考勤记录为「${statusLabelZh} / ${statusLabelEn}」${noteSuffix}。如有特殊情况请及时联系班主任。`,
+                nowIso,
+              )
+              .run();
+            notifiedParentsCount++;
+          }
+        }
+      }
+    }
+
+    const res = await this.getClassAttendance(user, classId, recordDate);
+    return {
+      ...res,
+      notifiedParentsCount,
+    };
+  }
+
+  // ==================== Student Leave Requests (Teacher Review) ====================
+
+  async listClassLeaveRequests(
+    user: AuthUser,
+    classId: string,
+    statusFilter?: string,
+  ): Promise<LeaveRequest[]> {
+    await this.ensureTeacherOwnsClass(user, classId);
+    const db = this.requireDb();
+
+    const validStatuses: LeaveRequestStatus[] = ["pending", "approved", "rejected", "cancelled"];
+    const status =
+      statusFilter && validStatuses.includes(statusFilter as LeaveRequestStatus)
+        ? (statusFilter as LeaveRequestStatus)
+        : undefined;
+
+    const sql = status
+      ? `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                rv.display_name AS reviewer_name, rv.display_name_en AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         LEFT JOIN users rv ON rv.id = lr.reviewer_id
+         WHERE lr.class_id = ? AND lr.status = ?
+         ORDER BY lr.created_at DESC
+         LIMIT 100`
+      : `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                rv.display_name AS reviewer_name, rv.display_name_en AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         LEFT JOIN users rv ON rv.id = lr.reviewer_id
+         WHERE lr.class_id = ?
+         ORDER BY CASE WHEN lr.status = 'pending' THEN 0 ELSE 1 END, lr.created_at DESC
+         LIMIT 100`;
+
+    const rows = status
+      ? await db.prepare(sql).bind(classId, status).all<TeacherLeaveRequestRow>()
+      : await db.prepare(sql).bind(classId).all<TeacherLeaveRequestRow>();
+
+    return (rows.results ?? []).map(mapTeacherLeaveRequestRow);
+  }
+
+  async reviewClassLeaveRequest(
+    user: AuthUser,
+    classId: string,
+    requestId: string,
+    input: ReviewLeaveRequestInput,
+  ): Promise<ReviewLeaveRequestResponse> {
+    await this.ensureTeacherOwnsClass(user, classId);
+    if (input.decision !== "approved" && input.decision !== "rejected") {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "decision must be 'approved' or 'rejected'");
+    }
+
+    const db = this.requireDb();
+    const existing = await db
+      .prepare(
+        `SELECT lr.*,
+                gc.class_name, gc.class_name_en,
+                s.display_name AS student_name, s.display_name_en AS student_name_en,
+                p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                rv.display_name AS reviewer_name, rv.display_name_en AS reviewer_name_en
+         FROM leave_requests lr
+         JOIN grades_classes gc ON gc.id = lr.class_id
+         JOIN users s ON s.id = lr.student_id
+         JOIN users p ON p.id = lr.parent_id
+         LEFT JOIN users rv ON rv.id = lr.reviewer_id
+         WHERE lr.id = ? AND lr.class_id = ?
+         LIMIT 1`,
+      )
+      .bind(requestId, classId)
+      .first<TeacherLeaveRequestRow>();
+
+    if (!existing) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Leave request not found in this class");
+    }
+    if (existing.status !== "pending") {
+      throw new WorkbenchError(
+        409,
+        "LEAVE_ALREADY_REVIEWED",
+        `Leave request has already been processed (status: ${existing.status})`,
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const reviewNote = input.reviewNote?.trim().slice(0, 500) ?? "";
+
+    await db
+      .prepare(
+        `UPDATE leave_requests
+         SET status = ?, reviewer_id = ?, review_note = ?, reviewed_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(input.decision, user.id, reviewNote, nowIso, nowIso, requestId)
+      .run();
+
+    let syncedAttendanceDays = 0;
+    let overwrittenPresentDays = 0;
+
+    if (input.decision === "approved") {
+      const dates = enumerateIsoDateRange(existing.start_date, existing.end_date);
+      const noteZh =
+        existing.leave_type === "sick" ? "病假审批自动回写" : "事假审批自动回写";
+      const noteEn =
+        existing.leave_type === "sick"
+          ? "Auto-synced from approved sick leave"
+          : "Auto-synced from approved personal leave";
+
+      const statements: D1PreparedStatement[] = [];
+      for (const dateStr of dates) {
+        const existingAtt = await db
+          .prepare(
+            "SELECT status FROM attendance_records WHERE class_id = ? AND student_user_id = ? AND record_date = ? LIMIT 1",
+          )
+          .bind(classId, existing.student_id, dateStr)
+          .first<{ status: string }>();
+        if (existingAtt?.status === "present") {
+          overwrittenPresentDays++;
+        }
+
+        const attId = `att_${crypto.randomUUID().slice(0, 10)}`;
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
+               VALUES (?, ?, ?, ?, ?, 'excused', ?, ?)
+               ON CONFLICT(class_id, student_user_id, record_date) DO UPDATE SET
+                 recorded_by = excluded.recorded_by,
+                 status = 'excused',
+                 note_zh = excluded.note_zh,
+                 note_en = excluded.note_en`,
+            )
+            .bind(attId, classId, existing.student_id, user.id, dateStr, noteZh, noteEn),
+        );
+      }
+
+      if (statements.length > 0) {
+        await db.batch(statements);
+        syncedAttendanceDays = statements.length;
+      }
+    }
+
+    // Send home-school message to parent with review result
+    const msgId = `msg_${crypto.randomUUID().slice(0, 12)}`;
+    const decisionZh = input.decision === "approved" ? "已批准" : "已驳回";
+    const decisionEn = input.decision === "approved" ? "Approved" : "Rejected";
+    const noteLine = reviewNote ? ` 审批备注：${reviewNote}` : "";
+    const syncLine =
+      input.decision === "approved"
+        ? ` 已自动同步 ${syncedAttendanceDays} 天考勤为「已请假」。`
+        : "";
+
+    await db
+      .prepare(
+        `INSERT INTO home_school_messages (
+           id, school_id, class_id, sender_user_id, recipient_user_id,
+           student_user_id, subject, body, read_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+      )
+      .bind(
+        msgId,
+        existing.school_id,
+        classId,
+        user.id,
+        existing.parent_id,
+        existing.student_id,
+        `请假审批结果 / Leave Request ${decisionEn}`,
+        `${existing.student_name}（${existing.start_date} 至 ${existing.end_date}）的请假申请${decisionZh}。${syncLine}${noteLine}`,
+        nowIso,
+      )
+      .run();
+
+    const updated: LeaveRequest = mapTeacherLeaveRequestRow({
+      ...existing,
+      status: input.decision,
+      reviewer_id: user.id,
+      reviewer_name: user.displayName,
+      reviewer_name_en: user.displayNameEn,
+      review_note: reviewNote,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    });
+
+    return {
+      leaveRequest: updated,
+      syncedAttendanceDays,
+      overwrittenPresentDays,
+    };
   }
 
   // ==================== Timetable ====================
@@ -3142,4 +3401,77 @@ function mapTimetableRow(row: TimetableSlotRow): TimetableSlot {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+interface TeacherLeaveRequestRow {
+  id: string;
+  school_id: string;
+  class_id: string;
+  class_name: string;
+  class_name_en: string;
+  student_id: string;
+  student_name: string;
+  student_name_en: string;
+  parent_id: string;
+  parent_name: string;
+  parent_name_en: string;
+  leave_type: LeaveType;
+  start_date: string;
+  end_date: string;
+  reason: string;
+  attachment_key: string | null;
+  attachment_name: string | null;
+  status: LeaveRequestStatus;
+  reviewer_id: string | null;
+  reviewer_name: string | null;
+  reviewer_name_en: string | null;
+  review_note: string;
+  reviewed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapTeacherLeaveRequestRow(row: TeacherLeaveRequestRow): LeaveRequest {
+  return {
+    id: row.id,
+    schoolId: row.school_id,
+    classId: row.class_id,
+    className: row.class_name,
+    classNameEn: row.class_name_en,
+    studentId: row.student_id,
+    studentName: row.student_name,
+    studentNameEn: row.student_name_en,
+    parentId: row.parent_id,
+    parentName: row.parent_name,
+    parentNameEn: row.parent_name_en,
+    leaveType: row.leave_type,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    reason: row.reason,
+    attachmentKey: row.attachment_key,
+    attachmentName: row.attachment_name,
+    status: row.status,
+    reviewerId: row.reviewer_id,
+    reviewerName: row.reviewer_name,
+    reviewerNameEn: row.reviewer_name_en,
+    reviewNote: row.review_note ?? "",
+    reviewedAt: row.reviewed_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function enumerateIsoDateRange(startDate: string, endDate: string): string[] {
+  const result: string[] = [];
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+    return result;
+  }
+  const cursor = new Date(start.getTime());
+  while (cursor <= end && result.length < 35) {
+    result.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return result;
 }
