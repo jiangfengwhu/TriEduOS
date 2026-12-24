@@ -563,3 +563,297 @@ export interface WorkspaceDashboardResponse {
     totalAssignments: number;
   };
 }
+
+// -------------------- Phase 3: Student Super Learning Hub Types --------------------
+
+export interface QuizAnswerItem {
+  questionId: string;
+  answer: string;
+}
+
+export interface StudentAssignmentDetail extends AssignmentItem {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  assignmentType: "homework" | "quiz";
+  questions: AssignmentQuestion[];
+  rubric: AssignmentRubricItem[];
+  submissionId: string | null;
+  submissionContent: string;
+  quizAnswers: QuizAnswerItem[];
+  submissionAttachmentKey: string | null;
+  submissionStatus: "pending" | "submitted" | "graded" | "late";
+  score: number | null;
+  feedback: string | null;
+  aiSuggestedScore: number | null;
+  aiFeedback: AIGradeSuggestion | null;
+  submittedAt: string | null;
+  gradedAt: string | null;
+  isOverdue: boolean;
+}
+
+export interface StudentSubmitAssignmentRequest {
+  content?: string;
+  quizAnswers?: QuizAnswerItem[];
+  attachmentKey?: string | null;
+}
+
+export interface StudentLessonMaterial {
+  id: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  teacherName: string;
+  teacherNameEn: string;
+  stage: K12Stage;
+  gradeLevel: number;
+  subject: string;
+  topic: string;
+  durationMinutes: number;
+  objectives: string[];
+  keyPoints: string[];
+  difficultPoints: string[];
+  differentiatedExercises: LessonPlanExercise[];
+  attachmentKeys: string[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface StudentTimetableSlot extends TimetableSlot {
+  className: string;
+  classNameEn: string;
+}
+
+export type MistakeDifficulty = "easy" | "medium" | "hard";
+export type MistakeMasteryStatus = "unmastered" | "reviewing" | "mastered";
+
+export interface MistakeNotebookItem {
+  id: string;
+  studentUserId: string;
+  classId: string | null;
+  courseId: string | null;
+  assignmentId: string | null;
+  submissionId: string | null;
+  subject: string;
+  knowledgePoint: string;
+  questionText: string;
+  studentAnswer: string;
+  correctAnswer: string;
+  errorReason: string;
+  difficulty: MistakeDifficulty;
+  masteryStatus: MistakeMasteryStatus;
+  notes: string;
+  sourceType: "manual" | "submission";
+  practiceCount: number;
+  lastPracticedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateMistakeRequest {
+  classId?: string | null;
+  courseId?: string | null;
+  assignmentId?: string | null;
+  submissionId?: string | null;
+  subject: string;
+  knowledgePoint: string;
+  questionText: string;
+  studentAnswer?: string;
+  correctAnswer?: string;
+  errorReason?: string;
+  difficulty?: MistakeDifficulty;
+  masteryStatus?: MistakeMasteryStatus;
+  notes?: string;
+}
+
+export interface UpdateMistakeRequest {
+  subject?: string;
+  knowledgePoint?: string;
+  questionText?: string;
+  studentAnswer?: string;
+  correctAnswer?: string;
+  errorReason?: string;
+  difficulty?: MistakeDifficulty;
+  masteryStatus?: MistakeMasteryStatus;
+  notes?: string;
+}
+
+export interface ImportMistakeFromSubmissionRequest {
+  submissionId: string;
+  knowledgePoint?: string;
+  errorReason?: string;
+  difficulty?: MistakeDifficulty;
+}
+
+export interface PracticeQuestionItem {
+  id: string;
+  prompt: string;
+  type: "short-answer" | "multiple-choice" | "problem-solving";
+  options?: string[];
+  hint: string;
+  referenceAnswer: string;
+  explanation: string;
+  points: number;
+}
+
+export interface PracticeAnswerResult {
+  questionId: string;
+  studentAnswer: string;
+  isCorrect: boolean;
+  earnedPoints: number;
+  maxPoints: number;
+  feedback: string;
+}
+
+export interface StudentPracticeSession {
+  id: string;
+  studentUserId: string;
+  mistakeId: string | null;
+  subject: string;
+  knowledgePoint: string;
+  title: string;
+  questions: PracticeQuestionItem[];
+  answers: PracticeAnswerResult[];
+  score: number | null;
+  maxScore: number;
+  status: "in_progress" | "completed";
+  aiProvider: string | null;
+  aiModel: string | null;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface GeneratePracticeRequest extends AIRequestProviderConfig {
+  questionCount?: number;
+}
+
+export interface SubmitPracticeRequest {
+  answers: QuizAnswerItem[];
+}
+
+export interface TutorSessionItem {
+  id: string;
+  studentUserId: string;
+  title: string;
+  subject: string;
+  classId: string | null;
+  assignmentId: string | null;
+  mistakeId: string | null;
+  locale: Locale;
+  aiProvider: string | null;
+  aiModel: string | null;
+  messageCount: number;
+  lastMessagePreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TutorMessageItem {
+  id: string;
+  sessionId: string;
+  role: "user" | "assistant";
+  content: string;
+  hintLevel: number;
+  aiProvider: string | null;
+  aiModel: string | null;
+  createdAt: string;
+}
+
+export interface TutorSessionDetail {
+  session: TutorSessionItem;
+  messages: TutorMessageItem[];
+}
+
+export interface CreateTutorSessionRequest {
+  title?: string;
+  subject?: string;
+  classId?: string | null;
+  assignmentId?: string | null;
+  mistakeId?: string | null;
+  locale?: Locale;
+}
+
+export interface SendTutorMessageRequest extends AIRequestProviderConfig {
+  content: string;
+  requestHint?: boolean;
+}
+
+export interface SendTutorMessageResponse {
+  session: TutorSessionItem;
+  userMessage: TutorMessageItem;
+  assistantMessage: TutorMessageItem;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface StudentHubResponse {
+  enrolledClasses: SchoolClassSummary[];
+  assignments: StudentAssignmentDetail[];
+  materials: StudentLessonMaterial[];
+  r2Materials: StorageObjectSummary[];
+  timetable: StudentTimetableSlot[];
+  announcements: AnnouncementItem[];
+  mistakesSummary: {
+    total: number;
+    unmastered: number;
+    reviewing: number;
+    mastered: number;
+  };
+}
+
+export interface SubjectMasteryItem {
+  subject: string;
+  subjectEn: string;
+  courseId?: string;
+  gradedCount: number;
+  averageScorePercent: number | null;
+  mistakesTotal: number;
+  mistakesMastered: number;
+  masteryPercent: number;
+}
+
+export interface ScoreTrendPoint {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  subject: string;
+  score: number;
+  maxScore: number;
+  percent: number;
+  gradedAt: string;
+}
+
+export interface StudentAttendanceSummary {
+  total: number;
+  present: number;
+  late: number;
+  absent: number;
+  excused: number;
+  attendanceRate: number;
+  recent: AttendanceItem[];
+}
+
+export interface StudentProgressResponse {
+  overview: {
+    totalAssignments: number;
+    completedAssignments: number;
+    gradedAssignments: number;
+    pendingAssignments: number;
+    overdueAssignments: number;
+    completionRate: number;
+    averageScorePercent: number | null;
+    overallMasteryPercent: number;
+  };
+  subjectMastery: SubjectMasteryItem[];
+  scoreTrend: ScoreTrendPoint[];
+  mistakesSummary: {
+    total: number;
+    unmastered: number;
+    reviewing: number;
+    mastered: number;
+    masteryRate: number;
+    practiceSessionsCompleted: number;
+  };
+  attendance: StudentAttendanceSummary;
+}

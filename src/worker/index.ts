@@ -10,9 +10,11 @@ import type {
 } from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
 import {
+  generateSocraticTutorReply,
   generateStructuredAssignmentContent,
   generateStructuredLessonPlan,
   generateSubmissionAIGrade,
+  generateTargetedPracticeQuestions,
 } from "./ai/structured";
 import { sanitizeSecret } from "./ai/types";
 import {
@@ -25,6 +27,7 @@ import {
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
+import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
 
@@ -981,7 +984,11 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: { content?: string; attachmentKey?: string | null };
+    let body: {
+      content?: string;
+      quizAnswers?: Array<{ questionId: string; answer: string }>;
+      attachmentKey?: string | null;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -991,12 +998,17 @@ export function createApp() {
       );
     }
 
-    const workbench = new TeacherWorkbenchService(c.env.DB);
+    const studentHub = new StudentLearningHubService(c.env.DB);
     try {
-      const submission = await workbench.submitAssignment(auth.user, c.req.param("assignmentId"), {
-        content: body.content ?? "",
-        attachmentKey: body.attachmentKey ?? null,
-      });
+      const submission = await studentHub.submitStudentAssignment(
+        auth.user,
+        c.req.param("assignmentId"),
+        {
+          content: body.content ?? "",
+          quizAnswers: body.quizAnswers,
+          attachmentKey: body.attachmentKey ?? null,
+        },
+      );
       return c.json({ submission }, 201);
     } catch (error) {
       const err = handleAuthError(error);
@@ -1294,6 +1306,447 @@ export function createApp() {
     });
 
     return c.json({ message: created }, 201);
+  });
+
+  // -------------------- Phase 3: Student Super Learning Hub --------------------
+
+  app.get("/api/student/hub", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    const storage = new R2StorageService(c.env.STORAGE);
+    try {
+      const materials = await storage.list();
+      const hub = await studentHub.getStudentHub(auth.user, materials);
+      return c.json(hub);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/student/assignments", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const assignments = await studentHub.listStudentAssignments(auth.user);
+      return c.json({ assignments });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // Mistake Notebook (智能错题本)
+  app.get("/api/student/mistakes", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const mistakes = await studentHub.listMistakes(auth.user, {
+        subject: c.req.query("subject") || undefined,
+        masteryStatus: c.req.query("masteryStatus") || undefined,
+      });
+      return c.json({ mistakes });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/mistakes", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<StudentLearningHubService["createMistake"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const mistake = await studentHub.createMistake(auth.user, body);
+      return c.json({ mistake }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/mistakes/import-from-submission", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<StudentLearningHubService["importMistakeFromSubmission"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const mistake = await studentHub.importMistakeFromSubmission(auth.user, body);
+      return c.json({ mistake }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/student/mistakes/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<StudentLearningHubService["updateMistake"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const mistake = await studentHub.updateMistake(auth.user, c.req.param("id"), body);
+      return c.json({ mistake });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/student/mistakes/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      await studentHub.deleteMistake(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // Personalized Practice ("举一反三")
+  app.post("/api/student/mistakes/:id/practice", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      questionCount?: number;
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text);
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const mistake = await studentHub.getOwnedMistake(auth.user, c.req.param("id"));
+      const registry = createAIRegistry(c.env);
+      const generated = await generateTargetedPracticeQuestions(registry, {
+        subject: mistake.subject,
+        knowledgePoint: mistake.knowledgePoint,
+        questionText: mistake.questionText,
+        studentAnswer: mistake.studentAnswer,
+        correctAnswer: mistake.correctAnswer,
+        errorReason: mistake.errorReason,
+        questionCount: body.questionCount,
+        provider: body.provider,
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale: body.locale === "en" ? "en" : "zh-CN",
+      });
+
+      const session = await studentHub.savePracticeSession(auth.user, {
+        mistakeId: mistake.id,
+        subject: mistake.subject,
+        knowledgePoint: mistake.knowledgePoint,
+        title: generated.title,
+        questions: generated.questions,
+        aiProvider: generated.provider,
+        aiModel: generated.model,
+      });
+
+      return c.json(
+        {
+          session,
+          provider: generated.provider,
+          model: generated.model,
+          usedFallback: generated.usedFallback,
+        },
+        201,
+      );
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "Practice generation failed";
+      return c.json(
+        { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/student/practice", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const sessions = await studentHub.listPracticeSessions(
+        auth.user,
+        c.req.query("mistakeId") || undefined,
+      );
+      return c.json({ sessions });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/practice/:sessionId/submit", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { answers?: Array<{ questionId: string; answer: string }> };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const result = await studentHub.submitPracticeSession(
+        auth.user,
+        c.req.param("sessionId"),
+        body.answers ?? [],
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // Socratic AI Tutor (D1 Persisted)
+  app.get("/api/student/tutor/sessions", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const sessions = await studentHub.listTutorSessions(auth.user);
+      return c.json({ sessions });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/tutor/sessions", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<StudentLearningHubService["createTutorSession"]>[1] = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text);
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const detail = await studentHub.createTutorSession(auth.user, body);
+      return c.json(detail, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/student/tutor/sessions/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const detail = await studentHub.getTutorSessionDetail(auth.user, c.req.param("id"));
+      return c.json(detail);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/tutor/sessions/:id/messages", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      content?: string;
+      requestHint?: boolean;
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const content = body.content?.trim();
+    if (!content) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "Message content is required" } },
+        400,
+      );
+    }
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const sessionId = c.req.param("id");
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const detail = await studentHub.getTutorSessionDetail(auth.user, sessionId);
+      const contextSummary = await studentHub.getTutorSessionContextSummary(
+        auth.user,
+        detail.session,
+      );
+      const previousAssistantTurns = detail.messages.filter((m) => m.role === "assistant").length;
+      const hintLevel = body.requestHint ? previousAssistantTurns + 1 : 0;
+
+      const registry = createAIRegistry(c.env);
+      const aiResult = await generateSocraticTutorReply(registry, {
+        subject: detail.session.subject,
+        contextSummary,
+        history: detail.messages.map((m) => ({ role: m.role, content: m.content })),
+        studentMessage: content,
+        hintLevel: Math.max(1, hintLevel),
+        requestHint: Boolean(body.requestHint),
+        provider: body.provider,
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale: body.locale === "en" ? "en" : detail.session.locale,
+      });
+
+      const saved = await studentHub.appendTutorMessages(auth.user, sessionId, {
+        userContent: content,
+        assistantContent: aiResult.reply,
+        hintLevel,
+        aiProvider: aiResult.provider,
+        aiModel: aiResult.model,
+      });
+
+      return c.json(
+        {
+          ...saved,
+          provider: aiResult.provider,
+          model: aiResult.model,
+          usedFallback: aiResult.usedFallback,
+        },
+        201,
+      );
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "Socratic tutor request failed";
+      return c.json(
+        { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
+        502,
+      );
+    }
+  });
+
+  app.delete("/api/student/tutor/sessions/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      await studentHub.deleteTutorSession(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // Learning Progress & Mastery Dashboard
+  app.get("/api/student/progress", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const progress = await studentHub.getStudentProgress(auth.user);
+      return c.json(progress);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
   });
 
   // -------------------- R2 Object Storage (Authenticated) --------------------

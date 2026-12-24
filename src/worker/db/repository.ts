@@ -447,6 +447,9 @@ export class TriEduRepository {
 
       const announcements: AnnouncementItem[] = (announcementRows.results ?? [])
         .filter((row) => {
+          if (role === "student" && row.audience !== "all" && row.audience !== "students") {
+            return false;
+          }
           if (!row.class_id) return true;
           if (!authUser || authUser.role === "admin") return true;
           return scopedClassIds.has(row.class_id);

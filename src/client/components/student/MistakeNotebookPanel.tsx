@@ -1,0 +1,700 @@
+import {
+  BookMarked,
+  CheckCircle2,
+  Lightbulb,
+  Plus,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+import type {
+  ClientAISettings,
+  MistakeDifficulty,
+  MistakeMasteryStatus,
+  MistakeNotebookItem,
+  StudentAssignmentDetail,
+  StudentPracticeSession,
+} from "../../../shared/types";
+import { useI18n } from "../../i18n/context";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import {
+  createStudentMistake,
+  deleteStudentMistake,
+  generateMistakePractice,
+  importMistakeFromSubmission,
+  listStudentMistakes,
+  listStudentPracticeSessions,
+  submitPracticeAnswers,
+  updateStudentMistake,
+} from "../../lib/api";
+
+interface MistakeNotebookPanelProps {
+  assignments: StudentAssignmentDetail[];
+  aiSettings: ClientAISettings;
+  onStartTutor: (opts: { subject?: string; mistakeId?: string }) => void;
+}
+
+export function MistakeNotebookPanel({
+  assignments,
+  aiSettings,
+  onStartTutor,
+}: MistakeNotebookPanelProps) {
+  const { locale, t, pick } = useI18n();
+  const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
+  const [practiceSessions, setPracticeSessions] = useState<StudentPracticeSession[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [masteryFilter, setMasteryFilter] = useState<string>("all");
+
+  // Manual creation form
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [subject, setSubject] = useState("");
+  const [knowledgePoint, setKnowledgePoint] = useState("");
+  const [questionText, setQuestionText] = useState("");
+  const [studentAnswer, setStudentAnswer] = useState("");
+  const [correctAnswer, setCorrectAnswer] = useState("");
+  const [errorReason, setErrorReason] = useState("");
+  const [difficulty, setDifficulty] = useState<MistakeDifficulty>("medium");
+  const [notes, setNotes] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  // Active practice runner
+  const [activePractice, setActivePractice] = useState<StudentPracticeSession | null>(null);
+  const [practiceAnswers, setPracticeAnswers] = useState<Record<string, string>>({});
+  const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
+  const [generatingForId, setGeneratingForId] = useState<string | null>(null);
+  const [submittingPractice, setSubmittingPractice] = useState(false);
+  const [importingSubId, setImportingSubId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [mRes, pRes] = await Promise.all([
+        listStudentMistakes(
+          masteryFilter !== "all" ? { masteryStatus: masteryFilter } : undefined,
+        ),
+        listStudentPracticeSessions(),
+      ]);
+      setMistakes(mRes.mistakes);
+      setPracticeSessions(pRes.sessions);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load mistakes");
+    } finally {
+      setLoading(false);
+    }
+  }, [masteryFilter]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  async function handleCreateMistake(e: FormEvent) {
+    e.preventDefault();
+    if (!subject.trim() || !knowledgePoint.trim() || !questionText.trim()) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await createStudentMistake({
+        subject: subject.trim(),
+        knowledgePoint: knowledgePoint.trim(),
+        questionText: questionText.trim(),
+        studentAnswer: studentAnswer.trim(),
+        correctAnswer: correctAnswer.trim(),
+        errorReason: errorReason.trim(),
+        difficulty,
+        notes: notes.trim(),
+      });
+      setSubject("");
+      setKnowledgePoint("");
+      setQuestionText("");
+      setStudentAnswer("");
+      setCorrectAnswer("");
+      setErrorReason("");
+      setNotes("");
+      setShowCreateForm(false);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save mistake");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleImportSubmission(submissionId: string) {
+    setImportingSubId(submissionId);
+    setError(null);
+    setNotice(null);
+    try {
+      await importMistakeFromSubmission({ submissionId });
+      setNotice(t.student.mistakeImportedSuccess);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to import");
+    } finally {
+      setImportingSubId(null);
+    }
+  }
+
+  async function handleUpdateMastery(id: string, masteryStatus: MistakeMasteryStatus) {
+    try {
+      await updateStudentMistake(id, { masteryStatus });
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update mastery");
+    }
+  }
+
+  async function handleDeleteMistake(id: string) {
+    try {
+      await deleteStudentMistake(id);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete mistake");
+    }
+  }
+
+  async function handleGeneratePractice(mistake: MistakeNotebookItem) {
+    setGeneratingForId(mistake.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const res = await generateMistakePractice(mistake.id, {
+        ...providerCfg,
+        locale,
+        questionCount: 3,
+      });
+      setActivePractice(res.session);
+      setPracticeAnswers({});
+      setRevealedHints({});
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to generate practice");
+    } finally {
+      setGeneratingForId(null);
+    }
+  }
+
+  async function handleSubmitPractice() {
+    if (!activePractice) return;
+    setSubmittingPractice(true);
+    setError(null);
+    try {
+      const payload = activePractice.questions.map((q) => ({
+        questionId: q.id,
+        answer: (practiceAnswers[q.id] ?? "").trim(),
+      }));
+      const res = await submitPracticeAnswers(activePractice.id, payload);
+      setActivePractice(res.session);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to submit practice");
+    } finally {
+      setSubmittingPractice(false);
+    }
+  }
+
+  const gradedAssignments = assignments.filter(
+    (a) => a.submissionStatus === "graded" && a.submissionId,
+  );
+
+  const masteryStyle: Record<MistakeMasteryStatus, string> = {
+    unmastered: "bg-rose-100 text-rose-700",
+    reviewing: "bg-amber-100 text-amber-800",
+    mastered: "bg-emerald-100 text-emerald-700",
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header & Controls */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <BookMarked className="h-5 w-5 text-emerald-600" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">{t.student.mistakesTitle}</h2>
+              <p className="text-xs text-slate-500">{t.student.mistakesSubtitle}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowCreateForm((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          >
+            <Plus className="h-4 w-4" />
+            {t.student.addMistakeBtn}
+          </button>
+        </div>
+
+        {/* Mastery Filters */}
+        <div className="mt-4 flex flex-wrap gap-1.5">
+          {(
+            [
+              ["all", t.student.filterAll],
+              ["unmastered", t.student.masteryUnmastered],
+              ["reviewing", t.student.masteryReviewing],
+              ["mastered", t.student.masteryMastered],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setMasteryFilter(key)}
+              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                masteryFilter === key
+                  ? "bg-slate-900 text-white"
+                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* One-Click Import from Graded Submissions */}
+        {gradedAssignments.length > 0 && (
+          <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+            <p className="text-xs font-semibold text-slate-700">
+              {t.student.importFromGradedTitle}
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {gradedAssignments.map((asg) => (
+                <button
+                  key={asg.submissionId}
+                  type="button"
+                  disabled={importingSubId === asg.submissionId}
+                  onClick={() => void handleImportSubmission(asg.submissionId!)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-3 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                >
+                  <span>
+                    {pick(asg.titleZh, asg.titleEn)} ({asg.score}/{asg.maxScore})
+                  </span>
+                  <span className="font-semibold text-amber-700">
+                    ·{" "}
+                    {importingSubId === asg.submissionId
+                      ? t.student.importingMistake
+                      : t.student.importMistakeBtn}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {notice && (
+          <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+            <CheckCircle2 className="h-4 w-4" />
+            {notice}
+          </p>
+        )}
+        {error && <p className="mt-3 text-xs font-medium text-rose-600">{error}</p>}
+
+        {/* Manual Mistake Entry Form */}
+        {showCreateForm && (
+          <form
+            onSubmit={handleCreateMistake}
+            className="mt-4 grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4 sm:grid-cols-2"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeSubjectLabel}
+              </label>
+              <input
+                type="text"
+                required
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder={t.student.mistakeSubjectPlaceholder}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeKnowledgePointLabel}
+              </label>
+              <input
+                type="text"
+                required
+                value={knowledgePoint}
+                onChange={(e) => setKnowledgePoint(e.target.value)}
+                placeholder={t.student.mistakeKnowledgePointPlaceholder}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeQuestionLabel}
+              </label>
+              <textarea
+                rows={2}
+                required
+                value={questionText}
+                onChange={(e) => setQuestionText(e.target.value)}
+                placeholder={t.student.mistakeQuestionPlaceholder}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeStudentAnswerLabel}
+              </label>
+              <input
+                type="text"
+                value={studentAnswer}
+                onChange={(e) => setStudentAnswer(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeCorrectAnswerLabel}
+              </label>
+              <input
+                type="text"
+                value={correctAnswer}
+                onChange={(e) => setCorrectAnswer(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeErrorReasonLabel}
+              </label>
+              <input
+                type="text"
+                value={errorReason}
+                onChange={(e) => setErrorReason(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeDifficultyLabel}
+              </label>
+              <select
+                value={difficulty}
+                onChange={(e) => setDifficulty(e.target.value as MistakeDifficulty)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              >
+                <option value="easy">{t.student.diffEasy}</option>
+                <option value="medium">{t.student.diffMedium}</option>
+                <option value="hard">{t.student.diffHard}</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.student.mistakeNotesLabel}
+              </label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2 sm:col-span-2">
+              <button
+                type="submit"
+                disabled={saving}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {saving ? t.common.saving : t.common.save}
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      {/* Active AI "举一反三" Practice Session Runner */}
+      {activePractice && (
+        <section className="rounded-2xl border-2 border-indigo-200 bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700">
+                <Sparkles className="h-3 w-3" />
+                {t.student.practicePanelTitle}
+              </span>
+              <h3 className="mt-1 text-base font-bold text-slate-900">{activePractice.title}</h3>
+            </div>
+            {activePractice.status === "completed" && typeof activePractice.score === "number" && (
+              <span className="rounded-xl bg-emerald-100 px-3 py-1.5 text-sm font-bold text-emerald-800">
+                {t.student.practiceScoreLabel}: {activePractice.score}/{activePractice.maxScore}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-4 space-y-4">
+            {activePractice.questions.map((q, idx) => {
+              const result = activePractice.answers.find((a) => a.questionId === q.id);
+              const showHint = Boolean(revealedHints[q.id]);
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {idx + 1}. {q.prompt}
+                    </p>
+                    <span className="shrink-0 text-xs font-semibold text-indigo-700">
+                      {q.points} {t.teacher.asgPointsUnit}
+                    </span>
+                  </div>
+
+                  {q.options && q.options.length > 0 && (
+                    <div className="mt-2 space-y-1.5">
+                      {q.options.map((opt, optIdx) => (
+                        <label
+                          key={optIdx}
+                          className="flex cursor-pointer items-center gap-2 rounded-lg bg-white px-3 py-2 text-xs text-slate-700 hover:bg-indigo-50/40"
+                        >
+                          <input
+                            type="radio"
+                            name={`practice-${q.id}`}
+                            disabled={activePractice.status === "completed"}
+                            checked={practiceAnswers[q.id] === opt || practiceAnswers[q.id] === opt.slice(0, 1)}
+                            onChange={() =>
+                              setPracticeAnswers((prev) => ({
+                                ...prev,
+                                [q.id]: opt.slice(0, 1),
+                              }))
+                            }
+                          />
+                          <span>{opt}</span>
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {(!q.options || q.options.length === 0) && (
+                    <textarea
+                      rows={2}
+                      disabled={activePractice.status === "completed"}
+                      value={result ? result.studentAnswer : (practiceAnswers[q.id] ?? "")}
+                      onChange={(e) =>
+                        setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                      }
+                      placeholder={t.student.quizAnswerPlaceholder}
+                      className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-indigo-500 focus:outline-none disabled:bg-slate-100"
+                    />
+                  )}
+
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRevealedHints((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
+                      }
+                      className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800"
+                    >
+                      <Lightbulb className="h-3.5 w-3.5" />
+                      {showHint ? t.student.practiceHideHintBtn : t.student.practiceHintBtn}
+                    </button>
+                  </div>
+
+                  {showHint && (
+                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                      {q.hint}
+                    </p>
+                  )}
+
+                  {result && (
+                    <div
+                      className={`mt-3 rounded-lg p-3 text-xs ${
+                        result.isCorrect
+                          ? "border border-emerald-200 bg-emerald-50 text-emerald-900"
+                          : "border border-amber-200 bg-amber-50 text-amber-900"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>
+                          {result.isCorrect
+                            ? t.student.practiceCorrectBadge
+                            : t.student.practiceReviewBadge}
+                        </span>
+                        <span>
+                          +{result.earnedPoints}/{result.maxPoints}
+                        </span>
+                      </div>
+                      <p className="mt-1">
+                        <span className="font-semibold">{t.student.practiceReferenceLabel}: </span>
+                        {q.referenceAnswer}
+                      </p>
+                      <p className="mt-1">
+                        <span className="font-semibold">{t.student.practiceExplanationLabel}: </span>
+                        {q.explanation}
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {activePractice.status === "in_progress" && (
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                disabled={submittingPractice}
+                onClick={() => void handleSubmitPractice()}
+                className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {submittingPractice ? t.student.practiceSubmitting : t.student.practiceSubmitBtn}
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Mistake Cards List */}
+      {loading ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+          {t.common.loading}
+        </div>
+      ) : mistakes.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+          {t.student.mistakesEmpty}
+        </div>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {mistakes.map((mst) => (
+            <article
+              key={mst.id}
+              className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+            >
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+                      {mst.subject}
+                    </span>
+                    <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+                      {mst.knowledgePoint}
+                    </span>
+                  </div>
+                  <select
+                    value={mst.masteryStatus}
+                    onChange={(e) =>
+                      void handleUpdateMastery(mst.id, e.target.value as MistakeMasteryStatus)
+                    }
+                    className={`rounded-full px-2.5 py-1 text-xs font-semibold focus:outline-none ${masteryStyle[mst.masteryStatus]}`}
+                  >
+                    <option value="unmastered">{t.student.masteryUnmastered}</option>
+                    <option value="reviewing">{t.student.masteryReviewing}</option>
+                    <option value="mastered">{t.student.masteryMastered}</option>
+                  </select>
+                </div>
+
+                <p className="mt-3 text-sm font-semibold text-slate-900">{mst.questionText}</p>
+
+                <div className="mt-3 space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
+                  {mst.studentAnswer && (
+                    <p>
+                      <span className="font-semibold text-rose-700">
+                        {t.student.mistakeStudentAnswerLabel}:{" "}
+                      </span>
+                      {mst.studentAnswer}
+                    </p>
+                  )}
+                  {mst.correctAnswer && (
+                    <p>
+                      <span className="font-semibold text-emerald-700">
+                        {t.student.mistakeCorrectAnswerLabel}:{" "}
+                      </span>
+                      {mst.correctAnswer}
+                    </p>
+                  )}
+                  {mst.errorReason && (
+                    <p>
+                      <span className="font-semibold text-amber-700">
+                        {t.student.mistakeErrorReasonLabel}:{" "}
+                      </span>
+                      {mst.errorReason}
+                    </p>
+                  )}
+                  {mst.notes && (
+                    <p>
+                      <span className="font-semibold text-slate-700">
+                        {t.student.mistakeNotesLabel}:{" "}
+                      </span>
+                      {mst.notes}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                <span className="text-[11px] text-slate-400">
+                  {t.student.practiceCountLabel}: {mst.practiceCount}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={generatingForId === mst.id}
+                    onClick={() => void handleGeneratePractice(mst)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {generatingForId === mst.id
+                      ? t.student.generatingPractice
+                      : t.student.generatePracticeBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onStartTutor({ subject: mst.subject, mistakeId: mst.id })}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    {t.student.askTutorBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteMistake(mst.id)}
+                    title={t.student.deleteMistakeBtn}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {/* Recent Practice History */}
+      {practiceSessions.length > 0 && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <h3 className="mb-3 text-sm font-semibold text-slate-800">
+            {t.student.practiceHistoryTitle}
+          </h3>
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {practiceSessions.slice(0, 6).map((ps) => (
+              <button
+                key={ps.id}
+                type="button"
+                onClick={() => {
+                  setActivePractice(ps);
+                  setPracticeAnswers({});
+                  setRevealedHints({});
+                }}
+                className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left transition hover:border-indigo-300"
+              >
+                <p className="truncate text-xs font-semibold text-slate-900">{ps.title}</p>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                  <span>{ps.createdAt.slice(0, 10)}</span>
+                  <span className="font-semibold text-indigo-700">
+                    {ps.status === "completed"
+                      ? `${ps.score ?? 0}/${ps.maxScore}`
+                      : t.common.submissionPending}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

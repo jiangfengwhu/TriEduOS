@@ -78,6 +78,7 @@ export function AppShell({
         ? [
             { id: "overview", label: t.nav.student.overview, icon: <Calendar className="h-4 w-4" /> },
             { id: "homework", label: t.nav.student.homework, icon: <ClipboardCheck className="h-4 w-4" /> },
+            { id: "mistakes", label: t.nav.student.mistakes, icon: <BookOpen className="h-4 w-4" /> },
             { id: "ai-tutor", label: t.nav.student.aiTutor, icon: <Sparkles className="h-4 w-4" /> },
             { id: "progress", label: t.nav.student.progress, icon: <TrendingUp className="h-4 w-4" /> },
           ]
