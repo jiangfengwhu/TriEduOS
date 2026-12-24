@@ -53,7 +53,10 @@ function stageName(stage: K12Stage, locale: Locale): string {
 }
 
 function buildFallbackLessonPlan(
-  req: GenerateLessonPlanRequest & { textbookContext?: TextbookContextSummary | null },
+  req: GenerateLessonPlanRequest & {
+    textbookContext?: TextbookContextSummary | null;
+    coursewareContext?: string;
+  },
   locale: Locale,
 ): Omit<GenerateLessonPlanResponse["draft"], "aiProvider" | "aiModel"> {
   const duration = Math.min(240, Math.max(15, Number(req.durationMinutes) || 45));
@@ -138,8 +141,15 @@ function buildFallbackLessonPlan(
           hint: "Connect the concept to a second topic from this unit.",
         },
       ],
-      attachmentKeys: [],
-      notes: req.additionalContext?.trim() || "",
+      attachmentKeys: req.attachmentKeys ?? [],
+      notes: req.coursewareContext
+        ? [
+            req.additionalContext?.trim(),
+            `[Courseware Excerpt Injected] ${req.coursewareContext.slice(0, 240)}`,
+          ]
+            .filter(Boolean)
+            .join("\n")
+        : req.additionalContext?.trim() || "",
     };
   }
 
@@ -209,14 +219,24 @@ function buildFallbackLessonPlan(
         hint: "可尝试与本单元其他核心知识点进行跨题型融合。",
       },
     ],
-    attachmentKeys: [],
-    notes: req.additionalContext?.trim() || "",
+    attachmentKeys: req.attachmentKeys ?? [],
+    notes: req.coursewareContext
+      ? [
+          req.additionalContext?.trim(),
+          `【已注入课件讲义上下文】${req.coursewareContext.slice(0, 240)}`,
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : req.additionalContext?.trim() || "",
   };
 }
 
 export async function generateStructuredLessonPlan(
   registry: AIProviderRegistry,
-  req: GenerateLessonPlanRequest & { textbookContext?: TextbookContextSummary | null },
+  req: GenerateLessonPlanRequest & {
+    textbookContext?: TextbookContextSummary | null;
+    coursewareContext?: string;
+  },
 ): Promise<GenerateLessonPlanResponse> {
   const locale: Locale = req.locale === "en" ? "en" : "zh-CN";
   const duration = Math.min(240, Math.max(15, Number(req.durationMinutes) || 45));
@@ -243,6 +263,9 @@ export async function generateStructuredLessonPlan(
       ? `- Curriculum Standard: ${tb.chapterCurriculumStandard || tb.curriculumStandardZh}`
       : "",
     req.additionalContext ? `- Teacher notes / context: ${req.additionalContext}` : "",
+    req.coursewareContext
+      ? `- Attached Courseware / Textbook Excerpts (ground objectives, examples, and exercises in these materials):\n${req.coursewareContext}`
+      : "",
     `JSON schema:`,
     `{`,
     `  "objectives": ["string", "string", "string"],`,
@@ -435,7 +458,10 @@ function buildFallbackAssignment(
 
 export async function generateStructuredAssignmentContent(
   registry: AIProviderRegistry,
-  req: GenerateAssignmentAIRequest & { textbookContext?: TextbookContextSummary | null },
+  req: GenerateAssignmentAIRequest & {
+    textbookContext?: TextbookContextSummary | null;
+    coursewareContext?: string;
+  },
 ): Promise<GenerateAssignmentAIResponse> {
   const locale: Locale = req.locale === "en" ? "en" : "zh-CN";
   const fallback = buildFallbackAssignment(req, locale);
@@ -457,6 +483,9 @@ export async function generateStructuredAssignmentContent(
       : req.knowledgePoints?.length
         ? `- Target Knowledge Points: ${req.knowledgePoints.join(" / ")}`
         : "",
+    req.coursewareContext
+      ? `- Reference Courseware / Textbook Excerpts:\n${req.coursewareContext}`
+      : "",
     `Schema: {"titleZh":"string","titleEn":"string","descriptionZh":"string","descriptionEn":"string","questions":[{"id":"q_1","prompt":"string","points":number,"type":"short-answer"|"multiple-choice"|"problem-solving","answerKey":"string"}],"rubric":[{"criterion":"string","maxPoints":number,"description":"string"}]}`,
   ]
     .filter(Boolean)

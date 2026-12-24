@@ -1,0 +1,336 @@
+import { Pause, Play, RotateCcw } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+export interface MatterPhysicsConfig {
+  title?: string;
+  preset?: "inclined-plane" | "elastic-collision" | "pendulum";
+  angleDeg?: number;
+  friction?: number;
+  gravity?: number;
+  height?: number;
+}
+
+export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsConfig }) {
+  const preset = config.preset ?? "inclined-plane";
+  const [angleDeg, setAngleDeg] = useState(config.angleDeg ?? 25);
+  const [friction, setFriction] = useState(config.friction ?? 0.08);
+  const [running, setRunning] = useState(true);
+  const [resetTick, setResetTick] = useState(0);
+  const [telemetry, setTelemetry] = useState({ speed: 0, x: 0, y: 0 });
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const runningRef = useRef(running);
+
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
+
+  const height = Math.min(420, Math.max(240, config.height ?? 300));
+  const width = 560;
+
+  useEffect(() => {
+    let cancelled = false;
+    let rafId = 0;
+
+    async function startSimulation() {
+      const Matter = await import("matter-js");
+      if (cancelled || !canvasRef.current) return;
+
+      const engine = Matter.Engine.create({
+        gravity: { x: 0, y: config.gravity ?? 1, scale: 0.001 },
+      });
+      const world = engine.world;
+      const rad = (angleDeg * Math.PI) / 180;
+
+      let trackedBody: Matter.Body | null = null;
+      let pendulumConstraint: Matter.Constraint | null = null;
+
+      // Ground & walls
+      const ground = Matter.Bodies.rectangle(width / 2, height - 12, width + 40, 24, {
+        isStatic: true,
+        friction: 0.6,
+      });
+      const leftWall = Matter.Bodies.rectangle(-10, height / 2, 20, height, { isStatic: true });
+      const rightWall = Matter.Bodies.rectangle(width + 10, height / 2, 20, height, {
+        isStatic: true,
+      });
+      Matter.Composite.add(world, [ground, leftWall, rightWall]);
+
+      if (preset === "elastic-collision") {
+        const ballA = Matter.Bodies.circle(130, height - 48, 22, {
+          restitution: 0.98,
+          friction: 0,
+          frictionAir: 0.002,
+          density: 0.004,
+          label: "ballA",
+        });
+        const ballB = Matter.Bodies.circle(340, height - 48, 26, {
+          restitution: 0.98,
+          friction: 0,
+          frictionAir: 0.002,
+          density: 0.006,
+          label: "ballB",
+        });
+        Matter.Body.setVelocity(ballA, { x: 7.5, y: 0 });
+        trackedBody = ballA;
+        Matter.Composite.add(world, [ballA, ballB]);
+      } else if (preset === "pendulum") {
+        const anchor = { x: width / 2, y: 40 };
+        const length = Math.min(180, height - 100);
+        const bobX = anchor.x + Math.sin(rad) * length;
+        const bobY = anchor.y + Math.cos(rad) * length;
+        const bob = Matter.Bodies.circle(bobX, bobY, 20, {
+          frictionAir: 0.002,
+          restitution: 0.9,
+          label: "bob",
+        });
+        pendulumConstraint = Matter.Constraint.create({
+          pointA: anchor,
+          bodyB: bob,
+          stiffness: 0.99,
+          length,
+        });
+        trackedBody = bob;
+        Matter.Composite.add(world, [bob, pendulumConstraint]);
+      } else {
+        // Inclined plane + sliding block
+        const ramp = Matter.Bodies.rectangle(260, height - 105, 380, 16, {
+          isStatic: true,
+          angle: rad,
+          friction,
+          label: "ramp",
+        });
+        const startX = 140;
+        const startY = height - 105 - Math.sin(rad) * 120 - 30;
+        const block = Matter.Bodies.rectangle(startX, startY, 44, 32, {
+          angle: rad,
+          friction,
+          frictionStatic: friction * 1.2,
+          frictionAir: 0.004,
+          restitution: 0.05,
+          label: "block",
+        });
+        trackedBody = block;
+        Matter.Composite.add(world, [ramp, block]);
+      }
+
+      const canvas = canvasRef.current;
+      const ctx = canvas.getContext("2d");
+      let frameCount = 0;
+
+      const drawArrow = (
+        c: CanvasRenderingContext2D,
+        x1: number,
+        y1: number,
+        x2: number,
+        y2: number,
+        color: string,
+        label: string,
+      ) => {
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        c.save();
+        c.strokeStyle = color;
+        c.fillStyle = color;
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(x1, y1);
+        c.lineTo(x2, y2);
+        c.stroke();
+        c.beginPath();
+        c.moveTo(x2, y2);
+        c.lineTo(x2 - 8 * Math.cos(angle - Math.PI / 6), y2 - 8 * Math.sin(angle - Math.PI / 6));
+        c.lineTo(x2 - 8 * Math.cos(angle + Math.PI / 6), y2 - 8 * Math.sin(angle + Math.PI / 6));
+        c.closePath();
+        c.fill();
+        c.font = "bold 11px sans-serif";
+        c.fillText(label, x2 + 4, y2 + 4);
+        c.restore();
+      };
+
+      const step = () => {
+        if (cancelled) return;
+        if (runningRef.current) {
+          Matter.Engine.update(engine, 1000 / 60);
+        }
+
+        if (ctx) {
+          ctx.clearRect(0, 0, width, height);
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillRect(0, 0, width, height);
+
+          // Subtle grid
+          ctx.strokeStyle = "#e2e8f0";
+          ctx.lineWidth = 1;
+          for (let gx = 40; gx < width; gx += 40) {
+            ctx.beginPath();
+            ctx.moveTo(gx, 0);
+            ctx.lineTo(gx, height);
+            ctx.stroke();
+          }
+          for (let gy = 40; gy < height; gy += 40) {
+            ctx.beginPath();
+            ctx.moveTo(0, gy);
+            ctx.lineTo(width, gy);
+            ctx.stroke();
+          }
+
+          // Draw pendulum string
+          if (pendulumConstraint && pendulumConstraint.pointA && pendulumConstraint.bodyB) {
+            ctx.strokeStyle = "#475569";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y);
+            ctx.lineTo(pendulumConstraint.bodyB.position.x, pendulumConstraint.bodyB.position.y);
+            ctx.stroke();
+            ctx.fillStyle = "#0f172a";
+            ctx.beginPath();
+            ctx.arc(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y, 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
+          // Draw bodies
+          for (const body of Matter.Composite.allBodies(world)) {
+            ctx.beginPath();
+            const verts = body.vertices;
+            ctx.moveTo(verts[0].x, verts[0].y);
+            for (let i = 1; i < verts.length; i++) {
+              ctx.lineTo(verts[i].x, verts[i].y);
+            }
+            ctx.closePath();
+            ctx.fillStyle = body.isStatic
+              ? "#cbd5e1"
+              : body.label === "ballB"
+                ? "#0ea5e9"
+                : "#4f46e5";
+            ctx.fill();
+            ctx.strokeStyle = body.isStatic ? "#64748b" : "#312e81";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+
+          // Force vectors overlay for inclined plane block
+          if (preset === "inclined-plane" && trackedBody) {
+            const { x, y } = trackedBody.position;
+            // Gravity mg (downward)
+            drawArrow(ctx, x, y, x, y + 48, "#e11d48", "mg");
+            // Normal force N (perpendicular to ramp)
+            const nx = Math.sin(rad) * 40;
+            const ny = -Math.cos(rad) * 40;
+            drawArrow(ctx, x, y, x + nx, y + ny, "#059669", "N");
+            // Friction force f (up along ramp)
+            if (friction > 0.005) {
+              const fx = -Math.cos(rad) * Math.min(36, 12 + friction * 60);
+              const fy = -Math.sin(rad) * Math.min(36, 12 + friction * 60);
+              drawArrow(ctx, x, y, x + fx, y + fy, "#d97706", "f");
+            }
+          }
+        }
+
+        frameCount += 1;
+        if (trackedBody && frameCount % 10 === 0) {
+          setTelemetry({
+            speed: Number(trackedBody.speed.toFixed(2)),
+            x: Math.round(trackedBody.position.x),
+            y: Math.round(trackedBody.position.y),
+          });
+        }
+
+        rafId = window.requestAnimationFrame(step);
+      };
+
+      rafId = window.requestAnimationFrame(step);
+    }
+
+    void startSimulation();
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [preset, angleDeg, friction, resetTick, config.gravity, height]);
+
+  return (
+    <div className="my-3 overflow-hidden rounded-xl border border-amber-200/80 bg-white shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-amber-50/60 px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-2 font-semibold text-amber-900">
+          <span className="rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+            Matter.js
+          </span>
+          <span>
+            {config.title ||
+              (preset === "elastic-collision"
+                ? "2D 弹性碰撞实验"
+                : preset === "pendulum"
+                  ? "单摆简谐运动仿真"
+                  : "斜面滑块受力分析仿真")}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
+            v = {telemetry.speed} m/s
+          </span>
+          <button
+            type="button"
+            onClick={() => setRunning((r) => !r)}
+            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
+          >
+            {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+            <span>{running ? "暂停" : "继续"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setResetTick((t) => t + 1);
+              setRunning(true);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>重置</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex justify-center bg-slate-50/60 p-2">
+        <canvas
+          ref={canvasRef}
+          width={width}
+          height={height}
+          className="max-w-full rounded-lg border border-slate-200 bg-white"
+        />
+      </div>
+
+      {preset !== "elastic-collision" && (
+        <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px] text-slate-700">
+          <label className="flex items-center gap-2">
+            <span>{preset === "pendulum" ? "释放角度 θ" : "斜面倾角 θ"}:</span>
+            <input
+              type="range"
+              min={5}
+              max={60}
+              value={angleDeg}
+              onChange={(e) => setAngleDeg(Number(e.target.value))}
+              className="w-24 accent-amber-600"
+            />
+            <span className="w-8 font-mono tabular-nums">{angleDeg}°</span>
+          </label>
+          {preset === "inclined-plane" && (
+            <label className="flex items-center gap-2">
+              <span>动摩擦因数 μ:</span>
+              <input
+                type="range"
+                min={0}
+                max={0.5}
+                step={0.02}
+                value={friction}
+                onChange={(e) => setFriction(Number(e.target.value))}
+                className="w-24 accent-amber-600"
+              />
+              <span className="w-8 font-mono tabular-nums">{friction.toFixed(2)}</span>
+            </label>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

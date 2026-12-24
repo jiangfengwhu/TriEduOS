@@ -353,6 +353,7 @@ export interface StorageObjectSummary {
   category:
     | "homework"
     | "lesson-materials"
+    | "textbook-docs"
     | "avatars"
     | "announcements"
     | "mistake-photos"
@@ -424,6 +425,7 @@ export interface GenerateLessonPlanRequest extends AIRequestProviderConfig {
   additionalContext?: string;
   textbookId?: string | null;
   chapterId?: string | null;
+  attachmentKeys?: string[];
 }
 
 export interface GenerateLessonPlanResponse {
@@ -504,6 +506,7 @@ export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
   textbookId?: string | null;
   chapterId?: string | null;
   knowledgePoints?: string[];
+  attachmentKeys?: string[];
 }
 
 export interface GenerateAssignmentAIResponse {
@@ -1832,6 +1835,129 @@ export interface UpdateNotificationPreferencesRequest {
   enableMessageAlerts?: boolean;
   quietHoursStart?: string | null;
   quietHoursEnd?: string | null;
+}
+
+// -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
+
+export type DocumentSourceType = "textbook" | "courseware";
+export type DocumentParseStatus = "pending" | "ready" | "needs_ocr" | "failed";
+export type AnnotationColor = "yellow" | "green" | "blue" | "pink";
+
+export interface DocumentOutlineItem {
+  title: string;
+  pageNumber: number;
+  level: number;
+}
+
+export interface DocumentChunkItem {
+  id: string;
+  documentId: string;
+  chunkIndex: number;
+  pageNumber: number;
+  chapterId: string | null;
+  heading: string;
+  content: string;
+  notesText: string;
+  isOcr: boolean;
+  createdAt: string;
+}
+
+export interface DocumentAnnotationRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface TextbookAnnotationItem {
+  id: string;
+  documentId: string;
+  schoolId: string;
+  userId: string;
+  authorName?: string;
+  pageNumber: number;
+  highlightText: string;
+  noteContent: string;
+  color: AnnotationColor;
+  rect: DocumentAnnotationRect | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TextbookDocumentItem {
+  id: string;
+  schoolId: string;
+  uploaderUserId: string;
+  classId: string | null;
+  textbookId: string | null;
+  chapterId: string | null;
+  r2Key: string;
+  filename: string;
+  mimeType: string;
+  fileSize: number;
+  sourceType: DocumentSourceType;
+  parseStatus: DocumentParseStatus;
+  pageCount: number;
+  isScanned: boolean;
+  scannedPages: number[];
+  outline: DocumentOutlineItem[];
+  summaryText: string;
+  wordCount: number;
+  parseError: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TextbookDocumentDetailResponse {
+  document: TextbookDocumentItem;
+  chunks: DocumentChunkItem[];
+  annotations: TextbookAnnotationItem[];
+}
+
+export interface PreparsedChunkInput {
+  pageNumber?: number;
+  heading?: string;
+  content: string;
+  notesText?: string;
+}
+
+export interface RegisterParseDocumentRequest {
+  r2Key: string;
+  filename: string;
+  mimeType: string;
+  fileSize?: number;
+  sourceType?: DocumentSourceType;
+  classId?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  preparsedChunks?: PreparsedChunkInput[];
+  preparsedOutline?: DocumentOutlineItem[];
+  preparsedSummary?: string;
+  pageCount?: number;
+}
+
+export interface SubmitOcrPageRequest extends AIRequestProviderConfig {
+  pageNumber: number;
+  imageDataUrl?: string;
+  extractedText?: string;
+}
+
+export interface CreateDocumentAnnotationRequest {
+  pageNumber: number;
+  highlightText?: string;
+  noteContent: string;
+  color?: AnnotationColor;
+  rect?: DocumentAnnotationRect | null;
+}
+
+export interface SymbolicGradeResult {
+  isEqual: boolean;
+  isSame: boolean;
+  matched: boolean;
+  mode: "isEqual" | "isSame";
+  normalizedStudent: string;
+  normalizedReference: string;
+  engine: "compute-engine";
 }
 
 

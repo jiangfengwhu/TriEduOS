@@ -4,6 +4,7 @@ import { DEMO_MATERIALS } from "../db/demo-data";
 export type StorageCategory =
   | "homework"
   | "lesson-materials"
+  | "textbook-docs"
   | "avatars"
   | "announcements"
   | "mistake-photos"
@@ -27,7 +28,12 @@ export interface UploadObjectInput {
   schoolId?: string;
 }
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB default
+const MAX_TEXTBOOK_DOC_BYTES = 25 * 1024 * 1024; // 25 MB for BYOD textbook PDFs/slides
+
+export function getMaxUploadBytesForCategory(category: StorageCategory): number {
+  return category === "textbook-docs" ? MAX_TEXTBOOK_DOC_BYTES : MAX_UPLOAD_BYTES;
+}
 
 // Local in-memory mirror when R2 binding is absent in unit tests or minimal dev
 const fallbackBucket = new Map<
@@ -51,6 +57,7 @@ export function buildStorageKey(params: BuildObjectKeyParams): string {
 
 export function parseCategoryFromKey(key: string): StorageCategory {
   if (key.includes("/homework/")) return "homework";
+  if (key.includes("/textbook-docs/")) return "textbook-docs";
   if (key.includes("/avatars/")) return "avatars";
   if (key.includes("/announcements/")) return "announcements";
   if (key.includes("/mistake-photos/")) return "mistake-photos";
@@ -77,8 +84,9 @@ export class R2StorageService {
     if (bytes.byteLength === 0) {
       throw new Error("Cannot upload an empty file");
     }
-    if (bytes.byteLength > MAX_UPLOAD_BYTES) {
-      throw new Error(`File exceeds maximum size of ${MAX_UPLOAD_BYTES} bytes`);
+    const maxBytes = getMaxUploadBytesForCategory(input.category);
+    if (bytes.byteLength > maxBytes) {
+      throw new Error(`File exceeds maximum size of ${maxBytes} bytes`);
     }
 
     const key = buildStorageKey({

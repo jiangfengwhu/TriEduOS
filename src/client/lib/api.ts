@@ -22,12 +22,14 @@ import type {
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
   CreateAssignmentRequest,
+  CreateDocumentAnnotationRequest,
   CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
   CurriculumRegionItem,
+  DocumentSourceType,
   DueMistakesResponse,
   FsrsRating,
   GenerateAssignmentAIRequest,
@@ -66,6 +68,7 @@ import type {
   ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
   QuizAnswerItem,
+  RegisterParseDocumentRequest,
   RemindAnnouncementUnreadResponse,
   RemindMissingSubmissionsResponse,
   RubricScoreItem,
@@ -82,6 +85,10 @@ import type {
   StudentPracticeSession,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
+  SubmitOcrPageRequest,
+  TextbookAnnotationItem,
+  TextbookDocumentDetailResponse,
+  TextbookDocumentItem,
   TextbookProgressResponse,
   SubmissionItem,
   TeacherQuotaAllocationInput,
@@ -595,6 +602,7 @@ export async function uploadStorageFile(payload: {
   category:
     | "homework"
     | "lesson-materials"
+    | "textbook-docs"
     | "avatars"
     | "announcements"
     | "mistake-photos"
@@ -1672,4 +1680,99 @@ export function updateNotificationPreferencesApi(
     method: "PUT",
     body: JSON.stringify(payload),
   });
+}
+
+// -------------------- Loop 10: BYOD Textbook Documents, Courseware Parsing & Annotations --------------------
+
+export function fetchDocumentsApi(
+  params?: {
+    textbookId?: string;
+    chapterId?: string;
+    sourceType?: DocumentSourceType;
+    r2Keys?: string[];
+  },
+  signal?: AbortSignal,
+): Promise<{ documents: TextbookDocumentItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.textbookId) qs.set("textbookId", params.textbookId);
+  if (params?.chapterId) qs.set("chapterId", params.chapterId);
+  if (params?.sourceType) qs.set("sourceType", params.sourceType);
+  if (params?.r2Keys && params.r2Keys.length > 0) qs.set("r2Keys", params.r2Keys.join(","));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ documents: TextbookDocumentItem[] }>(`/documents${suffix}`, { signal });
+}
+
+export function registerAndParseDocumentApi(
+  payload: RegisterParseDocumentRequest,
+): Promise<TextbookDocumentDetailResponse> {
+  return requestJson<TextbookDocumentDetailResponse>("/documents/parse", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function reparseDocumentApi(payload: {
+  r2Key: string;
+  filename?: string;
+  mimeType?: string;
+  textbookId?: string;
+  chapterId?: string;
+  classId?: string;
+}): Promise<TextbookDocumentDetailResponse> {
+  return requestJson<TextbookDocumentDetailResponse>("/documents/reparse", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchDocumentDetailApi(
+  documentId: string,
+  signal?: AbortSignal,
+): Promise<TextbookDocumentDetailResponse> {
+  return requestJson<TextbookDocumentDetailResponse>(
+    `/documents/${encodeURIComponent(documentId)}`,
+    { signal },
+  );
+}
+
+export function deleteDocumentApi(documentId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/documents/${encodeURIComponent(documentId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function submitDocumentOcrPageApi(
+  documentId: string,
+  payload: SubmitOcrPageRequest,
+): Promise<TextbookDocumentDetailResponse> {
+  return requestJson<TextbookDocumentDetailResponse>(
+    `/documents/${encodeURIComponent(documentId)}/ocr-page`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function createDocumentAnnotationApi(
+  documentId: string,
+  payload: CreateDocumentAnnotationRequest,
+): Promise<{ annotation: TextbookAnnotationItem }> {
+  return requestJson<{ annotation: TextbookAnnotationItem }>(
+    `/documents/${encodeURIComponent(documentId)}/annotations`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteDocumentAnnotationApi(
+  documentId: string,
+  annotationId: string,
+): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/documents/${encodeURIComponent(documentId)}/annotations/${encodeURIComponent(annotationId)}`,
+    { method: "DELETE" },
+  );
 }

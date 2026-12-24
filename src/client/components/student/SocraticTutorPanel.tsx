@@ -6,6 +6,7 @@ import {
   Lightbulb,
   MessageSquarePlus,
   RotateCcw,
+  Sigma,
   Sparkles,
   Trash2,
   Undo2,
@@ -38,6 +39,7 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { useChatScroll } from "../chat/useChatScroll";
+import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
@@ -101,6 +103,8 @@ export function SocraticTutorPanel({
 
   // Chat input
   const [input, setInput] = useState("");
+  const [showFormulaBar, setShowFormulaBar] = useState(false);
+  const [formulaLatex, setFormulaLatex] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -841,6 +845,20 @@ export function SocraticTutorPanel({
           </p>
         )}
 
+        {showFormulaBar && (
+          <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
+            <LazyMathFormulaInput
+              value={formulaLatex}
+              onChange={setFormulaLatex}
+              onInsert={(wrapped) => {
+                setInput((prev) => (prev ? `${prev} ${wrapped}` : wrapped));
+                setFormulaLatex("");
+              }}
+              compact
+            />
+          </div>
+        )}
+
         {/* Shared Multi-Line Composer with Scaffold Prompt Chips */}
         <ChatComposer
           value={input}
@@ -857,15 +875,29 @@ export function SocraticTutorPanel({
           scaffoldChips={scaffoldChips}
           onSelectScaffold={(prompt) => void handleSend({ overrideText: prompt })}
           extraActions={
-            <button
-              type="button"
-              disabled={sending}
-              onClick={() => void handleSend({ requestHint: true })}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
-            >
-              <Lightbulb className="h-4 w-4" />
-              <span>{t.student.tutorNeedHintBtn}</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowFormulaBar((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+                  showFormulaBar
+                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/50 hover:text-indigo-700"
+                }`}
+              >
+                <Sigma className="h-4 w-4" />
+                <span>{locale === "en" ? "Formula" : "公式"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => void handleSend({ requestHint: true })}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+              >
+                <Lightbulb className="h-4 w-4" />
+                <span>{t.student.tutorNeedHintBtn}</span>
+              </button>
+            </div>
           }
         />
       </section>
