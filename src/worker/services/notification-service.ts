@@ -35,6 +35,7 @@ interface NotificationPreferenceRow {
   enable_announcement_alerts: number;
   enable_attendance_alerts: number;
   enable_message_alerts: number;
+  enable_agent_alerts?: number;
   quiet_hours_start: string | null;
   quiet_hours_end: string | null;
   updated_at: string;
@@ -61,6 +62,7 @@ const VALID_CATEGORIES: readonly NotificationCategory[] = [
   "announcement",
   "attendance",
   "message",
+  "agent",
 ];
 
 function isValidTimeHHMM(value: string): boolean {
@@ -95,6 +97,7 @@ function defaultPreferences(userId: string): NotificationPreferences {
     enableAnnouncementAlerts: true,
     enableAttendanceAlerts: true,
     enableMessageAlerts: true,
+    enableAgentAlerts: true,
     quietHoursStart: null,
     quietHoursEnd: null,
     updatedAt: new Date().toISOString(),
@@ -110,6 +113,7 @@ function mapPreferenceRow(row: NotificationPreferenceRow): NotificationPreferenc
     enableAnnouncementAlerts: Number(row.enable_announcement_alerts) === 1,
     enableAttendanceAlerts: Number(row.enable_attendance_alerts) === 1,
     enableMessageAlerts: Number(row.enable_message_alerts) === 1,
+    enableAgentAlerts: row.enable_agent_alerts === undefined ? true : Number(row.enable_agent_alerts) === 1,
     quietHoursStart: row.quiet_hours_start,
     quietHoursEnd: row.quiet_hours_end,
     updatedAt: row.updated_at,
@@ -195,6 +199,10 @@ export class NotificationService {
         input.enableMessageAlerts !== undefined
           ? Boolean(input.enableMessageAlerts)
           : current.enableMessageAlerts,
+      enableAgentAlerts:
+        input.enableAgentAlerts !== undefined
+          ? Boolean(input.enableAgentAlerts)
+          : current.enableAgentAlerts,
       quietHoursStart: quietStart,
       quietHoursEnd: quietEnd,
       updatedAt: new Date().toISOString(),
@@ -205,8 +213,8 @@ export class NotificationService {
         `INSERT INTO notification_preferences (
            user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts,
            enable_announcement_alerts, enable_attendance_alerts, enable_message_alerts,
-           quiet_hours_start, quiet_hours_end, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           enable_agent_alerts, quiet_hours_start, quiet_hours_end, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(user_id) DO UPDATE SET
            enable_grade_alerts = excluded.enable_grade_alerts,
            grade_threshold = excluded.grade_threshold,
@@ -214,6 +222,7 @@ export class NotificationService {
            enable_announcement_alerts = excluded.enable_announcement_alerts,
            enable_attendance_alerts = excluded.enable_attendance_alerts,
            enable_message_alerts = excluded.enable_message_alerts,
+           enable_agent_alerts = excluded.enable_agent_alerts,
            quiet_hours_start = excluded.quiet_hours_start,
            quiet_hours_end = excluded.quiet_hours_end,
            updated_at = excluded.updated_at`,
@@ -226,6 +235,7 @@ export class NotificationService {
         next.enableAnnouncementAlerts ? 1 : 0,
         next.enableAttendanceAlerts ? 1 : 0,
         next.enableMessageAlerts ? 1 : 0,
+        next.enableAgentAlerts ? 1 : 0,
         next.quietHoursStart,
         next.quietHoursEnd,
         next.updatedAt,
@@ -426,5 +436,7 @@ function isCategoryEnabled(prefs: NotificationPreferences, category: Notificatio
       return prefs.enableAttendanceAlerts;
     case "message":
       return prefs.enableMessageAlerts;
+    case "agent":
+      return prefs.enableAgentAlerts;
   }
 }
