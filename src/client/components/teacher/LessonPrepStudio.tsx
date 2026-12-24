@@ -31,8 +31,13 @@ import {
   updateLessonPlan,
   uploadStorageMaterial,
 } from "../../lib/api";
+import { formatGradeLevel } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface LessonPrepStudioProps {
   classes: SchoolClassSummary[];
@@ -58,9 +63,11 @@ export function LessonPrepStudio({
   onConsumeLaunchContext,
 }: LessonPrepStudioProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
 
   const [plans, setPlans] = useState<LessonPlanItem[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(false);
+  const [plansError, setPlansError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Lesson Plan Form State
@@ -68,7 +75,9 @@ export function LessonPrepStudio({
   const [textbookId, setTextbookId] = useState<string | null>(null);
   const [chapterId, setChapterId] = useState<string | null>(null);
   const [gradeLevel, setGradeLevel] = useState<number>(classes[0]?.gradeLevel ?? 8);
-  const [subject, setSubject] = useState<string>(classes[0]?.subject || "数学 / Mathematics");
+  const [subject, setSubject] = useState<string>(
+    classes[0]?.subject || t.common.defaultSubjectMath,
+  );
   const [topic, setTopic] = useState<string>("");
   const [durationMinutes, setDurationMinutes] = useState<number>(45);
   const [notes, setNotes] = useState<string>("");
@@ -85,26 +94,37 @@ export function LessonPrepStudio({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // R2 Material Upload State
+  // Material Upload State
   const [filename, setFilename] = useState("");
   const [fileContent, setFileContent] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const loadPlans = useCallback(async () => {
-    setLoadingPlans(true);
-    try {
-      const res = await listLessonPlans();
-      setPlans(res.lessonPlans);
-    } catch {
-      // ignore if offline
-    } finally {
-      setLoadingPlans(false);
-    }
-  }, []);
+  const loadPlans = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadingPlans(true);
+      setPlansError(null);
+      try {
+        const res = await listLessonPlans(undefined, signal);
+        if (signal?.aborted) return;
+        setPlans(res.lessonPlans);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setPlansError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      } finally {
+        if (!signal?.aborted) {
+          setLoadingPlans(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
-    void loadPlans();
+    const controller = new AbortController();
+    void loadPlans(controller.signal);
+    return () => controller.abort();
   }, [loadPlans]);
 
   useEffect(() => {
@@ -192,7 +212,7 @@ export function LessonPrepStudio({
       setExercises(res.draft.differentiatedExercises);
       setAiMeta({ provider: res.provider, model: res.model });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.ai.errorMessage);
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setGenerating(false);
     }
@@ -243,13 +263,19 @@ export function LessonPrepStudio({
       setNotice(t.teacher.lpSavedSuccess);
       await loadPlans();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save lesson plan");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSaving(false);
     }
   }
 
   async function handleDeletePlan(id: string) {
+    const ok = await confirm({
+      title: t.confirm.deleteLessonPlanTitle,
+      description: t.confirm.deleteLessonPlanDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     try {
       await deleteLessonPlan(id);
       if (editingId === id) {
@@ -258,7 +284,7 @@ export function LessonPrepStudio({
       setNotice(t.teacher.lpDeletedSuccess);
       await loadPlans();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete lesson plan");
+      setError(getLocalizedErrorMessage(err, t));
     }
   }
 
@@ -273,6 +299,7 @@ export function LessonPrepStudio({
     if (!filename.trim() || !fileContent.trim()) return;
     setUploading(true);
     setUploadNotice(null);
+    setUploadError(null);
     try {
       const res = await uploadStorageMaterial({
         category: "lesson-materials",
@@ -286,6 +313,8 @@ export function LessonPrepStudio({
       setUploadNotice(t.teacher.uploadSuccess);
       setAttachmentKeys((prev) => (prev.includes(res.object.key) ? prev : [...prev, res.object.key]));
       await onRefreshDashboard();
+    } catch (err) {
+      setUploadError(getLocalizedErrorMessage(err, t));
     } finally {
       setUploading(false);
     }
@@ -397,7 +426,7 @@ export function LessonPrepStudio({
                 >
                   {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                     <option key={g} value={g}>
-                      G{g} · {t.stages[inferStage(g)]}
+                      {formatGradeLevel(g, locale)} · {t.stages[inferStage(g)]}
                     </option>
                   ))}
                 </select>
@@ -616,9 +645,18 @@ export function LessonPrepStudio({
               </h2>
             </div>
 
+            {plansError && (
+              <InlineErrorAlert
+                message={plansError}
+                retryLabel={t.common.retry}
+                onRetry={() => void loadPlans()}
+                className="mb-3"
+              />
+            )}
+
             {loadingPlans ? (
               <p className="text-xs text-slate-500">{t.common.loading}</p>
-            ) : plans.length === 0 ? (
+            ) : plans.length === 0 && !plansError ? (
               <p className="rounded-xl border border-dashed border-slate-200 p-4 text-xs text-slate-500">
                 {t.teacher.lpEmptyList}
               </p>
@@ -637,12 +675,12 @@ export function LessonPrepStudio({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
-                            {t.stages[plan.stage]} · G{plan.gradeLevel}
+                            {t.stages[plan.stage]} · {formatGradeLevel(plan.gradeLevel, locale)}
                           </span>
                           <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] text-slate-700">
                             {plan.subject}
                           </span>
-                          <span className="text-[11px] text-slate-500">
+                          <span className="text-[11px] text-slate-500 tabular-nums">
                             {plan.durationMinutes} {t.teacher.lpMinutesUnit}
                           </span>
                         </div>
@@ -656,9 +694,11 @@ export function LessonPrepStudio({
                           </p>
                         )}
                         {plan.attachmentKeys.length > 0 && (
-                          <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-600">
+                          <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-600 tabular-nums">
                             <Paperclip className="h-3 w-3" />
-                            <span>{plan.attachmentKeys.length} R2</span>
+                            <span>
+                              {plan.attachmentKeys.length} {t.common.attachmentsUnit}
+                            </span>
                           </p>
                         )}
                       </div>
@@ -725,6 +765,7 @@ export function LessonPrepStudio({
                   {uploadNotice}
                 </p>
               )}
+              {uploadError && <p className="text-xs font-medium text-rose-600">{uploadError}</p>}
               <button
                 type="submit"
                 disabled={uploading || !filename.trim() || !fileContent.trim()}

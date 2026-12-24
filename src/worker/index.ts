@@ -25,6 +25,7 @@ import {
   requireAuthUser,
   resolveOptionalAuthUser,
 } from "./auth/middleware";
+import { sendPasswordResetEmail } from "./auth/mailer";
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
@@ -37,14 +38,18 @@ import { R2StorageService, type StorageCategory } from "./storage/r2";
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
 const VALID_CATEGORIES: readonly StorageCategory[] = ["homework", "lesson-materials", "avatars"];
 
-function handleAuthError(error: unknown): { status: ContentfulStatusCode; body: { error: { code: string; message: string } } } {
+function handleAuthError(
+  error: unknown,
+  isProduction = false,
+): { status: ContentfulStatusCode; body: { error: { code: string; message: string } } } {
   if (error instanceof AuthServiceError || error instanceof WorkbenchError) {
     return {
       status: error.status as ContentfulStatusCode,
       body: { error: { code: error.code, message: error.message } },
     };
   }
-  const message = error instanceof Error ? error.message : "Internal server error";
+  const message =
+    !isProduction && error instanceof Error ? error.message : "Internal server error";
   return {
     status: 500,
     body: { error: { code: "INTERNAL_ERROR", message } },
@@ -53,6 +58,23 @@ function handleAuthError(error: unknown): { status: ContentfulStatusCode; body: 
 
 export function createApp() {
   const app = new Hono<{ Bindings: Env }>();
+
+  app.onError((error, c) => {
+    const isProduction = (c.env?.APP_ENV || "").toLowerCase() === "production";
+    console.error("[TriEduOS Worker Error]", error);
+    const err = handleAuthError(error, isProduction);
+    return c.json(err.body, err.status);
+  });
+
+  app.notFound((c) => {
+    if (c.req.path.startsWith("/api/")) {
+      return c.json(
+        { error: { code: "NOT_FOUND", message: "API endpoint not found" } },
+        404,
+      );
+    }
+    return c.text("Not Found", 404);
+  });
 
   app.use(
     "/api/*",
@@ -205,6 +227,103 @@ export function createApp() {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
     return c.json({ user: auth.user });
+  });
+
+  app.post("/api/auth/forgot-password", async (c) => {
+    let body: { email?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const clientIp =
+      c.req.header("cf-connecting-ip") ||
+      c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+      undefined;
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.requestPasswordReset(body.email ?? "", clientIp);
+      if (result.issued && result.token && result.email) {
+        const origin =
+          c.env.APP_BASE_URL?.trim() ||
+          (() => {
+            try {
+              return new URL(c.req.url).origin;
+            } catch {
+              return "";
+            }
+          })();
+        const resetUrl = `${origin}/?resetToken=${encodeURIComponent(result.token)}`;
+        await sendPasswordResetEmail(c.env, {
+          to: result.email,
+          displayName: result.displayName || result.email,
+          resetUrl,
+          token: result.token,
+          expiresMinutes: 30,
+        });
+      }
+      // Uniform response to prevent account enumeration
+      return c.json({ ok: true });
+    } catch (error) {
+      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/reset-password", async (c) => {
+    let body: { token?: string; newPassword?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.resetPassword(body.token ?? "", body.newPassword ?? "");
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/change-password", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    let body: { currentPassword?: string; newPassword?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    const currentSessionToken = extractSessionToken(c);
+    try {
+      const result = await authService.changePassword(
+        auth.user,
+        body.currentPassword ?? "",
+        body.newPassword ?? "",
+        currentSessionToken,
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
+      return c.json(err.body, err.status);
+    }
   });
 
   // -------------------- AI Providers & Chat --------------------

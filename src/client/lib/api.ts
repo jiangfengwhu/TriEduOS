@@ -68,7 +68,23 @@ import type {
   WorkspaceRole,
 } from "../../shared/types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) || "/api";
+const API_BASE =
+  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+
+const UNAUTHORIZED_EXCLUDED_PATHS = [
+  "/auth/login",
+  "/auth/register",
+  "/auth/me",
+  "/auth/forgot-password",
+  "/auth/reset-password",
+  "/auth/change-password",
+];
+
+let unauthorizedHandler: (() => void) | null = null;
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  unauthorizedHandler = handler;
+}
 
 export class ApiError extends Error {
   readonly status: number;
@@ -104,6 +120,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // keep raw text
     }
+
+    if (
+      response.status === 401 &&
+      unauthorizedHandler &&
+      !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
+    ) {
+      unauthorizedHandler();
+    }
+
     throw new ApiError(response.status, message, code);
   }
   return (await response.json()) as T;
@@ -151,6 +176,33 @@ export function logoutAccount(): Promise<{ ok: boolean }> {
   });
 }
 
+export function requestPasswordResetApi(email: string): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify({ email }),
+  });
+}
+
+export function resetPasswordApi(payload: {
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function changePasswordApi(payload: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<{ ok: boolean }> {
+  return requestJson<{ ok: boolean }>("/auth/change-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 // -------------------- AI --------------------
 
 export function fetchAIProviders(): Promise<AIProvidersResponse> {
@@ -173,7 +225,42 @@ export async function testAIConnection(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
-  return (await response.json()) as AITestConnectionResponse;
+
+  const text = await response.text();
+  let parsed: Omit<Partial<AITestConnectionResponse>, "error"> & {
+    error?: { message?: string } | string;
+  } = {};
+  try {
+    parsed = JSON.parse(text) as typeof parsed;
+  } catch {
+    return {
+      ok: false,
+      provider: payload.provider,
+      model: payload.model ?? "",
+      latencyMs: 0,
+      error: text || `Request failed with status ${response.status}`,
+    };
+  }
+
+  if (typeof parsed.ok === "boolean") {
+    return parsed as AITestConnectionResponse;
+  }
+
+  if (!response.ok) {
+    const errMsg =
+      typeof parsed.error === "string"
+        ? parsed.error
+        : parsed.error?.message || `Request failed with status ${response.status}`;
+    return {
+      ok: false,
+      provider: payload.provider,
+      model: payload.model ?? "",
+      latencyMs: 0,
+      error: errMsg,
+    };
+  }
+
+  return parsed as AITestConnectionResponse;
 }
 
 // -------------------- Workspace & Classes --------------------
@@ -181,9 +268,10 @@ export async function testAIConnection(
 export function fetchWorkspace(
   role: WorkspaceRole,
   studentId?: string,
+  signal?: AbortSignal,
 ): Promise<WorkspaceDashboardResponse> {
   const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : "";
-  return requestJson<WorkspaceDashboardResponse>(`/workspace/${role}${qs}`);
+  return requestJson<WorkspaceDashboardResponse>(`/workspace/${role}${qs}`, { signal });
 }
 
 export function createClass(payload: {
@@ -295,9 +383,12 @@ export function generateLessonPlanAI(
   });
 }
 
-export function listLessonPlans(classId?: string): Promise<{ lessonPlans: LessonPlanItem[] }> {
+export function listLessonPlans(
+  classId?: string,
+  signal?: AbortSignal,
+): Promise<{ lessonPlans: LessonPlanItem[] }> {
   const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
-  return requestJson<{ lessonPlans: LessonPlanItem[] }>(`/teacher/lesson-plans${qs}`);
+  return requestJson<{ lessonPlans: LessonPlanItem[] }>(`/teacher/lesson-plans${qs}`, { signal });
 }
 
 export function createLessonPlan(
@@ -339,9 +430,11 @@ export function generateAssignmentAI(
 
 export function listClassAssignments(
   classId: string,
+  signal?: AbortSignal,
 ): Promise<{ assignments: AssignmentItem[] }> {
   return requestJson<{ assignments: AssignmentItem[] }>(
     `/classes/${encodeURIComponent(classId)}/assignments`,
+    { signal },
   );
 }
 
@@ -412,8 +505,13 @@ export function gradeSubmission(
   );
 }
 
-export function fetchClassGradebook(classId: string): Promise<GradebookResponse> {
-  return requestJson<GradebookResponse>(`/classes/${encodeURIComponent(classId)}/gradebook`);
+export function fetchClassGradebook(
+  classId: string,
+  signal?: AbortSignal,
+): Promise<GradebookResponse> {
+  return requestJson<GradebookResponse>(`/classes/${encodeURIComponent(classId)}/gradebook`, {
+    signal,
+  });
 }
 
 export function listClassStudents(
@@ -511,8 +609,8 @@ export function deleteAnnouncement(id: string): Promise<{ deleted: boolean }> {
 
 // -------------------- Phase 3: Student Super Learning Hub APIs --------------------
 
-export function fetchStudentHub(): Promise<StudentHubResponse> {
-  return requestJson<StudentHubResponse>("/student/hub");
+export function fetchStudentHub(signal?: AbortSignal): Promise<StudentHubResponse> {
+  return requestJson<StudentHubResponse>("/student/hub", { signal });
 }
 
 export function fetchStudentAssignments(): Promise<{ assignments: StudentAssignmentDetail[] }> {
@@ -660,23 +758,29 @@ export function deleteTutorSession(sessionId: string): Promise<{ deleted: boolea
   );
 }
 
-export function fetchStudentProgress(): Promise<StudentProgressResponse> {
-  return requestJson<StudentProgressResponse>("/student/progress");
+export function fetchStudentProgress(signal?: AbortSignal): Promise<StudentProgressResponse> {
+  return requestJson<StudentProgressResponse>("/student/progress", { signal });
 }
 
 // -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
 
-export function fetchParentChildHub(studentId: string): Promise<ParentChildHubResponse> {
+export function fetchParentChildHub(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<ParentChildHubResponse> {
   return requestJson<ParentChildHubResponse>(
     `/parent/children/${encodeURIComponent(studentId)}/hub`,
+    { signal },
   );
 }
 
 export function listParentWeeklyReports(
   studentId: string,
+  signal?: AbortSignal,
 ): Promise<{ reports: ParentWeeklyReportItem[] }> {
   return requestJson<{ reports: ParentWeeklyReportItem[] }>(
     `/parent/children/${encodeURIComponent(studentId)}/reports`,
+    { signal },
   );
 }
 
@@ -693,18 +797,24 @@ export function generateParentWeeklyReportApi(
   );
 }
 
-export function fetchParentThreads(studentId: string): Promise<ParentThreadsResponse> {
+export function fetchParentThreads(
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<ParentThreadsResponse> {
   return requestJson<ParentThreadsResponse>(
     `/parent/children/${encodeURIComponent(studentId)}/threads`,
+    { signal },
   );
 }
 
 export function fetchParentThreadMessages(
   studentId: string,
   teacherId: string,
+  signal?: AbortSignal,
 ): Promise<ThreadMessagesResponse> {
   return requestJson<ThreadMessagesResponse>(
     `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages`,
+    { signal },
   );
 }
 

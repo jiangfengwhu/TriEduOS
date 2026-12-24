@@ -27,6 +27,8 @@ import {
   listClassTimetable,
   updateTimetableSlot,
 } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useConfirm } from "../ui/ConfirmDialog";
 
 interface AttendanceTimetablePanelProps {
   mode: "attendance" | "timetable";
@@ -53,6 +55,7 @@ export function AttendanceTimetablePanel({
   onRefreshDashboard,
 }: AttendanceTimetablePanelProps) {
   const { t, pick } = useI18n();
+  const confirm = useConfirm();
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id ?? "");
 
   useEffect(() => {
@@ -107,11 +110,11 @@ export function AttendanceTimetablePanel({
       }
       setDraftStatuses(nextDraft);
     } catch (err) {
-      setAttError(err instanceof Error ? err.message : t.common.retry);
+      setAttError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoadingAttendance(false);
     }
-  }, [pick, recordDate, selectedClassId, t.common.retry]);
+  }, [pick, recordDate, selectedClassId, t]);
 
   useEffect(() => {
     if (mode === "attendance" && selectedClassId) {
@@ -155,7 +158,7 @@ export function AttendanceTimetablePanel({
       await loadAttendance();
       await onRefreshDashboard();
     } catch (err) {
-      setAttError(err instanceof Error ? err.message : t.common.retry);
+      setAttError(getLocalizedErrorMessage(err, t));
     } finally {
       setSavingAttendance(false);
     }
@@ -189,11 +192,11 @@ export function AttendanceTimetablePanel({
       const res = await listClassTimetable(selectedClassId);
       setSlots(res.slots);
     } catch (err) {
-      setTtError(err instanceof Error ? err.message : t.common.retry);
+      setTtError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoadingSlots(false);
     }
-  }, [selectedClassId, t.common.retry]);
+  }, [selectedClassId, t]);
 
   useEffect(() => {
     if (mode === "timetable" && selectedClassId) {
@@ -253,13 +256,19 @@ export function AttendanceTimetablePanel({
       resetSlotForm();
       await loadTimetable();
     } catch (err) {
-      setTtError(err instanceof Error ? err.message : t.common.retry);
+      setTtError(getLocalizedErrorMessage(err, t));
     } finally {
       setSavingSlot(false);
     }
   }
 
   async function handleDeleteSlot(slotId: string) {
+    const ok = await confirm({
+      title: t.confirm.deleteTimetableSlotTitle,
+      description: t.confirm.deleteTimetableSlotDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     setTtError(null);
     try {
       await deleteTimetableSlot(slotId);
@@ -268,7 +277,7 @@ export function AttendanceTimetablePanel({
       }
       await loadTimetable();
     } catch (err) {
-      setTtError(err instanceof Error ? err.message : t.common.retry);
+      setTtError(getLocalizedErrorMessage(err, t));
     }
   }
 

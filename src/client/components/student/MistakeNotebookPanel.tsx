@@ -27,7 +27,10 @@ import {
   submitPracticeAnswers,
   updateStudentMistake,
 } from "../../lib/api";
+import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
+import { useConfirm } from "../ui/ConfirmDialog";
 
 interface MistakeNotebookPanelProps {
   assignments: StudentAssignmentDetail[];
@@ -41,6 +44,7 @@ export function MistakeNotebookPanel({
   onStartTutor,
 }: MistakeNotebookPanelProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [practiceSessions, setPracticeSessions] = useState<StudentPracticeSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -82,11 +86,11 @@ export function MistakeNotebookPanel({
       setMistakes(mRes.mistakes);
       setPracticeSessions(pRes.sessions);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load mistakes");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoading(false);
     }
-  }, [masteryFilter]);
+  }, [masteryFilter, t]);
 
   useEffect(() => {
     void loadData();
@@ -123,7 +127,7 @@ export function MistakeNotebookPanel({
       setShowCreateForm(false);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save mistake");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSaving(false);
     }
@@ -138,7 +142,7 @@ export function MistakeNotebookPanel({
       setNotice(t.student.mistakeImportedSuccess);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to import");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setImportingSubId(null);
     }
@@ -149,16 +153,22 @@ export function MistakeNotebookPanel({
       await updateStudentMistake(id, { masteryStatus });
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update mastery");
+      setError(getLocalizedErrorMessage(err, t));
     }
   }
 
   async function handleDeleteMistake(id: string) {
+    const ok = await confirm({
+      title: t.confirm.deleteMistakeTitle,
+      description: t.confirm.deleteMistakeDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     try {
       await deleteStudentMistake(id);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete mistake");
+      setError(getLocalizedErrorMessage(err, t));
     }
   }
 
@@ -178,7 +188,7 @@ export function MistakeNotebookPanel({
       setRevealedHints({});
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to generate practice");
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setGeneratingForId(null);
     }
@@ -197,7 +207,7 @@ export function MistakeNotebookPanel({
       setActivePractice(res.session);
       await loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to submit practice");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSubmittingPractice(false);
     }
@@ -714,8 +724,8 @@ export function MistakeNotebookPanel({
                 className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-left transition hover:border-indigo-300"
               >
                 <p className="truncate text-xs font-semibold text-slate-900">{ps.title}</p>
-                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                  <span>{ps.createdAt.slice(0, 10)}</span>
+                <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                  <span>{formatLocalDate(ps.createdAt, locale)}</span>
                   <span className="font-semibold text-indigo-700">
                     {ps.status === "completed"
                       ? `${ps.score ?? 0}/${ps.maxScore}`

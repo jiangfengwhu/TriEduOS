@@ -27,4 +27,10 @@ export interface Env {
   CUSTOM_AI_API_KEY?: string;
   CUSTOM_AI_BASE_URL?: string;
   CUSTOM_AI_MODEL?: string;
+
+  // Email delivery configuration (password recovery)
+  EMAIL_PROVIDER?: string;
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  APP_BASE_URL?: string;
 }

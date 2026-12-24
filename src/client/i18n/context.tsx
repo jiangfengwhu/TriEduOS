@@ -37,6 +37,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     if (typeof window !== "undefined") {
       window.localStorage.setItem(STORAGE_KEY, locale);
       document.documentElement.lang = locale;
+      document.title = DICTIONARIES[locale].brand.pageTitle;
     }
   }, [locale]);
 
@@ -45,7 +46,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       locale,
       setLocale: setLocaleState,
       t: DICTIONARIES[locale],
-      pick: (zh: string, enText: string) => (locale === "zh-CN" ? zh : enText),
+      pick: (zh: string, enText: string) =>
+        locale === "zh-CN" ? zh || enText : enText || zh,
     }),
     [locale],
   );

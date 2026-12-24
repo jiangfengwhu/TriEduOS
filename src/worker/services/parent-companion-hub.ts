@@ -213,6 +213,7 @@ export class ParentCompanionHubService {
       className: string;
       classNameEn: string;
       subjects: string[];
+      subjectsEn: string[];
     }>
   > {
     const db = this.requireDb();
@@ -232,6 +233,7 @@ export class ParentCompanionHubService {
         className: string;
         classNameEn: string;
         subjects: Set<string>;
+        subjectsEn: Set<string>;
       }
     >();
 
@@ -243,8 +245,12 @@ export class ParentCompanionHubService {
           className: cls.className,
           classNameEn: cls.classNameEn,
           subjects: new Set<string>(),
+          subjectsEn: new Set<string>(),
         };
-        if (cls.subject) entry.subjects.add(cls.subject);
+        if (cls.subject) {
+          entry.subjects.add(cls.subject);
+          entry.subjectsEn.add(cls.subject);
+        }
         teacherMap.set(cls.homeroomTeacherId, entry);
       }
     }
@@ -272,8 +278,10 @@ export class ParentCompanionHubService {
         className: cls.className,
         classNameEn: cls.classNameEn,
         subjects: new Set<string>(),
+        subjectsEn: new Set<string>(),
       };
-      entry.subjects.add(row.name_zh);
+      if (row.name_zh) entry.subjects.add(row.name_zh);
+      if (row.name_en || row.name_zh) entry.subjectsEn.add(row.name_en || row.name_zh);
       teacherMap.set(row.teacher_user_id, entry);
     }
 
@@ -306,6 +314,7 @@ export class ParentCompanionHubService {
         className: info.className,
         classNameEn: info.classNameEn,
         subjects: Array.from(info.subjects),
+        subjectsEn: Array.from(info.subjectsEn),
       };
     });
   }
@@ -1176,6 +1185,7 @@ export class ParentCompanionHubService {
         className: teacher.className,
         classNameEn: teacher.classNameEn,
         subjects: teacher.subjects,
+        subjectsEn: teacher.subjectsEn,
         unreadCount,
         lastMessageAt: latestRow?.created_at ?? null,
         lastMessagePreview: latestRow?.body ? latestRow.body.slice(0, 80) : null,
@@ -1216,8 +1226,7 @@ export class ParentCompanionHubService {
     if (!body) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "Message body is required");
     }
-    const subject =
-      req.subject?.trim() || `${childLink.displayName} 家校沟通 / Home-School Message`;
+    const subject = req.subject?.trim() ?? "";
 
     return this.insertThreadMessage({
       schoolId: childLink.schoolId,
@@ -1383,7 +1392,7 @@ export class ParentCompanionHubService {
     if (!body) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "Message body is required");
     }
-    const subject = req.subject?.trim() || "教师家校沟通 / Teacher Update";
+    const subject = req.subject?.trim() ?? "";
 
     return this.insertThreadMessage({
       schoolId: teacher.schoolId,

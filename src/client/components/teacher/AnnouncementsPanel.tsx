@@ -8,6 +8,9 @@ import {
   listAnnouncements,
   toggleAnnouncementPin,
 } from "../../lib/api";
+import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useConfirm } from "../ui/ConfirmDialog";
 
 interface AnnouncementsPanelProps {
   classes: SchoolClassSummary[];
@@ -20,7 +23,8 @@ export function AnnouncementsPanel({
   initialAnnouncements,
   onRefreshDashboard,
 }: AnnouncementsPanelProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
 
   const [announcements, setAnnouncements] = useState<AnnouncementItem[]>(initialAnnouncements);
   const [filterClassId, setFilterClassId] = useState<string>("");
@@ -46,11 +50,11 @@ export function AnnouncementsPanel({
       const res = await listAnnouncements(filterClassId || undefined);
       setAnnouncements(res.announcements);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoading(false);
     }
-  }, [filterClassId, t.common.retry]);
+  }, [filterClassId, t]);
 
   useEffect(() => {
     void loadAnnouncements();
@@ -78,7 +82,7 @@ export function AnnouncementsPanel({
       await loadAnnouncements();
       await onRefreshDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setPublishing(false);
     }
@@ -92,13 +96,19 @@ export function AnnouncementsPanel({
       await loadAnnouncements();
       await onRefreshDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleDelete(annId: string) {
+    const ok = await confirm({
+      title: t.confirm.deleteAnnouncementTitle,
+      description: t.confirm.deleteAnnouncementDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     setBusyId(annId);
     setError(null);
     setNotice(null);
@@ -108,7 +118,7 @@ export function AnnouncementsPanel({
       await loadAnnouncements();
       await onRefreshDashboard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setBusyId(null);
     }
@@ -340,8 +350,9 @@ export function AnnouncementsPanel({
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
                   {pick(ann.bodyZh, ann.bodyEn)}
                 </p>
-                <p className="mt-2 text-[11px] text-slate-400">
-                  {pick(ann.authorName, ann.authorNameEn)} · {ann.publishedAt.slice(0, 10)}
+                <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
+                  {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                  {formatLocalDate(ann.publishedAt, locale)}
                 </p>
               </article>
             ))}

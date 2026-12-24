@@ -26,7 +26,10 @@ import {
   listTutorSessions,
   sendTutorMessage,
 } from "../../lib/api";
+import { formatLocalDateTime } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
+import { useConfirm } from "../ui/ConfirmDialog";
 
 export interface TutorLaunchContext {
   title?: string;
@@ -55,6 +58,7 @@ export function SocraticTutorPanel({
   onConsumeLaunchContext,
 }: SocraticTutorPanelProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
   const [activeDetail, setActiveDetail] = useState<TutorSessionDetail | null>(null);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
@@ -91,11 +95,11 @@ export function SocraticTutorPanel({
         setActiveDetail(null);
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load tutor sessions");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadSessions();
@@ -125,7 +129,7 @@ export function SocraticTutorPanel({
       setActiveDetail(detail);
       setShowNewForm(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to open session");
+      setError(getLocalizedErrorMessage(err, t));
     }
   }
 
@@ -156,19 +160,25 @@ export function SocraticTutorPanel({
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create session");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setCreating(false);
     }
   }
 
   async function handleDeleteSession(id: string) {
+    const ok = await confirm({
+      title: t.confirm.deleteTutorSessionTitle,
+      description: t.confirm.deleteTutorSessionDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     setError(null);
     try {
       await deleteTutorSession(id);
       await loadSessions();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete session");
+      setError(getLocalizedErrorMessage(err, t));
     }
   }
 
@@ -205,7 +215,7 @@ export function SocraticTutorPanel({
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to send message");
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setSending(false);
     }
@@ -348,8 +358,9 @@ export function SocraticTutorPanel({
                     {s.subject && (
                       <p className="mt-0.5 truncate text-[11px] text-emerald-700">{s.subject}</p>
                     )}
-                    <p className="mt-1 text-[10px] text-slate-400">
-                      {s.updatedAt.slice(0, 10)} · {s.messageCount} msgs
+                    <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
+                      {formatLocalDateTime(s.updatedAt, locale)} · {s.messageCount}{" "}
+                      {t.common.msgsUnit}
                     </p>
                   </button>
                   <button
@@ -431,7 +442,7 @@ export function SocraticTutorPanel({
                       </span>
                     )}
                     <div>{msg.content}</div>
-                    {!isUser && msg.aiProvider && (
+                    {import.meta.env.DEV && !isUser && msg.aiProvider && (
                       <p className="mt-2 text-[10px] text-slate-400">
                         {msg.aiProvider} · {msg.aiModel}
                       </p>

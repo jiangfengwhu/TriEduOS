@@ -1029,6 +1029,7 @@ export interface HomeSchoolContactTeacher {
   className: string;
   classNameEn: string;
   subjects: string[];
+  subjectsEn?: string[];
   unreadCount: number;
   lastMessageAt: string | null;
   lastMessagePreview: string | null;

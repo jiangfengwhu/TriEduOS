@@ -1,16 +1,35 @@
 import { Calendar, CalendarCheck, Megaphone, Pin } from "lucide-react";
+import { useMemo, useState } from "react";
 import type { DayOfWeek, ParentChildHubResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { formatLocalDate } from "../../lib/datetime";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface ParentTimetableNoticesPanelProps {
   hub: ParentChildHubResponse | null;
   loading: boolean;
+  hubError?: string | null;
+  hasLinkedChild?: boolean;
+  onRetry?: () => void;
 }
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNoticesPanelProps) {
-  const { t, pick } = useI18n();
+function getTodayDayOfWeek(): DayOfWeek {
+  const jsDay = new Date().getDay(); // 0=Sun, 1=Mon...
+  return jsDay === 0 ? "Sun" : ORDERED_DAYS[jsDay - 1];
+}
+
+export function ParentTimetableNoticesPanel({
+  hub,
+  loading,
+  hubError,
+  hasLinkedChild,
+  onRetry,
+}: ParentTimetableNoticesPanelProps) {
+  const { locale, t, pick } = useI18n();
+  const todayDay = useMemo(() => getTodayDayOfWeek(), []);
+  const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
 
   const dayLabel = (day: DayOfWeek): string => {
     const map: Record<DayOfWeek, string> = {
@@ -40,7 +59,11 @@ export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNot
     );
   }
 
-  if (!hub) {
+  if (hubError && !hub) {
+    return <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />;
+  }
+
+  if (!hub || hasLinkedChild === false) {
     return (
       <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
         {t.parent.noLinkedChildren}
@@ -53,8 +76,15 @@ export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNot
     slots: hub.timetable.filter((s) => s.dayOfWeek === day),
   })).filter((g) => g.slots.length > 0);
 
+  const activeMobileDayGroup =
+    groupedTimetable.find((g) => g.day === selectedMobileDay) ?? groupedTimetable[0] ?? null;
+
   return (
     <div className="space-y-6">
+      {hubError && (
+        <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
+      )}
+
       {/* Weekly Timetable */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
@@ -65,18 +95,44 @@ export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNot
         {groupedTimetable.length === 0 ? (
           <p className="text-sm text-slate-500">{t.parent.timetableEmpty}</p>
         ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
-            {groupedTimetable.map((group) => (
-              <div
-                key={group.day}
-                className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
-              >
-                <p className="mb-2.5 text-xs font-bold text-amber-700">{dayLabel(group.day)}</p>
-                <div className="space-y-2">
-                  {group.slots.map((slot) => (
-                    <div key={slot.id} className="rounded-lg bg-white p-2.5 text-xs shadow-2xs">
+          <>
+            {/* Mobile Day-Tabbed View */}
+            <div className="md:hidden">
+              <div className="mb-3 flex flex-nowrap gap-1.5 overflow-x-auto pb-1">
+                {groupedTimetable.map((group) => {
+                  const isSelected = activeMobileDayGroup?.day === group.day;
+                  const isToday = group.day === todayDay;
+                  return (
+                    <button
+                      key={group.day}
+                      type="button"
+                      onClick={() => setSelectedMobileDay(group.day)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                        isSelected
+                          ? "border-amber-500 bg-amber-600 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-700"
+                      }`}
+                    >
+                      <span>{dayLabel(group.day)}</span>
+                      {isToday && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                            isSelected ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {t.common.todayBadge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+              {activeMobileDayGroup && (
+                <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                  {activeMobileDayGroup.slots.map((slot) => (
+                    <div key={slot.id} className="rounded-lg bg-white p-3 text-xs shadow-2xs">
                       <p className="font-semibold text-slate-900">{slot.subject}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500">
+                      <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
                         {slot.startTime} - {slot.endTime}
                         {slot.room ? ` · ${slot.room}` : ""}
                       </p>
@@ -86,9 +142,49 @@ export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNot
                     </div>
                   ))}
                 </div>
-              </div>
-            ))}
-          </div>
+              )}
+            </div>
+
+            {/* Desktop Multi-Column Grid */}
+            <div className="hidden gap-3 md:grid md:grid-cols-2 xl:grid-cols-5">
+              {groupedTimetable.map((group) => {
+                const isToday = group.day === todayDay;
+                return (
+                  <div
+                    key={group.day}
+                    className={`rounded-xl border p-3.5 ${
+                      isToday
+                        ? "border-amber-300 bg-amber-50/40"
+                        : "border-slate-100 bg-slate-50/70"
+                    }`}
+                  >
+                    <div className="mb-2.5 flex items-center justify-between gap-1">
+                      <p className="text-xs font-bold text-amber-700">{dayLabel(group.day)}</p>
+                      {isToday && (
+                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                          {t.common.todayBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      {group.slots.map((slot) => (
+                        <div key={slot.id} className="rounded-lg bg-white p-2.5 text-xs shadow-2xs">
+                          <p className="font-semibold text-slate-900">{slot.subject}</p>
+                          <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                            {slot.startTime} - {slot.endTime}
+                            {slot.room ? ` · ${slot.room}` : ""}
+                          </p>
+                          {slot.note && (
+                            <p className="mt-1 text-[11px] text-slate-400">{slot.note}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </>
         )}
       </section>
 
@@ -184,8 +280,9 @@ export function ParentTimetableNoticesPanel({ hub, loading }: ParentTimetableNot
                   <p className="mt-1 text-xs leading-relaxed text-slate-600">
                     {pick(ann.bodyZh, ann.bodyEn)}
                   </p>
-                  <p className="mt-2 text-[11px] text-slate-400">
-                    {pick(ann.authorName, ann.authorNameEn)} · {ann.publishedAt.slice(0, 10)}
+                  <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
+                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                    {formatLocalDate(ann.publishedAt, locale)}
                   </p>
                 </article>
               ))

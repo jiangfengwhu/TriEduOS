@@ -233,4 +233,39 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0008_password_reset_tokens.sql cleanly on top of 0001-0007", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+      "migrations/0005_student_learning_hub.sql",
+      "migrations/0006_parent_companion_hub.sql",
+      "migrations/0007_textbook_curriculum.sql",
+      "migrations/0008_password_reset_tokens.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    const tableNames = tables.map((t) => t.name);
+
+    expect(tableNames).toContain("password_reset_tokens");
+
+    const indexes = db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'password_reset_tokens'",
+      )
+      .all() as Array<{ name: string }>;
+    const indexNames = indexes.map((i) => i.name);
+
+    expect(indexNames).toContain("idx_password_reset_tokens_user");
+    expect(indexNames).toContain("idx_password_reset_tokens_expires");
+
+    db.close();
+  });
 });

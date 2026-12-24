@@ -1,5 +1,5 @@
 import { UserCheck, Users } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   ClientAISettings,
   ParentChildHubResponse,
@@ -12,6 +12,8 @@ import { ParentWeeklyReportPanel } from "../components/parent/ParentWeeklyReport
 import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { useI18n } from "../i18n/context";
 import { fetchParentChildHub } from "../lib/api";
+import { getLocalizedErrorMessage } from "../lib/errors";
+import { isAbortError } from "../lib/useAsyncResource";
 
 interface ParentWorkspaceProps {
   activeTab: string;
@@ -33,28 +35,42 @@ export function ParentWorkspace({
   const { t, pick } = useI18n();
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState(false);
+  const [hubError, setHubError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const linkedChildren = dashboard.linkedChildren ?? [];
   const activeChildId = selectedChildId || dashboard.childSummary?.studentId || linkedChildren[0]?.studentId;
 
-  const loadChildHub = useCallback(async (studentId: string) => {
-    setLoadingHub(true);
-    try {
-      const data = await fetchParentChildHub(studentId);
-      setHub(data);
-    } catch {
-      setHub(null);
-    } finally {
-      setLoadingHub(false);
-    }
-  }, []);
+  const loadChildHub = useCallback(
+    async (studentId: string, signal?: AbortSignal) => {
+      const seq = ++reqSeqRef.current;
+      setLoadingHub(true);
+      setHubError(null);
+      try {
+        const data = await fetchParentChildHub(studentId, signal);
+        if (signal?.aborted || seq !== reqSeqRef.current) return;
+        setHub(data);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted || seq !== reqSeqRef.current) return;
+        setHubError(getLocalizedErrorMessage(err, t, t.parent.hubLoadError));
+      } finally {
+        if (!signal?.aborted && seq === reqSeqRef.current) {
+          setLoadingHub(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (!activeChildId) {
       setHub(null);
+      setHubError(null);
       return;
     }
-    void loadChildHub(activeChildId);
+    const controller = new AbortController();
+    void loadChildHub(activeChildId, controller.signal);
+    return () => controller.abort();
   }, [activeChildId, loadChildHub]);
 
   async function handleChildLinked(studentId: string) {
@@ -78,19 +94,35 @@ export function ParentWorkspace({
     ? `${hub.mistakesSummary.masteryRate}%`
     : String(dashboard.stats.quaternaryCount);
 
+  const isOverview = activeTab === "overview";
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <section className="rounded-2xl border border-amber-100 bg-gradient-to-r from-amber-500 to-orange-500 p-6 text-white shadow-sm">
-        <h1 className="text-2xl font-bold tracking-tight">{t.parent.welcomeTitle}</h1>
-        <p className="mt-1.5 max-w-2xl text-sm text-amber-50">{t.parent.welcomeSubtitle}</p>
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <ParentStat label={t.parent.statAvgScore} value={avgScoreDisplay} />
-          <ParentStat label={t.parent.statCompletedTasks} value={completedDisplay} />
-          <ParentStat label={t.parent.statAttendanceRate} value={attendanceDisplay} />
-          <ParentStat label={t.parent.statMistakeMastery} value={masteryDisplay} />
-        </div>
-      </section>
+      {isOverview ? (
+        <section className="rounded-2xl border border-amber-100 bg-gradient-to-r from-amber-500 to-orange-500 p-5 text-white shadow-sm sm:p-6">
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{t.parent.welcomeTitle}</h1>
+          <p className="mt-1.5 max-w-2xl text-sm text-amber-50">{t.parent.welcomeSubtitle}</p>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <ParentStat label={t.parent.statAvgScore} value={avgScoreDisplay} />
+            <ParentStat label={t.parent.statCompletedTasks} value={completedDisplay} />
+            <ParentStat label={t.parent.statAttendanceRate} value={attendanceDisplay} />
+            <ParentStat label={t.parent.statMistakeMastery} value={masteryDisplay} />
+          </div>
+        </section>
+      ) : (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-100 bg-gradient-to-r from-amber-500 to-orange-500 px-5 py-3.5 text-white shadow-xs">
+          <h1 className="text-base font-bold tracking-tight sm:text-lg">{t.parent.welcomeTitle}</h1>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
+            <span className="rounded-full bg-white/15 px-2.5 py-1">
+              {t.parent.statAvgScore}: {avgScoreDisplay}
+            </span>
+            <span className="rounded-full bg-white/15 px-2.5 py-1">
+              {t.parent.statAttendanceRate}: {attendanceDisplay}
+            </span>
+          </div>
+        </section>
+      )}
 
       {/* Persistent Multi-Child Switcher */}
       {linkedChildren.length > 0 && (
@@ -99,7 +131,7 @@ export function ParentWorkspace({
             <Users className="h-4 w-4 text-amber-600" />
             <span>{t.parent.linkedChildrenTitle}</span>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-nowrap gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
             {linkedChildren.map((child) => {
               const isActive = child.studentId === activeChildId;
               return (
@@ -107,7 +139,7 @@ export function ParentWorkspace({
                   key={child.studentId}
                   type="button"
                   onClick={() => onSelectChild(child.studentId)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+                  className={`inline-flex shrink-0 items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
                     isActive
                       ? "border-amber-500 bg-amber-50 text-amber-800 ring-2 ring-amber-500/20"
                       : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
@@ -129,6 +161,9 @@ export function ParentWorkspace({
         <ParentOverviewTimelinePanel
           hub={hub}
           loading={loadingHub}
+          hubError={hubError}
+          hasLinkedChild={Boolean(activeChildId)}
+          onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
           onChildLinked={handleChildLinked}
         />
       )}
@@ -142,7 +177,13 @@ export function ParentWorkspace({
       )}
 
       {activeTab === "attendance" && (
-        <ParentTimetableNoticesPanel hub={hub} loading={loadingHub} />
+        <ParentTimetableNoticesPanel
+          hub={hub}
+          loading={loadingHub}
+          hubError={hubError}
+          hasLinkedChild={Boolean(activeChildId)}
+          onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
+        />
       )}
 
       {activeTab === "communication" && (
@@ -159,7 +200,7 @@ function ParentStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl bg-white/15 px-4 py-3 backdrop-blur-xs">
       <p className="text-xs text-amber-50">{label}</p>
-      <p className="mt-1 text-2xl font-bold">{value}</p>
+      <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
     </div>
   );
 }

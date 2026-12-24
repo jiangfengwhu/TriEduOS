@@ -30,7 +30,12 @@ import {
   requestAIGradeSuggestion,
   updateAssignment,
 } from "../../lib/api";
+import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface AssignmentsGradingPanelProps {
   classes: SchoolClassSummary[];
@@ -46,9 +51,13 @@ export function AssignmentsGradingPanel({
   onRefreshDashboard,
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id ?? "");
   const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyAssignmentId, setBusyAssignmentId] = useState<string | null>(null);
 
   // Create / Edit Assignment Form
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -82,21 +91,30 @@ export function AssignmentsGradingPanel({
 
   const selectedClass = classes.find((c) => c.id === selectedClassId);
 
-  const loadAssignments = useCallback(async (clsId: string) => {
-    if (!clsId) {
-      setAssignments([]);
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await listClassAssignments(clsId);
-      setAssignments(res.assignments);
-    } catch {
-      setAssignments([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadAssignments = useCallback(
+    async (clsId: string, signal?: AbortSignal) => {
+      if (!clsId) {
+        setAssignments([]);
+        setLoadError(null);
+        return;
+      }
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await listClassAssignments(clsId, signal);
+        if (signal?.aborted) return;
+        setAssignments(res.assignments);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setLoadError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (!selectedClassId && classes[0]?.id) {
@@ -105,11 +123,13 @@ export function AssignmentsGradingPanel({
   }, [classes, selectedClassId]);
 
   useEffect(() => {
-    if (selectedClassId) {
-      void loadAssignments(selectedClassId);
-      setActiveAssignment(null);
-      setSubmissions([]);
-    }
+    if (!selectedClassId) return;
+    const controller = new AbortController();
+    void loadAssignments(selectedClassId, controller.signal);
+    setActiveAssignment(null);
+    setSubmissions([]);
+    setActionError(null);
+    return () => controller.abort();
   }, [selectedClassId, loadAssignments]);
 
   function resetForm() {
@@ -160,7 +180,7 @@ export function AssignmentsGradingPanel({
       const res = await generateAssignmentAI({
         ...providerCfg,
         locale,
-        subject: selectedClass?.subject || "Mathematics",
+        subject: selectedClass?.subject || t.common.defaultSubjectMath,
         topic: topicText,
         gradeLevel: selectedClass?.gradeLevel ?? 8,
         stage: selectedClass?.stage,
@@ -176,7 +196,7 @@ export function AssignmentsGradingPanel({
       setQuestions(res.questions);
       setRubric(res.rubric);
     } catch (err) {
-      setAsgError(err instanceof Error ? err.message : t.ai.errorMessage);
+      setAsgError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setGeneratingAI(false);
     }
@@ -192,15 +212,17 @@ export function AssignmentsGradingPanel({
     setAsgError(null);
     setAsgNotice(null);
     try {
+      const trimmedTitle = title.trim();
+      const trimmedDesc = description.trim();
       const parsedKnowledgePoints = knowledgePointsText
         .split(/[,，\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
       const payload = {
-        titleZh: title.trim(),
-        titleEn: title.trim(),
-        descriptionZh: description.trim(),
-        descriptionEn: description.trim(),
+        titleZh: locale === "zh-CN" ? trimmedTitle : "",
+        titleEn: locale === "en" ? trimmedTitle : "",
+        descriptionZh: locale === "zh-CN" ? trimmedDesc : "",
+        descriptionEn: locale === "en" ? trimmedDesc : "",
         assignmentType,
         dueAt: `${dueDate}T12:00:00Z`,
         maxScore,
@@ -222,7 +244,7 @@ export function AssignmentsGradingPanel({
       await loadAssignments(selectedClassId);
       await onRefreshDashboard();
     } catch (err) {
-      setAsgError(err instanceof Error ? err.message : "Failed to save assignment");
+      setAsgError(getLocalizedErrorMessage(err, t));
     } finally {
       setSavingAsg(false);
     }
@@ -232,25 +254,48 @@ export function AssignmentsGradingPanel({
     asg: AssignmentItem,
     nextStatus: "draft" | "published" | "closed",
   ) {
-    await updateAssignment(asg.id, { status: nextStatus });
-    await loadAssignments(selectedClassId);
-    await onRefreshDashboard();
+    setBusyAssignmentId(asg.id);
+    setActionError(null);
+    try {
+      await updateAssignment(asg.id, { status: nextStatus });
+      await loadAssignments(selectedClassId);
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setBusyAssignmentId(null);
+    }
   }
 
   async function handleDeleteAssignment(id: string) {
-    await deleteAssignment(id);
-    if (activeAssignment?.id === id) {
-      setActiveAssignment(null);
-      setSubmissions([]);
+    const ok = await confirm({
+      title: t.confirm.deleteAssignmentTitle,
+      description: t.confirm.deleteAssignmentDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setBusyAssignmentId(id);
+    setActionError(null);
+    try {
+      await deleteAssignment(id);
+      if (activeAssignment?.id === id) {
+        setActiveAssignment(null);
+        setSubmissions([]);
+      }
+      await loadAssignments(selectedClassId);
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setBusyAssignmentId(null);
     }
-    await loadAssignments(selectedClassId);
-    await onRefreshDashboard();
   }
 
   async function handleInspectSubmissions(asg: AssignmentItem) {
     setActiveAssignment(asg);
     setLoadingSubs(true);
     setGradeNotice(null);
+    setActionError(null);
     try {
       const res = await listAssignmentSubmissions(asg.id);
       setActiveAssignment(res.assignment);
@@ -268,6 +313,8 @@ export function AssignmentsGradingPanel({
       setDraftScores(nextScores);
       setDraftFeedbacks(nextFeedbacks);
       setAiSuggestions(nextAi);
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoadingSubs(false);
     }
@@ -276,6 +323,7 @@ export function AssignmentsGradingPanel({
   async function handleOneClickAIGrade(sub: SubmissionItem) {
     setAiGradingSubId(sub.id);
     setGradeNotice(null);
+    setActionError(null);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
       const { suggestion } = await requestAIGradeSuggestion(sub.id, {
@@ -285,6 +333,8 @@ export function AssignmentsGradingPanel({
       setAiSuggestions((prev) => ({ ...prev, [sub.id]: suggestion }));
       setDraftScores((prev) => ({ ...prev, [sub.id]: String(suggestion.suggestedScore) }));
       setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: suggestion.feedback }));
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setAiGradingSubId(null);
     }
@@ -295,6 +345,7 @@ export function AssignmentsGradingPanel({
     if (!Number.isFinite(scoreNum)) return;
     setSavingGradeSubId(sub.id);
     setGradeNotice(null);
+    setActionError(null);
     try {
       await gradeSubmission(sub.id, {
         score: scoreNum,
@@ -305,6 +356,8 @@ export function AssignmentsGradingPanel({
         await handleInspectSubmissions(activeAssignment);
       }
       await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
     } finally {
       setSavingGradeSubId(null);
     }
@@ -571,9 +624,25 @@ export function AssignmentsGradingPanel({
             <h3 className="mb-3 text-base font-semibold text-slate-900">
               {t.teacher.gradingTitle}
             </h3>
+            {loadError && (
+              <InlineErrorAlert
+                message={loadError}
+                retryLabel={t.common.retry}
+                onRetry={() => void loadAssignments(selectedClassId)}
+                className="mb-3"
+              />
+            )}
+            {actionError && (
+              <InlineErrorAlert
+                message={actionError}
+                dismissLabel={t.common.dismiss}
+                onDismiss={() => setActionError(null)}
+                className="mb-3"
+              />
+            )}
             {loading ? (
               <p className="text-xs text-slate-500">{t.common.loading}</p>
-            ) : assignments.length === 0 ? (
+            ) : assignments.length === 0 && !loadError ? (
               <p className="rounded-xl border border-dashed border-slate-200 p-4 text-xs text-slate-500">
                 {t.teacher.asgEmptyList}
               </p>
@@ -597,7 +666,7 @@ export function AssignmentsGradingPanel({
                               ? t.teacher.asgTypeQuiz
                               : t.teacher.asgTypeHomework}
                           </span>
-                          <span className="text-xs text-slate-500">
+                          <span className="text-xs text-slate-500 tabular-nums">
                             {t.common.maxScore}: {asg.maxScore}
                           </span>
                         </div>
@@ -631,8 +700,9 @@ export function AssignmentsGradingPanel({
                         {asg.status === "draft" && (
                           <button
                             type="button"
+                            disabled={busyAssignmentId === asg.id}
                             onClick={() => void handleStatusQuickChange(asg, "published")}
-                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
                             {t.teacher.asgPublishBtn}
                           </button>
@@ -640,23 +710,26 @@ export function AssignmentsGradingPanel({
                         {asg.status === "published" && (
                           <button
                             type="button"
+                            disabled={busyAssignmentId === asg.id}
                             onClick={() => void handleStatusQuickChange(asg, "closed")}
-                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100 disabled:opacity-50"
                           >
                             {t.teacher.asgCloseBtn}
                           </button>
                         )}
                         <button
                           type="button"
+                          disabled={busyAssignmentId === asg.id}
                           onClick={() => startEditAssignment(asg)}
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-50"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
+                          disabled={busyAssignmentId === asg.id}
                           onClick={() => void handleDeleteAssignment(asg.id)}
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -664,9 +737,10 @@ export function AssignmentsGradingPanel({
                     </div>
 
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2.5 text-xs">
-                      <span className="text-slate-500">
-                        {t.common.dueDate}: {asg.dueAt.slice(0, 10)} · {t.teacher.submittedProgress}:{" "}
-                        {asg.submittedCount ?? 0}/{asg.totalStudents ?? 0}
+                      <span className="text-slate-500 tabular-nums">
+                        {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)} ·{" "}
+                        {t.teacher.submittedProgress}: {asg.submittedCount ?? 0}/
+                        {asg.totalStudents ?? 0}
                       </span>
                       <button
                         type="button"
@@ -763,14 +837,16 @@ export function AssignmentsGradingPanel({
                         {aiSug && (
                           <div className="mt-2.5 rounded-lg border border-indigo-100 bg-indigo-50/50 p-3 text-xs">
                             <div className="mb-1.5 flex items-center justify-between">
-                              <span className="inline-flex items-center gap-1 font-semibold text-indigo-800">
+                              <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 tabular-nums">
                                 <Sparkles className="h-3.5 w-3.5" />
                                 {t.teacher.subAiSuggestionBadge}: {aiSug.suggestedScore}/
                                 {aiSug.maxScore}
                               </span>
-                              <span className="font-mono text-[10px] text-indigo-500">
-                                {aiSug.provider}
-                              </span>
+                              {import.meta.env.DEV && (
+                                <span className="font-mono text-[10px] text-indigo-500">
+                                  {aiSug.provider}
+                                </span>
+                              )}
                             </div>
                             <div className="grid gap-2 sm:grid-cols-3">
                               <div>

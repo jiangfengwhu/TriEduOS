@@ -14,19 +14,28 @@ import { useState, type FormEvent } from "react";
 import type { ParentChildHubResponse, ParentTimelineEvent } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { redeemParentLinkCode } from "../../lib/api";
+import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface ParentOverviewTimelinePanelProps {
   hub: ParentChildHubResponse | null;
   loading: boolean;
+  hubError?: string | null;
+  hasLinkedChild?: boolean;
+  onRetry?: () => void;
   onChildLinked: (studentId: string) => Promise<void>;
 }
 
 export function ParentOverviewTimelinePanel({
   hub,
   loading,
+  hubError,
+  hasLinkedChild,
+  onRetry,
   onChildLinked,
 }: ParentOverviewTimelinePanelProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const [timelineFilter, setTimelineFilter] = useState<"all" | "attendance" | "grade" | "announcement">("all");
 
   // Link another child state
@@ -51,7 +60,7 @@ export function ParentOverviewTimelinePanel({
       setLinkNotice(t.parent.linkChildSuccess);
       await onChildLinked(res.child.studentId);
     } catch (err) {
-      setLinkError(err instanceof Error ? err.message : t.common.retry);
+      setLinkError(getLocalizedErrorMessage(err, t));
     } finally {
       setRedeeming(false);
     }
@@ -84,10 +93,16 @@ export function ParentOverviewTimelinePanel({
 
   return (
     <div className="space-y-6">
+      {hubError && hub && (
+        <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
+      )}
+
       {loading && !hub ? (
         <div className="flex min-h-[200px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-sm text-slate-500">
           {t.common.loading}
         </div>
+      ) : hubError && !hub ? (
+        <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
       ) : hub ? (
         <>
           {/* Selected Child Snapshot + Attendance & Mistake Mastery Cards */}
@@ -196,8 +211,8 @@ export function ParentOverviewTimelinePanel({
                         <p className="mt-1 text-xs leading-relaxed text-slate-600">
                           {pick(event.detailZh, event.detailEn)}
                         </p>
-                        <p className="mt-1.5 text-[11px] text-slate-400">
-                          {event.timestamp.slice(0, 10)}
+                        <p className="mt-1.5 text-[11px] text-slate-400 tabular-nums">
+                          {formatLocalDate(event.timestamp, locale)}
                         </p>
                       </div>
                     </article>
@@ -301,13 +316,13 @@ export function ParentOverviewTimelinePanel({
                             <p className="text-sm font-semibold text-slate-900">
                               {pick(asg.titleZh, asg.titleEn)}
                             </p>
-                            <p className="mt-0.5 text-slate-500">
+                            <p className="mt-0.5 text-slate-500 tabular-nums">
                               {pick(asg.courseNameZh, asg.courseNameEn)} · {t.common.dueDate}:{" "}
-                              {asg.dueAt.slice(0, 10)}
+                              {formatLocalDate(asg.dueAt, locale)}
                             </p>
                           </div>
                           {typeof asg.score === "number" ? (
-                            <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-700">
+                            <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-700 tabular-nums">
                               {asg.score}/{asg.maxScore}
                             </span>
                           ) : (
@@ -343,11 +358,11 @@ export function ParentOverviewTimelinePanel({
             </div>
           </div>
         </>
-      ) : (
+      ) : !hasLinkedChild ? (
         <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
           {t.parent.noLinkedChildren}
         </section>
-      )}
+      ) : null}
 
       {/* Redeem Parent Link Code Card */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
