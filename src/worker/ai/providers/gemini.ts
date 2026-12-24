@@ -1,6 +1,12 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
-import { estimateTokens, type AIProviderAdapter, type AIProviderInvocationResult } from "../types";
+import {
+  estimateTokens,
+  normalizeBaseUrl,
+  sanitizeSecret,
+  type AIProviderAdapter,
+  type AIProviderInvocationResult,
+} from "../types";
 
 export class GeminiProvider implements AIProviderAdapter {
   readonly id = "gemini" as const;
@@ -25,6 +31,10 @@ export class GeminiProvider implements AIProviderAdapter {
     return Boolean(this.apiKey);
   }
 
+  isConfiguredForRequest(request: Pick<AIChatRequest, "apiKey" | "baseUrl">): boolean {
+    return Boolean(request.apiKey?.trim() || this.apiKey);
+  }
+
   getStatus(isDefault: boolean): AIProviderStatus {
     const configured = this.isConfigured();
     return {
@@ -41,11 +51,12 @@ export class GeminiProvider implements AIProviderAdapter {
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
-    if (!this.apiKey) {
+    const apiKey = request.apiKey?.trim() || this.apiKey;
+    if (!apiKey) {
       throw new Error("GEMINI_API_KEY is not configured");
     }
 
-    const model = request.model || this.defaultModel;
+    const model = request.model?.trim() || this.defaultModel;
     const systemMessage = request.messages.find((m) => m.role === "system")?.content;
     const contents = request.messages
       .filter((m) => m.role !== "system")
@@ -54,7 +65,10 @@ export class GeminiProvider implements AIProviderAdapter {
         parts: [{ text: m.content }],
       }));
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+    const baseUrl = request.baseUrl?.trim()
+      ? normalizeBaseUrl(request.baseUrl)
+      : "https://generativelanguage.googleapis.com/v1beta";
+    const endpoint = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -65,7 +79,7 @@ export class GeminiProvider implements AIProviderAdapter {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = sanitizeSecret(await response.text(), apiKey);
       throw new Error(`Gemini API error (${response.status}): ${errorText.slice(0, 200)}`);
     }
 

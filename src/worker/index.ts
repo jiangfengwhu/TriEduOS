@@ -1,7 +1,23 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import type { AIChatRequest, Locale, WorkspaceRole } from "../shared/types";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type {
+  AIChatRequest,
+  AITestConnectionRequest,
+  K12Stage,
+  Locale,
+  WorkspaceRole,
+} from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
+import { sanitizeSecret } from "./ai/types";
+import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  extractSessionToken,
+  requireAuthUser,
+  resolveOptionalAuthUser,
+} from "./auth/middleware";
+import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
@@ -9,10 +25,32 @@ import { R2StorageService, type StorageCategory } from "./storage/r2";
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
 const VALID_CATEGORIES: readonly StorageCategory[] = ["homework", "lesson-materials", "avatars"];
 
+function handleAuthError(error: unknown): { status: ContentfulStatusCode; body: { error: { code: string; message: string } } } {
+  if (error instanceof AuthServiceError) {
+    return {
+      status: error.status as ContentfulStatusCode,
+      body: { error: { code: error.code, message: error.message } },
+    };
+  }
+  const message = error instanceof Error ? error.message : "Internal server error";
+  return {
+    status: 500,
+    body: { error: { code: "INTERNAL_ERROR", message } },
+  };
+}
+
 export function createApp() {
   const app = new Hono<{ Bindings: Env }>();
 
-  app.use("/api/*", cors());
+  app.use(
+    "/api/*",
+    cors({
+      origin: (origin) => origin || "*",
+      credentials: true,
+    }),
+  );
+
+  // -------------------- Health --------------------
 
   app.get("/api/health", (c) => {
     const aiRegistry = createAIRegistry(c.env);
@@ -36,9 +74,160 @@ export function createApp() {
     });
   });
 
+  // -------------------- Auth & Sessions --------------------
+
+  app.post("/api/auth/register", async (c) => {
+    let body: {
+      email?: string;
+      password?: string;
+      displayName?: string;
+      displayNameEn?: string;
+      role?: WorkspaceRole;
+      preferredLocale?: Locale;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const { user, token } = await authService.register({
+        email: body.email ?? "",
+        password: body.password ?? "",
+        displayName: body.displayName ?? "",
+        displayNameEn: body.displayNameEn,
+        role: body.role as WorkspaceRole,
+        preferredLocale: body.preferredLocale,
+      });
+      c.header(
+        "Set-Cookie",
+        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+      );
+      return c.json({ user, token }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/login", async (c) => {
+    let body: { email?: string; password?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const { user, token } = await authService.login({
+        email: body.email ?? "",
+        password: body.password ?? "",
+      });
+      c.header(
+        "Set-Cookie",
+        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+      );
+      return c.json({ user, token });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/demo", async (c) => {
+    let body: { role?: WorkspaceRole };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const role = body.role;
+    if (!role || !VALID_WORKSPACE_ROLES.includes(role)) {
+      return c.json(
+        { error: { code: "INVALID_ROLE", message: "Role must be teacher, student, or parent" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const { user, token } = await authService.loginDemo(role);
+      c.header(
+        "Set-Cookie",
+        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+      );
+      return c.json({ user, token });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/auth/logout", async (c) => {
+    const token = extractSessionToken(c);
+    if (token) {
+      const authService = new AuthService(c.env.DB);
+      await authService.revokeSession(token);
+    }
+    c.header(
+      "Set-Cookie",
+      buildClearSessionCookie(c.req.url, c.req.header("x-forwarded-proto")),
+    );
+    return c.json({ ok: true });
+  });
+
+  app.get("/api/auth/me", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+    return c.json({ user: auth.user });
+  });
+
+  // -------------------- AI Providers & Chat --------------------
+
   app.get("/api/ai/providers", (c) => {
     const registry = createAIRegistry(c.env);
     return c.json(registry.listProviders());
+  });
+
+  app.post("/api/ai/test", async (c) => {
+    let body: Partial<AITestConnectionRequest>;
+    try {
+      body = await c.req.json<Partial<AITestConnectionRequest>>();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (!body.provider || !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: "A valid provider ID is required" } },
+        400,
+      );
+    }
+
+    const registry = createAIRegistry(c.env);
+    const result = await registry.testConnection({
+      provider: body.provider,
+      model: body.model,
+      apiKey: body.apiKey,
+      baseUrl: body.baseUrl,
+    });
+    return c.json(result, result.ok ? 200 : 400);
   });
 
   app.post("/api/ai/chat", async (c) => {
@@ -66,9 +255,12 @@ export function createApp() {
       );
     }
 
+    const authUser = await resolveOptionalAuthUser(c);
     const role: WorkspaceRole = VALID_WORKSPACE_ROLES.includes(body.role as WorkspaceRole)
       ? (body.role as WorkspaceRole)
-      : "student";
+      : authUser && VALID_WORKSPACE_ROLES.includes(authUser.role as WorkspaceRole)
+        ? (authUser.role as WorkspaceRole)
+        : "student";
     const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
 
     const registry = createAIRegistry(c.env);
@@ -76,6 +268,8 @@ export function createApp() {
       const response = await registry.chat({
         provider: body.provider,
         model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
         role,
         locale,
         sessionId: body.sessionId,
@@ -88,6 +282,7 @@ export function createApp() {
         body.messages.find((m) => m.role === "user")?.content ?? "AI Session";
       await repo.recordAIUsage({
         sessionId: response.sessionId,
+        userId: authUser?.id,
         role,
         providerId: response.provider,
         model: response.model,
@@ -102,10 +297,13 @@ export function createApp() {
 
       return c.json(response);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "AI request failed";
-      return c.json({ error: { code: "AI_ERROR", message } }, 502);
+      const rawMessage = error instanceof Error ? error.message : "AI request failed";
+      const safeMessage = sanitizeSecret(rawMessage, body.apiKey);
+      return c.json({ error: { code: "AI_ERROR", message: safeMessage } }, 502);
     }
   });
+
+  // -------------------- Protected Workspace Dashboard --------------------
 
   app.get("/api/workspace/:role", async (c) => {
     const roleParam = c.req.param("role") as WorkspaceRole;
@@ -116,15 +314,280 @@ export function createApp() {
       );
     }
 
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    if (auth.user.role !== "admin" && auth.user.role !== roleParam) {
+      return c.json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: `Cannot access ${roleParam} workspace as ${auth.user.role}`,
+          },
+        },
+        403,
+      );
+    }
+
+    const selectedStudentId = c.req.query("studentId");
+    if (roleParam === "parent" && selectedStudentId) {
+      const authService = new AuthService(c.env.DB);
+      const linked = await authService.isParentLinkedToStudent(auth.user.id, selectedStudentId);
+      if (!linked) {
+        return c.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "You are not authorized to access this student's records",
+            },
+          },
+          403,
+        );
+      }
+    }
+
     const repo = new TriEduRepository(c.env.DB);
     const storage = new R2StorageService(c.env.STORAGE);
     const materials = await storage.list();
-    const dashboard = await repo.getWorkspaceDashboard(roleParam, materials);
+    const dashboard = await repo.getWorkspaceDashboard(
+      roleParam,
+      materials,
+      auth.user,
+      selectedStudentId,
+    );
     return c.json(dashboard);
   });
 
-  app.post("/api/announcements", async (c) => {
+  // -------------------- Classes & Invite Codes --------------------
+
+  app.get("/api/classes", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "student", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const authService = new AuthService(c.env.DB);
+    const classes = await authService.listClassesForUser(auth.user);
+    return c.json({ classes });
+  });
+
+  app.post("/api/classes", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
     let body: {
+      className?: string;
+      classNameEn?: string;
+      gradeLevel?: number;
+      stage?: K12Stage;
+      subject?: string;
+      academicYear?: string;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.createClass(auth.user, {
+        className: body.className ?? "",
+        classNameEn: body.classNameEn,
+        gradeLevel: Number(body.gradeLevel),
+        stage: body.stage,
+        subject: body.subject,
+        academicYear: body.academicYear,
+      });
+      return c.json({ class: result.schoolClass, inviteCode: result.inviteCode }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/classes/:classId/invite-code", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const classId = c.req.param("classId");
+    const authService = new AuthService(c.env.DB);
+    try {
+      const inviteCode = await authService.getOrCreateClassInviteCode(auth.user, classId);
+      return c.json({ inviteCode });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/:classId/invite-code/rotate", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const classId = c.req.param("classId");
+    const authService = new AuthService(c.env.DB);
+    try {
+      const inviteCode = await authService.rotateClassInviteCode(auth.user, classId);
+      return c.json({ inviteCode });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/join", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { code?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.joinClassByCode(auth.user, body.code ?? "");
+      return c.json({
+        class: result.schoolClass,
+        enrolled: true,
+        alreadyEnrolled: result.alreadyEnrolled,
+      });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Parent-Student Link Codes & Child Data Isolation --------------------
+
+  app.post("/api/parent-links/codes", async (c) => {
+    const auth = await requireAuthUser(c, ["student", "teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { studentId?: string } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as { studentId?: string };
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const linkCode = await authService.createParentLinkCode(auth.user, body.studentId);
+      return c.json({ linkCode }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/parent-links/codes", async (c) => {
+    const auth = await requireAuthUser(c, ["student", "teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.query("studentId");
+    const authService = new AuthService(c.env.DB);
+    try {
+      const linkCodes = await authService.listParentLinkCodes(auth.user, studentId);
+      return c.json({ linkCodes });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/parent-links/redeem", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { code?: string; relationship?: "mother" | "father" | "guardian" };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const result = await authService.redeemParentLinkCode(
+        auth.user,
+        body.code ?? "",
+        body.relationship,
+      );
+      return c.json({ child: result.child, linked: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/parent/children", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const authService = new AuthService(c.env.DB);
+    const children = await authService.listLinkedChildren(auth.user);
+    return c.json({ children });
+  });
+
+  app.get("/api/parent/children/:studentId/overview", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const authService = new AuthService(c.env.DB);
+    const linked = await authService.isParentLinkedToStudent(auth.user.id, studentId);
+    if (!linked) {
+      return c.json(
+        {
+          error: {
+            code: "FORBIDDEN",
+            message: "You are not linked to this student",
+          },
+        },
+        403,
+      );
+    }
+
+    const repo = new TriEduRepository(c.env.DB);
+    const storage = new R2StorageService(c.env.STORAGE);
+    const materials = await storage.list();
+    const dashboard = await repo.getWorkspaceDashboard("parent", materials, auth.user, studentId);
+    return c.json({
+      childSummary: dashboard.childSummary,
+      classes: dashboard.classes,
+      courses: dashboard.courses,
+      assignments: dashboard.assignments,
+      attendance: dashboard.attendance,
+      announcements: dashboard.announcements,
+      messages: dashboard.messages,
+    });
+  });
+
+  // -------------------- Announcements & Messages (Role-Isolated) --------------------
+
+  app.post("/api/announcements", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      classId?: string;
       titleZh?: string;
       titleEn?: string;
       bodyZh?: string;
@@ -148,8 +611,21 @@ export function createApp() {
       );
     }
 
+    if (body.classId) {
+      const authService = new AuthService(c.env.DB);
+      const owns = await authService.isTeacherOfClass(auth.user, body.classId);
+      if (!owns) {
+        return c.json(
+          { error: { code: "FORBIDDEN", message: "You do not manage this class" } },
+          403,
+        );
+      }
+    }
+
     const repo = new TriEduRepository(c.env.DB);
     const created = await repo.createAnnouncement({
+      authorUser: auth.user,
+      classId: body.classId,
       titleZh: body.titleZh.trim(),
       titleEn: body.titleEn?.trim() || body.titleZh.trim(),
       bodyZh: body.bodyZh.trim(),
@@ -162,9 +638,12 @@ export function createApp() {
   });
 
   app.post("/api/messages", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
     let body: {
-      senderId?: string;
       recipientId?: string;
+      studentId?: string;
       subject?: string;
       body?: string;
     };
@@ -184,10 +663,22 @@ export function createApp() {
       );
     }
 
+    if (auth.user.role === "parent" && body.studentId) {
+      const authService = new AuthService(c.env.DB);
+      const linked = await authService.isParentLinkedToStudent(auth.user.id, body.studentId);
+      if (!linked) {
+        return c.json(
+          { error: { code: "FORBIDDEN", message: "You are not linked to this student" } },
+          403,
+        );
+      }
+    }
+
     const repo = new TriEduRepository(c.env.DB);
     const created = await repo.createMessage({
-      senderId: body.senderId,
+      senderUser: auth.user,
       recipientId: body.recipientId,
+      studentId: body.studentId,
       subject: body.subject.trim(),
       body: body.body.trim(),
     });
@@ -195,7 +686,12 @@ export function createApp() {
     return c.json({ message: created }, 201);
   });
 
+  // -------------------- R2 Object Storage (Authenticated) --------------------
+
   app.get("/api/storage/objects", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
     const prefix = c.req.query("prefix") || "schools/sch_triedu_01/";
     const storage = new R2StorageService(c.env.STORAGE);
     const objects = await storage.list(prefix);
@@ -203,6 +699,9 @@ export function createApp() {
   });
 
   app.post("/api/storage/upload", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
     let body: {
       category?: StorageCategory;
       scopeId?: string;
@@ -222,6 +721,13 @@ export function createApp() {
     const category = VALID_CATEGORIES.includes(body.category as StorageCategory)
       ? (body.category as StorageCategory)
       : "lesson-materials";
+
+    if (category === "lesson-materials" && auth.user.role !== "teacher" && auth.user.role !== "admin") {
+      return c.json(
+        { error: { code: "FORBIDDEN", message: "Only teachers can upload lesson materials" } },
+        403,
+      );
+    }
 
     if (!body.filename?.trim() || !body.content) {
       return c.json(
@@ -247,6 +753,9 @@ export function createApp() {
   });
 
   app.get("/api/storage/download", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
     const key = c.req.query("key");
     if (!key) {
       return c.json(

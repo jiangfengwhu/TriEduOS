@@ -1,6 +1,12 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
-import { estimateTokens, type AIProviderAdapter, type AIProviderInvocationResult } from "../types";
+import {
+  estimateTokens,
+  normalizeBaseUrl,
+  sanitizeSecret,
+  type AIProviderAdapter,
+  type AIProviderInvocationResult,
+} from "../types";
 
 export class OpenAIProvider implements AIProviderAdapter {
   readonly id = "openai" as const;
@@ -27,6 +33,10 @@ export class OpenAIProvider implements AIProviderAdapter {
     return Boolean(this.apiKey);
   }
 
+  isConfiguredForRequest(request: Pick<AIChatRequest, "apiKey" | "baseUrl">): boolean {
+    return Boolean(request.apiKey?.trim() || this.apiKey);
+  }
+
   getStatus(isDefault: boolean): AIProviderStatus {
     const configured = this.isConfigured();
     return {
@@ -43,16 +53,21 @@ export class OpenAIProvider implements AIProviderAdapter {
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
-    if (!this.apiKey) {
+    const apiKey = request.apiKey?.trim() || this.apiKey;
+    if (!apiKey) {
       throw new Error("OPENAI_API_KEY is not configured");
     }
 
-    const model = request.model || this.defaultModel;
-    const response = await fetch(`${this.baseUrl}/chat/completions`, {
+    const baseUrl = request.baseUrl?.trim() ? normalizeBaseUrl(request.baseUrl) : this.baseUrl;
+    const endpoint = baseUrl.endsWith("/chat/completions")
+      ? baseUrl
+      : `${baseUrl}/chat/completions`;
+    const model = request.model?.trim() || this.defaultModel;
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${this.apiKey}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
         model,
@@ -62,7 +77,7 @@ export class OpenAIProvider implements AIProviderAdapter {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = sanitizeSecret(await response.text(), apiKey);
       throw new Error(`OpenAI API error (${response.status}): ${errorText.slice(0, 200)}`);
     }
 

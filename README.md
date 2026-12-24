@@ -96,6 +96,24 @@ npm run build       # Production Vite client build + Wrangler Worker dry-run bun
 
 ## Deployment to Cloudflare (`297782.xyz`)
 
+### Automatic Deployment via GitHub Actions (Recommended)
+
+Pushes to `main` (or manual `workflow_dispatch` runs) trigger `.github/workflows/deploy.yml`, which automatically:
+
+1. Runs full quality gates: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`.
+2. Ensures the Cloudflare D1 database (`trieduos-db`) and R2 bucket (`trieduos-storage`) exist idempotently.
+3. Resolves the live `database_id` for `trieduos-db` via `wrangler d1 list --json` and patches `wrangler.jsonc` at deploy time if it still contains the placeholder ID.
+4. Applies remote D1 migrations (`npx wrangler d1 migrations apply trieduos-db --remote`).
+5. Deploys the Cloudflare Worker and static frontend assets (`npx wrangler deploy`) to `297782.xyz` and `www.297782.xyz`.
+
+**Required GitHub Actions Secrets:**
+- `CLOUDFLARE_API_TOKEN`: Cloudflare API token with Workers Scripts, D1, R2, and Zone/Custom Domain permissions.
+- `CLOUDFLARE_ACCOUNT_ID`: Target Cloudflare Account ID.
+
+> **Tip:** External LLM API keys (OpenAI, Google Gemini, Anthropic Claude, or Custom OpenAI-compatible gateways) can be configured directly in the **AI Provider Settings** modal in the web UI without setting Wrangler secrets manually.
+
+### Manual Deployment
+
 1. Authenticate Wrangler:
    ```bash
    npx wrangler login
@@ -110,7 +128,7 @@ npm run build       # Production Vite client build + Wrangler Worker dry-run bun
    ```bash
    npm run db:migrate:remote
    ```
-4. (Optional) Configure external AI provider secrets:
+4. (Optional) Configure server-side external AI provider secrets:
    ```bash
    npx wrangler secret put OPENAI_API_KEY
    npx wrangler secret put GEMINI_API_KEY

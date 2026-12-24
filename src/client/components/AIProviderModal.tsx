@@ -1,31 +1,204 @@
-import { CheckCircle2, Cloud, Cpu, Sparkles, X } from "lucide-react";
-import type { AIProviderId, AIProvidersResponse } from "../../shared/types";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cloud,
+  Cpu,
+  Eye,
+  EyeOff,
+  Loader2,
+  PlugZap,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useState } from "react";
+import type {
+  AIProviderId,
+  AIProvidersResponse,
+  AITestConnectionResponse,
+  ClientAISettings,
+} from "../../shared/types";
 import { useI18n } from "../i18n/context";
+import {
+  createDefaultAISettings,
+  DEFAULT_PROVIDER_MODELS,
+  isBrowserConfigured,
+} from "../lib/ai-settings";
+import { testAIConnection } from "../lib/api";
 
 interface AIProviderModalProps {
   open: boolean;
   onClose: () => void;
   providersData: AIProvidersResponse | null;
-  selectedProvider: AIProviderId;
-  onSelectProvider: (provider: AIProviderId) => void;
+  aiSettings: ClientAISettings;
+  onSaveSettings: (next: ClientAISettings) => void;
 }
+
+const EXTERNAL_PROVIDERS: ReadonlyArray<Exclude<AIProviderId, "mock" | "workers-ai">> = [
+  "openai",
+  "gemini",
+  "anthropic",
+  "custom",
+];
 
 export function AIProviderModal({
   open,
   onClose,
   providersData,
-  selectedProvider,
-  onSelectProvider,
+  aiSettings,
+  onSaveSettings,
 }: AIProviderModalProps) {
   const { t } = useI18n();
+  const [draft, setDraft] = useState<ClientAISettings>(aiSettings);
+  const [showKey, setShowKey] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<AITestConnectionResponse | null>(null);
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setDraft(aiSettings);
+      setShowKey(false);
+      setTestResult(null);
+      setSavedNotice(false);
+    }
+  }, [open, aiSettings]);
 
   if (!open) return null;
+
+  const selectedId = draft.activeProvider;
+  const isExternal = EXTERNAL_PROVIDERS.includes(
+    selectedId as Exclude<AIProviderId, "mock" | "workers-ai">,
+  );
+  const currentConfig =
+    selectedId !== "mock"
+      ? draft.providers[selectedId]
+      : { apiKey: "", model: "trieduos-k12-dev-mock-v1", baseUrl: "" };
+
+  const providersList = providersData?.providers ?? [
+    {
+      id: "workers-ai" as const,
+      name: "Cloudflare Workers AI",
+      model: DEFAULT_PROVIDER_MODELS["workers-ai"],
+      configured: false,
+      healthy: false,
+      isDefault: true,
+      mode: "cloud-binding" as const,
+      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 8192 },
+    },
+    {
+      id: "openai" as const,
+      name: "OpenAI",
+      model: DEFAULT_PROVIDER_MODELS.openai,
+      configured: false,
+      healthy: false,
+      isDefault: false,
+      mode: "external-api" as const,
+      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 128000 },
+    },
+    {
+      id: "gemini" as const,
+      name: "Google Gemini",
+      model: DEFAULT_PROVIDER_MODELS.gemini,
+      configured: false,
+      healthy: false,
+      isDefault: false,
+      mode: "external-api" as const,
+      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 1000000 },
+    },
+    {
+      id: "anthropic" as const,
+      name: "Anthropic Claude",
+      model: DEFAULT_PROVIDER_MODELS.anthropic,
+      configured: false,
+      healthy: false,
+      isDefault: false,
+      mode: "external-api" as const,
+      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 200000 },
+    },
+    {
+      id: "custom" as const,
+      name: "Custom OpenAI-Compatible",
+      model: DEFAULT_PROVIDER_MODELS.custom,
+      configured: false,
+      healthy: false,
+      isDefault: false,
+      mode: "external-api" as const,
+      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 128000 },
+    },
+    {
+      id: "mock" as const,
+      name: "TriEduOS Local Dev AI",
+      model: "trieduos-k12-dev-mock-v1",
+      configured: true,
+      healthy: true,
+      isDefault: false,
+      mode: "local-fallback" as const,
+      capabilities: { chat: true, streaming: false, systemPrompt: true, maxContextTokens: 8192 },
+    },
+  ];
 
   const modeLabel = (mode: "cloud-binding" | "external-api" | "local-fallback") => {
     if (mode === "cloud-binding") return t.ai.modeCloud;
     if (mode === "external-api") return t.ai.modeExternal;
     return t.ai.modeFallback;
   };
+
+  function updateField(field: "apiKey" | "model" | "baseUrl", value: string) {
+    if (selectedId === "mock") return;
+    setSavedNotice(false);
+    setTestResult(null);
+    setDraft((prev) => ({
+      ...prev,
+      providers: {
+        ...prev.providers,
+        [selectedId]: {
+          ...prev.providers[selectedId],
+          [field]: value,
+        },
+      },
+    }));
+  }
+
+  async function handleTestConnection() {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      const cfg = selectedId !== "mock" ? draft.providers[selectedId] : undefined;
+      const result = await testAIConnection({
+        provider: selectedId,
+        model: cfg?.model.trim() || undefined,
+        apiKey: cfg?.apiKey.trim() || undefined,
+        baseUrl: cfg?.baseUrl.trim() || undefined,
+      });
+      setTestResult(result);
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        provider: selectedId,
+        model: currentConfig.model,
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : t.ai.testFailed,
+      });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  function handleSave() {
+    onSaveSettings(draft);
+    setSavedNotice(true);
+  }
+
+  function handleReset() {
+    const fresh = createDefaultAISettings();
+    setDraft(fresh);
+    setTestResult(null);
+    setSavedNotice(false);
+    onSaveSettings(fresh);
+  }
 
   return (
     <div
@@ -34,7 +207,8 @@ export function AIProviderModal({
       aria-modal="true"
       aria-label={t.ai.modalTitle}
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        {/* Header */}
         <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
           <div className="flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
@@ -42,7 +216,7 @@ export function AIProviderModal({
             </div>
             <div>
               <h2 className="text-lg font-semibold text-slate-900">{t.ai.modalTitle}</h2>
-              <p className="mt-0.5 text-sm text-slate-500">{t.ai.modalSubtitle}</p>
+              <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">{t.ai.modalSubtitle}</p>
             </div>
           </div>
           <button
@@ -55,66 +229,235 @@ export function AIProviderModal({
           </button>
         </div>
 
-        <div className="max-h-[65vh] space-y-3 overflow-y-auto px-6 py-5">
-          <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">
-            {t.ai.providerSelectLabel}
-          </p>
-          {(providersData?.providers ?? []).map((provider) => {
-            const isSelected = selectedProvider === provider.id;
-            return (
-              <button
-                key={provider.id}
-                type="button"
-                onClick={() => onSelectProvider(provider.id)}
-                className={`flex w-full items-start justify-between gap-4 rounded-xl border p-4 text-left transition ${
-                  isSelected
-                    ? "border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/20"
-                    : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70"
-                }`}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-slate-900">{provider.name}</span>
-                    {provider.isDefault && (
-                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-xs font-medium text-indigo-700">
-                        {t.ai.defaultBadge}
-                      </span>
-                    )}
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-xs font-medium ${
-                        provider.configured
-                          ? "bg-emerald-100 text-emerald-700"
-                          : "bg-amber-100 text-amber-700"
-                      }`}
-                    >
-                      {provider.configured ? t.ai.configuredBadge : t.ai.unconfiguredBadge}
-                    </span>
+        {/* Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
+          <div>
+            <p className="mb-2.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+              {t.ai.providerSelectLabel}
+            </p>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              {providersList.map((provider) => {
+                const isSelected = selectedId === provider.id;
+                const browserReady = isBrowserConfigured(provider.id, draft);
+                const effectiveConfigured = provider.configured || browserReady;
+                const displayModel =
+                  provider.id !== "mock" && draft.providers[provider.id]?.model.trim()
+                    ? draft.providers[provider.id].model.trim()
+                    : provider.model;
+
+                return (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    onClick={() => {
+                      setDraft((prev) => ({ ...prev, activeProvider: provider.id }));
+                      setShowKey(false);
+                      setTestResult(null);
+                      setSavedNotice(false);
+                    }}
+                    className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
+                      isSelected
+                        ? "border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/20"
+                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70"
+                    }`}
+                  >
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-semibold text-slate-900">
+                          {provider.name}
+                        </span>
+                        {isSelected && (
+                          <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                            {t.ai.activeBadge}
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                            browserReady
+                              ? "bg-sky-100 text-sky-700"
+                              : effectiveConfigured
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-amber-100 text-amber-700"
+                          }`}
+                        >
+                          {browserReady
+                            ? t.ai.browserConfiguredBadge
+                            : effectiveConfigured
+                              ? t.ai.configuredBadge
+                              : t.ai.unconfiguredBadge}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1 truncate">
+                          <Cpu className="h-3 w-3 shrink-0" />
+                          <code className="truncate font-mono text-slate-700">{displayModel}</code>
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Cloud className="h-3 w-3 shrink-0" />
+                          {modeLabel(provider.mode)}
+                        </span>
+                      </div>
+                    </div>
+                    {isSelected && <CheckCircle2 className="h-4 w-4 shrink-0 text-indigo-600" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Configuration Form for Selected Provider */}
+          {selectedId !== "mock" && (
+            <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    {t.ai.modelInputLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={currentConfig.model}
+                    onChange={(e) => updateField("model", e.target.value)}
+                    placeholder={DEFAULT_PROVIDER_MODELS[selectedId]}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                </div>
+
+                {isExternal && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      {t.ai.apiKeyLabel}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type={showKey ? "text" : "password"}
+                        autoComplete="off"
+                        value={currentConfig.apiKey}
+                        onChange={(e) => updateField("apiKey", e.target.value)}
+                        placeholder={t.ai.apiKeyPlaceholder}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowKey((v) => !v)}
+                        title={showKey ? t.ai.hideKey : t.ai.showKey}
+                        className="rounded-xl border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                      {currentConfig.apiKey && (
+                        <button
+                          type="button"
+                          onClick={() => updateField("apiKey", "")}
+                          title={t.ai.clearKey}
+                          className="rounded-xl border border-slate-200 bg-white p-2 text-rose-500 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
-                    <span className="inline-flex items-center gap-1">
-                      <Cpu className="h-3.5 w-3.5" />
-                      {t.ai.modelLabel}: <code className="font-mono text-slate-700">{provider.model}</code>
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Cloud className="h-3.5 w-3.5" />
-                      {modeLabel(provider.mode)}
-                    </span>
+                )}
+              </div>
+
+              {isExternal && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                    {t.ai.baseUrlLabel}
+                    {selectedId === "custom" && <span className="ml-1 text-rose-600">*</span>}
+                  </label>
+                  <input
+                    type="url"
+                    value={currentConfig.baseUrl}
+                    onChange={(e) => updateField("baseUrl", e.target.value)}
+                    placeholder={t.ai.baseUrlPlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">{t.ai.baseUrlOptionalHint}</p>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={testing}
+                  onClick={() => void handleTestConnection()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-60"
+                >
+                  {testing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <PlugZap className="h-3.5 w-3.5" />
+                  )}
+                  <span>{testing ? t.ai.testingConnection : t.ai.testConnection}</span>
+                </button>
+
+                <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>{t.ai.securityNote}</span>
+                </p>
+              </div>
+
+              {testResult && (
+                <div
+                  className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                    testResult.ok
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-rose-200 bg-rose-50 text-rose-700"
+                  }`}
+                >
+                  {testResult.ok ? (
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                  ) : (
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  )}
+                  <div className="min-w-0">
+                    <p className="font-semibold">
+                      {testResult.ok
+                        ? `${t.ai.testSuccess} (${testResult.model} · ${testResult.latencyMs}ms)`
+                        : t.ai.testFailed}
+                    </p>
+                    {testResult.error && <p className="mt-0.5 break-words">{testResult.error}</p>}
                   </div>
                 </div>
-                {isSelected && <CheckCircle2 className="h-5 w-5 shrink-0 text-indigo-600" />}
-              </button>
-            );
-          })}
+              )}
+            </div>
+          )}
+
+          {savedNotice && (
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+              <CheckCircle2 className="h-4 w-4" />
+              {t.ai.settingsSaved}
+            </p>
+          )}
         </div>
 
-        <div className="flex justify-end border-t border-slate-100 px-6 py-4">
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-6 py-4">
           <button
             type="button"
-            onClick={onClose}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
           >
-            {t.ai.close}
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t.ai.resetDefaults}</span>
           </button>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+            >
+              {t.ai.close}
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700"
+            >
+              {t.ai.saveSettings}
+            </button>
+          </div>
         </div>
       </div>
     </div>

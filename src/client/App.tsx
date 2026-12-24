@@ -1,72 +1,174 @@
 import { useCallback, useEffect, useState } from "react";
 import type {
-  AIProviderId,
   AIProvidersResponse,
+  AuthUser,
+  ClientAISettings,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../shared/types";
 import { AIProviderModal } from "./components/AIProviderModal";
 import { AppShell } from "./components/AppShell";
+import { AuthScreen } from "./components/AuthScreen";
 import { I18nProvider, useI18n } from "./i18n/context";
-import { fetchAIProviders, fetchWorkspace } from "./lib/api";
+import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
+import {
+  fetchAIProviders,
+  fetchCurrentUser,
+  fetchWorkspace,
+  loginDemoAccount,
+  logoutAccount,
+} from "./lib/api";
 import { ParentWorkspace } from "./views/ParentWorkspace";
 import { StudentWorkspace } from "./views/StudentWorkspace";
 import { TeacherWorkspace } from "./views/TeacherWorkspace";
 
+function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
+  if (role === "student" || role === "parent") return role;
+  return "teacher";
+}
+
 function TriEduOSAppInner() {
   const { t } = useI18n();
-  const [role, setRole] = useState<WorkspaceRole>("teacher");
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<string>("overview");
+  const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
   const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
-  const [selectedProvider, setSelectedProvider] = useState<AIProviderId>("workers-ai");
+  const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
   const [aiModalOpen, setAIModalOpen] = useState(false);
 
-  const loadWorkspace = useCallback(async (targetRole: WorkspaceRole) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await fetchWorkspace(targetRole);
-      setDashboard(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load workspace");
-    } finally {
-      setLoading(false);
-    }
+  const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
+
+  const loadWorkspace = useCallback(
+    async (targetRole: WorkspaceRole, studentId?: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await fetchWorkspace(targetRole, studentId);
+        setDashboard(data);
+        if (targetRole === "parent" && data.childSummary && !studentId) {
+          setSelectedChildId(data.childSummary.studentId);
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to load workspace");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
+  // Bootstrap session on initial load
+  useEffect(() => {
+    void fetchCurrentUser()
+      .then((res) => {
+        setAuthUser(res.user);
+      })
+      .catch(() => {
+        setAuthUser(null);
+      })
+      .finally(() => {
+        setAuthChecking(false);
+      });
   }, []);
 
+  // Load workspace whenever authenticated user or selected child changes
   useEffect(() => {
-    void loadWorkspace(role);
-  }, [role, loadWorkspace]);
+    if (!authUser) {
+      setDashboard(null);
+      return;
+    }
+    const targetRole = toWorkspaceRole(authUser.role);
+    void loadWorkspace(targetRole, targetRole === "parent" ? selectedChildId : undefined);
+  }, [authUser, selectedChildId, loadWorkspace]);
 
+  // Load server-side AI provider health
   useEffect(() => {
     void fetchAIProviders()
       .then((data) => {
         setProvidersData(data);
-        setSelectedProvider(data.activeProvider);
       })
       .catch(() => {
-        // Keep default workers-ai selection if offline
+        // Keep local settings if offline
       });
   }, []);
 
-  function handleChangeRole(nextRole: WorkspaceRole) {
-    setRole(nextRole);
+  function handleSaveAISettings(next: ClientAISettings) {
+    setAISettings(next);
+    saveClientAISettings(next);
+  }
+
+  function handleAuthenticated(user: AuthUser) {
+    setAuthUser(user);
     setActiveTab("overview");
+    setSelectedChildId(undefined);
+    setDashboard(null);
+  }
+
+  async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
+    try {
+      const res = await loginDemoAccount(nextRole);
+      handleAuthenticated(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to switch demo account");
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await logoutAccount();
+    } catch {
+      // Ignore network errors on logout
+    } finally {
+      setAuthUser(null);
+      setDashboard(null);
+      setSelectedChildId(undefined);
+      setActiveTab("overview");
+    }
+  }
+
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
+        {t.common.loading}
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <>
+        <AuthScreen
+          onAuthenticated={handleAuthenticated}
+          selectedProvider={aiSettings.activeProvider}
+          onOpenAIModal={() => setAIModalOpen(true)}
+        />
+        <AIProviderModal
+          open={aiModalOpen}
+          onClose={() => setAIModalOpen(false)}
+          providersData={providersData}
+          aiSettings={aiSettings}
+          onSaveSettings={handleSaveAISettings}
+        />
+      </>
+    );
   }
 
   return (
     <AppShell
+      authUser={authUser}
       role={role}
-      onChangeRole={handleChangeRole}
+      onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
+      onSignOut={() => void handleSignOut()}
       activeTab={activeTab}
       onChangeTab={setActiveTab}
       dashboard={dashboard}
       providersData={providersData}
-      selectedProvider={selectedProvider}
+      aiSettings={aiSettings}
       onOpenAIModal={() => setAIModalOpen(true)}
     >
       {loading && !dashboard ? (
@@ -78,7 +180,7 @@ function TriEduOSAppInner() {
           <p className="text-sm text-rose-700">{error}</p>
           <button
             type="button"
-            onClick={() => void loadWorkspace(role)}
+            onClick={() => void loadWorkspace(role, selectedChildId)}
             className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white"
           >
             {t.common.retry}
@@ -90,7 +192,7 @@ function TriEduOSAppInner() {
             <TeacherWorkspace
               activeTab={activeTab}
               dashboard={dashboard}
-              selectedProvider={selectedProvider}
+              aiSettings={aiSettings}
               onRefresh={() => loadWorkspace("teacher")}
             />
           )}
@@ -98,15 +200,18 @@ function TriEduOSAppInner() {
             <StudentWorkspace
               activeTab={activeTab}
               dashboard={dashboard}
-              selectedProvider={selectedProvider}
+              aiSettings={aiSettings}
+              onRefresh={() => loadWorkspace("student")}
             />
           )}
           {role === "parent" && (
             <ParentWorkspace
               activeTab={activeTab}
               dashboard={dashboard}
-              selectedProvider={selectedProvider}
-              onRefresh={() => loadWorkspace("parent")}
+              aiSettings={aiSettings}
+              selectedChildId={selectedChildId}
+              onSelectChild={(studentId) => setSelectedChildId(studentId)}
+              onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
             />
           )}
         </>
@@ -116,8 +221,8 @@ function TriEduOSAppInner() {
         open={aiModalOpen}
         onClose={() => setAIModalOpen(false)}
         providersData={providersData}
-        selectedProvider={selectedProvider}
-        onSelectProvider={(provider) => setSelectedProvider(provider)}
+        aiSettings={aiSettings}
+        onSaveSettings={handleSaveAISettings}
       />
     </AppShell>
   );

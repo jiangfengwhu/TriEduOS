@@ -6,7 +6,7 @@ export type WorkspaceRole = "teacher" | "student" | "parent";
 
 export type K12Stage = "elementary" | "middle" | "high";
 
-export type AIProviderId = "workers-ai" | "openai" | "gemini" | "anthropic" | "mock";
+export type AIProviderId = "workers-ai" | "openai" | "gemini" | "anthropic" | "custom" | "mock";
 
 export interface AIProviderCapabilities {
   chat: boolean;
@@ -35,11 +35,40 @@ export interface AIMessage {
 export interface AIChatRequest {
   provider?: AIProviderId;
   model?: string;
+  apiKey?: string;
+  baseUrl?: string;
   role?: WorkspaceRole;
   locale?: Locale;
   sessionId?: string;
   allowFallback?: boolean;
   messages: AIMessage[];
+}
+
+export interface AITestConnectionRequest {
+  provider: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}
+
+export interface AITestConnectionResponse {
+  ok: boolean;
+  provider: AIProviderId;
+  model: string;
+  latencyMs: number;
+  message?: string;
+  error?: string;
+}
+
+export interface ClientAIProviderConfig {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+}
+
+export interface ClientAISettings {
+  activeProvider: AIProviderId;
+  providers: Record<Exclude<AIProviderId, "mock">, ClientAIProviderConfig>;
 }
 
 export interface AIUsageMetrics {
@@ -74,8 +103,58 @@ export interface SchoolClassSummary {
   gradeLevel: number;
   className: string;
   classNameEn: string;
+  subject?: string;
   academicYear: string;
+  homeroomTeacherId?: string;
+  inviteCode?: string;
   studentCount: number;
+}
+
+export interface AuthUser {
+  id: string;
+  schoolId: string;
+  email: string;
+  displayName: string;
+  displayNameEn: string;
+  role: UserRole;
+  preferredLocale: Locale;
+  isDemo?: boolean;
+}
+
+export interface AuthSessionResponse {
+  user: AuthUser;
+  token?: string;
+}
+
+export interface ClassInviteCodeInfo {
+  id: string;
+  classId: string;
+  code: string;
+  isActive: boolean;
+  useCount: number;
+  createdAt: string;
+}
+
+export interface ParentLinkCodeInfo {
+  id: string;
+  studentUserId: string;
+  code: string;
+  isUsed: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface LinkedChildSummary {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  relationship: "mother" | "father" | "guardian";
+  className: string;
+  classNameEn: string;
+  attendanceRate: number;
+  averageScore: number;
+  completedAssignments: number;
+  totalAssignments: number;
 }
 
 export interface CourseItem {
@@ -186,6 +265,8 @@ export interface WorkspaceDashboardResponse {
   announcements: AnnouncementItem[];
   messages: HomeSchoolMessageItem[];
   materials: StorageObjectSummary[];
+  parentLinkCodes?: ParentLinkCodeInfo[];
+  linkedChildren?: LinkedChildSummary[];
   childSummary?: {
     studentId: string;
     displayName: string;

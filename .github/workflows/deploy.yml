@@ -1,0 +1,133 @@
+name: Deploy to Cloudflare
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  verify-and-deploy:
+    name: Verify, Provision & Deploy (297782.xyz)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit & API Tests
+        run: npm test
+
+      - name: Production Build
+        run: npm run build
+
+      - name: Ensure Cloudflare D1 Database & Patch wrangler.jsonc
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node <<'EOF'
+          const { execSync } = require("node:child_process");
+          const fs = require("node:fs");
+
+          const DB_NAME = "trieduos-db";
+          const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+
+          function listDatabases() {
+            const raw = execSync("npx wrangler d1 list --json", { encoding: "utf-8" });
+            return JSON.parse(raw);
+          }
+
+          let databases = listDatabases();
+          let existing = databases.find((db) => db.name === DB_NAME);
+
+          if (!existing) {
+            console.log(`D1 database "${DB_NAME}" not found. Creating...`);
+            execSync(`npx wrangler d1 create ${DB_NAME}`, { stdio: "inherit" });
+            databases = listDatabases();
+            existing = databases.find((db) => db.name === DB_NAME);
+          }
+
+          if (!existing || !existing.uuid) {
+            throw new Error(`Failed to resolve database_id for D1 database "${DB_NAME}"`);
+          }
+
+          const dbId = existing.uuid;
+          console.log(`Resolved D1 "${DB_NAME}" database_id: ${dbId}`);
+
+          const wranglerPath = "wrangler.jsonc";
+          const content = fs.readFileSync(wranglerPath, "utf-8");
+          if (content.includes(PLACEHOLDER_ID)) {
+            const patched = content.replace(PLACEHOLDER_ID, dbId);
+            fs.writeFileSync(wranglerPath, patched, "utf-8");
+            console.log(`Patched ${wranglerPath} with resolved database_id.`);
+          } else {
+            console.log(`${wranglerPath} already has a non-placeholder database_id.`);
+          }
+          EOF
+
+      - name: Ensure Cloudflare R2 Bucket Exists
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          node <<'EOF'
+          const { execSync } = require("node:child_process");
+
+          const BUCKET_NAME = "trieduos-storage";
+          try {
+            const listOutput = execSync("npx wrangler r2 bucket list", { encoding: "utf-8" });
+            if (listOutput.includes(BUCKET_NAME)) {
+              console.log(`R2 bucket "${BUCKET_NAME}" already exists.`);
+              process.exit(0);
+            }
+          } catch {
+            // Fall through to idempotent create
+          }
+
+          try {
+            console.log(`Creating R2 bucket "${BUCKET_NAME}"...`);
+            execSync(`npx wrangler r2 bucket create ${BUCKET_NAME}`, {
+              encoding: "utf-8",
+              stdio: "pipe",
+            });
+            console.log(`Created R2 bucket "${BUCKET_NAME}".`);
+          } catch (err) {
+            const stderr = String(err.stderr || err.message || "");
+            if (/already exists|10004/i.test(stderr)) {
+              console.log(`R2 bucket "${BUCKET_NAME}" already exists.`);
+            } else {
+              throw err;
+            }
+          }
+          EOF
+
+      - name: Apply Remote D1 Migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler d1 migrations apply trieduos-db --remote
+
+      - name: Deploy Worker & Static Assets to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx wrangler deploy

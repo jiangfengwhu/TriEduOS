@@ -1,7 +1,8 @@
 import { Bot, Send, Sparkles, User } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import type { AIProviderId, WorkspaceRole } from "../../shared/types";
+import type { AIProviderId, ClientAISettings, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
+import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import { sendAIChat } from "../lib/api";
 
 interface ChatTurn {
@@ -19,14 +20,14 @@ interface ChatTurn {
 
 interface AIChatPanelProps {
   workspaceRole: WorkspaceRole;
-  selectedProvider: AIProviderId;
+  aiSettings: ClientAISettings;
   title: string;
   subtitle: string;
 }
 
 export function AIChatPanel({
   workspaceRole,
-  selectedProvider,
+  aiSettings,
   title,
   subtitle,
 }: AIChatPanelProps) {
@@ -36,6 +37,7 @@ export function AIChatPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
+  const selectedProvider = aiSettings.activeProvider;
 
   const placeholder =
     workspaceRole === "teacher"
@@ -74,8 +76,12 @@ export function AIChatPanel({
     setLoading(true);
 
     try {
+      const providerConfig = getActiveProviderRequestConfig(aiSettings);
       const response = await sendAIChat({
-        provider: selectedProvider,
+        provider: providerConfig.provider,
+        model: providerConfig.model,
+        apiKey: providerConfig.apiKey,
+        baseUrl: providerConfig.baseUrl,
         role: workspaceRole,
         locale,
         sessionId,

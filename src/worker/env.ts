@@ -24,4 +24,7 @@ export interface Env {
   GEMINI_MODEL?: string;
   ANTHROPIC_API_KEY?: string;
   ANTHROPIC_MODEL?: string;
+  CUSTOM_AI_API_KEY?: string;
+  CUSTOM_AI_BASE_URL?: string;
+  CUSTOM_AI_MODEL?: string;
 }

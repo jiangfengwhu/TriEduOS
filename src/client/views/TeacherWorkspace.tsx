@@ -2,31 +2,50 @@ import {
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Copy,
   FileText,
   Megaphone,
+  PlusCircle,
+  RefreshCw,
   Upload,
   Users,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import type { AIProviderId, WorkspaceDashboardResponse } from "../../shared/types";
+import type { ClientAISettings, WorkspaceDashboardResponse } from "../../shared/types";
 import { AIChatPanel } from "../components/AIChatPanel";
 import { useI18n } from "../i18n/context";
-import { createAnnouncement, uploadStorageMaterial } from "../lib/api";
+import {
+  createAnnouncement,
+  createClass,
+  rotateClassInviteCode,
+  uploadStorageMaterial,
+} from "../lib/api";
 
 interface TeacherWorkspaceProps {
   activeTab: string;
   dashboard: WorkspaceDashboardResponse;
-  selectedProvider: AIProviderId;
+  aiSettings: ClientAISettings;
   onRefresh: () => Promise<void>;
 }
 
 export function TeacherWorkspace({
   activeTab,
   dashboard,
-  selectedProvider,
+  aiSettings,
   onRefresh,
 }: TeacherWorkspaceProps) {
   const { t, pick } = useI18n();
+
+  // Create Class & Invite Code State
+  const [newClassName, setNewClassName] = useState("");
+  const [newGradeLevel, setNewGradeLevel] = useState<number>(8);
+  const [newSubject, setNewSubject] = useState("");
+  const [newAcademicYear, setNewAcademicYear] = useState("2025-2026");
+  const [creatingClass, setCreatingClass] = useState(false);
+  const [classNotice, setClassNotice] = useState<string | null>(null);
+  const [classError, setClassError] = useState<string | null>(null);
+  const [rotatingClassId, setRotatingClassId] = useState<string | null>(null);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   // R2 Material Upload State
   const [filename, setFilename] = useState("");
@@ -41,6 +60,48 @@ export function TeacherWorkspace({
   const [annPriority, setAnnPriority] = useState<"normal" | "important" | "urgent">("normal");
   const [publishing, setPublishing] = useState(false);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
+
+  async function handleCreateClass(e: FormEvent) {
+    e.preventDefault();
+    if (!newClassName.trim()) return;
+    setCreatingClass(true);
+    setClassNotice(null);
+    setClassError(null);
+    try {
+      await createClass({
+        className: newClassName.trim(),
+        gradeLevel: newGradeLevel,
+        subject: newSubject.trim() || undefined,
+        academicYear: newAcademicYear.trim() || "2025-2026",
+      });
+      setNewClassName("");
+      setNewSubject("");
+      setClassNotice(t.teacher.classCreatedSuccess);
+      await onRefresh();
+    } catch (err) {
+      setClassError(err instanceof Error ? err.message : "Failed to create class");
+    } finally {
+      setCreatingClass(false);
+    }
+  }
+
+  async function handleRotateInviteCode(classId: string) {
+    setRotatingClassId(classId);
+    try {
+      await rotateClassInviteCode(classId);
+      await onRefresh();
+    } finally {
+      setRotatingClassId(null);
+    }
+  }
+
+  function handleCopyCode(code: string) {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      void navigator.clipboard.writeText(code);
+    }
+    setCopiedCode(code);
+    setTimeout(() => setCopiedCode(null), 1800);
+  }
 
   async function handleUploadMaterial(e: FormEvent) {
     e.preventDefault();
@@ -181,7 +242,7 @@ export function TeacherWorkspace({
           <div className="xl:col-span-2">
             <AIChatPanel
               workspaceRole="teacher"
-              selectedProvider={selectedProvider}
+              aiSettings={aiSettings}
               title={t.teacher.lessonPrepTitle}
               subtitle={t.teacher.lessonPrepSubtitle}
             />
@@ -195,7 +256,7 @@ export function TeacherWorkspace({
           <div className="xl:col-span-3">
             <AIChatPanel
               workspaceRole="teacher"
-              selectedProvider={selectedProvider}
+              aiSettings={aiSettings}
               title={t.teacher.lessonPrepTitle}
               subtitle={t.teacher.lessonPrepSubtitle}
             />
@@ -283,62 +344,202 @@ export function TeacherWorkspace({
 
       {/* Classes & Attendance */}
       {activeTab === "classes" && (
-        <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-6">
+          {/* Create Class Form */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <h2 className="mb-4 text-base font-semibold text-slate-900">{t.teacher.classesTitle}</h2>
-            <div className="space-y-3">
-              {dashboard.classes.map((cls) => (
-                <div
-                  key={cls.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-4"
-                >
-                  <div>
-                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
-                      {stageLabel(cls.stage)}
-                    </span>
-                    <p className="mt-1.5 font-semibold text-slate-900">
-                      {pick(cls.className, cls.classNameEn)}
-                    </p>
-                  </div>
-                  <span className="text-sm font-semibold text-slate-700">
-                    {cls.studentCount} {t.common.studentsUnit}
-                  </span>
-                </div>
-              ))}
+            <div className="mb-4 flex items-center gap-2">
+              <PlusCircle className="h-5 w-5 text-indigo-600" />
+              <h2 className="text-base font-semibold text-slate-900">
+                {t.teacher.createClassTitle}
+              </h2>
             </div>
+            <form onSubmit={handleCreateClass} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="lg:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.classNameLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newClassName}
+                  onChange={(e) => setNewClassName(e.target.value)}
+                  placeholder={t.teacher.classNamePlaceholder}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.gradeLevelLabel}
+                </label>
+                <select
+                  value={newGradeLevel}
+                  onChange={(e) => setNewGradeLevel(Number(e.target.value))}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                >
+                  {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
+                    <option key={g} value={g}>
+                      G{g}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.subjectLabel}
+                </label>
+                <input
+                  type="text"
+                  value={newSubject}
+                  onChange={(e) => setNewSubject(e.target.value)}
+                  placeholder={t.teacher.subjectPlaceholder}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.academicYearLabel}
+                </label>
+                <input
+                  type="text"
+                  value={newAcademicYear}
+                  onChange={(e) => setNewAcademicYear(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2 lg:col-span-5">
+                <div>
+                  {classNotice && (
+                    <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4" />
+                      {classNotice}
+                    </p>
+                  )}
+                  {classError && <p className="text-xs font-medium text-rose-600">{classError}</p>}
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingClass || !newClassName.trim()}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {creatingClass ? t.teacher.creatingClass : t.teacher.createClassButton}
+                </button>
+              </div>
+            </form>
           </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <h2 className="mb-4 text-base font-semibold text-slate-900">
-              {t.teacher.attendanceTitle}
-            </h2>
-            <div className="space-y-2.5">
-              {dashboard.attendance.map((rec) => (
-                <div
-                  key={rec.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm"
-                >
-                  <div>
-                    <p className="font-medium text-slate-900">
-                      {pick(rec.studentName, rec.studentNameEn)}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {rec.recordDate} · {pick(rec.noteZh, rec.noteEn)}
-                    </p>
-                  </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      rec.status === "present"
-                        ? "bg-emerald-100 text-emerald-700"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {attendanceLabel(rec.status)}
-                  </span>
+          <div className="grid gap-6 lg:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <h2 className="mb-4 text-base font-semibold text-slate-900">
+                {t.teacher.classesTitle}
+              </h2>
+              {dashboard.classes.length === 0 ? (
+                <p className="text-sm text-slate-500">{t.teacher.noClassesYet}</p>
+              ) : (
+                <div className="space-y-3">
+                  {dashboard.classes.map((cls) => (
+                    <div
+                      key={cls.id}
+                      className="space-y-2.5 rounded-xl border border-slate-100 bg-slate-50/70 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
+                              {stageLabel(cls.stage)} · G{cls.gradeLevel}
+                            </span>
+                            {cls.subject && (
+                              <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700">
+                                {cls.subject}
+                              </span>
+                            )}
+                          </div>
+                          <p className="mt-1.5 font-semibold text-slate-900">
+                            {pick(cls.className, cls.classNameEn)}
+                          </p>
+                          <p className="text-xs text-slate-500">{cls.academicYear}</p>
+                        </div>
+                        <span className="shrink-0 text-sm font-semibold text-slate-700">
+                          {cls.studentCount} {t.common.studentsUnit}
+                        </span>
+                      </div>
+
+                      {cls.inviteCode && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-3 py-2 text-xs">
+                          <div className="flex items-center gap-2">
+                            <span className="text-slate-500">{t.teacher.inviteCodeLabel}:</span>
+                            <code className="rounded bg-indigo-50 px-2 py-0.5 font-mono font-bold text-indigo-700">
+                              {cls.inviteCode}
+                            </code>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(cls.inviteCode!)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>
+                                {copiedCode === cls.inviteCode
+                                  ? t.teacher.copied
+                                  : t.teacher.copyCode}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={rotatingClassId === cls.id}
+                              onClick={() => void handleRotateInviteCode(cls.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/50 px-2 py-1 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                            >
+                              <RefreshCw
+                                className={`h-3 w-3 ${rotatingClassId === cls.id ? "animate-spin" : ""}`}
+                              />
+                              <span>
+                                {rotatingClassId === cls.id
+                                  ? t.teacher.rotatingCode
+                                  : t.teacher.rotateCode}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
+              )}
+            </section>
+
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <h2 className="mb-4 text-base font-semibold text-slate-900">
+                {t.teacher.attendanceTitle}
+              </h2>
+              <div className="space-y-2.5">
+                {dashboard.attendance.map((rec) => (
+                  <div
+                    key={rec.id}
+                    className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm"
+                  >
+                    <div>
+                      <p className="font-medium text-slate-900">
+                        {pick(rec.studentName, rec.studentNameEn)}
+                      </p>
+                      <p className="text-xs text-slate-500">
+                        {rec.recordDate} · {pick(rec.noteZh, rec.noteEn)}
+                      </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                        rec.status === "present"
+                          ? "bg-emerald-100 text-emerald-700"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {attendanceLabel(rec.status)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          </div>
         </div>
       )}
 
