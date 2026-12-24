@@ -1,13 +1,17 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { afterEach, describe, expect, it } from "vitest";
 import { generateQrSvgData } from "../src/client/lib/qrcode";
 import {
   DEFAULT_PERIOD_TEMPLATES,
+  detectBatchTimetableConflicts,
   detectTimetableSlotConflicts,
   recommendAvailableSlots,
   solveTimetableHeuristic,
   type AutoScheduleLessonDemand,
+  type BlockedTimeWindow,
+  type TimetableSlotLike,
 } from "../src/shared/timetable-engine";
 import type {
   AnnouncementItem,
@@ -18,6 +22,7 @@ import type {
   SubmissionItem,
   TeacherQuotaAllocationResult,
   TimetableBulkSaveResponse,
+  TimetableConflict,
   TimetableSlot,
 } from "../src/shared/types";
 import type { Env } from "../src/worker/env";
@@ -751,5 +756,322 @@ describe("Loop 7 Combined Upgrade (5 Rank-1 Features, D1-backed)", () => {
       readFileSync(path.resolve(process.cwd(), "node_modules/yalps/package.json"), "utf-8"),
     ) as { license?: string };
     expect(yalpsPkg.license).toBe("MIT");
+  });
+
+  it("6. detectBatchTimetableConflicts matches legacy pairwise scan across class/teacher/room/blocked/id/invalid-time cases", () => {
+    const legacyDetectBatch = (
+      incomingSlots: readonly TimetableSlotLike[],
+      untouchedExistingSlots: readonly TimetableSlotLike[] = [],
+      blockedWindows?: readonly BlockedTimeWindow[],
+    ): TimetableConflict[] => {
+      const all: TimetableConflict[] = [];
+      const accumulated: TimetableSlotLike[] = [...untouchedExistingSlots];
+      for (let i = 0; i < incomingSlots.length; i++) {
+        const slot = incomingSlots[i];
+        const slotWithKey: TimetableSlotLike = {
+          ...slot,
+          id: slot.id || `__incoming_${i}`,
+        };
+        const found = detectTimetableSlotConflicts(slotWithKey, accumulated, { blockedWindows });
+        if (found.length > 0) all.push(...found);
+        accumulated.push(slotWithKey);
+      }
+      return all;
+    };
+
+    const sortConflicts = (items: readonly TimetableConflict[]): TimetableConflict[] =>
+      [...items].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+    const untouchedExistingSlots: TimetableSlotLike[] = [
+      {
+        id: "existing_1",
+        classId: "cls_1",
+        className: "Grade 8 Class 1",
+        teacherUserId: "tch_1",
+        teacherName: "Ms. Lin",
+        dayOfWeek: "Mon",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "Math",
+        room: "  Room-A1  ",
+      },
+      {
+        id: "existing_2",
+        classId: "cls_2",
+        className: "Grade 8 Class 2",
+        teacherUserId: "tch_2",
+        teacherName: "Mr. Chen",
+        dayOfWeek: "Mon",
+        startTime: "08:30",
+        endTime: "09:15",
+        subject: "Physics",
+        room: "Lab-101",
+      },
+      {
+        id: "existing_empty_meta",
+        classId: "cls_empty_1",
+        teacherUserId: "",
+        dayOfWeek: "Mon",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "Self Study",
+        room: "   ",
+      },
+      {
+        // No id on existing slot
+        classId: "cls_noid",
+        teacherUserId: "tch_noid",
+        dayOfWeek: "Tue",
+        startTime: "10:00",
+        endTime: "10:45",
+        subject: "History",
+        room: "Room-302",
+      },
+      {
+        id: "existing_invalid_time",
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "25:00",
+        endTime: "26:00",
+        subject: "Corrupted",
+        room: "Room-A1",
+      },
+      {
+        id: "existing_reversed_time",
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "10:00",
+        endTime: "09:00",
+        subject: "Reversed",
+        room: "Room-A1",
+      },
+    ];
+
+    const blockedWindows: BlockedTimeWindow[] = [
+      {
+        teacherUserId: "tch_2",
+        dayOfWeek: "Mon",
+        startTime: "09:00",
+        endTime: "09:45",
+        reason: "Department Meeting",
+      },
+      {
+        classId: "cls_3",
+        dayOfWeek: "Mon",
+        startTime: "08:00",
+        endTime: "08:45",
+        reason: "Morning Assembly",
+      },
+      {
+        room: "  lab-101 ",
+        dayOfWeek: "Mon",
+        startTime: "08:15",
+        endTime: "09:00",
+        reason: "Lab Maintenance",
+      },
+      {
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "25:00",
+        endTime: "26:00",
+        reason: "Invalid Blocked Window",
+      },
+      {
+        classId: "cls_1",
+        dayOfWeek: "Mon",
+        startTime: "11:00",
+        endTime: "11:00",
+        reason: "Zero-Length Blocked Window",
+      },
+    ];
+
+    const incomingSlots: TimetableSlotLike[] = [
+      // 1) Multi-dimensional conflict: class + teacher + normalized room simultaneously
+      {
+        classId: "cls_1",
+        className: "Grade 8 Class 1",
+        teacherUserId: "tch_1",
+        teacherName: "Ms. Lin",
+        dayOfWeek: "Mon",
+        startTime: "08:15",
+        endTime: "09:00",
+        subject: "English",
+        room: "room-a1",
+      },
+      // 2) Custom id matching existing_1 -> ignores existing_1 itself, still conflicts with incoming #0
+      {
+        id: "existing_1",
+        classId: "cls_1",
+        className: "Grade 8 Class 1",
+        teacherUserId: "tch_1",
+        teacherName: "Ms. Lin",
+        dayOfWeek: "Mon",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "Math Updated",
+        room: "Room-A1",
+      },
+      // 3) Room normalization conflict with existing_2 + room blocked window
+      {
+        classId: "cls_4",
+        teacherUserId: "tch_4",
+        dayOfWeek: "Mon",
+        startTime: "08:40",
+        endTime: "09:20",
+        subject: "Chemistry",
+        room: "  LAB-101  ",
+      },
+      // 4) Empty teacherUserId & blank room -> must NOT falsely conflict with existing_empty_meta
+      {
+        classId: "cls_empty_2",
+        teacherUserId: "",
+        dayOfWeek: "Mon",
+        startTime: "08:00",
+        endTime: "08:45",
+        subject: "Reading",
+        room: "  ",
+      },
+      // 5) Teacher blocked window + class blocked window
+      {
+        classId: "cls_5",
+        teacherUserId: "tch_2",
+        dayOfWeek: "Mon",
+        startTime: "09:20",
+        endTime: "10:00",
+        subject: "Physics Lab",
+        room: "Room-404",
+      },
+      {
+        classId: "cls_3",
+        teacherUserId: "tch_3",
+        dayOfWeek: "Mon",
+        startTime: "08:10",
+        endTime: "08:40",
+        subject: "Art",
+      },
+      // 6) Incoming-vs-incoming conflict without custom ids
+      {
+        classId: "cls_6",
+        teacherUserId: "tch_6",
+        dayOfWeek: "Wed",
+        startTime: "10:00",
+        endTime: "10:45",
+        subject: "Biology",
+        room: "Room-202",
+      },
+      {
+        classId: "cls_6",
+        teacherUserId: "tch_6",
+        dayOfWeek: "Wed",
+        startTime: "10:30",
+        endTime: "11:15",
+        subject: "Geography",
+        room: "room-202 ",
+      },
+      // 7) Conflict with existing slot that has undefined id
+      {
+        classId: "cls_noid",
+        teacherUserId: "tch_noid",
+        dayOfWeek: "Tue",
+        startTime: "10:15",
+        endTime: "11:00",
+        subject: "Music",
+        room: "room-302",
+      },
+      // 8) Invalid / non-positive time ranges -> must be safely skipped
+      {
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "25:00",
+        endTime: "26:00",
+        subject: "InvalidHour",
+        room: "Room-A1",
+      },
+      {
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "08:30",
+        endTime: "08:30",
+        subject: "ZeroDuration",
+        room: "Room-A1",
+      },
+      {
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "09:00",
+        endTime: "08:00",
+        subject: "NegativeDuration",
+        room: "Room-A1",
+      },
+      {
+        classId: "cls_1",
+        teacherUserId: "tch_1",
+        dayOfWeek: "Mon",
+        startTime: "not-a-time",
+        endTime: "08:45",
+        subject: "Malformed",
+        room: "Room-A1",
+      },
+    ];
+
+    const actual = detectBatchTimetableConflicts(
+      incomingSlots,
+      untouchedExistingSlots,
+      blockedWindows,
+    );
+    const expected = legacyDetectBatch(incomingSlots, untouchedExistingSlots, blockedWindows);
+
+    expect(actual.length).toBe(expected.length);
+    expect(actual.length).toBeGreaterThan(0);
+    expect(sortConflicts(actual)).toEqual(sortConflicts(expected));
+
+    const conflictTypes = new Set(actual.map((c) => c.type));
+    expect(conflictTypes).toEqual(new Set(["class", "teacher", "room", "blocked"]));
+  });
+
+  it("7. achieves fast batch conflict detection (< 15ms median) on 30-class 900-slot schedules without solver regression", () => {
+    const demands: AutoScheduleLessonDemand[] = [];
+    const subjects = ["Math", "Chinese", "English", "Physics", "History", "Art"];
+    for (let c = 0; c < 30; c++) {
+      for (let s = 0; s < 6; s++) {
+        demands.push({
+          classId: `perf_class_${c + 1}`,
+          className: `Class ${c + 1}`,
+          subject: subjects[s],
+          teacherUserId: `perf_teacher_${s}_${Math.floor(c / 3)}`,
+          room: `Room-${c + 1}`,
+          weeklyPeriods: 5,
+        });
+      }
+    }
+
+    const solveResult = solveTimetableHeuristic({
+      demands,
+      days: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+      periods: [...DEFAULT_PERIOD_TEMPLATES],
+      maxLocalSearchIterations: 600,
+      seed: 12345,
+    });
+    expect(solveResult.slots.length).toBe(900);
+    expect(solveResult.finalScore.hardScore).toBe(0);
+    expect(solveResult.conflicts.length).toBe(0);
+
+    // Warm up JIT once, then measure median across 9 runs
+    detectBatchTimetableConflicts(solveResult.slots, []);
+    const samples: number[] = [];
+    for (let i = 0; i < 9; i++) {
+      const t0 = performance.now();
+      const found = detectBatchTimetableConflicts(solveResult.slots, []);
+      samples.push(performance.now() - t0);
+      expect(found.length).toBe(0);
+    }
+    samples.sort((a, b) => a - b);
+    const medianMs = samples[Math.floor(samples.length / 2)];
+    expect(medianMs).toBeLessThan(15);
   });
 });
