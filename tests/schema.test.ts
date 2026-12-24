@@ -383,4 +383,102 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies Loop 8 migrations 0017-0019 cleanly without rebuilding submissions", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+      "migrations/0005_student_learning_hub.sql",
+      "migrations/0006_parent_companion_hub.sql",
+      "migrations/0007_textbook_curriculum.sql",
+      "migrations/0008_password_reset_tokens.sql",
+      "migrations/0009_announcement_receipts.sql",
+      "migrations/0010_submission_rubric_scores.sql",
+      "migrations/0011_clean_region_stage_notes.sql",
+      "migrations/0012_class_roster_audit.sql",
+      "migrations/0013_submission_revision_state.sql",
+      "migrations/0014_assignment_publish_at.sql",
+      "migrations/0015_announcement_attachments_and_edits.sql",
+      "migrations/0016_timetable_conflict_indexes.sql",
+      "migrations/0017_mistake_srs_and_photo.sql",
+      "migrations/0018_quiz_options_and_timer.sql",
+      "migrations/0019_textbook_progress_and_oer_kg.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .all() as Array<{ name: string }>
+    ).map((t) => t.name);
+
+    for (const tbl of [
+      "mistake_review_logs",
+      "student_chapter_progress",
+      "knowledge_nodes",
+      "knowledge_edges",
+      "student_knowledge_mastery",
+      "oer_sources",
+      "oer_questions",
+    ]) {
+      expect(tables).toContain(tbl);
+    }
+
+    // Verify 0017 columns on student_mistakes
+    const mistakeCols = (
+      db.prepare("PRAGMA table_info(student_mistakes)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    for (const col of [
+      "due_at",
+      "fsrs_state",
+      "fsrs_stability",
+      "fsrs_difficulty",
+      "fsrs_reps",
+      "fsrs_lapses",
+      "image_key",
+      "textbook_id",
+      "chapter_id",
+    ]) {
+      expect(mistakeCols).toContain(col);
+    }
+
+    // Verify 0018 forward-only columns on assignments & submissions
+    const assignmentCols = (
+      db.prepare("PRAGMA table_info(assignments)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    expect(assignmentCols).toContain("time_limit_minutes");
+
+    const submissionCols = (
+      db.prepare("PRAGMA table_info(submissions)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    expect(submissionCols).toContain("started_at");
+    expect(submissionCols).toContain("flagged_question_ids_json");
+
+    // Verify 0018 migration does NOT drop/rebuild submissions
+    const m0018Sql = readFileSync(
+      path.resolve(process.cwd(), "migrations/0018_quiz_options_and_timer.sql"),
+      "utf-8",
+    );
+    expect(m0018Sql.toUpperCase()).not.toContain("DROP TABLE");
+
+    // Verify 0019 seeded TAL-SCQ5K MIT OER source & knowledge graph nodes/edges
+    const oerCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM oer_sources WHERE status = 'approved'")
+      .get() as { cnt: number };
+    const oerQCount = db.prepare("SELECT COUNT(*) AS cnt FROM oer_questions").get() as {
+      cnt: number;
+    };
+    const kgNodeCount = db.prepare("SELECT COUNT(*) AS cnt FROM knowledge_nodes").get() as {
+      cnt: number;
+    };
+    expect(oerCount.cnt).toBeGreaterThanOrEqual(1);
+    expect(oerQCount.cnt).toBeGreaterThanOrEqual(3);
+    expect(kgNodeCount.cnt).toBeGreaterThanOrEqual(5);
+
+    db.close();
+  });
 });

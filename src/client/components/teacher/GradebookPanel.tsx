@@ -19,6 +19,8 @@ import { useI18n } from "../../i18n/context";
 import { fetchClassGradebook, gradeSubmission } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import type { EChartsCoreOption } from "echarts/core";
+import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { Dialog } from "../ui/Dialog";
 import { TableSkeleton } from "../ui/Skeleton";
@@ -47,7 +49,7 @@ export function GradebookPanel({
   onOpenAssignmentGrading,
   onCreateRemediationLesson,
 }: GradebookPanelProps) {
-  const { t, pick } = useI18n();
+  const { t, pick, locale } = useI18n();
   const inlineGradeTitleId = useId();
   const [localClassId, setLocalClassId] = useState<string>(
     controlledClassId || classes[0]?.id || "",
@@ -256,6 +258,131 @@ export function GradebookPanel({
     return "border-rose-200 bg-rose-50 text-rose-700";
   };
 
+  const isEn = locale === "en";
+
+  const outlierCount = useMemo(
+    () => (gradebook?.students ?? []).filter((s) => s.isOutlier).length,
+    [gradebook],
+  );
+
+  const histogramOption = useMemo<EChartsCoreOption>(() => {
+    const students = gradebook?.students ?? [];
+    const buckets = [0, 0, 0, 0, 0];
+    for (const s of students) {
+      if (s.averageScore === null) continue;
+      if (s.averageScore < 60) buckets[0]++;
+      else if (s.averageScore < 70) buckets[1]++;
+      else if (s.averageScore < 80) buckets[2]++;
+      else if (s.averageScore < 90) buckets[3]++;
+      else buckets[4]++;
+    }
+    return {
+      tooltip: {
+        trigger: "axis",
+        axisPointer: { type: "shadow" },
+      },
+      grid: { left: 36, right: 16, top: 24, bottom: 28 },
+      xAxis: {
+        type: "category",
+        data: ["<60", "60-69", "70-79", "80-89", "90-100"],
+        axisLabel: { color: "#64748b", fontSize: 11 },
+      },
+      yAxis: {
+        type: "value",
+        minInterval: 1,
+        axisLabel: { color: "#64748b", fontSize: 11 },
+        splitLine: { lineStyle: { type: "dashed", color: "#e2e8f0" } },
+      },
+      series: [
+        {
+          name: isEn ? "Students" : "人数",
+          type: "bar",
+          barMaxWidth: 38,
+          data: buckets.map((val, idx) => ({
+            value: val,
+            itemStyle: {
+              borderRadius: [6, 6, 0, 0],
+              color: ["#f43f5e", "#f59e0b", "#fbbf24", "#0ea5e9", "#10b981"][idx],
+            },
+          })),
+        },
+      ],
+    };
+  }, [gradebook, isEn]);
+
+  const scatterOption = useMemo<EChartsCoreOption>(() => {
+    const students = (gradebook?.students ?? []).filter((s) => s.averageScore !== null);
+    const normalPts = students
+      .filter((s) => !s.isOutlier)
+      .map((s) => ({
+        value: [s.completionRate, s.averageScore ?? 0],
+        name: pick(s.displayName, s.displayNameEn),
+        zScore: s.zScore ?? 0,
+      }));
+    const outlierPts = students
+      .filter((s) => s.isOutlier)
+      .map((s) => ({
+        value: [s.completionRate, s.averageScore ?? 0],
+        name: pick(s.displayName, s.displayNameEn),
+        zScore: s.zScore ?? 0,
+      }));
+    return {
+      tooltip: {
+        trigger: "item",
+        formatter: (params: unknown) => {
+          const p = params as {
+            data?: { name?: string; value?: [number, number]; zScore?: number };
+          };
+          const d = p.data;
+          if (!d?.value) return "";
+          return isEn
+            ? `<strong>${d.name}</strong><br/>Completion: ${d.value[0]}%<br/>Avg Score: ${d.value[1]}%<br/>Z-Score: ${d.zScore}`
+            : `<strong>${d.name}</strong><br/>完成率：${d.value[0]}%<br/>均分：${d.value[1]}%<br/>Z-Score：${d.zScore}`;
+        },
+      },
+      legend: {
+        top: 0,
+        right: 8,
+        textStyle: { fontSize: 11, color: "#64748b" },
+      },
+      grid: { left: 42, right: 18, top: 30, bottom: 30 },
+      xAxis: {
+        type: "value",
+        name: isEn ? "Completion %" : "完成率%",
+        nameLocation: "middle",
+        nameGap: 18,
+        min: 0,
+        max: 100,
+        axisLabel: { color: "#64748b", fontSize: 10 },
+        splitLine: { lineStyle: { type: "dashed", color: "#e2e8f0" } },
+      },
+      yAxis: {
+        type: "value",
+        name: isEn ? "Avg %" : "均分%",
+        min: 0,
+        max: 100,
+        axisLabel: { color: "#64748b", fontSize: 10 },
+        splitLine: { lineStyle: { type: "dashed", color: "#e2e8f0" } },
+      },
+      series: [
+        {
+          name: isEn ? "Normal" : "正常区间",
+          type: "scatter",
+          symbolSize: 11,
+          itemStyle: { color: "#4f46e5" },
+          data: normalPts,
+        },
+        {
+          name: isEn ? "Outlier (|Z|>=1.5)" : "异常预警 (|Z|≥1.5)",
+          type: "scatter",
+          symbolSize: 13,
+          itemStyle: { color: "#e11d48" },
+          data: outlierPts,
+        },
+      ],
+    };
+  }, [gradebook, isEn, pick]);
+
   return (
     <div className="space-y-5">
       {/* Header & Class Selector + Export CSV */}
@@ -351,6 +478,65 @@ export function GradebookPanel({
             </div>
           </div>
 
+          {/* Statistical Summary & Interactive ECharts Analytics */}
+          {gradebook.statistics && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-4 py-3 text-xs text-slate-700">
+                <span className="font-semibold text-indigo-800">
+                  {isEn ? "Class Distribution Stats" : "班级成绩统计学概览"}:
+                </span>
+                <span className="rounded-lg bg-white px-2.5 py-1 font-medium shadow-2xs tabular-nums">
+                  {isEn ? "Median" : "中位数"}: <strong>{gradebook.statistics.median}%</strong>
+                </span>
+                <span className="rounded-lg bg-white px-2.5 py-1 font-medium shadow-2xs tabular-nums">
+                  {isEn ? "Std Dev (σ)" : "标准差 (σ)"}: <strong>{gradebook.statistics.stdDev}</strong>
+                </span>
+                <span className="rounded-lg bg-white px-2.5 py-1 font-medium shadow-2xs tabular-nums">
+                  Q1–Q3 / IQR: <strong>{gradebook.statistics.q1}%–{gradebook.statistics.q3}% ({gradebook.statistics.iqr})</strong>
+                </span>
+                <span className="rounded-lg bg-white px-2.5 py-1 font-medium shadow-2xs tabular-nums">
+                  {isEn ? "Range" : "极值"}: <strong>{gradebook.statistics.min}%–{gradebook.statistics.max}%</strong>
+                </span>
+                {outlierCount > 0 && (
+                  <span className="rounded-lg bg-rose-100 px-2.5 py-1 font-semibold text-rose-700 tabular-nums">
+                    {isEn ? `Outliers: ${outlierCount}` : `异常预警学生：${outlierCount} 人`}
+                  </span>
+                )}
+                {gradebook.scoreClusters && gradebook.scoreClusters.length > 0 && (
+                  <span className="rounded-lg bg-white px-2.5 py-1 font-medium text-slate-600 tabular-nums">
+                    {isEn ? "Ckmeans Tiers" : "自然分层"}:{" "}
+                    {gradebook.scoreClusters
+                      .map((c) => `${Math.min(...c)}–${Math.max(...c)}% (${c.length})`)
+                      .join(" · ")}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-2">
+                <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+                  <h3 className="mb-2 text-sm font-semibold text-slate-900">
+                    {isEn ? "Score Distribution Histogram" : "班级成绩分段分布直方图"}
+                  </h3>
+                  <EChartsBox
+                    option={histogramOption}
+                    height={220}
+                    ariaLabel={isEn ? "Score distribution histogram" : "成绩分布直方图"}
+                  />
+                </section>
+                <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
+                  <h3 className="mb-2 text-sm font-semibold text-slate-900">
+                    {isEn ? "Avg Score vs Completion (Z-Score Outliers)" : "均分与完成率散点图（Z-Score 异常预警）"}
+                  </h3>
+                  <EChartsBox
+                    option={scatterOption}
+                    height={220}
+                    ariaLabel={isEn ? "Score vs completion scatter plot" : "均分与完成率散点图"}
+                  />
+                </section>
+              </div>
+            </div>
+          )}
+
           {/* Search, Sort & Mastery Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
             <div className="relative min-w-[180px] flex-1 max-w-xs">
@@ -429,7 +615,17 @@ export function GradebookPanel({
                     {filteredStudents.map((st) => (
                       <tr key={st.studentId} className="group hover:bg-slate-50/70">
                         <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-slate-50">
-                          {pick(st.displayName, st.displayNameEn)}
+                          <div className="flex items-center gap-1.5">
+                            <span>{pick(st.displayName, st.displayNameEn)}</span>
+                            {st.isOutlier && (
+                              <span
+                                title={`Z-Score: ${st.zScore ?? ""}`}
+                                className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 tabular-nums"
+                              >
+                                Z={st.zScore}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         {gradebook.assignments.map((asg) => {
                           const cell = st.scores[asg.id];

@@ -36,6 +36,9 @@ export function createTestD1Database(): { db: D1Database; close: () => void } {
     "migrations/0014_assignment_publish_at.sql",
     "migrations/0015_announcement_attachments_and_edits.sql",
     "migrations/0016_timetable_conflict_indexes.sql",
+    "migrations/0017_mistake_srs_and_photo.sql",
+    "migrations/0018_quiz_options_and_timer.sql",
+    "migrations/0019_textbook_progress_and_oer_kg.sql",
   ]) {
     const sql = readFileSync(path.resolve(process.cwd(), file), "utf-8");
     sqlite.exec(sql);

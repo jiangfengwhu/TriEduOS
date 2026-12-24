@@ -5,6 +5,8 @@ import type {
   AIChatRequest,
   AIMessage,
   AITestConnectionRequest,
+  ChapterProgressStatus,
+  FsrsRating,
   K12Stage,
   Locale,
   ParentAIChatContext,
@@ -32,6 +34,7 @@ import { sendPasswordResetEmail } from "./auth/mailer";
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
+import { KnowledgeOerService } from "./services/knowledge-oer";
 import { ParentCompanionHubService } from "./services/parent-companion-hub";
 import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
@@ -45,6 +48,7 @@ const VALID_CATEGORIES: readonly StorageCategory[] = [
   "lesson-materials",
   "avatars",
   "announcements",
+  "mistake-photos",
 ];
 
 function formatSSEEvent(event: string, data: unknown): string {
@@ -1553,6 +1557,23 @@ export function createApp() {
     }
   });
 
+  app.post("/api/assignments/:assignmentId/start", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const attempt = await studentHub.startAssignmentAttempt(
+        auth.user,
+        c.req.param("assignmentId"),
+      );
+      return c.json(attempt);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.post("/api/assignments/:assignmentId/submit", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
@@ -1561,6 +1582,7 @@ export function createApp() {
       content?: string;
       quizAnswers?: Array<{ questionId: string; answer: string }>;
       attachmentKey?: string | null;
+      flaggedQuestionIds?: string[];
     };
     try {
       body = await c.req.json();
@@ -1580,6 +1602,9 @@ export function createApp() {
           content: body.content ?? "",
           quizAnswers: body.quizAnswers,
           attachmentKey: "attachmentKey" in body ? body.attachmentKey : undefined,
+          flaggedQuestionIds: Array.isArray(body.flaggedQuestionIds)
+            ? body.flaggedQuestionIds
+            : undefined,
         },
       );
       return c.json({ submission }, 201);
@@ -2095,14 +2120,162 @@ export function createApp() {
 
     const studentHub = new StudentLearningHubService(c.env.DB);
     try {
+      const dueOnlyParam = c.req.query("dueOnly");
       const mistakes = await studentHub.listMistakes(auth.user, {
         subject: c.req.query("subject") || undefined,
         masteryStatus: c.req.query("masteryStatus") || undefined,
+        difficulty: c.req.query("difficulty") || undefined,
+        q: c.req.query("q") || undefined,
+        dueOnly: dueOnlyParam === "true" || dueOnlyParam === "1",
       });
       return c.json({ mistakes });
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/student/mistakes/due", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const result = await studentHub.listDueMistakes(auth.user);
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/mistakes/:id/review", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { rating?: FsrsRating; elapsedMs?: number; reviewDurationMs?: number };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const result = await studentHub.reviewMistake(auth.user, c.req.param("id"), {
+        rating: body.rating as FsrsRating,
+        elapsedMs: body.elapsedMs ?? body.reviewDurationMs,
+      });
+      return c.json({ mistake: result });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/mistakes/recognize-photo", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      imageDataUrl?: string;
+      imageKey?: string;
+      subject?: string;
+      locale?: Locale;
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const apiKey = body.apiKey?.trim() || c.env.OPENAI_API_KEY?.trim() || "";
+    const baseUrl = (
+      body.baseUrl?.trim() ||
+      c.env.OPENAI_BASE_URL?.trim() ||
+      "https://api.openai.com/v1"
+    ).replace(/\/$/, "");
+    const model = body.model?.trim() || "gpt-4o-mini";
+
+    if (!apiKey || body.provider === "mock" || !body.imageDataUrl?.startsWith("data:image/")) {
+      return c.json({
+        recognized: false,
+        reason: !apiKey || body.provider === "mock" ? "VISION_NOT_CONFIGURED" : "NO_IMAGE_DATA",
+        draft: null,
+      });
+    }
+
+    try {
+      const prompt =
+        body.locale === "en"
+          ? 'Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Return ONLY valid JSON.'
+          : '请识别这张K12错题照片，严格输出 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生作答，无则空串）、correctAnswer（参考正解）、errorReason（错因分析）。仅返回合法 JSON。';
+
+      const resp = await fetch(`${baseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: prompt },
+                { type: "image_url", image_url: { url: body.imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+      });
+
+      if (!resp.ok) {
+        return c.json({
+          recognized: false,
+          reason: `VISION_HTTP_${resp.status}`,
+          draft: null,
+        });
+      }
+
+      const data = (await resp.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const rawContent = data.choices?.[0]?.message?.content ?? "";
+      const jsonMatch = rawContent.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        return c.json({ recognized: false, reason: "VISION_PARSE_FAILED", draft: null });
+      }
+      const parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+      return c.json({
+        recognized: true,
+        draft: {
+          subject: String(parsed.subject ?? body.subject ?? "数学").trim(),
+          knowledgePoint: String(parsed.knowledgePoint ?? "").trim(),
+          questionText: String(parsed.questionText ?? "").trim(),
+          studentAnswer: String(parsed.studentAnswer ?? "").trim(),
+          correctAnswer: String(parsed.correctAnswer ?? "").trim(),
+          errorReason: String(parsed.errorReason ?? "").trim(),
+        },
+      });
+    } catch {
+      return c.json({
+        recognized: false,
+        reason: "VISION_REQUEST_FAILED",
+        draft: null,
+      });
     }
   });
 
@@ -2951,6 +3124,265 @@ export function createApp() {
     }
   });
 
+  // Loop 8: Student Textbook Progress, Bookmarks & Direct Knowledge-Point Practice
+  app.get("/api/student/textbooks/:id/progress", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const progress = await svc.getStudentTextbookProgress(auth.user, c.req.param("id"));
+      return c.json(progress);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/student/textbooks/:textbookId/chapters/:chapterId/progress", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      status?: ChapterProgressStatus;
+      isBookmarked?: boolean;
+      notes?: string;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const progress = await svc.upsertStudentChapterProgress(
+        auth.user,
+        c.req.param("textbookId"),
+        c.req.param("chapterId"),
+        body,
+      );
+      return c.json({ progress });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/student/textbooks/:textbookId/chapters/:chapterId/practice", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      knowledgePoint?: string;
+      questionCount?: number;
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text);
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const textbookId = c.req.param("textbookId");
+    const chapterId = c.req.param("chapterId");
+    const textbookSvc = new TextbookCurriculumService(c.env.DB);
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const textbookContext = await textbookSvc.getTextbookChapterContext(textbookId, chapterId);
+      if (!textbookContext) {
+        return c.json(
+          { error: { code: "NOT_FOUND", message: "Textbook or chapter not found" } },
+          404,
+        );
+      }
+      const keyPoints = textbookContext.keyPoints ?? [];
+      const kp =
+        body.knowledgePoint?.trim() ||
+        keyPoints[0] ||
+        textbookContext.chapterTitleZh ||
+        textbookContext.titleZh;
+      const subject = textbookContext.subjectZh || textbookContext.subjectCode || "数学";
+      const registry = createAIRegistry(c.env);
+      const generated = await generateTargetedPracticeQuestions(registry, {
+        subject,
+        knowledgePoint: kp,
+        questionText: `${textbookContext.titleZh} · ${textbookContext.chapterTitleZh || ""} 同步巩固：${kp}`,
+        studentAnswer: "",
+        correctAnswer: keyPoints.join("；") || kp,
+        errorReason: "章节知识点同步练习",
+        questionCount: Math.min(5, Math.max(3, Number(body.questionCount) || 3)),
+        textbookContext,
+        provider: body.provider,
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale: body.locale === "en" ? "en" : "zh-CN",
+      });
+
+      const session = await studentHub.savePracticeSession(auth.user, {
+        mistakeId: null,
+        textbookId,
+        chapterId,
+        subject,
+        knowledgePoint: kp,
+        title: generated.title || `${kp} 同步专项练习`,
+        questions: generated.questions,
+        aiProvider: generated.provider,
+        aiModel: generated.model,
+      });
+
+      return c.json(
+        {
+          session,
+          provider: generated.provider,
+          model: generated.model,
+          usedFallback: generated.usedFallback,
+        },
+        201,
+      );
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "Chapter practice generation failed";
+      return c.json(
+        { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
+        502,
+      );
+    }
+  });
+
+  // -------------------- Loop 8: Knowledge Graph DAG + BKT & License-Gated OER Bank --------------------
+
+  app.get("/api/student/knowledge-graph", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const svc = new KnowledgeOerService(c.env.DB);
+    try {
+      const graph = await svc.getStudentKnowledgeGraph(
+        auth.user,
+        c.req.query("subject") || undefined,
+      );
+      return c.json(graph);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/knowledge-graph/edges", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      sourceNodeId?: string;
+      targetNodeId?: string;
+      relationType?: "prerequisite" | "related" | "extends";
+      weight?: number;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const svc = new KnowledgeOerService(c.env.DB);
+    try {
+      const edge = await svc.createKnowledgeEdge(auth.user, {
+        sourceNodeId: body.sourceNodeId ?? "",
+        targetNodeId: body.targetNodeId ?? "",
+        relationType: body.relationType === "related" ? "related" : "prerequisite",
+        weight: body.weight,
+      });
+      return c.json({ edge }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/oer/sources", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new KnowledgeOerService(c.env.DB);
+    try {
+      const sources = await svc.listOerSources();
+      return c.json({ sources });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/oer/import", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<KnowledgeOerService["importOerSource"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const svc = new KnowledgeOerService(c.env.DB);
+    try {
+      const result = await svc.importOerSource(auth.user, body);
+      return c.json(result, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/oer/questions", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new KnowledgeOerService(c.env.DB);
+    try {
+      const questions = await svc.listOerQuestions({
+        subjectCode: c.req.query("subjectCode") || c.req.query("subject") || undefined,
+        difficulty: c.req.query("difficulty") || undefined,
+        knowledgeNodeId: c.req.query("knowledgeNodeId") || undefined,
+      });
+      return c.json({ questions });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   // -------------------- R2 Object Storage (Authenticated) --------------------
 
   app.get("/api/storage/objects", async (c) => {
@@ -3042,6 +3474,19 @@ export function createApp() {
         lowerName.endsWith(".jpeg") ||
         lowerName.endsWith(".webp");
 
+      const IMAGE_ONLY_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+      if (category === "mistake-photos" && !IMAGE_ONLY_MIME_TYPES.has(mimeType)) {
+        return c.json(
+          {
+            error: {
+              code: "UNSUPPORTED_MEDIA_TYPE",
+              message: `mistake-photos only allows PNG, JPEG, or WebP images (got ${mimeType})`,
+            },
+          },
+          400,
+        );
+      }
+
       if (!ALLOWED_MULTIPART_MIME_TYPES.has(mimeType) && !(mimeType === "application/octet-stream" && isAllowedExt)) {
         return c.json(
           {
@@ -3054,7 +3499,10 @@ export function createApp() {
         );
       }
 
-      const scopeId = String(formData.get("scopeId") ?? "crs_math_8a").trim() || "crs_math_8a";
+      const scopeId =
+        category === "mistake-photos"
+          ? auth.user.id
+          : String(formData.get("scopeId") ?? "crs_math_8a").trim() || "crs_math_8a";
       try {
         const buffer = await file.arrayBuffer();
         const object = await storage.upload({
@@ -3142,6 +3590,22 @@ export function createApp() {
         { error: { code: "FORBIDDEN", message: "Not authorized to access this object" } },
         403,
       );
+    }
+
+    // Strict per-student ownership isolation for mistake-photos
+    if (key.includes("/mistake-photos/") && auth.user.role !== "admin") {
+      const ownMistakePrefix = `schools/${auth.user.schoolId}/mistake-photos/${auth.user.id}/`;
+      if (!key.startsWith(ownMistakePrefix)) {
+        return c.json(
+          {
+            error: {
+              code: "FORBIDDEN",
+              message: "Not authorized to access another student's mistake photo",
+            },
+          },
+          403,
+        );
+      }
     }
 
     const storage = new R2StorageService(c.env.STORAGE);

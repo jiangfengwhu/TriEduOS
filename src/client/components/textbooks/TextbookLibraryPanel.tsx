@@ -8,23 +8,30 @@ import {
   ClipboardCheck,
   Compass,
   Link2,
+  Loader2,
   MapPin,
   MessageSquare,
+  PenLine,
   Search,
   ShieldCheck,
   Sparkles,
+  Star,
   Trash2,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
+  ChapterProgressStatus,
   ClassTextbookBindingItem,
   CurriculumRegionItem,
   K12Stage,
   SchoolClassSummary,
   SchoolSystem,
+  StudentPracticeSession,
   TextbookCatalogFacets,
   TextbookChapterNode,
   TextbookDetailResponse,
+  TextbookProgressResponse,
   TextbookSummary,
   WorkspaceRole,
 } from "../../../shared/types";
@@ -32,16 +39,44 @@ import { useI18n } from "../../i18n/context";
 import {
   deleteTextbookBinding,
   fetchCurriculumRegions,
+  fetchStudentTextbookProgress,
   fetchTextbookBindings,
   fetchTextbookDetail,
   fetchTextbooks,
+  generateChapterPractice,
+  submitPracticeAnswers,
+  updateStudentChapterProgress,
   upsertTextbookBinding,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  const trimmed = query.trim();
+  if (!trimmed) return <>{text}</>;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const parts = text.split(new RegExp(`(${escaped})`, "gi"));
+  return (
+    <>
+      {parts.map((part, idx) =>
+        part.toLowerCase() === trimmed.toLowerCase() ? (
+          <mark
+            key={idx}
+            className="rounded bg-amber-200/80 px-0.5 font-semibold text-slate-900"
+          >
+            {part}
+          </mark>
+        ) : (
+          <span key={idx}>{part}</span>
+        ),
+      )}
+    </>
+  );
+}
 
 export interface TextbookPrepLaunchPayload {
   textbook: TextbookSummary;
@@ -106,8 +141,10 @@ export function TextbookLibraryPanel({
   onParentContactTeacher,
 }: TextbookLibraryPanelProps) {
   const { t, pick, locale } = useI18n();
+  const isEn = locale === "en";
   const confirm = useConfirm();
   const detailRef = useRef<HTMLDivElement | null>(null);
+  const practiceModalTitleId = useId();
 
   const [regions, setRegions] = useState<CurriculumRegionItem[]>([]);
   const [textbooks, setTextbooks] = useState<TextbookSummary[]>([]);
@@ -116,6 +153,18 @@ export function TextbookLibraryPanel({
   const [selectedTextbookId, setSelectedTextbookId] = useState<string>("");
   const [detail, setDetail] = useState<TextbookDetailResponse | null>(null);
   const [expandedUnitIds, setExpandedUnitIds] = useState<Record<string, boolean>>({});
+
+  // Student textbook progress, bookmarks & direct chapter practice state
+  const [textbookProgress, setTextbookProgress] = useState<TextbookProgressResponse | null>(null);
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  const [updatingChapterId, setUpdatingChapterId] = useState<string | null>(null);
+  const [practiceOpen, setPracticeOpen] = useState(false);
+  const [practiceContextLabel, setPracticeContextLabel] = useState("");
+  const [practiceSession, setPracticeSession] = useState<StudentPracticeSession | null>(null);
+  const [practiceAnswers, setPracticeAnswers] = useState<Record<string, string>>({});
+  const [practiceLoading, setPracticeLoading] = useState(false);
+  const [practiceSubmitting, setPracticeSubmitting] = useState(false);
+  const [practiceError, setPracticeError] = useState<string | null>(null);
 
   // Filters
   const [regionFilter, setRegionFilter] = useState<string>("");
@@ -381,9 +430,185 @@ export function TextbookLibraryPanel({
         ? t.textbooks.boundBannerEmptyStudent
         : t.textbooks.boundBannerEmptyParent;
 
+  const loadStudentProgress = useCallback(
+    async (textbookId: string, signal?: AbortSignal) => {
+      if (role !== "student" || !textbookId) return;
+      try {
+        const res = await fetchStudentTextbookProgress(textbookId, signal);
+        if (signal?.aborted) return;
+        setTextbookProgress(res);
+      } catch {
+        // Non-blocking: chapter tree still renders without progress overlay
+      }
+    },
+    [role],
+  );
+
+  useEffect(() => {
+    if (role !== "student" || !detail?.textbook.id) {
+      setTextbookProgress(null);
+      return;
+    }
+    const controller = new AbortController();
+    void loadStudentProgress(detail.textbook.id, controller.signal);
+    return () => controller.abort();
+  }, [role, detail?.textbook.id, loadStudentProgress]);
+
+  async function handleCycleChapterStatus(textbookId: string, chapterId: string) {
+    if (role !== "student") return;
+    const current = textbookProgress?.chapters[chapterId]?.status ?? "not_started";
+    const next: ChapterProgressStatus =
+      current === "not_started"
+        ? "in_progress"
+        : current === "in_progress"
+          ? "mastered"
+          : "not_started";
+    setUpdatingChapterId(chapterId);
+    try {
+      await updateStudentChapterProgress(textbookId, chapterId, { status: next });
+      await loadStudentProgress(textbookId);
+    } catch (err) {
+      setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t, t.common.loadFailed) });
+    } finally {
+      setUpdatingChapterId(null);
+    }
+  }
+
+  async function handleToggleChapterBookmark(textbookId: string, chapterId: string) {
+    if (role !== "student") return;
+    const current = Boolean(textbookProgress?.chapters[chapterId]?.isBookmarked);
+    setUpdatingChapterId(chapterId);
+    try {
+      await updateStudentChapterProgress(textbookId, chapterId, { isBookmarked: !current });
+      await loadStudentProgress(textbookId);
+    } catch (err) {
+      setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t, t.common.loadFailed) });
+    } finally {
+      setUpdatingChapterId(null);
+    }
+  }
+
+  async function handleStartChapterPractice(
+    textbook: TextbookSummary,
+    chapter: TextbookChapterNode,
+    knowledgePoint?: string,
+  ) {
+    setPracticeOpen(true);
+    setPracticeLoading(true);
+    setPracticeError(null);
+    setPracticeSession(null);
+    setPracticeAnswers({});
+    const chLabel = pick(chapter.titleZh, chapter.titleEn);
+    setPracticeContextLabel(knowledgePoint ? `${chLabel} · ${knowledgePoint}` : chLabel);
+    try {
+      const res = await generateChapterPractice(textbook.id, chapter.id, {
+        knowledgePoint,
+        questionCount: 3,
+        locale,
+      });
+      setPracticeSession(res.session);
+    } catch (err) {
+      setPracticeError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+    } finally {
+      setPracticeLoading(false);
+    }
+  }
+
+  async function handleSubmitChapterPractice() {
+    if (!practiceSession) return;
+    setPracticeSubmitting(true);
+    setPracticeError(null);
+    try {
+      const answers = practiceSession.questions.map((q) => ({
+        questionId: q.id,
+        answer: practiceAnswers[q.id] ?? "",
+      }));
+      const res = await submitPracticeAnswers(practiceSession.id, answers);
+      setPracticeSession(res.session);
+    } catch (err) {
+      setPracticeError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+    } finally {
+      setPracticeSubmitting(false);
+    }
+  }
+
+  function renderStudentChapterBadges(textbookId: string, chapterId: string) {
+    if (role !== "student") return null;
+    const item = textbookProgress?.chapters[chapterId];
+    const status = item?.status ?? "not_started";
+    const bookmarked = Boolean(item?.isBookmarked);
+    const busy = updatingChapterId === chapterId;
+    const statusLabel =
+      status === "mastered"
+        ? isEn
+          ? "Mastered"
+          : "已掌握"
+        : status === "in_progress"
+          ? isEn
+            ? "In Progress"
+            : "学习中"
+          : isEn
+            ? "Not Started"
+            : "未学";
+    const statusCls =
+      status === "mastered"
+        ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+        : status === "in_progress"
+          ? "border-amber-200 bg-amber-50 text-amber-800"
+          : "border-slate-200 bg-white text-slate-500";
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleCycleChapterStatus(textbookId, chapterId)}
+          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition hover:opacity-85 disabled:opacity-50 ${statusCls}`}
+          title={isEn ? "Click to cycle chapter status" : "点击切换章节学习状态"}
+        >
+          <CheckCircle2 className="h-3 w-3" />
+          <span>{statusLabel}</span>
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleToggleChapterBookmark(textbookId, chapterId)}
+          aria-label={isEn ? "Toggle bookmark" : "收藏章节"}
+          className={`rounded-lg border p-1 transition disabled:opacity-50 ${
+            bookmarked
+              ? "border-amber-300 bg-amber-50 text-amber-500"
+              : "border-slate-200 bg-white text-slate-400 hover:text-amber-500"
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${bookmarked ? "fill-amber-400" : ""}`} />
+        </button>
+        {(item?.mistakeCount ?? 0) > 0 && (
+          <span className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 tabular-nums">
+            {isEn ? `Mistakes ${item!.mistakeCount}` : `错题 ${item!.mistakeCount}`}
+          </span>
+        )}
+        {(item?.assignmentCount ?? 0) > 0 && (
+          <span className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
+            {isEn ? `Tasks ${item!.assignmentCount}` : `作业 ${item!.assignmentCount}`}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   function renderChapterActions(textbook: TextbookSummary, chapter: TextbookChapterNode) {
     return (
       <div className="flex flex-wrap items-center gap-1.5">
+        {renderStudentChapterBadges(textbook.id, chapter.id)}
+        {role === "student" && (
+          <button
+            type="button"
+            onClick={() => void handleStartChapterPractice(textbook, chapter)}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+          >
+            <PenLine className="h-3 w-3" />
+            <span>{isEn ? "Practice" : "同步练习"}</span>
+          </button>
+        )}
         {role === "teacher" && onPrepLesson && (
           <button
             type="button"
@@ -771,7 +996,7 @@ export function TextbookLibraryPanel({
                       )}
                     </div>
                     <p className="mt-2 text-sm font-semibold text-slate-900">
-                      {pick(tb.titleZh, tb.titleEn)}
+                      <HighlightText text={pick(tb.titleZh, tb.titleEn)} query={searchQuery} />
                     </p>
                     <p className="mt-1 text-xs text-slate-500">
                       {tb.editionName} · {tb.publisher} · {tb.revisionYear}
@@ -898,6 +1123,44 @@ export function TextbookLibraryPanel({
                 )}
               </div>
 
+              {/* Student Textbook Progress Summary & Bookmark Filter */}
+              {role === "student" && textbookProgress && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 font-semibold text-emerald-900">
+                      <span>
+                        {isEn ? "Chapter Mastery Progress" : "本册学习进度"}:{" "}
+                        <span className="tabular-nums">
+                          {textbookProgress.summary.masteredCount}/{textbookProgress.summary.totalChapters}
+                        </span>{" "}
+                        ({textbookProgress.summary.completionPercent}%)
+                      </span>
+                      <span className="rounded-full bg-white px-2 py-0.5 text-[11px] text-amber-700 tabular-nums">
+                        ★ {textbookProgress.summary.bookmarkedCount}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setBookmarkedOnly((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                        bookmarkedOnly
+                          ? "border-amber-400 bg-amber-100 text-amber-900"
+                          : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      }`}
+                    >
+                      <Star className={`h-3 w-3 ${bookmarkedOnly ? "fill-amber-400 text-amber-500" : ""}`} />
+                      <span>{isEn ? "Bookmarked Only" : "仅看收藏章节"}</span>
+                    </button>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-emerald-100">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all"
+                      style={{ width: `${textbookProgress.summary.completionPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Hierarchical Chapters Tree */}
               <div>
                 <h4 className="mb-3 text-sm font-semibold text-slate-900">
@@ -910,7 +1173,16 @@ export function TextbookLibraryPanel({
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {detail.chapters.map((unit) => {
+                    {detail.chapters
+                      .filter((unit) => {
+                        if (!bookmarkedOnly || role !== "student") return true;
+                        const unitBookmarked = Boolean(textbookProgress?.chapters[unit.id]?.isBookmarked);
+                        const childBookmarked = unit.children.some((s) =>
+                          Boolean(textbookProgress?.chapters[s.id]?.isBookmarked),
+                        );
+                        return unitBookmarked || childBookmarked;
+                      })
+                      .map((unit) => {
                       const isExpanded = expandedUnitIds[unit.id] ?? true;
                       return (
                         <div
@@ -937,7 +1209,10 @@ export function TextbookLibraryPanel({
                               <div>
                                 <div className="text-sm font-semibold text-slate-900">
                                   {unit.code ? `${unit.code} ` : ""}
-                                  {pick(unit.titleZh, unit.titleEn)}
+                                  <HighlightText
+                                    text={pick(unit.titleZh, unit.titleEn)}
+                                    query={searchQuery}
+                                  />
                                 </div>
                                 {unit.learningObjectives && (
                                   <p className="mt-0.5 text-xs text-slate-500">
@@ -969,6 +1244,26 @@ export function TextbookLibraryPanel({
                                       </span>
                                       {unit.keyPoints.map((kp) => {
                                         const weak = role === "parent" && isWeakKnowledgePoint(kp);
+                                        if (role === "student") {
+                                          return (
+                                            <button
+                                              key={kp}
+                                              type="button"
+                                              onClick={() =>
+                                                void handleStartChapterPractice(detail.textbook, unit, kp)
+                                              }
+                                              title={
+                                                isEn
+                                                  ? "Click to practice this knowledge point"
+                                                  : "点击直接生成该知识点同步练习"
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:ring-1 hover:ring-[var(--role-primary)]"
+                                            >
+                                              <HighlightText text={kp} query={searchQuery} />
+                                              <PenLine className="h-2.5 w-2.5 opacity-70" />
+                                            </button>
+                                          );
+                                        }
                                         return (
                                           <span
                                             key={kp}
@@ -978,7 +1273,7 @@ export function TextbookLibraryPanel({
                                                 : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                                             }`}
                                           >
-                                            <span>{kp}</span>
+                                            <HighlightText text={kp} query={searchQuery} />
                                             {weak && (
                                               <span className="rounded bg-rose-600 px-1 text-[9px] font-bold text-white">
                                                 {t.parent.textbookWeakPointBadge}
@@ -992,13 +1287,21 @@ export function TextbookLibraryPanel({
                                 </div>
                               )}
 
-                              {unit.children.map((section) => (
+                              {unit.children
+                                .filter((section) => {
+                                  if (!bookmarkedOnly || role !== "student") return true;
+                                  return Boolean(textbookProgress?.chapters[section.id]?.isBookmarked);
+                                })
+                                .map((section) => (
                                 <div key={section.id} className="space-y-2 px-4 py-3">
                                   <div className="flex flex-wrap items-start justify-between gap-2">
                                     <div className="min-w-[200px] flex-1">
                                       <p className="text-sm font-medium text-slate-900">
                                         {section.code ? `${section.code} ` : ""}
-                                        {pick(section.titleZh, section.titleEn)}
+                                        <HighlightText
+                                          text={pick(section.titleZh, section.titleEn)}
+                                          query={searchQuery}
+                                        />
                                       </p>
                                       {section.learningObjectives && (
                                         <p className="mt-1 text-xs text-slate-600">
@@ -1028,6 +1331,30 @@ export function TextbookLibraryPanel({
                                       </span>
                                       {section.keyPoints.map((kp) => {
                                         const weak = role === "parent" && isWeakKnowledgePoint(kp);
+                                        if (role === "student") {
+                                          return (
+                                            <button
+                                              key={kp}
+                                              type="button"
+                                              onClick={() =>
+                                                void handleStartChapterPractice(
+                                                  detail.textbook,
+                                                  section,
+                                                  kp,
+                                                )
+                                              }
+                                              title={
+                                                isEn
+                                                  ? "Click to practice this knowledge point"
+                                                  : "点击直接生成该知识点同步练习"
+                                              }
+                                              className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-medium text-sky-700 transition hover:bg-sky-100 hover:ring-1 hover:ring-sky-300"
+                                            >
+                                              <HighlightText text={kp} query={searchQuery} />
+                                              <PenLine className="h-2.5 w-2.5 opacity-70" />
+                                            </button>
+                                          );
+                                        }
                                         return (
                                           <span
                                             key={kp}
@@ -1037,7 +1364,7 @@ export function TextbookLibraryPanel({
                                                 : "bg-sky-50 text-sky-700"
                                             }`}
                                           >
-                                            <span>{kp}</span>
+                                            <HighlightText text={kp} query={searchQuery} />
                                             {weak && (
                                               <span className="rounded bg-rose-600 px-1 text-[9px] font-bold text-white">
                                                 {t.parent.textbookWeakPointBadge}
@@ -1062,6 +1389,136 @@ export function TextbookLibraryPanel({
           )}
         </div>
       </div>
+
+      {/* Zero-Mistake Direct Chapter / Knowledge-Point Practice Modal */}
+      <Dialog
+        open={practiceOpen}
+        onClose={() => setPracticeOpen(false)}
+        labelledBy={practiceModalTitleId}
+        maxWidthClassName="max-w-2xl"
+      >
+        <div className="p-5">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 id={practiceModalTitleId} className="text-base font-bold text-slate-900">
+                {isEn ? "Chapter Sync Practice" : "章节知识点同步练习"}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">{practiceContextLabel}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPracticeOpen(false)}
+              aria-label={t.common.closeDialog}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-4 max-h-[65vh] space-y-4 overflow-y-auto pr-1">
+            {practiceLoading ? (
+              <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-600" />
+                <span>{isEn ? "Generating targeted questions..." : "正在生成章节同步巩固题..."}</span>
+              </div>
+            ) : practiceError ? (
+              <InlineErrorAlert message={practiceError} />
+            ) : practiceSession ? (
+              <>
+                {practiceSession.status === "completed" && practiceSession.score !== null && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">
+                    {isEn
+                      ? `Completed! Score: ${practiceSession.score}/${practiceSession.maxScore} (${Math.round((practiceSession.score / Math.max(1, practiceSession.maxScore)) * 100)}%)`
+                      : `已完成批改！本次得分：${practiceSession.score}/${practiceSession.maxScore}（${Math.round((practiceSession.score / Math.max(1, practiceSession.maxScore)) * 100)}%）`}
+                  </div>
+                )}
+
+                {practiceSession.questions.map((q, idx) => {
+                  const ansRecord = practiceSession.answers.find((a) => a.questionId === q.id);
+                  return (
+                    <div
+                      key={q.id}
+                      className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 text-xs"
+                    >
+                      <p className="font-semibold text-slate-900">
+                        {idx + 1}. {q.prompt}
+                      </p>
+                      {q.options && q.options.length > 0 ? (
+                        <div className="space-y-1.5">
+                          {q.options.map((opt) => (
+                            <label
+                              key={opt}
+                              className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-slate-700 hover:border-emerald-300"
+                            >
+                              <input
+                                type="radio"
+                                name={`chapter-q-${q.id}`}
+                                value={opt}
+                                disabled={practiceSession.status === "completed"}
+                                checked={(practiceAnswers[q.id] ?? "") === opt}
+                                onChange={() =>
+                                  setPracticeAnswers((prev) => ({ ...prev, [q.id]: opt }))
+                                }
+                              />
+                              <span>{opt}</span>
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <input
+                          type="text"
+                          disabled={practiceSession.status === "completed"}
+                          value={practiceAnswers[q.id] ?? ""}
+                          onChange={(e) =>
+                            setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
+                          }
+                          placeholder={isEn ? "Type your answer..." : "请输入你的解答..."}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-800"
+                        />
+                      )}
+
+                      {practiceSession.status === "completed" && (
+                        <div
+                          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+                            ansRecord?.isCorrect
+                              ? "bg-emerald-50 text-emerald-800"
+                              : "bg-rose-50 text-rose-800"
+                          }`}
+                        >
+                          <p className="font-semibold">
+                            {ansRecord?.isCorrect
+                              ? isEn
+                                ? "Correct"
+                                : "回答正确"
+                              : isEn
+                                ? `Reference Answer: ${q.referenceAnswer}`
+                                : `参考答案：${q.referenceAnswer}`}
+                          </p>
+                          {q.explanation && <p className="mt-0.5 text-slate-600">{q.explanation}</p>}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {practiceSession.status !== "completed" && (
+                  <div className="flex justify-end pt-2">
+                    <button
+                      type="button"
+                      disabled={practiceSubmitting}
+                      onClick={() => void handleSubmitChapterPractice()}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      {practiceSubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>{isEn ? "Submit & Grade" : "提交并批改"}</span>
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : null}
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

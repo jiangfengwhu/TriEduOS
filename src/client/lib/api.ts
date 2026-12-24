@@ -13,6 +13,7 @@ import type {
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BulkAttendanceRequest,
+  ChapterProgressStatus,
   ClassAttendanceResponse,
   ClassInviteCodeInfo,
   ClassStudentSummary,
@@ -24,6 +25,8 @@ import type {
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
   CurriculumRegionItem,
+  DueMistakesResponse,
+  FsrsRating,
   GenerateAssignmentAIRequest,
   GenerateAssignmentAIResponse,
   GenerateLessonPlanRequest,
@@ -35,11 +38,15 @@ import type {
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   ImportMistakeResponse,
+  ImportOerSourceRequest,
   K12Stage,
+  KnowledgeGraphResponse,
   LessonPlanItem,
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
+  OerQuestionItem,
+  OerSourceItem,
   ParentChildHubResponse,
   ParentLinkCodeInfo,
   ParentThreadsResponse,
@@ -54,12 +61,15 @@ import type {
   SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
   SendTutorMessageResponse,
+  StartAssignmentResponse,
   StorageObjectSummary,
   StudentAssignmentDetail,
+  StudentChapterProgressItem,
   StudentHubResponse,
   StudentPracticeSession,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
+  TextbookProgressResponse,
   SubmissionItem,
   TeacherQuotaAllocationInput,
   TeacherQuotaAllocationResult,
@@ -569,7 +579,7 @@ export function uploadStorageMaterial(payload: {
 
 export async function uploadStorageFile(payload: {
   file: File;
-  category: "homework" | "lesson-materials" | "avatars" | "announcements";
+  category: "homework" | "lesson-materials" | "avatars" | "announcements" | "mistake-photos";
   scopeId: string;
 }): Promise<{ object: StorageObjectSummary }> {
   const formData = new FormData();
@@ -963,6 +973,15 @@ export function fetchStudentAssignments(): Promise<{ assignments: StudentAssignm
   return requestJson<{ assignments: StudentAssignmentDetail[] }>("/student/assignments");
 }
 
+export function startStudentAssignment(
+  assignmentId: string,
+): Promise<StartAssignmentResponse> {
+  return requestJson<StartAssignmentResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/start`,
+    { method: "POST" },
+  );
+}
+
 export function submitStudentAssignment(
   assignmentId: string,
   payload: StudentSubmitAssignmentRequest,
@@ -979,12 +998,64 @@ export function submitStudentAssignment(
 export function listStudentMistakes(filters?: {
   subject?: string;
   masteryStatus?: string;
+  difficulty?: string;
+  q?: string;
+  dueOnly?: boolean;
 }): Promise<{ mistakes: MistakeNotebookItem[] }> {
   const params = new URLSearchParams();
   if (filters?.subject) params.set("subject", filters.subject);
   if (filters?.masteryStatus) params.set("masteryStatus", filters.masteryStatus);
+  if (filters?.difficulty) params.set("difficulty", filters.difficulty);
+  if (filters?.q) params.set("q", filters.q);
+  if (filters?.dueOnly) params.set("dueOnly", "true");
   const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<{ mistakes: MistakeNotebookItem[] }>(`/student/mistakes${qs}`);
+}
+
+export function listDueStudentMistakes(
+  signal?: AbortSignal,
+): Promise<DueMistakesResponse> {
+  return requestJson<DueMistakesResponse>("/student/mistakes/due", { signal });
+}
+
+export function reviewStudentMistake(
+  id: string,
+  payload: { rating: FsrsRating; elapsedMs?: number },
+): Promise<{ mistake: MistakeNotebookItem }> {
+  return requestJson<{ mistake: MistakeNotebookItem }>(
+    `/student/mistakes/${encodeURIComponent(id)}/review`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function recognizeMistakePhoto(payload: {
+  imageDataUrl: string;
+  imageKey?: string;
+  subject?: string;
+  locale?: Locale;
+  provider?: AIRequestProviderConfig["provider"];
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+}): Promise<{
+  recognized: boolean;
+  reason?: string;
+  draft: {
+    subject: string;
+    knowledgePoint: string;
+    questionText: string;
+    studentAnswer: string;
+    correctAnswer: string;
+    errorReason: string;
+  } | null;
+}> {
+  return requestJson("/student/mistakes/recognize-photo", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }
 
 export function createStudentMistake(
@@ -1321,4 +1392,90 @@ export function deleteTextbookBinding(bindingId: string): Promise<{ deleted: boo
     `/textbooks/bindings/${encodeURIComponent(bindingId)}`,
     { method: "DELETE" },
   );
+}
+
+// -------------------- Loop 8: Textbook Progress, Knowledge Graph (BKT) & OER Bank --------------------
+
+export function fetchStudentTextbookProgress(
+  textbookId: string,
+  signal?: AbortSignal,
+): Promise<TextbookProgressResponse> {
+  return requestJson<TextbookProgressResponse>(
+    `/student/textbooks/${encodeURIComponent(textbookId)}/progress`,
+    { signal },
+  );
+}
+
+export function updateStudentChapterProgress(
+  textbookId: string,
+  chapterId: string,
+  payload: { status?: ChapterProgressStatus; isBookmarked?: boolean; notes?: string },
+): Promise<{ progress: StudentChapterProgressItem }> {
+  return requestJson<{ progress: StudentChapterProgressItem }>(
+    `/student/textbooks/${encodeURIComponent(textbookId)}/chapters/${encodeURIComponent(chapterId)}/progress`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function generateChapterPractice(
+  textbookId: string,
+  chapterId: string,
+  payload: {
+    knowledgePoint?: string;
+    questionCount?: number;
+    provider?: AIRequestProviderConfig["provider"];
+    model?: string;
+    apiKey?: string;
+    baseUrl?: string;
+    locale?: Locale;
+  },
+): Promise<{
+  session: StudentPracticeSession;
+  provider: string;
+  model: string;
+  usedFallback: boolean;
+}> {
+  return requestJson(
+    `/student/textbooks/${encodeURIComponent(textbookId)}/chapters/${encodeURIComponent(chapterId)}/practice`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchStudentKnowledgeGraph(
+  subject?: string,
+  signal?: AbortSignal,
+): Promise<KnowledgeGraphResponse> {
+  const qs = subject ? `?subject=${encodeURIComponent(subject)}` : "";
+  return requestJson<KnowledgeGraphResponse>(`/student/knowledge-graph${qs}`, { signal });
+}
+
+export function fetchOerSources(signal?: AbortSignal): Promise<{ sources: OerSourceItem[] }> {
+  return requestJson<{ sources: OerSourceItem[] }>("/oer/sources", { signal });
+}
+
+export function fetchOerQuestions(
+  filters?: { subjectCode?: string; difficulty?: string; knowledgeNodeId?: string },
+  signal?: AbortSignal,
+): Promise<{ questions: OerQuestionItem[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.subjectCode) qs.set("subjectCode", filters.subjectCode);
+  if (filters?.difficulty) qs.set("difficulty", filters.difficulty);
+  if (filters?.knowledgeNodeId) qs.set("knowledgeNodeId", filters.knowledgeNodeId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ questions: OerQuestionItem[] }>(`/oer/questions${suffix}`, { signal });
+}
+
+export function importOerSourceApi(
+  payload: ImportOerSourceRequest,
+): Promise<{ source: OerSourceItem; importedQuestions: number; createdNodes: number }> {
+  return requestJson("/oer/import", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
 }

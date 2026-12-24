@@ -1,14 +1,18 @@
 import type {
   AuthUser,
+  ChapterProgressStatus,
   ClassTextbookBindingItem,
   CurriculumRegionItem,
   K12Stage,
   SchoolSystem,
+  StudentChapterProgressItem,
   TextbookCatalogFacets,
   TextbookChapterNode,
   TextbookContextSummary,
   TextbookDetailResponse,
+  TextbookProgressResponse,
   TextbookSummary,
+  UpdateChapterProgressRequest,
   UpsertClassTextbookBindingRequest,
 } from "../../shared/types";
 import { AuthService } from "../auth/service";
@@ -512,6 +516,193 @@ export class TextbookCurriculumService {
     }
 
     await db.prepare("DELETE FROM class_textbooks WHERE id = ?").bind(bindingId).run();
+  }
+
+  // ==================== Student Textbook Progress, Bookmarks & Badge Aggregation ====================
+
+  async getStudentTextbookProgress(
+    student: AuthUser,
+    textbookId: string,
+  ): Promise<TextbookProgressResponse> {
+    if (student.role !== "student") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only students can view textbook chapter progress");
+    }
+    const db = this.requireDb();
+    const book = await db
+      .prepare("SELECT id FROM textbooks WHERE id = ? LIMIT 1")
+      .bind(textbookId)
+      .first<{ id: string }>();
+    if (!book) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Textbook not found");
+    }
+
+    const chapterRows = await db
+      .prepare("SELECT id FROM textbook_chapters WHERE textbook_id = ?")
+      .bind(textbookId)
+      .all<{ id: string }>();
+    const allChapterIds = (chapterRows.results ?? []).map((r) => r.id);
+
+    // Single aggregated query for progress & bookmarks
+    const progressRows = await db
+      .prepare(
+        `SELECT chapter_id, status, is_bookmarked, updated_at
+         FROM student_chapter_progress
+         WHERE student_user_id = ? AND textbook_id = ? AND school_id = ?`,
+      )
+      .bind(student.id, textbookId, student.schoolId)
+      .all<{
+        chapter_id: string;
+        status: ChapterProgressStatus;
+        is_bookmarked: number;
+        updated_at: string;
+      }>();
+
+    // Single grouped query for per-chapter student mistake counts (no N+1)
+    const mistakeCountRows = await db
+      .prepare(
+        `SELECT chapter_id, COUNT(*) AS cnt
+         FROM student_mistakes
+         WHERE student_user_id = ? AND school_id = ? AND textbook_id = ? AND chapter_id IS NOT NULL
+         GROUP BY chapter_id`,
+      )
+      .bind(student.id, student.schoolId, textbookId)
+      .all<{ chapter_id: string; cnt: number }>();
+
+    // Single grouped query for per-chapter published assignment counts in student's enrolled classes
+    const nowIso = new Date().toISOString();
+    const assignmentCountRows = await db
+      .prepare(
+        `SELECT a.chapter_id, COUNT(*) AS cnt
+         FROM assignments a
+         JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = ?
+         WHERE a.textbook_id = ? AND a.chapter_id IS NOT NULL
+           AND a.status != 'draft'
+           AND (a.publish_at IS NULL OR a.publish_at <= ?)
+         GROUP BY a.chapter_id`,
+      )
+      .bind(student.id, textbookId, nowIso)
+      .all<{ chapter_id: string; cnt: number }>();
+
+    const progressMap = new Map(
+      (progressRows.results ?? []).map((r) => [r.chapter_id, r]),
+    );
+    const mistakeMap = new Map(
+      (mistakeCountRows.results ?? []).map((r) => [r.chapter_id, Number(r.cnt) || 0]),
+    );
+    const assignmentMap = new Map(
+      (assignmentCountRows.results ?? []).map((r) => [r.chapter_id, Number(r.cnt) || 0]),
+    );
+
+    const chapters: Record<string, StudentChapterProgressItem> = {};
+    let masteredCount = 0;
+    let inProgressCount = 0;
+    let bookmarkedCount = 0;
+
+    for (const chId of allChapterIds) {
+      const p = progressMap.get(chId);
+      const status: ChapterProgressStatus = p?.status ?? "not_started";
+      const isBookmarked = Boolean(p?.is_bookmarked);
+      if (status === "mastered") masteredCount += 1;
+      if (status === "in_progress") inProgressCount += 1;
+      if (isBookmarked) bookmarkedCount += 1;
+
+      chapters[chId] = {
+        chapterId: chId,
+        status,
+        isBookmarked,
+        mistakeCount: mistakeMap.get(chId) ?? 0,
+        assignmentCount: assignmentMap.get(chId) ?? 0,
+        updatedAt: p?.updated_at ?? null,
+      };
+    }
+
+    const totalChapters = allChapterIds.length;
+    const completionPercent =
+      totalChapters > 0 ? Math.round((masteredCount / totalChapters) * 100) : 0;
+
+    return {
+      textbookId,
+      chapters,
+      summary: {
+        totalChapters,
+        masteredCount,
+        inProgressCount,
+        bookmarkedCount,
+        completionPercent,
+      },
+    };
+  }
+
+  async upsertStudentChapterProgress(
+    student: AuthUser,
+    textbookId: string,
+    chapterId: string,
+    input: UpdateChapterProgressRequest,
+  ): Promise<StudentChapterProgressItem> {
+    if (student.role !== "student") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only students can update textbook chapter progress");
+    }
+    const db = this.requireDb();
+    const chapter = await db
+      .prepare("SELECT id, textbook_id FROM textbook_chapters WHERE id = ? AND textbook_id = ? LIMIT 1")
+      .bind(chapterId, textbookId)
+      .first<{ id: string; textbook_id: string }>();
+
+    if (!chapter) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Textbook chapter not found");
+    }
+
+    const existing = await db
+      .prepare(
+        `SELECT id, status, is_bookmarked
+         FROM student_chapter_progress
+         WHERE student_user_id = ? AND chapter_id = ?
+         LIMIT 1`,
+      )
+      .bind(student.id, chapterId)
+      .first<{ id: string; status: ChapterProgressStatus; is_bookmarked: number }>();
+
+    const validStatuses: readonly ChapterProgressStatus[] = [
+      "not_started",
+      "in_progress",
+      "mastered",
+    ];
+    const nextStatus: ChapterProgressStatus =
+      input.status && validStatuses.includes(input.status)
+        ? input.status
+        : existing?.status ?? "not_started";
+    const nextBookmarked =
+      input.isBookmarked !== undefined
+        ? input.isBookmarked
+          ? 1
+          : 0
+        : (existing?.is_bookmarked ?? 0);
+
+    const now = new Date().toISOString();
+    const id = existing?.id ?? `scp_${crypto.randomUUID().slice(0, 10)}`;
+
+    await db
+      .prepare(
+        `INSERT INTO student_chapter_progress (
+          id, school_id, student_user_id, textbook_id, chapter_id, status, is_bookmarked, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(student_user_id, chapter_id) DO UPDATE SET
+          status = excluded.status,
+          is_bookmarked = excluded.is_bookmarked,
+          updated_at = excluded.updated_at`,
+      )
+      .bind(id, student.schoolId, student.id, textbookId, chapterId, nextStatus, nextBookmarked, now)
+      .run();
+
+    const progress = await this.getStudentTextbookProgress(student, textbookId);
+    return progress.chapters[chapterId] ?? {
+      chapterId,
+      status: nextStatus,
+      isBookmarked: Boolean(nextBookmarked),
+      mistakeCount: 0,
+      assignmentCount: 0,
+      updatedAt: now,
+    };
   }
 }
 

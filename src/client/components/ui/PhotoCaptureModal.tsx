@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useState } from "react";
+import Cropper, { type Area } from "react-easy-crop";
+import {
+  Camera,
+  Check,
+  Loader2,
+  RotateCw,
+  Sparkles,
+  Upload,
+  X,
+  ZoomIn,
+} from "lucide-react";
+import {
+  processCapturedPhoto,
+  type CropAreaPixels,
+  type ProcessedPhotoResult,
+} from "../../lib/image-preprocess";
+
+interface PhotoCaptureModalProps {
+  open: boolean;
+  locale: "zh-CN" | "en";
+  title?: string;
+  initialFile?: File | null;
+  onClose: () => void;
+  onConfirm: (result: ProcessedPhotoResult) => void | Promise<void>;
+}
+
+export function PhotoCaptureModal({
+  open,
+  locale,
+  title,
+  initialFile,
+  onClose,
+  onConfirm,
+}: PhotoCaptureModalProps) {
+  const isZh = locale === "zh-CN";
+  const [imageSrc, setImageSrc] = useState<string | null>(null);
+  const [fileName, setFileName] = useState<string>("mistake-photo.jpg");
+  const [crop, setCrop] = useState({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+  const [rotation, setRotation] = useState(0);
+  const [croppedAreaPixels, setCroppedAreaPixels] = useState<CropAreaPixels | null>(null);
+  const [enhanceShadowRemoval, setEnhanceShadowRemoval] = useState(true);
+  const [processing, setProcessing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setImageSrc(null);
+      setZoom(1);
+      setRotation(0);
+      setCrop({ x: 0, y: 0 });
+      setCroppedAreaPixels(null);
+      setError(null);
+      return;
+    }
+    if (initialFile) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        setImageSrc(String(reader.result ?? ""));
+        setFileName(initialFile.name || "photo.jpg");
+      };
+      reader.readAsDataURL(initialFile);
+    }
+  }, [open, initialFile]);
+
+  const onCropComplete = useCallback((_area: Area, pixels: Area) => {
+    setCroppedAreaPixels(pixels);
+  }, []);
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setError(isZh ? "请选择 PNG、JPG 或 WebP 图片文件" : "Please select a PNG, JPG, or WebP image");
+      return;
+    }
+    setError(null);
+    setFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setImageSrc(String(reader.result ?? ""));
+      setZoom(1);
+      setRotation(0);
+      setCrop({ x: 0, y: 0 });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleConfirm = async () => {
+    if (!imageSrc) return;
+    setProcessing(true);
+    setError(null);
+    try {
+      const result = await processCapturedPhoto({
+        imageSrc,
+        cropPixels: croppedAreaPixels,
+        rotation,
+        enhanceShadowRemoval,
+        filename: fileName,
+      });
+      await onConfirm(result);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : isZh
+            ? "图片处理失败，请重试"
+            : "Failed to process image, please try again",
+      );
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || (isZh ? "拍照裁剪与去阴影增强" : "Photo Crop & Enhance")}
+    >
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Camera className="h-5 w-5 text-indigo-600" />
+            <h3 className="text-base font-semibold text-slate-900">
+              {title || (isZh ? "拍照裁剪与去阴影增强" : "Crop, Enhance & Compress Photo")}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            aria-label={isZh ? "关闭" : "Close"}
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5">
+          {!imageSrc ? (
+            <label className="flex cursor-pointer flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 px-6 py-14 text-center transition hover:border-indigo-400 hover:bg-indigo-50/40">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-indigo-100 text-indigo-600">
+                <Upload className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="text-sm font-semibold text-slate-800">
+                  {isZh ? "点击拍照或从相册选择题目照片" : "Take a photo or choose an image"}
+                </p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {isZh
+                    ? "支持自动裁剪、90° 旋转、去阴影提亮并压缩至 ≤400KB（不卡顿）"
+                    : "Supports crop, 90° rotation, shadow removal & Web Worker compression (≤400KB)"}
+                </p>
+              </div>
+              <input
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                capture="environment"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+            </label>
+          ) : (
+            <div className="space-y-4">
+              <div className="relative h-80 w-full overflow-hidden rounded-xl bg-slate-950">
+                <div
+                  className="h-full w-full"
+                  style={{
+                    filter: enhanceShadowRemoval
+                      ? "contrast(1.18) brightness(1.08)"
+                      : "none",
+                  }}
+                >
+                  <Cropper
+                    image={imageSrc}
+                    crop={crop}
+                    zoom={zoom}
+                    rotation={rotation}
+                    aspect={4 / 3}
+                    onCropChange={setCrop}
+                    onZoomChange={setZoom}
+                    onCropComplete={onCropComplete}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                  <ZoomIn className="h-4 w-4 shrink-0 text-slate-500" />
+                  <span className="text-xs font-medium text-slate-600">
+                    {isZh ? "缩放" : "Zoom"}
+                  </span>
+                  <input
+                    type="range"
+                    min={1}
+                    max={3}
+                    step={0.1}
+                    value={zoom}
+                    onChange={(e) => setZoom(Number(e.target.value))}
+                    className="flex-1 accent-indigo-600"
+                  />
+                  <span className="w-9 text-right text-xs text-slate-500">
+                    {zoom.toFixed(1)}x
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRotation((r) => (r + 90) % 360)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  >
+                    <RotateCw className="h-4 w-4" />
+                    {isZh ? "旋转 90°" : "Rotate 90°"}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setEnhanceShadowRemoval((v) => !v)}
+                    className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                      enhanceShadowRemoval
+                        ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                        : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                    }`}
+                  >
+                    <Sparkles className="h-4 w-4" />
+                    {isZh
+                      ? enhanceShadowRemoval
+                        ? "去阴影增强：开"
+                        : "去阴影增强：关"
+                      : enhanceShadowRemoval
+                        ? "Shadow Removal: ON"
+                        : "Shadow Removal: OFF"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <label className="cursor-pointer font-medium text-indigo-600 hover:underline">
+                  {isZh ? "重新选择图片" : "Choose another image"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    capture="environment"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+                <span>
+                  {isZh
+                    ? "保存时自动压缩为 WebP/JPEG (≤400KB)"
+                    : "Auto-compressed to WebP/JPEG (≤400KB) on save"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {error && (
+            <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {error}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={processing}
+            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+          >
+            {isZh ? "取消" : "Cancel"}
+          </button>
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={!imageSrc || processing}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {processing ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                {isZh ? "增强压缩中..." : "Processing..."}
+              </>
+            ) : (
+              <>
+                <Check className="h-4 w-4" />
+                {isZh ? "确认并使用照片" : "Confirm & Use Photo"}
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -275,6 +275,8 @@ export const en: TranslationDictionary = {
     CANNOT_UNSUBMIT: "Cannot unsubmit this assignment in its current status (only ungraded submissions can be withdrawn).",
     REMIND_COOLDOWN: "Please wait 5 minutes between reminder blasts.",
     TIMETABLE_CONFLICT: "Timetable conflict detected (class, teacher, or room overlap). Please adjust and try again.",
+    DAG_CYCLE_DETECTED: "Adding this prerequisite edge would create a cycle in the knowledge graph DAG.",
+    LICENSE_COMPLIANCE_REJECTED: "This OER dataset's content license is not on the permissive allowlist (NC/GPL/AGPL blocked).",
     INTERNAL_ERROR: "The server encountered a temporary error. Please try again.",
   },
   common: {

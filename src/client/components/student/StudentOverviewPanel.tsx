@@ -17,14 +17,19 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import type {
   DayOfWeek,
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { buildStorageDownloadUrl, createParentLinkCode, joinClassByCode } from "../../lib/api";
+import {
+  buildStorageDownloadUrl,
+  createParentLinkCode,
+  joinClassByCode,
+  listDueStudentMistakes,
+} from "../../lib/api";
 import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { CardListSkeleton } from "../ui/Skeleton";
@@ -63,6 +68,17 @@ export function StudentOverviewPanel({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [adminExpanded, setAdminExpanded] = useState(false);
+  const [dueMistakeCount, setDueMistakeCount] = useState<number>(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    listDueStudentMistakes(controller.signal)
+      .then((res) => setDueMistakeCount(res.dueCount))
+      .catch(() => {
+        // ignore if unavailable
+      });
+    return () => controller.abort();
+  }, [hub]);
 
   const dayLabel: Record<DayOfWeek, string> = {
     Mon: t.teacher.ttDaysMon,
@@ -186,6 +202,37 @@ export function StudentOverviewPanel({
               {joinError && <p className="mt-2.5 text-xs font-medium text-rose-600">{joinError}</p>}
             </div>
           </div>
+        </section>
+      )}
+
+      {/* Loop 8: FSRS Spaced Repetition Due Review Reminder */}
+      {dueMistakeCount > 0 && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-emerald-50 px-5 py-3.5 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+              <Sparkles className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-slate-900">
+                {locale === "en"
+                  ? `${dueMistakeCount} mistake(s) due for FSRS spaced review today`
+                  : `今日有 ${dueMistakeCount} 道到期错题待 FSRS 间隔复习`}
+              </p>
+              <p className="text-xs text-slate-600">
+                {locale === "en"
+                  ? "Reviewing right before forgetting maximizes long-term retention."
+                  : "在遗忘临界点完成 4 级自评复习，可显著提升长期记忆保持率。"}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onOpenTab("mistakes")}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+          >
+            {locale === "en" ? "Start Review" : "立即去复习"}
+            <ArrowRight className="h-3.5 w-3.5" />
+          </button>
         </section>
       )}
 
