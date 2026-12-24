@@ -122,21 +122,26 @@ export class TeacherWorkbenchService {
     }
     const db = this.requireDb();
 
+    const selectSql = `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+       FROM lesson_plans lp
+       LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
+       LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id`;
+
     const query =
       user.role === "admin"
         ? classId
           ? db
-              .prepare("SELECT * FROM lesson_plans WHERE school_id = ? AND class_id = ? ORDER BY updated_at DESC")
+              .prepare(`${selectSql} WHERE lp.school_id = ? AND lp.class_id = ? ORDER BY lp.updated_at DESC`)
               .bind(user.schoolId, classId)
           : db
-              .prepare("SELECT * FROM lesson_plans WHERE school_id = ? ORDER BY updated_at DESC")
+              .prepare(`${selectSql} WHERE lp.school_id = ? ORDER BY lp.updated_at DESC`)
               .bind(user.schoolId)
         : classId
           ? db
-              .prepare("SELECT * FROM lesson_plans WHERE teacher_user_id = ? AND class_id = ? ORDER BY updated_at DESC")
+              .prepare(`${selectSql} WHERE lp.teacher_user_id = ? AND lp.class_id = ? ORDER BY lp.updated_at DESC`)
               .bind(user.id, classId)
           : db
-              .prepare("SELECT * FROM lesson_plans WHERE teacher_user_id = ? ORDER BY updated_at DESC")
+              .prepare(`${selectSql} WHERE lp.teacher_user_id = ? ORDER BY lp.updated_at DESC`)
               .bind(user.id);
 
     const rows = await query.all<LessonPlanRow>();
@@ -166,8 +171,8 @@ export class TeacherWorkbenchService {
           id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
           duration_minutes, objectives_json, key_points_json, difficult_points_json,
           teaching_flow_json, differentiated_exercises_json, attachment_keys_json,
-          notes, ai_provider, ai_model, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          notes, ai_provider, ai_model, textbook_id, chapter_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -188,13 +193,21 @@ export class TeacherWorkbenchService {
         input.notes?.trim() ?? "",
         input.aiProvider ?? null,
         input.aiModel ?? null,
+        input.textbookId ?? null,
+        input.chapterId ?? null,
         now,
         now,
       )
       .run();
 
     const created = await db
-      .prepare("SELECT * FROM lesson_plans WHERE id = ? LIMIT 1")
+      .prepare(
+        `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+         FROM lesson_plans lp
+         LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id
+         WHERE lp.id = ? LIMIT 1`,
+      )
       .bind(id)
       .first<LessonPlanRow>();
     if (!created) {
@@ -247,7 +260,7 @@ export class TeacherWorkbenchService {
           duration_minutes = ?, objectives_json = ?, key_points_json = ?,
           difficult_points_json = ?, teaching_flow_json = ?,
           differentiated_exercises_json = ?, attachment_keys_json = ?,
-          notes = ?, updated_at = ?
+          notes = ?, textbook_id = ?, chapter_id = ?, updated_at = ?
          WHERE id = ?`,
       )
       .bind(
@@ -272,13 +285,21 @@ export class TeacherWorkbenchService {
           ? JSON.stringify(input.attachmentKeys)
           : existing.attachment_keys_json,
         input.notes !== undefined ? input.notes.trim() : existing.notes,
+        input.textbookId !== undefined ? input.textbookId : existing.textbook_id ?? null,
+        input.chapterId !== undefined ? input.chapterId : existing.chapter_id ?? null,
         now,
         id,
       )
       .run();
 
     const updated = await db
-      .prepare("SELECT * FROM lesson_plans WHERE id = ? LIMIT 1")
+      .prepare(
+        `SELECT lp.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+         FROM lesson_plans lp
+         LEFT JOIN textbooks tb ON tb.id = lp.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = lp.chapter_id
+         WHERE lp.id = ? LIMIT 1`,
+      )
       .bind(id)
       .first<LessonPlanRow>();
     return mapLessonPlanRow(updated!);
@@ -384,10 +405,14 @@ export class TeacherWorkbenchService {
         `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
                 a.due_at, a.max_score, a.status,
+                a.textbook_id, a.chapter_id, a.knowledge_points_json,
+                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                 (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count
          FROM assignments a
          JOIN subjects_courses sc ON sc.id = a.course_id
+         LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
          WHERE a.class_id = ? ${statusFilter}
          ORDER BY a.created_at DESC`,
       )
@@ -413,6 +438,11 @@ export class TeacherWorkbenchService {
       status: row.status,
       submittedCount: row.submitted_count,
       totalStudents: Math.max(totalStudents, row.submitted_count),
+      textbookId: row.textbook_id ?? null,
+      chapterId: row.chapter_id ?? null,
+      textbookTitle: row.textbook_title ?? null,
+      chapterTitle: row.chapter_title ?? null,
+      knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
     }));
   }
 
@@ -448,13 +478,17 @@ export class TeacherWorkbenchService {
     const courseId = await this.resolveOrCreateCourseForClass(user, classId, input.courseId);
     const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
 
+    const knowledgePoints = Array.isArray(input.knowledgePoints)
+      ? input.knowledgePoints.map((k) => String(k).trim()).filter(Boolean)
+      : [];
+
     await db
       .prepare(
         `INSERT INTO assignments (
           id, course_id, class_id, teacher_user_id, title_zh, title_en,
           description_zh, description_en, attachment_key, due_at, max_score, status,
-          assignment_type, questions_json, rubric_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -472,6 +506,9 @@ export class TeacherWorkbenchService {
         assignmentType,
         JSON.stringify(input.questions ?? []),
         JSON.stringify(input.rubric ?? []),
+        input.textbookId ?? null,
+        input.chapterId ?? null,
+        JSON.stringify(knowledgePoints),
       )
       .run();
 
@@ -508,6 +545,9 @@ export class TeacherWorkbenchService {
         assignment_type: "homework" | "quiz";
         questions_json: string;
         rubric_json: string;
+        textbook_id: string | null;
+        chapter_id: string | null;
+        knowledge_points_json: string;
       }>();
 
     if (!existing) {
@@ -537,7 +577,8 @@ export class TeacherWorkbenchService {
         `UPDATE assignments SET
           title_zh = ?, title_en = ?, description_zh = ?, description_en = ?,
           attachment_key = ?, due_at = ?, max_score = ?, status = ?,
-          assignment_type = ?, questions_json = ?, rubric_json = ?
+          assignment_type = ?, questions_json = ?, rubric_json = ?,
+          textbook_id = ?, chapter_id = ?, knowledge_points_json = ?
          WHERE id = ?`,
       )
       .bind(
@@ -552,6 +593,11 @@ export class TeacherWorkbenchService {
         assignmentType,
         input.questions !== undefined ? JSON.stringify(input.questions) : existing.questions_json,
         input.rubric !== undefined ? JSON.stringify(input.rubric) : existing.rubric_json,
+        input.textbookId !== undefined ? input.textbookId : existing.textbook_id ?? null,
+        input.chapterId !== undefined ? input.chapterId : existing.chapter_id ?? null,
+        input.knowledgePoints !== undefined
+          ? JSON.stringify(input.knowledgePoints.map((k) => String(k).trim()).filter(Boolean))
+          : existing.knowledge_points_json ?? "[]",
         assignmentId,
       )
       .run();
@@ -1507,6 +1553,10 @@ interface LessonPlanRow {
   notes: string;
   ai_provider: string | null;
   ai_model: string | null;
+  textbook_id?: string | null;
+  chapter_id?: string | null;
+  textbook_title?: string | null;
+  chapter_title?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1533,6 +1583,10 @@ function mapLessonPlanRow(row: LessonPlanRow): LessonPlanItem {
     notes: row.notes,
     aiProvider: row.ai_provider,
     aiModel: row.ai_model,
+    textbookId: row.textbook_id ?? null,
+    chapterId: row.chapter_id ?? null,
+    textbookTitle: row.textbook_title ?? null,
+    chapterTitle: row.chapter_title ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1556,6 +1610,11 @@ interface AssignmentRow {
   course_name_zh: string;
   course_name_en: string;
   submitted_count: number;
+  textbook_id?: string | null;
+  chapter_id?: string | null;
+  textbook_title?: string | null;
+  chapter_title?: string | null;
+  knowledge_points_json?: string;
 }
 
 interface SubmissionRow {

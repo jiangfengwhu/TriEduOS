@@ -31,6 +31,7 @@ import type { Env } from "./env";
 import { ParentCompanionHubService } from "./services/parent-companion-hub";
 import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
+import { TextbookCurriculumService } from "./services/textbook-curriculum";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
 
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
@@ -748,13 +749,22 @@ export function createApp() {
 
     const registry = createAIRegistry(c.env);
     try {
+      let textbookContext = null;
+      if (body.textbookId || body.chapterId) {
+        const textbookSvc = new TextbookCurriculumService(c.env.DB);
+        textbookContext = await textbookSvc.getTextbookChapterContext(
+          body.textbookId,
+          body.chapterId,
+        );
+      }
       const result = await generateStructuredLessonPlan(registry, {
         ...body,
-        stage: body.stage || "middle",
-        gradeLevel: Number(body.gradeLevel) || 8,
+        stage: body.stage || textbookContext?.stage || "middle",
+        gradeLevel: Number(body.gradeLevel) || textbookContext?.gradeLevel || 8,
         subject: body.subject.trim(),
         topic: body.topic.trim(),
         locale: body.locale === "en" ? "en" : "zh-CN",
+        textbookContext,
       });
       return c.json(result);
     } catch (error) {
@@ -871,12 +881,21 @@ export function createApp() {
 
     const registry = createAIRegistry(c.env);
     try {
+      let textbookContext = null;
+      if (body.textbookId || body.chapterId) {
+        const textbookSvc = new TextbookCurriculumService(c.env.DB);
+        textbookContext = await textbookSvc.getTextbookChapterContext(
+          body.textbookId,
+          body.chapterId,
+        );
+      }
       const result = await generateStructuredAssignmentContent(registry, {
         ...body,
         subject: body.subject.trim(),
         topic: body.topic.trim(),
-        gradeLevel: Number(body.gradeLevel) || 8,
+        gradeLevel: Number(body.gradeLevel) || textbookContext?.gradeLevel || 8,
         locale: body.locale === "en" ? "en" : "zh-CN",
+        textbookContext,
       });
       return c.json(result);
     } catch (error) {
@@ -1453,6 +1472,8 @@ export function createApp() {
 
     let body: {
       questionCount?: number;
+      textbookId?: string | null;
+      chapterId?: string | null;
       provider?: AIChatRequest["provider"];
       model?: string;
       apiKey?: string;
@@ -1481,6 +1502,13 @@ export function createApp() {
     const studentHub = new StudentLearningHubService(c.env.DB);
     try {
       const mistake = await studentHub.getOwnedMistake(auth.user, c.req.param("id"));
+      const tbId = body.textbookId !== undefined ? body.textbookId : mistake.textbookId;
+      const chId = body.chapterId !== undefined ? body.chapterId : mistake.chapterId;
+      let textbookContext = null;
+      if (tbId || chId) {
+        const textbookSvc = new TextbookCurriculumService(c.env.DB);
+        textbookContext = await textbookSvc.getTextbookChapterContext(tbId, chId);
+      }
       const registry = createAIRegistry(c.env);
       const generated = await generateTargetedPracticeQuestions(registry, {
         subject: mistake.subject,
@@ -1490,6 +1518,7 @@ export function createApp() {
         correctAnswer: mistake.correctAnswer,
         errorReason: mistake.errorReason,
         questionCount: body.questionCount,
+        textbookContext,
         provider: body.provider,
         model: body.model,
         apiKey: body.apiKey,
@@ -1994,6 +2023,126 @@ export function createApp() {
         classId: body.classId,
       });
       return c.json({ message }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Phase 5: Built-in K12 Textbook & Regional Curriculum System --------------------
+
+  app.get("/api/textbooks/regions", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const regions = await svc.listRegions();
+      return c.json({ regions });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/textbooks/bindings", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const bindings = await svc.listBindings(auth.user, {
+        classId: c.req.query("classId") || undefined,
+        studentId: c.req.query("studentId") || undefined,
+      });
+      return c.json({ bindings });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/textbooks/bindings", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      classId?: string;
+      textbookId?: string;
+      subjectCode?: string;
+      note?: string;
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const binding = await svc.upsertBinding(auth.user, {
+        classId: body.classId ?? "",
+        textbookId: body.textbookId ?? "",
+        subjectCode: body.subjectCode,
+        note: body.note,
+      });
+      return c.json({ binding }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/textbooks/bindings/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      await svc.deleteBinding(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/textbooks", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const gradeParam = c.req.query("grade");
+    const grade = gradeParam ? Number(gradeParam) : undefined;
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const textbooks = await svc.listTextbooks({
+        region: c.req.query("region") || undefined,
+        stage: c.req.query("stage") || undefined,
+        schoolSystem: c.req.query("school_system") || c.req.query("schoolSystem") || undefined,
+        grade: grade && Number.isFinite(grade) ? grade : undefined,
+        semester: c.req.query("semester") || undefined,
+        subject: c.req.query("subject") || undefined,
+        publisher: c.req.query("publisher") || undefined,
+        q: c.req.query("q") || undefined,
+      });
+      return c.json({ textbooks });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/textbooks/:id", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const svc = new TextbookCurriculumService(c.env.DB);
+    try {
+      const detail = await svc.getTextbookDetail(c.req.param("id"));
+      return c.json(detail);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);

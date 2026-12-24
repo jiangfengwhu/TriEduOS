@@ -194,6 +194,7 @@ function TriEduOSAppInner() {
               dashboard={dashboard}
               aiSettings={aiSettings}
               onRefresh={() => loadWorkspace("teacher")}
+              onChangeTab={setActiveTab}
             />
           )}
           {role === "student" && (
