@@ -12,7 +12,7 @@ import type {
 } from "../src/shared/types";
 import type { Env } from "../src/worker/env";
 import { createApp } from "../src/worker/index";
-import { createTestD1Database } from "./helpers/d1-sqlite";
+import { createTestD1Database, instrumentD1Database } from "./helpers/d1-sqlite";
 
 interface AuthResponse {
   user: {
@@ -804,5 +804,290 @@ describe("Phase 2: Teacher Super Workbench & School Operations (D1-backed)", () 
       env,
     );
     expect(delAnn.status).toBe(200);
+  });
+
+  it("handles gradebook SQLite JSON projection edge cases (null, [], valid, non-array, malformed) without fetching full blobs", async () => {
+    const app = createApp();
+    const { db: rawDb, close } = createTestD1Database();
+    closers.push(close);
+    const { db, metrics } = instrumentD1Database(rawDb);
+    const env: Env = {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+
+    const teacher = await registerAndLogin(app, env, {
+      email: "gb.edge.teacher@school.edu",
+      password: "Password123!",
+      displayName: "GB Teacher",
+      role: "teacher",
+    });
+
+    const clsRes = await app.request(
+      "/api/classes",
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          className: "初三（5）班",
+          classNameEn: "Grade 9 Class 5",
+          gradeLevel: 9,
+          subject: "数学",
+        }),
+      },
+      env,
+    );
+    const { class: cls } = (await clsRes.json()) as {
+      class: { id: string; inviteCode: string };
+    };
+
+    const students: AuthResponse[] = [];
+    for (let i = 1; i <= 4; i++) {
+      const stu = await registerAndLogin(app, env, {
+        email: `gb.edge.s${i}@school.edu`,
+        password: "Password123!",
+        displayName: `学生${i}`,
+        role: "student",
+      });
+      await rawDb
+        .prepare("INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES (?, ?, ?)")
+        .bind(`enr_gb_edge_${i}`, cls.id, stu.user.id)
+        .run();
+      students.push(stu);
+    }
+
+    const asgRes = await app.request(
+      `/api/classes/${cls.id}/assignments`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          titleZh: "二次函数测验",
+          titleEn: "Quadratic Quiz",
+          assignmentType: "quiz",
+          status: "published",
+          dueAt: "2026-06-01T12:00:00Z",
+          maxScore: 100,
+        }),
+      },
+      env,
+    );
+    expect(asgRes.status).toBe(201);
+    const { assignment } = (await asgRes.json()) as { assignment: AssignmentItem };
+
+    const cases = [
+      { score: 95, rubric: null, ai: null },
+      { score: 65, rubric: "[]", ai: JSON.stringify({ knowledgeGaps: ["二次函数顶点"] }) },
+      {
+        score: 88,
+        rubric: JSON.stringify([{ criterionId: "c1", score: 10 }]),
+        ai: JSON.stringify({ knowledgeGaps: "not-an-array" }),
+      },
+      { score: 50, rubric: "{malformed", ai: "{malformed" },
+    ];
+    for (let i = 0; i < cases.length; i++) {
+      await rawDb
+        .prepare(
+          `INSERT INTO submissions (id, assignment_id, student_user_id, content, status, score, rubric_scores_json, ai_feedback_json)
+           VALUES (?, ?, ?, 'ans', 'graded', ?, ?, ?)`,
+        )
+        .bind(
+          `sub_gb_edge_${i}`,
+          assignment.id,
+          students[i].user.id,
+          cases[i].score,
+          cases[i].rubric,
+          cases[i].ai,
+        )
+        .run();
+    }
+
+    metrics.reset();
+    const gbRes = await app.request(
+      `/api/classes/${cls.id}/gradebook`,
+      { headers: authHeaders(teacher.token) },
+      env,
+    );
+    expect(gbRes.status).toBe(200);
+    const gb = (await gbRes.json()) as GradebookResponse;
+
+    const byStudent = new Map(gb.students.map((s) => [s.studentId, s.scores[assignment.id]]));
+    expect(byStudent.get(students[0].user.id)?.hasRubricScores).toBe(false);
+    expect(byStudent.get(students[1].user.id)?.hasRubricScores).toBe(false);
+    expect(byStudent.get(students[2].user.id)?.hasRubricScores).toBe(true);
+    expect(byStudent.get(students[3].user.id)?.hasRubricScores).toBe(false);
+    expect(gb.weakPoints.some((w) => w.knowledgeGaps.includes("二次函数顶点"))).toBe(true);
+
+    const subSql = metrics.executedSqls.find((s) => s.includes("FROM submissions"));
+    expect(subSql).toBeTruthy();
+    expect(subSql).toContain("json_valid");
+  });
+
+  it("uses chunked db.batch() for bulk attendance, batch student import, multi-class assignment creation, and clone", async () => {
+    const app = createApp();
+    const { db: rawDb, close } = createTestD1Database();
+    closers.push(close);
+    const { db, metrics } = instrumentD1Database(rawDb);
+    const env: Env = {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+
+    const teacher = await registerAndLogin(app, env, {
+      email: "batch.teacher@school.edu",
+      password: "Password123!",
+      displayName: "Batch Teacher",
+      role: "teacher",
+    });
+
+    const classIds: string[] = [];
+    for (let c = 1; c <= 3; c++) {
+      const clsRes = await app.request(
+        "/api/classes",
+        {
+          method: "POST",
+          headers: authHeaders(teacher.token),
+          body: JSON.stringify({
+            className: `批量测试${c}班`,
+            classNameEn: `Batch Class ${c}`,
+            gradeLevel: 8,
+            subject: "数学",
+          }),
+        },
+        env,
+      );
+      const { class: cls } = (await clsRes.json()) as { class: { id: string } };
+      classIds.push(cls.id);
+    }
+
+    // Seed 55 student users directly in D1 for fast batch import & bulk attendance
+    const emails: string[] = [];
+    const studentIds: string[] = [];
+    for (let i = 1; i <= 55; i++) {
+      const uid = `usr_batch_s_${i}`;
+      const email = `batch.stu.${i}@school.edu`;
+      emails.push(email);
+      studentIds.push(uid);
+      await rawDb
+        .prepare(
+          `INSERT INTO users (id, school_id, email, display_name, display_name_en, role)
+           VALUES (?, 'sch_triedu_01', ?, ?, ?, 'student')`,
+        )
+        .bind(uid, email, `批量学生${i}`, `Batch Student ${i}`)
+        .run();
+      await rawDb
+        .prepare("INSERT INTO role_profiles (id, user_id, role, class_id) VALUES (?, ?, 'student', NULL)")
+        .bind(`prf_batch_s_${i}`, uid)
+        .run();
+    }
+
+    // 1. batchImportClassStudents with 55 students + 1 unknown -> chunked db.batch()
+    metrics.reset();
+    const importRes = await app.request(
+      `/api/classes/${classIds[0]}/students/import`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({ emails: [...emails, "missing.stu@school.edu"] }),
+      },
+      env,
+    );
+    expect(importRes.status).toBe(200);
+    const importData = (await importRes.json()) as {
+      added: Array<{ studentId: string }>;
+      notFound: string[];
+    };
+    expect(importData.added).toHaveLength(55);
+    expect(importData.notFound).toEqual(["missing.stu@school.edu"]);
+    // 55 students * 2 statements = 110 statements -> 3 chunks of <= 50
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(3);
+
+    // 2. bulkUpsertAttendance invalid entry pre-validation -> 400 with ZERO partial writes
+    const badAttRes = await app.request(
+      `/api/classes/${classIds[0]}/attendance/bulk`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          recordDate: "2026-04-20",
+          records: [
+            ...studentIds.slice(0, 10).map((id) => ({ studentUserId: id, status: "present" })),
+            { studentUserId: studentIds[10], status: "invalid_status" },
+          ],
+        }),
+      },
+      env,
+    );
+    expect(badAttRes.status).toBe(400);
+    const partialRows = await rawDb
+      .prepare("SELECT COUNT(*) AS cnt FROM attendance_records WHERE class_id = ? AND record_date = '2026-04-20'")
+      .bind(classIds[0])
+      .first<{ cnt: number }>();
+    expect(partialRows?.cnt).toBe(0);
+
+    // Valid bulkUpsertAttendance for 40 students -> uses db.batch()
+    metrics.reset();
+    const okAttRes = await app.request(
+      `/api/classes/${classIds[0]}/attendance/bulk`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          recordDate: "2026-04-21",
+          records: studentIds.slice(0, 40).map((id) => ({ studentUserId: id, status: "present" })),
+        }),
+      },
+      env,
+    );
+    expect(okAttRes.status).toBe(200);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+
+    // 3. createAssignmentForClasses & cloneAssignment across 3 classes -> uses db.batch() + targeted lookup
+    metrics.reset();
+    const multiAsgRes = await app.request(
+      `/api/classes/${classIds[0]}/assignments`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          titleZh: "多班同步作业",
+          titleEn: "Multi-class HW",
+          assignmentType: "homework",
+          status: "published",
+          dueAt: "2026-06-15T12:00:00Z",
+          maxScore: 100,
+          targetClassIds: classIds,
+        }),
+      },
+      env,
+    );
+    expect(multiAsgRes.status).toBe(201);
+    const multiAsg = (await multiAsgRes.json()) as {
+      assignment: AssignmentItem;
+      createdAssignments: AssignmentItem[];
+    };
+    expect(multiAsg.createdAssignments).toHaveLength(3);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+
+    metrics.reset();
+    const cloneRes = await app.request(
+      `/api/assignments/${multiAsg.assignment.id}/clone`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({ targetClassIds: [classIds[1], classIds[2]] }),
+      },
+      env,
+    );
+    expect(cloneRes.status).toBe(201);
+    const cloned = (await cloneRes.json()) as { assignments: AssignmentItem[] };
+    expect(cloned.assignments).toHaveLength(2);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    // Should fetch created assignments by exact IDs (`a.id IN (...)`), not full class scans
+    expect(metrics.executedSqls.some((s) => s.includes("WHERE a.id IN"))).toBe(true);
   });
 });

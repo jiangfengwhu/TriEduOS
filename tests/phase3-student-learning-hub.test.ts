@@ -11,7 +11,9 @@ import type {
 } from "../src/shared/types";
 import type { Env } from "../src/worker/env";
 import { createApp } from "../src/worker/index";
-import { createTestD1Database } from "./helpers/d1-sqlite";
+import type { AIProviderRegistry } from "../src/worker/ai/registry";
+import { StudentLearningHubService } from "../src/worker/services/student-learning-hub";
+import { createTestD1Database, instrumentD1Database } from "./helpers/d1-sqlite";
 
 interface AuthResponse {
   user: {
@@ -1081,5 +1083,221 @@ describe("Phase 3: Student Super Learning Hub (D1-backed)", () => {
     expect(mathEntry).toBeTruthy();
     expect(mathEntry?.averageScorePercent).toBe(88);
     expect(mathEntry?.masteryPercent).toBeGreaterThan(0);
+  });
+
+  it("batches getStudentHub without duplicate class_enrollments query and aggregates getStudentProgress in SQL over 500 mistakes", async () => {
+    const app = createApp();
+    const { db: rawDb, close } = createTestD1Database();
+    closers.push(close);
+    const { db, metrics } = instrumentD1Database(rawDb);
+    const env: Env = {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+
+    const student = await registerAndLogin(app, env, {
+      email: "perf.student@school.edu",
+      password: "Password123!",
+      displayName: "Perf Student",
+      role: "student",
+    });
+
+    await rawDb
+      .prepare(
+        "INSERT OR IGNORE INTO class_enrollments (id, class_id, student_user_id) VALUES ('enr_perf_1', 'cls_mid_8a', ?)",
+      )
+      .bind(student.user.id)
+      .run();
+
+    // 1. GET /api/student/hub batches D1 reads and queries class_enrollments only once
+    metrics.reset();
+    const hubRes = await app.request(
+      "/api/student/hub",
+      { headers: authHeaders(student.token) },
+      env,
+    );
+    expect(hubRes.status).toBe(200);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    const enrollQueries = metrics.executedSqls.filter((s) => s.includes("FROM class_enrollments"));
+    expect(enrollQueries.length).toBeLessThanOrEqual(1);
+
+    // Direct call to listStudentAssignments with preloadedClassIds skips class_enrollments completely
+    const hubSvc = new StudentLearningHubService(db);
+    metrics.reset();
+    await hubSvc.listStudentAssignments(
+      {
+        id: student.user.id,
+        schoolId: "sch_triedu_01",
+        email: student.user.email,
+        displayName: student.user.displayName,
+        displayNameEn: student.user.displayName,
+        role: "student",
+        preferredLocale: "zh-CN",
+      },
+      ["cls_mid_8a"],
+    );
+    expect(metrics.executedSqls.filter((s) => s.includes("class_enrollments"))).toHaveLength(0);
+
+    // 2. Seed 500 mistakes across 12 subjects and verify getStudentProgress uses SQL aggregation without heavy JSON columns
+    const subjects = [
+      "数学",
+      "物理",
+      "化学",
+      "英语",
+      "语文",
+      "生物",
+      "历史",
+      "地理",
+      "政治",
+      "信息",
+      "音乐",
+      "美术",
+    ];
+    for (let i = 0; i < 500; i++) {
+      const subj = subjects[i % subjects.length];
+      const status = i % 5 === 0 ? "mastered" : i % 3 === 0 ? "reviewing" : "unmastered";
+      await rawDb
+        .prepare(
+          `INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status)
+           VALUES (?, 'sch_triedu_01', ?, ?, ?, ?, ?)`,
+        )
+        .bind(`mst_perf_${i}`, student.user.id, subj, `KP-${i % 10}`, `Q-${i}`, status)
+        .run();
+    }
+
+    metrics.reset();
+    const progRes = await app.request(
+      "/api/student/progress",
+      { headers: authHeaders(student.token) },
+      env,
+    );
+    expect(progRes.status).toBe(200);
+    const prog = (await progRes.json()) as StudentProgressResponse;
+    expect(prog.mistakesSummary.total).toBe(500);
+    expect(prog.mistakesSummary.mastered).toBe(100);
+    expect(prog.subjectMastery.length).toBe(12);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    expect(metrics.executedSqls.some((s) => s.includes("questions_json"))).toBe(false);
+    expect(metrics.executedSqls.some((s) => s.includes("ai_feedback_json"))).toBe(false);
+  });
+
+  it("grades practice subjective questions with a bounded concurrency pool (max 4) and per-question fallback", async () => {
+    const { db, close } = createTestD1Database();
+    closers.push(close);
+    const hubSvc = new StudentLearningHubService(db);
+
+    const studentUser = {
+      id: "usr_student_01",
+      schoolId: "sch_triedu_01",
+      email: "zhang.yuhan@trieduos.edu",
+      displayName: "张宇涵",
+      displayNameEn: "Yuhan Zhang",
+      role: "student" as const,
+      preferredLocale: "zh-CN" as const,
+    };
+
+    const questions = [
+      {
+        id: "q_mc_1",
+        type: "multiple-choice",
+        prompt: "2 + 2 = ?",
+        options: ["A. 3", "B. 4", "C. 5", "D. 6"],
+        referenceAnswer: "B",
+        points: 10,
+        explanation: "2+2=4",
+        knowledgePoint: "算术",
+      },
+      {
+        id: "q_mc_2",
+        type: "multiple-choice",
+        prompt: "3 * 3 = ?",
+        options: ["A. 6", "B. 9", "C. 12", "D. 15"],
+        referenceAnswer: "B",
+        points: 10,
+        explanation: "3*3=9",
+        knowledgePoint: "算术",
+      },
+      ...Array.from({ length: 6 }, (_, idx) => ({
+        id: `q_sub_${idx + 1}`,
+        type: "short_answer",
+        prompt: `简答题 ${idx + 1}`,
+        referenceAnswer: `牛顿第二定律 受力分析 加速度 关键点${idx + 1}`,
+        points: 10,
+        explanation: "解析",
+        knowledgePoint: "力学",
+      })),
+    ];
+
+    const sessionId = "prac_conc_test_01";
+    await db
+      .prepare(
+        `INSERT INTO student_practice_sessions
+           (id, school_id, student_user_id, title, subject, knowledge_point, questions_json, answers_json, status)
+         VALUES (?, 'sch_triedu_01', ?, '并发批改测试', '物理', '力学', ?, '[]', 'in_progress')`,
+      )
+      .bind(sessionId, studentUser.id, JSON.stringify(questions))
+      .run();
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let callCount = 0;
+    const mockRegistry = {
+      async chat(req: { messages: Array<{ content: string }> }) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const myCall = ++callCount;
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        inFlight -= 1;
+
+        // Simulate failure on the 3rd subjective question to verify per-question fallback
+        if (req.messages.some((m) => m.content.includes("简答题 3"))) {
+          throw new Error("Simulated LLM timeout");
+        }
+        return {
+          reply: JSON.stringify({
+            isCorrect: true,
+            scorePercent: 90,
+            feedback: `AI 批改完成 #${myCall}`,
+          }),
+        };
+      },
+    } as unknown as AIProviderRegistry;
+
+    const answers = [
+      { questionId: "q_mc_1", answer: "B" },
+      { questionId: "q_mc_2", answer: "A" },
+      ...Array.from({ length: 6 }, (_, idx) => ({
+        questionId: `q_sub_${idx + 1}`,
+        answer: `我认为牛顿第二定律和受力分析可以推导加速度以及关键点${idx + 1}`,
+      })),
+    ];
+
+    const started = Date.now();
+    const { session: completed } = await hubSvc.submitPracticeSession(
+      studentUser,
+      sessionId,
+      answers,
+      {
+        registry: mockRegistry,
+        locale: "zh-CN",
+      },
+    );
+    const elapsedMs = Date.now() - started;
+
+    expect(completed.status).toBe("completed");
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+    // 6 calls at 60ms each: serial >= 360ms, pool(4) takes ~120ms
+    expect(elapsedMs).toBeLessThan(340);
+    // Deterministic ordering matches questions array
+    expect(completed.answers.map((a) => a.questionId)).toEqual(questions.map((q) => q.id));
+    expect(completed.answers[0]?.isCorrect).toBe(true);
+    expect(completed.answers[1]?.isCorrect).toBe(false);
+    // Question #3 (index 4) fell back to key-point grading and still succeeded
+    expect(completed.answers[4]?.questionId).toBe("q_sub_3");
+    expect(completed.answers[4]?.isCorrect).toBe(true);
+    expect(completed.answers[4]?.feedback).toBeTruthy();
   });
 });

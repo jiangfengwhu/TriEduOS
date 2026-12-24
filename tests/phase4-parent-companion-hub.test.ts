@@ -9,7 +9,8 @@ import type {
 } from "../src/shared/types";
 import type { Env } from "../src/worker/env";
 import { createApp } from "../src/worker/index";
-import { createTestD1Database } from "./helpers/d1-sqlite";
+import { ParentCompanionHubService } from "../src/worker/services/parent-companion-hub";
+import { createTestD1Database, instrumentD1Database } from "./helpers/d1-sqlite";
 
 interface AuthResponse {
   user: {
@@ -840,5 +841,209 @@ describe("Phase 4: Parent Companion & Home-School Communication Hub (D1-backed)"
       )
     ).json()) as ParentThreadsResponse;
     expect(afterRead.totalUnread).toBe(0);
+  });
+
+  it("eliminates N+1 queries in listTeacherThreads and listParentThreads with 26+ pairs and preserves unread, recalled, and tie-breaking semantics", async () => {
+    const app = createApp();
+    const { db: rawDb, close } = createTestD1Database();
+    closers.push(close);
+    const { db, metrics } = instrumentD1Database(rawDb);
+    const env: Env = {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+
+    const teacher = await loginDemo(app, env, "teacher");
+    const parent = await loginDemo(app, env, "parent");
+
+    // Seed 26 student-parent pairs in cls_mid_8a with unread, recalled, and same-timestamp messages
+    for (let i = 1; i <= 26; i++) {
+      const sid = `usr_n1_stu_${i}`;
+      const pid = `usr_n1_par_${i}`;
+      await rawDb
+        .prepare(
+          `INSERT INTO users (id, school_id, email, display_name, display_name_en, role)
+           VALUES (?, 'sch_triedu_01', ?, ?, ?, 'student')`,
+        )
+        .bind(sid, `n1.stu.${i}@school.edu`, `N1学生${i}`, `N1 Student ${i}`)
+        .run();
+      await rawDb
+        .prepare(
+          `INSERT INTO users (id, school_id, email, display_name, display_name_en, role)
+           VALUES (?, 'sch_triedu_01', ?, ?, ?, 'parent')`,
+        )
+        .bind(pid, `n1.par.${i}@school.edu`, `N1家长${i}`, `N1 Parent ${i}`)
+        .run();
+      await rawDb
+        .prepare("INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES (?, 'cls_mid_8a', ?)")
+        .bind(`enr_n1_${i}`, sid)
+        .run();
+      await rawDb
+        .prepare(
+          "INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES (?, ?, ?, 'guardian')",
+        )
+        .bind(`lnk_n1_${i}`, pid, sid)
+        .run();
+
+      const body = i === 1 ? "A".repeat(120) : `来自家长 ${i} 的消息`;
+      const recalledAt = i === 2 ? "2026-04-10T10:00:00Z" : null;
+      await rawDb
+        .prepare(
+          `INSERT INTO home_school_messages
+             (id, school_id, sender_user_id, recipient_user_id, student_user_id, subject, body, read_at, recalled_at, created_at)
+           VALUES (?, 'sch_triedu_01', ?, 'usr_teacher_01', ?, '咨询', ?, NULL, ?, ?)`,
+        )
+        .bind(`msg_n1_${i}_a`, pid, sid, body, recalledAt, `2026-04-10T10:${String(i).padStart(2, "0")}:00Z`)
+        .run();
+
+      // Pair 3: add a second message with identical created_at to verify id DESC tie-breaking
+      if (i === 3) {
+        await rawDb
+          .prepare(
+            `INSERT INTO home_school_messages
+               (id, school_id, sender_user_id, recipient_user_id, student_user_id, subject, body, read_at, created_at)
+             VALUES ('msg_n1_3_z', 'sch_triedu_01', ?, 'usr_teacher_01', ?, '咨询', '同秒最新消息', NULL, '2026-04-10T10:03:00Z')`,
+          )
+          .bind(pid, sid)
+          .run();
+      }
+    }
+
+    metrics.reset();
+    const tRes = await app.request(
+      "/api/teacher/messages/threads",
+      { headers: authHeaders(teacher.token) },
+      env,
+    );
+    expect(tRes.status).toBe(200);
+    const tData = (await tRes.json()) as TeacherThreadsResponse;
+    expect(tData.contacts.length).toBeGreaterThanOrEqual(27);
+    // Constant D1 round-trips (auth + classes + pairs + 1 db.batch) — never O(N)
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    expect(metrics.executedSqls.length).toBeLessThanOrEqual(8);
+
+    const thread1 = tData.contacts.find((t) => t.studentId === "usr_n1_stu_1");
+    expect(thread1?.unreadCount).toBe(1);
+    expect(thread1?.lastMessagePreview?.length).toBe(80);
+
+    const thread2 = tData.contacts.find((t) => t.studentId === "usr_n1_stu_2");
+    expect(thread2?.lastMessagePreview).toBe("[已撤回 / Recalled]");
+
+    const thread3 = tData.contacts.find((t) => t.studentId === "usr_n1_stu_3");
+    expect(thread3?.unreadCount).toBe(2);
+    expect(thread3?.lastMessagePreview).toBe("同秒最新消息");
+
+    // Parent threads also uses db.batch() with constant queries
+    metrics.reset();
+    const pRes = await app.request(
+      "/api/parent/children/usr_student_01/threads",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(pRes.status).toBe(200);
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    expect(metrics.executedSqls.length).toBeLessThanOrEqual(8);
+  });
+
+  it("batches getChildHub with exact grouped mistake stats and provides lightweight getChildAiContextSummary matching hub metrics", async () => {
+    const app = createApp();
+    const { db: rawDb, close } = createTestD1Database();
+    closers.push(close);
+    const { db, metrics } = instrumentD1Database(rawDb);
+    const env: Env = {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+
+    const parent = await loginDemo(app, env, "parent");
+
+    // Seed 65 mastered mistakes and 10 unmastered mistakes for usr_student_01
+    for (let i = 0; i < 65; i++) {
+      await rawDb
+        .prepare(
+          `INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status)
+           VALUES (?, 'sch_triedu_01', 'usr_student_01', '数学', '已掌握知识点', ?, 'mastered')`,
+        )
+        .bind(`mst_child_m_${i}`, `Mastered Q ${i}`)
+        .run();
+    }
+    for (let i = 0; i < 10; i++) {
+      await rawDb
+        .prepare(
+          `INSERT INTO student_mistakes (id, school_id, student_user_id, subject, knowledge_point, question_text, mastery_status)
+           VALUES (?, 'sch_triedu_01', 'usr_student_01', '物理', '浮力综合', ?, 'unmastered')`,
+        )
+        .bind(`mst_child_u_${i}`, `Unmastered Q ${i}`)
+        .run();
+    }
+
+    metrics.reset();
+    const hubRes = await app.request(
+      "/api/parent/children/usr_student_01/hub",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(hubRes.status).toBe(200);
+    const hub = (await hubRes.json()) as ParentChildHubResponse;
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    expect(hub.mistakesSummary.mastered).toBeGreaterThanOrEqual(65);
+    expect(hub.mistakesSummary.unmastered).toBeGreaterThanOrEqual(10);
+    expect(hub.mistakesSummary.total).toBe(
+      hub.mistakesSummary.mastered + hub.mistakesSummary.reviewing + hub.mistakesSummary.unmastered,
+    );
+    expect(
+      hub.mistakesSummary.bySubject.some(
+        (s) => s.subject === "物理" && (s.weakItems ?? []).some((w) => w.knowledgePoint === "浮力综合"),
+      ),
+    ).toBe(true);
+    expect(
+      hub.mistakesSummary.bySubject
+        .flatMap((s) => s.weakItems ?? [])
+        .every((w) => w.masteryStatus === "unmastered" || w.masteryStatus === "reviewing"),
+    ).toBe(true);
+
+    // Verify getChildAiContextSummary skips timetable, announcements, weekly reports, and ai_feedback_json
+    const svc = new ParentCompanionHubService(db);
+    metrics.reset();
+    const summary = await svc.getChildAiContextSummary(
+      {
+        id: parent.user.id,
+        schoolId: "sch_triedu_01",
+        email: parent.user.email,
+        displayName: parent.user.displayName,
+        displayNameEn: parent.user.displayName,
+        role: "parent",
+        preferredLocale: "zh-CN",
+      },
+      "usr_student_01",
+    );
+    expect(metrics.batchCalls).toBeGreaterThanOrEqual(1);
+    for (const forbidden of [
+      "class_timetable_slots",
+      "announcements",
+      "parent_weekly_reports",
+      "ai_feedback_json",
+    ]) {
+      expect(
+        metrics.executedSqls.some((s) => s.includes(forbidden)),
+        `getChildAiContextSummary should not query ${forbidden}`,
+      ).toBe(false);
+    }
+
+    // Exact metric parity with getChildHub
+    expect(summary.displayName).toBe(hub.child.displayName);
+    expect(summary.className).toBe(hub.child.className);
+    expect(summary.attendanceRate).toBe(hub.attendanceSummary.rate);
+    expect(summary.averageScore).toBe(hub.assignmentSummary.averageScore);
+    expect(summary.completedAssignments).toBe(hub.assignmentSummary.completed);
+    expect(summary.totalAssignments).toBe(hub.assignmentSummary.total);
+    const hubWeakPoints = hub.mistakesSummary.bySubject
+      .flatMap((s) => (s.weakItems ?? []).map((w) => `${s.subject}: ${w.knowledgePoint}`));
+    expect(summary.weakPoints.every((kp) => hubWeakPoints.includes(kp))).toBe(true);
+    expect(summary.weakPoints).toContain("物理: 浮力综合");
   });
 });

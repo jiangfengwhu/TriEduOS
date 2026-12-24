@@ -446,6 +446,130 @@ export class ParentCompanionHubService {
 
   // ==================== 1. Child Performance Overview & Unified Timeline ====================
 
+  async getChildAiContextSummary(
+    parent: AuthUser,
+    studentId: string,
+  ): Promise<{
+    displayName: string;
+    displayNameEn: string;
+    className: string;
+    classNameEn: string;
+    attendanceRate: number;
+    averageScore: number | null;
+    completedAssignments: number;
+    totalAssignments: number;
+    weakPoints: string[];
+  }> {
+    const childLink = await this.ensureParentLinkedToChild(parent, studentId);
+    const db = this.requireDb();
+
+    const enrolledClasses = await this.getStudentEnrolledClasses(studentId);
+    const classIds = enrolledClasses.map((c) => c.id);
+    const primaryClass = enrolledClasses[0];
+    const nowIso = new Date().toISOString();
+
+    const batchStmts: D1PreparedStatement[] = [
+      db
+        .prepare(
+          `SELECT ar.status
+           FROM attendance_records ar
+           WHERE ar.student_user_id = ?
+           ORDER BY ar.record_date DESC, ar.created_at DESC
+           LIMIT 30`,
+        )
+        .bind(studentId),
+      db
+        .prepare(
+          `SELECT subject, knowledge_point
+           FROM student_mistakes
+           WHERE student_user_id = ? AND mastery_status != 'mastered'
+           ORDER BY updated_at DESC
+           LIMIT 50`,
+        )
+        .bind(studentId),
+    ];
+
+    let asgResultIdx = -1;
+    if (classIds.length > 0) {
+      asgResultIdx = batchStmts.length;
+      const placeholders = classIds.map(() => "?").join(", ");
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT s.status AS sub_status, s.score
+             FROM assignments a
+             LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+             WHERE a.class_id IN (${placeholders})
+               AND a.status != 'draft'
+               AND (a.publish_at IS NULL OR a.publish_at <= ?)
+             ORDER BY a.due_at DESC
+             LIMIT 100`,
+          )
+          .bind(studentId, ...classIds, nowIso),
+      );
+    }
+
+    const batchResults = await db.batch(batchStmts);
+
+    const attRows = (batchResults[0]?.results ?? []) as Array<{
+      status: "present" | "late" | "absent" | "excused";
+    }>;
+    const attTotal = attRows.length;
+    const present = attRows.filter((a) => a.status === "present").length;
+    const attendanceRate = attTotal > 0 ? Math.round((present / attTotal) * 100) : 100;
+
+    const weakRows = (batchResults[1]?.results ?? []) as Array<{
+      subject: string;
+      knowledge_point: string;
+    }>;
+    const weakBySubject = new Map<string, string[]>();
+    for (const row of weakRows) {
+      const list = weakBySubject.get(row.subject) ?? [];
+      list.push(row.knowledge_point);
+      weakBySubject.set(row.subject, list);
+    }
+    const weakPoints: string[] = [];
+    for (const [subject, points] of weakBySubject.entries()) {
+      for (const kp of points) {
+        weakPoints.push(`${subject}: ${kp}`);
+      }
+    }
+
+    const asgRows =
+      asgResultIdx >= 0
+        ? ((batchResults[asgResultIdx]?.results ?? []) as Array<{
+            sub_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
+            score: number | null;
+          }>)
+        : [];
+    const totalAssignments = asgRows.length;
+    let completedAssignments = 0;
+    let gradedSum = 0;
+    let gradedCount = 0;
+    for (const r of asgRows) {
+      if (r.sub_status === "submitted" || r.sub_status === "graded" || r.sub_status === "late") {
+        completedAssignments += 1;
+      }
+      if (typeof r.score === "number") {
+        gradedSum += r.score;
+        gradedCount += 1;
+      }
+    }
+    const averageScore = gradedCount > 0 ? Math.round(gradedSum / gradedCount) : null;
+
+    return {
+      displayName: childLink.displayName,
+      displayNameEn: childLink.displayNameEn,
+      className: primaryClass?.className ?? "未分班",
+      classNameEn: primaryClass?.classNameEn ?? "Unassigned",
+      attendanceRate,
+      averageScore,
+      completedAssignments,
+      totalAssignments,
+      weakPoints,
+    };
+  }
+
   async getChildHub(parent: AuthUser, studentId: string): Promise<ParentChildHubResponse> {
     const childLink = await this.ensureParentLinkedToChild(parent, studentId);
     const db = this.requireDb();
@@ -453,28 +577,154 @@ export class ParentCompanionHubService {
     const enrolledClasses = await this.getStudentEnrolledClasses(studentId);
     const classIds = enrolledClasses.map((c) => c.id);
     const primaryClass = enrolledClasses[0];
+    const nowIsoForAsg = new Date().toISOString();
+
+    // Batch all independent read queries in a single D1 round-trip
+    const batchStmts: D1PreparedStatement[] = [];
+
+    // 0: Attendance records (bounded LIMIT 30)
+    const attIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en
+           FROM attendance_records ar
+           WHERE ar.student_user_id = ?
+           ORDER BY ar.record_date DESC, ar.created_at DESC
+           LIMIT 30`,
+        )
+        .bind(studentId),
+    );
+
+    // 1: Mistake mastery grouped counts (exact across all mistakes)
+    const mistakeAggIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT subject, mastery_status, COUNT(*) AS cnt
+           FROM student_mistakes
+           WHERE student_user_id = ?
+           GROUP BY subject, mastery_status`,
+        )
+        .bind(studentId),
+    );
+
+    // 2: Bounded weak mistakes (unmastered & reviewing, LIMIT 50)
+    const weakMistakesIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT id, subject, knowledge_point, error_reason, mastery_status
+           FROM student_mistakes
+           WHERE student_user_id = ? AND mastery_status != 'mastered'
+           ORDER BY updated_at DESC
+           LIMIT 50`,
+        )
+        .bind(studentId),
+    );
+
+    // 3: Announcements (LIMIT 20)
+    const annIdx = batchStmts.length;
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
+                    a.priority, a.is_pinned, a.author_user_id, a.published_at,
+                    a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+                    u.display_name AS author_name, u.display_name_en AS author_name_en,
+                    ar.acknowledged_at AS acknowledged_at
+             FROM announcements a
+             JOIN users u ON u.id = a.author_user_id
+             LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
+             WHERE a.school_id = ?
+               AND (
+                 a.class_id IN (${placeholders})
+                 OR (a.class_id IS NULL AND a.audience IN ('all', 'parents'))
+               )
+             ORDER BY a.is_pinned DESC, a.published_at DESC
+             LIMIT 20`,
+          )
+          .bind(parent.id, childLink.schoolId, ...classIds),
+      );
+    } else {
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
+                    a.priority, a.is_pinned, a.author_user_id, a.published_at,
+                    a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+                    u.display_name AS author_name, u.display_name_en AS author_name_en,
+                    ar.acknowledged_at AS acknowledged_at
+             FROM announcements a
+             JOIN users u ON u.id = a.author_user_id
+             LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
+             WHERE a.school_id = ? AND a.class_id IS NULL AND a.audience IN ('all', 'parents')
+             ORDER BY a.is_pinned DESC, a.published_at DESC
+             LIMIT 20`,
+          )
+          .bind(parent.id, childLink.schoolId),
+      );
+    }
+
+    // 4 & 5: Assignments (LIMIT 100) and Weekly Timetable (only when enrolled in classes)
+    let asgIdx = -1;
+    let ttIdx = -1;
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      asgIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
+                    a.due_at, a.max_score, a.status,
+                    gc.class_name, gc.class_name_en,
+                    sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+                    s.status AS sub_status, s.score, s.feedback,
+                    s.ai_suggested_score, s.ai_feedback_json, s.submitted_at, s.graded_at
+             FROM assignments a
+             JOIN grades_classes gc ON gc.id = a.class_id
+             LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+             LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+             WHERE a.class_id IN (${placeholders})
+               AND a.status != 'draft'
+               AND (a.publish_at IS NULL OR a.publish_at <= ?)
+             ORDER BY a.due_at DESC
+             LIMIT 100`,
+          )
+          .bind(studentId, ...classIds, nowIsoForAsg),
+      );
+
+      ttIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT t.id, t.class_id, t.teacher_user_id, t.day_of_week, t.period_label,
+                    t.start_time, t.end_time, t.subject, t.room, t.note, t.created_at, t.updated_at,
+                    gc.class_name, gc.class_name_en
+             FROM class_timetable_slots t
+             JOIN grades_classes gc ON gc.id = t.class_id
+             WHERE t.class_id IN (${placeholders})`,
+          )
+          .bind(...classIds),
+      );
+    }
+
+    const batchResults = await db.batch(batchStmts);
 
     // 1. Attendance records & summary
-    const attRows = await db
-      .prepare(
-        `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en
-         FROM attendance_records ar
-         WHERE ar.student_user_id = ?
-         ORDER BY ar.record_date DESC, ar.created_at DESC
-         LIMIT 30`,
-      )
-      .bind(studentId)
-      .all<{
-        id: string;
-        class_id: string;
-        student_user_id: string;
-        record_date: string;
-        status: "present" | "late" | "absent" | "excused";
-        note_zh: string;
-        note_en: string;
-      }>();
+    const attRows = (batchResults[attIdx]?.results ?? []) as Array<{
+      id: string;
+      class_id: string;
+      student_user_id: string;
+      record_date: string;
+      status: "present" | "late" | "absent" | "excused";
+      note_zh: string;
+      note_en: string;
+    }>;
 
-    const attendanceRecords: AttendanceItem[] = (attRows.results ?? []).map((r) => ({
+    const attendanceRecords: AttendanceItem[] = attRows.map((r) => ({
       id: r.id,
       classId: r.class_id,
       studentId: r.student_user_id,
@@ -494,74 +744,54 @@ export class ParentCompanionHubService {
     const attRate = attTotal > 0 ? Math.round((present / attTotal) * 100) : 100;
 
     // 2. Homework & Quizzes + Submissions (including teacher & AI feedback)
-    const nowIsoForAsg = new Date().toISOString();
-    let assignments: ParentChildAssignmentItem[] = [];
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const asgRows = await db
-        .prepare(
-          `SELECT a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
-                  a.due_at, a.max_score, a.status,
-                  gc.class_name, gc.class_name_en,
-                  sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
-                  s.status AS sub_status, s.score, s.feedback,
-                  s.ai_suggested_score, s.ai_feedback_json, s.submitted_at, s.graded_at
-           FROM assignments a
-           JOIN grades_classes gc ON gc.id = a.class_id
-           LEFT JOIN subjects_courses sc ON sc.id = a.course_id
-           LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
-           WHERE a.class_id IN (${placeholders})
-             AND a.status != 'draft'
-             AND (a.publish_at IS NULL OR a.publish_at <= ?)
-           ORDER BY a.due_at DESC`,
-        )
-        .bind(studentId, ...classIds, nowIsoForAsg)
-        .all<{
-          id: string;
-          class_id: string;
-          course_id: string;
-          title_zh: string;
-          title_en: string;
-          assignment_type: "homework" | "quiz";
-          due_at: string;
-          max_score: number;
-          status: "draft" | "published" | "closed";
-          class_name: string;
-          class_name_en: string;
-          course_name_zh: string | null;
-          course_name_en: string | null;
-          sub_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
-          score: number | null;
-          feedback: string | null;
-          ai_suggested_score: number | null;
-          ai_feedback_json: string | null;
-          submitted_at: string | null;
-          graded_at: string | null;
-        }>();
+    const asgRows =
+      asgIdx >= 0
+        ? ((batchResults[asgIdx]?.results ?? []) as Array<{
+            id: string;
+            class_id: string;
+            course_id: string;
+            title_zh: string;
+            title_en: string;
+            assignment_type: "homework" | "quiz";
+            due_at: string;
+            max_score: number;
+            status: "draft" | "published" | "closed";
+            class_name: string;
+            class_name_en: string;
+            course_name_zh: string | null;
+            course_name_en: string | null;
+            sub_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
+            score: number | null;
+            feedback: string | null;
+            ai_suggested_score: number | null;
+            ai_feedback_json: string | null;
+            submitted_at: string | null;
+            graded_at: string | null;
+          }>)
+        : [];
 
-      assignments = (asgRows.results ?? []).map((r) => ({
-        id: r.id,
-        classId: r.class_id,
-        className: r.class_name,
-        classNameEn: r.class_name_en,
-        courseId: r.course_id,
-        courseNameZh: r.course_name_zh || r.class_name,
-        courseNameEn: r.course_name_en || r.class_name_en,
-        titleZh: r.title_zh,
-        titleEn: r.title_en,
-        assignmentType: r.assignment_type === "quiz" ? "quiz" : "homework",
-        dueAt: r.due_at,
-        maxScore: r.max_score,
-        status: r.status,
-        submissionStatus: r.sub_status ?? "pending",
-        score: r.score ?? null,
-        feedback: r.feedback ?? null,
-        aiSuggestedScore: r.ai_suggested_score ?? null,
-        aiFeedback: safeParseJson<AIGradeSuggestion | null>(r.ai_feedback_json, null),
-        submittedAt: r.submitted_at ?? null,
-        gradedAt: r.graded_at ?? null,
-      }));
-    }
+    const assignments: ParentChildAssignmentItem[] = asgRows.map((r) => ({
+      id: r.id,
+      classId: r.class_id,
+      className: r.class_name,
+      classNameEn: r.class_name_en,
+      courseId: r.course_id,
+      courseNameZh: r.course_name_zh || r.class_name,
+      courseNameEn: r.course_name_en || r.class_name_en,
+      titleZh: r.title_zh,
+      titleEn: r.title_en,
+      assignmentType: r.assignment_type === "quiz" ? "quiz" : "homework",
+      dueAt: r.due_at,
+      maxScore: r.max_score,
+      status: r.status,
+      submissionStatus: r.sub_status ?? "pending",
+      score: r.score ?? null,
+      feedback: r.feedback ?? null,
+      aiSuggestedScore: r.ai_suggested_score ?? null,
+      aiFeedback: safeParseJson<AIGradeSuggestion | null>(r.ai_feedback_json, null),
+      submittedAt: r.submitted_at ?? null,
+      gradedAt: r.graded_at ?? null,
+    }));
 
     const gradedList = assignments.filter((a) => typeof a.score === "number");
     const completedCount = assignments.filter(
@@ -575,250 +805,161 @@ export class ParentCompanionHubService {
           )
         : null;
 
-    // 3. Mistake mastery summary & subject breakdown (with weak items for drill-down)
-    const mistakeRows = await db
-      .prepare(
-        `SELECT id, subject, knowledge_point, error_reason, mastery_status
-         FROM student_mistakes
-         WHERE student_user_id = ?
-         ORDER BY updated_at DESC`,
-      )
-      .bind(studentId)
-      .all<{
-        id: string;
-        subject: string;
-        knowledge_point: string;
-        error_reason: string;
-        mastery_status: "unmastered" | "reviewing" | "mastered";
-      }>();
+    // 3. Mistake mastery summary (exact SQL grouped counts) & bounded weak items
+    const mistakeAggRows = (batchResults[mistakeAggIdx]?.results ?? []) as Array<{
+      subject: string;
+      mastery_status: "unmastered" | "reviewing" | "mastered";
+      cnt: number;
+    }>;
+    const weakMistakeRows = (batchResults[weakMistakesIdx]?.results ?? []) as Array<{
+      id: string;
+      subject: string;
+      knowledge_point: string;
+      error_reason: string;
+      mastery_status: "unmastered" | "reviewing";
+    }>;
 
-    const mistakes = mistakeRows.results ?? [];
     const bySubjectMap = new Map<string, ParentMistakeSubjectBreakdown>();
     let mastered = 0;
     let reviewing = 0;
     let unmastered = 0;
-    for (const m of mistakes) {
-      if (m.mastery_status === "mastered") mastered += 1;
-      else if (m.mastery_status === "reviewing") reviewing += 1;
-      else unmastered += 1;
 
-      const current = bySubjectMap.get(m.subject) ?? {
-        subject: m.subject,
+    // Seed subjects in order of most recently updated weak items first for deterministic UX ordering
+    for (const m of weakMistakeRows) {
+      if (!bySubjectMap.has(m.subject)) {
+        bySubjectMap.set(m.subject, {
+          subject: m.subject,
+          total: 0,
+          mastered: 0,
+          reviewing: 0,
+          unmastered: 0,
+          weakItems: [],
+        });
+      }
+      bySubjectMap.get(m.subject)!.weakItems?.push({
+        id: m.id,
+        knowledgePoint: m.knowledge_point,
+        masteryStatus: m.mastery_status === "reviewing" ? "reviewing" : "unmastered",
+        errorReason: m.error_reason,
+      });
+    }
+
+    for (const row of mistakeAggRows) {
+      const cnt = Number(row.cnt ?? 0);
+      const current = bySubjectMap.get(row.subject) ?? {
+        subject: row.subject,
         total: 0,
         mastered: 0,
         reviewing: 0,
         unmastered: 0,
         weakItems: [],
       };
-      current.total += 1;
-      if (m.mastery_status === "mastered") {
-        current.mastered += 1;
-      } else if (m.mastery_status === "reviewing") {
-        current.reviewing += 1;
-        current.weakItems?.push({
-          id: m.id,
-          knowledgePoint: m.knowledge_point,
-          masteryStatus: "reviewing",
-          errorReason: m.error_reason,
-        });
+      current.total += cnt;
+      if (row.mastery_status === "mastered") {
+        mastered += cnt;
+        current.mastered += cnt;
+      } else if (row.mastery_status === "reviewing") {
+        reviewing += cnt;
+        current.reviewing += cnt;
       } else {
-        current.unmastered += 1;
-        current.weakItems?.push({
-          id: m.id,
-          knowledgePoint: m.knowledge_point,
-          masteryStatus: "unmastered",
-          errorReason: m.error_reason,
-        });
+        unmastered += cnt;
+        current.unmastered += cnt;
       }
-      bySubjectMap.set(m.subject, current);
+      bySubjectMap.set(row.subject, current);
     }
 
-    const mistakesTotal = mistakes.length;
+    const mistakesTotal = mastered + reviewing + unmastered;
     const masteryRate =
       mistakesTotal > 0 ? Math.round((mastered / mistakesTotal) * 100) : 100;
 
     // 4. Weekly timetable for enrolled classes
-    let timetable: StudentTimetableSlot[] = [];
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const ttRows = await db
-        .prepare(
-          `SELECT t.id, t.class_id, t.teacher_user_id, t.day_of_week, t.period_label,
-                  t.start_time, t.end_time, t.subject, t.room, t.note, t.created_at, t.updated_at,
-                  gc.class_name, gc.class_name_en
-           FROM class_timetable_slots t
-           JOIN grades_classes gc ON gc.id = t.class_id
-           WHERE t.class_id IN (${placeholders})`,
-        )
-        .bind(...classIds)
-        .all<{
-          id: string;
-          class_id: string;
-          teacher_user_id: string;
-          day_of_week: DayOfWeek;
-          period_label: string;
-          start_time: string;
-          end_time: string;
-          subject: string;
-          room: string;
-          note: string;
-          created_at: string;
-          updated_at: string;
-          class_name: string;
-          class_name_en: string;
-        }>();
+    const ttRows =
+      ttIdx >= 0
+        ? ((batchResults[ttIdx]?.results ?? []) as Array<{
+            id: string;
+            class_id: string;
+            teacher_user_id: string;
+            day_of_week: DayOfWeek;
+            period_label: string;
+            start_time: string;
+            end_time: string;
+            subject: string;
+            room: string;
+            note: string;
+            created_at: string;
+            updated_at: string;
+            class_name: string;
+            class_name_en: string;
+          }>)
+        : [];
 
-      timetable = (ttRows.results ?? [])
-        .map((r) => ({
-          id: r.id,
-          classId: r.class_id,
-          teacherUserId: r.teacher_user_id,
-          dayOfWeek: r.day_of_week,
-          periodLabel: r.period_label,
-          startTime: r.start_time,
-          endTime: r.end_time,
-          subject: r.subject,
-          room: r.room,
-          note: r.note,
-          createdAt: r.created_at,
-          updatedAt: r.updated_at,
-          className: r.class_name,
-          classNameEn: r.class_name_en,
-        }))
-        .sort((a, b) => {
-          const dDiff = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
-          return dDiff !== 0 ? dDiff : a.startTime.localeCompare(b.startTime);
-        });
-    }
+    const timetable: StudentTimetableSlot[] = ttRows
+      .map((r) => ({
+        id: r.id,
+        classId: r.class_id,
+        teacherUserId: r.teacher_user_id,
+        dayOfWeek: r.day_of_week,
+        periodLabel: r.period_label,
+        startTime: r.start_time,
+        endTime: r.end_time,
+        subject: r.subject,
+        room: r.room,
+        note: r.note,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        className: r.class_name,
+        classNameEn: r.class_name_en,
+      }))
+      .sort((a, b) => {
+        const dDiff = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
+        return dDiff !== 0 ? dDiff : a.startTime.localeCompare(b.startTime);
+      });
 
     // 5. Class & School Announcements for enrolled classes
-    let announcements: AnnouncementItem[] = [];
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const annRows = await db
-        .prepare(
-          `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
-                  a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                  a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-                  u.display_name AS author_name, u.display_name_en AS author_name_en,
-                  ar.acknowledged_at AS acknowledged_at
-           FROM announcements a
-           JOIN users u ON u.id = a.author_user_id
-           LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
-           WHERE a.school_id = ?
-             AND (
-               a.class_id IN (${placeholders})
-               OR (a.class_id IS NULL AND a.audience IN ('all', 'parents'))
-             )
-           ORDER BY a.is_pinned DESC, a.published_at DESC
-           LIMIT 20`,
-        )
-        .bind(parent.id, childLink.schoolId, ...classIds)
-        .all<{
-          id: string;
-          class_id: string | null;
-          audience: "all" | "teachers" | "students" | "parents";
-          title_zh: string;
-          title_en: string;
-          body_zh: string;
-          body_en: string;
-          priority: "normal" | "important" | "urgent";
-          is_pinned: number;
-          author_user_id: string;
-          published_at: string;
-          attachment_key?: string | null;
-          attachment_name?: string | null;
-          attachment_mime?: string | null;
-          updated_at?: string | null;
-          last_reminded_at?: string | null;
-          author_name: string;
-          author_name_en: string;
-          acknowledged_at: string | null;
-        }>();
+    const annRows = (batchResults[annIdx]?.results ?? []) as Array<{
+      id: string;
+      class_id: string | null;
+      audience: "all" | "teachers" | "students" | "parents";
+      title_zh: string;
+      title_en: string;
+      body_zh: string;
+      body_en: string;
+      priority: "normal" | "important" | "urgent";
+      is_pinned: number;
+      author_user_id: string;
+      published_at: string;
+      attachment_key?: string | null;
+      attachment_name?: string | null;
+      attachment_mime?: string | null;
+      updated_at?: string | null;
+      last_reminded_at?: string | null;
+      author_name: string;
+      author_name_en: string;
+      acknowledged_at: string | null;
+    }>;
 
-      announcements = (annRows.results ?? []).map((r) => ({
-        id: r.id,
-        classId: r.class_id,
-        audience: r.audience,
-        titleZh: r.title_zh,
-        titleEn: r.title_en,
-        bodyZh: r.body_zh,
-        bodyEn: r.body_en,
-        priority: r.priority,
-        isPinned: Boolean(r.is_pinned),
-        authorId: r.author_user_id,
-        authorName: r.author_name,
-        authorNameEn: r.author_name_en,
-        publishedAt: r.published_at,
-        updatedAt: r.updated_at ?? null,
-        lastRemindedAt: r.last_reminded_at ?? null,
-        attachmentKey: r.attachment_key ?? null,
-        attachmentName: r.attachment_name ?? null,
-        attachmentMime: r.attachment_mime ?? null,
-        acknowledgedByMe: Boolean(r.acknowledged_at),
-        acknowledgedAt: r.acknowledged_at ?? null,
-      }));
-    } else {
-      const annRows = await db
-        .prepare(
-          `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
-                  a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                  a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-                  u.display_name AS author_name, u.display_name_en AS author_name_en,
-                  ar.acknowledged_at AS acknowledged_at
-           FROM announcements a
-           JOIN users u ON u.id = a.author_user_id
-           LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
-           WHERE a.school_id = ? AND a.class_id IS NULL AND a.audience IN ('all', 'parents')
-           ORDER BY a.is_pinned DESC, a.published_at DESC
-           LIMIT 20`,
-        )
-        .bind(parent.id, childLink.schoolId)
-        .all<{
-          id: string;
-          class_id: string | null;
-          audience: "all" | "teachers" | "students" | "parents";
-          title_zh: string;
-          title_en: string;
-          body_zh: string;
-          body_en: string;
-          priority: "normal" | "important" | "urgent";
-          is_pinned: number;
-          author_user_id: string;
-          published_at: string;
-          attachment_key?: string | null;
-          attachment_name?: string | null;
-          attachment_mime?: string | null;
-          updated_at?: string | null;
-          last_reminded_at?: string | null;
-          author_name: string;
-          author_name_en: string;
-          acknowledged_at: string | null;
-        }>();
-
-      announcements = (annRows.results ?? []).map((r) => ({
-        id: r.id,
-        classId: r.class_id,
-        audience: r.audience,
-        titleZh: r.title_zh,
-        titleEn: r.title_en,
-        bodyZh: r.body_zh,
-        bodyEn: r.body_en,
-        priority: r.priority,
-        isPinned: Boolean(r.is_pinned),
-        authorId: r.author_user_id,
-        authorName: r.author_name,
-        authorNameEn: r.author_name_en,
-        publishedAt: r.published_at,
-        updatedAt: r.updated_at ?? null,
-        lastRemindedAt: r.last_reminded_at ?? null,
-        attachmentKey: r.attachment_key ?? null,
-        attachmentName: r.attachment_name ?? null,
-        attachmentMime: r.attachment_mime ?? null,
-        acknowledgedByMe: Boolean(r.acknowledged_at),
-        acknowledgedAt: r.acknowledged_at ?? null,
-      }));
-    }
+    const announcements: AnnouncementItem[] = annRows.map((r) => ({
+      id: r.id,
+      classId: r.class_id,
+      audience: r.audience,
+      titleZh: r.title_zh,
+      titleEn: r.title_en,
+      bodyZh: r.body_zh,
+      bodyEn: r.body_en,
+      priority: r.priority,
+      isPinned: Boolean(r.is_pinned),
+      authorId: r.author_user_id,
+      authorName: r.author_name,
+      authorNameEn: r.author_name_en,
+      publishedAt: r.published_at,
+      updatedAt: r.updated_at ?? null,
+      lastRemindedAt: r.last_reminded_at ?? null,
+      attachmentKey: r.attachment_key ?? null,
+      attachmentName: r.attachment_name ?? null,
+      attachmentMime: r.attachment_mime ?? null,
+      acknowledgedByMe: Boolean(r.acknowledged_at),
+      acknowledgedAt: r.acknowledged_at ?? null,
+    }));
 
     // 6. Unified Chronological School Performance Timeline
     const timeline: ParentTimelineEvent[] = [];
@@ -1490,46 +1631,77 @@ export class ParentCompanionHubService {
     await this.ensureParentLinkedToChild(parent, studentId);
     const db = this.requireDb();
     const eligibleTeachers = await this.getEligibleTeachersForStudent(studentId);
+    if (eligibleTeachers.length === 0) {
+      return { childId: studentId, teachers: [], totalUnread: 0 };
+    }
+
+    const [unreadRes, latestRes] = await db.batch([
+      db
+        .prepare(
+          `SELECT sender_user_id, COUNT(*) AS cnt
+           FROM home_school_messages
+           WHERE student_user_id = ?
+             AND recipient_user_id = ?
+             AND read_at IS NULL
+           GROUP BY sender_user_id`,
+        )
+        .bind(studentId, parent.id),
+      db
+        .prepare(
+          `WITH ranked AS (
+             SELECT
+               CASE WHEN sender_user_id = ? THEN recipient_user_id ELSE sender_user_id END AS other_user_id,
+               body,
+               attachment_name,
+               recalled_at,
+               created_at,
+               ROW_NUMBER() OVER (
+                 PARTITION BY CASE WHEN sender_user_id = ? THEN recipient_user_id ELSE sender_user_id END
+                 ORDER BY created_at DESC, id DESC
+               ) AS rn
+             FROM home_school_messages
+             WHERE student_user_id = ?
+               AND (sender_user_id = ? OR recipient_user_id = ?)
+           )
+           SELECT other_user_id, body, attachment_name, recalled_at, created_at
+           FROM ranked
+           WHERE rn = 1`,
+        )
+        .bind(parent.id, parent.id, studentId, parent.id, parent.id),
+    ]);
+
+    const unreadByTeacher = new Map<string, number>();
+    for (const row of (unreadRes?.results ?? []) as Array<{ sender_user_id: string; cnt: number }>) {
+      unreadByTeacher.set(row.sender_user_id, Number(row.cnt ?? 0));
+    }
+
+    const latestByTeacher = new Map<
+      string,
+      {
+        body: string;
+        attachment_name: string | null;
+        recalled_at: string | null;
+        created_at: string;
+      }
+    >();
+    for (const row of (latestRes?.results ?? []) as Array<{
+      other_user_id: string;
+      body: string;
+      attachment_name: string | null;
+      recalled_at: string | null;
+      created_at: string;
+    }>) {
+      latestByTeacher.set(row.other_user_id, row);
+    }
 
     const teachers: HomeSchoolContactTeacher[] = [];
     let totalUnread = 0;
 
     for (const teacher of eligibleTeachers) {
-      const unreadRow = await db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM home_school_messages
-           WHERE student_user_id = ?
-             AND sender_user_id = ?
-             AND recipient_user_id = ?
-             AND read_at IS NULL`,
-        )
-        .bind(studentId, teacher.teacherId, parent.id)
-        .first<{ cnt: number }>();
-
-      const latestRow = await db
-        .prepare(
-          `SELECT body, attachment_name, recalled_at, created_at
-           FROM home_school_messages
-           WHERE student_user_id = ?
-             AND (
-               (sender_user_id = ? AND recipient_user_id = ?)
-               OR (sender_user_id = ? AND recipient_user_id = ?)
-             )
-           ORDER BY created_at DESC
-           LIMIT 1`,
-        )
-        .bind(studentId, parent.id, teacher.teacherId, teacher.teacherId, parent.id)
-        .first<{
-          body: string;
-          attachment_name: string | null;
-          recalled_at: string | null;
-          created_at: string;
-        }>();
-
-      const unreadCount = Number(unreadRow?.cnt ?? 0);
+      const unreadCount = unreadByTeacher.get(teacher.teacherId) ?? 0;
       totalUnread += unreadCount;
 
+      const latestRow = latestByTeacher.get(teacher.teacherId);
       const latestPreview = latestRow
         ? latestRow.recalled_at
           ? "[已撤回 / Recalled]"
@@ -1727,49 +1899,123 @@ export class ParentCompanionHubService {
 
     // Deduplicate by (parent_id, student_id) in case student is in multiple classes taught by same teacher
     const seenPairs = new Set<string>();
-    const contacts: HomeSchoolContactParent[] = [];
-    let totalUnread = 0;
+    const dedupedRows: Array<{
+      parent_id: string;
+      parent_name: string;
+      parent_name_en: string;
+      parent_email: string;
+      relationship: "mother" | "father" | "guardian";
+      student_id: string;
+      student_name: string;
+      student_name_en: string;
+      class_id: string;
+      class_name: string;
+      class_name_en: string;
+    }> = [];
+    const uniqueStudentIds = new Set<string>();
 
     for (const r of rows.results ?? []) {
       const pairKey = `${r.parent_id}::${r.student_id}`;
       if (seenPairs.has(pairKey)) continue;
       seenPairs.add(pairKey);
+      dedupedRows.push(r);
+      uniqueStudentIds.add(r.student_id);
+    }
 
-      const unreadRow = await db
-        .prepare(
-          `SELECT COUNT(*) AS cnt
-           FROM home_school_messages
-           WHERE student_user_id = ?
-             AND sender_user_id = ?
-             AND recipient_user_id = ?
-             AND read_at IS NULL`,
-        )
-        .bind(r.student_id, r.parent_id, teacher.id)
-        .first<{ cnt: number }>();
+    if (dedupedRows.length === 0) {
+      return { contacts: [], totalUnread: 0 };
+    }
 
-      const latestRow = await db
-        .prepare(
-          `SELECT body, attachment_name, recalled_at, created_at
-           FROM home_school_messages
-           WHERE student_user_id = ?
-             AND (
-               (sender_user_id = ? AND recipient_user_id = ?)
-               OR (sender_user_id = ? AND recipient_user_id = ?)
+    const unreadByPair = new Map<string, number>();
+    const latestByPair = new Map<
+      string,
+      {
+        body: string;
+        attachment_name: string | null;
+        recalled_at: string | null;
+        created_at: string;
+      }
+    >();
+
+    // Chunk studentIds (max 80 per IN clause) to stay well within SQLite bind parameter limits
+    const studentIdList = [...uniqueStudentIds];
+    const CHUNK_SIZE = 80;
+    const batchStmts: D1PreparedStatement[] = [];
+    for (let i = 0; i < studentIdList.length; i += CHUNK_SIZE) {
+      const chunk = studentIdList.slice(i, i + CHUNK_SIZE);
+      const stuPlaceholders = chunk.map(() => "?").join(", ");
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT student_user_id, sender_user_id, COUNT(*) AS cnt
+             FROM home_school_messages
+             WHERE recipient_user_id = ?
+               AND read_at IS NULL
+               AND student_user_id IN (${stuPlaceholders})
+             GROUP BY student_user_id, sender_user_id`,
+          )
+          .bind(teacher.id, ...chunk),
+      );
+      batchStmts.push(
+        db
+          .prepare(
+            `WITH ranked AS (
+               SELECT
+                 student_user_id,
+                 CASE WHEN sender_user_id = ? THEN recipient_user_id ELSE sender_user_id END AS other_user_id,
+                 body,
+                 attachment_name,
+                 recalled_at,
+                 created_at,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY student_user_id, CASE WHEN sender_user_id = ? THEN recipient_user_id ELSE sender_user_id END
+                   ORDER BY created_at DESC, id DESC
+                 ) AS rn
+               FROM home_school_messages
+               WHERE student_user_id IN (${stuPlaceholders})
+                 AND (sender_user_id = ? OR recipient_user_id = ?)
              )
-           ORDER BY created_at DESC
-           LIMIT 1`,
-        )
-        .bind(r.student_id, teacher.id, r.parent_id, r.parent_id, teacher.id)
-        .first<{
-          body: string;
-          attachment_name: string | null;
-          recalled_at: string | null;
-          created_at: string;
-        }>();
+             SELECT student_user_id, other_user_id, body, attachment_name, recalled_at, created_at
+             FROM ranked
+             WHERE rn = 1`,
+          )
+          .bind(teacher.id, teacher.id, ...chunk, teacher.id, teacher.id),
+      );
+    }
 
-      const unreadCount = Number(unreadRow?.cnt ?? 0);
+    const batchResults = await db.batch(batchStmts);
+    for (let idx = 0; idx < batchResults.length; idx += 2) {
+      const unreadRows = (batchResults[idx]?.results ?? []) as Array<{
+        student_user_id: string;
+        sender_user_id: string;
+        cnt: number;
+      }>;
+      for (const row of unreadRows) {
+        unreadByPair.set(`${row.sender_user_id}::${row.student_user_id}`, Number(row.cnt ?? 0));
+      }
+
+      const latestRows = (batchResults[idx + 1]?.results ?? []) as Array<{
+        student_user_id: string;
+        other_user_id: string;
+        body: string;
+        attachment_name: string | null;
+        recalled_at: string | null;
+        created_at: string;
+      }>;
+      for (const row of latestRows) {
+        latestByPair.set(`${row.other_user_id}::${row.student_user_id}`, row);
+      }
+    }
+
+    const contacts: HomeSchoolContactParent[] = [];
+    let totalUnread = 0;
+
+    for (const r of dedupedRows) {
+      const pairKey = `${r.parent_id}::${r.student_id}`;
+      const unreadCount = unreadByPair.get(pairKey) ?? 0;
       totalUnread += unreadCount;
 
+      const latestRow = latestByPair.get(pairKey);
       const latestPreview = latestRow
         ? latestRow.recalled_at
           ? "[已撤回 / Recalled]"

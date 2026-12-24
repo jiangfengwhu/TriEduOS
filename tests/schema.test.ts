@@ -505,4 +505,103 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0024_performance_composite_indexes.sql and uses composite indexes in EXPLAIN QUERY PLAN", () => {
+    const db = new DatabaseSync(":memory:");
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    expect(files).toContain("0024_performance_composite_indexes.sql");
+    for (const file of files) {
+      db.exec(readFileSync(path.join(migrationsDir, file), "utf-8"));
+    }
+
+    const indexNames = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index'")
+        .all() as Array<{ name: string }>
+    ).map((r) => r.name);
+
+    const expectedIndexes = [
+      "idx_attendance_class_date",
+      "idx_attendance_student_date_desc",
+      "idx_announcements_school_pinned_pub",
+      "idx_announcements_class_pinned_pub",
+      "idx_messages_school_created",
+      "idx_messages_recipient_unread_thread",
+      "idx_assignments_class_status_due",
+      "idx_submissions_assignment_status",
+      "idx_lesson_plans_school_class_updated",
+      // Pre-existing deduplicated indexes from 0005 & 0006
+      "idx_student_mistakes_student",
+      "idx_messages_student_created",
+    ];
+    for (const idx of expectedIndexes) {
+      expect(indexNames, `missing index ${idx}`).toContain(idx);
+    }
+
+    const explainPlan = (sql: string, params: Array<string | number> = []): string => {
+      const rows = db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as Array<{
+        detail: string;
+      }>;
+      return rows.map((r) => r.detail).join(" | ");
+    };
+
+    const planAttendanceStudent = explainPlan(
+      "SELECT id FROM attendance_records WHERE student_user_id = ? ORDER BY record_date DESC LIMIT 30",
+      ["usr_student_01"],
+    );
+    expect(planAttendanceStudent).toContain("idx_attendance_student_date_desc");
+    expect(planAttendanceStudent).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const planAttendanceClass = explainPlan(
+      "SELECT id FROM attendance_records WHERE class_id = ? ORDER BY record_date DESC LIMIT 30",
+      ["cls_mid_8a"],
+    );
+    expect(planAttendanceClass).toContain("idx_attendance_class_date");
+    expect(planAttendanceClass).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const planAnnouncementsSchool = explainPlan(
+      "SELECT id FROM announcements WHERE school_id = ? ORDER BY is_pinned DESC, published_at DESC LIMIT 12",
+      ["sch_triedu_01"],
+    );
+    expect(planAnnouncementsSchool).toContain("idx_announcements_school_pinned_pub");
+    expect(planAnnouncementsSchool).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const planAnnouncementsClass = explainPlan(
+      "SELECT id FROM announcements WHERE class_id = ? ORDER BY is_pinned DESC, published_at DESC LIMIT 20",
+      ["cls_mid_8a"],
+    );
+    expect(planAnnouncementsClass).toContain("idx_announcements_class_pinned_pub");
+    expect(planAnnouncementsClass).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const planMessagesUnread = explainPlan(
+      "SELECT student_user_id, sender_user_id, COUNT(*) FROM home_school_messages WHERE recipient_user_id = ? AND read_at IS NULL GROUP BY student_user_id, sender_user_id",
+      ["usr_teacher_01"],
+    );
+    expect(planMessagesUnread).toContain("idx_messages_recipient_unread_thread");
+
+    const planAssignmentsClass = explainPlan(
+      "SELECT id FROM assignments WHERE class_id = ? AND status = 'published' ORDER BY due_at ASC LIMIT 50",
+      ["cls_mid_8a"],
+    );
+    expect(planAssignmentsClass).toContain("idx_assignments_class_status_due");
+    expect(planAssignmentsClass).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const planSubmissionsStatus = explainPlan(
+      "SELECT assignment_id, COUNT(*) FROM submissions WHERE assignment_id = ? AND status = 'graded'",
+      ["asg_demo_01"],
+    );
+    expect(planSubmissionsStatus).toContain("idx_submissions_assignment_status");
+
+    const planLessonPlansClass = explainPlan(
+      "SELECT id FROM lesson_plans WHERE school_id = ? AND class_id = ? ORDER BY updated_at DESC LIMIT 60",
+      ["sch_triedu_01", "cls_mid_8a"],
+    );
+    expect(planLessonPlansClass).toContain("idx_lesson_plans_school_class_updated");
+    expect(planLessonPlansClass).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    db.close();
+  });
 });

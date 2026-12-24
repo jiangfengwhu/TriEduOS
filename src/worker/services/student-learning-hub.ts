@@ -339,30 +339,284 @@ export class StudentLearningHubService {
 
   async getStudentHub(
     student: AuthUser,
-    allR2Materials: StorageObjectSummary[],
+    allR2Materials: StorageObjectSummary[] | Promise<StorageObjectSummary[]>,
   ): Promise<StudentHubResponse> {
     this.ensureStudent(student);
+    const db = this.requireDb();
     const enrolledClasses = await this.authService.listClassesForUser(student);
     const classIds = enrolledClasses.map((c) => c.id);
-    const assignments = await this.listStudentAssignments(student);
-    const materials = await this.listStudentMaterials(student, classIds);
-    const timetable = await this.listStudentTimetable(student, classIds);
-    const announcements = await this.listStudentAnnouncements(student, classIds);
-    const mistakesSummary = await this.getMistakesCountSummary(student.id);
+    const hasClasses = classIds.length > 0;
+    const placeholders = classIds.map(() => "?").join(", ");
+    const nowIso = new Date().toISOString();
+
+    // Execute all independent hub queries in a single D1 batch round-trip
+    const batchStmts: D1PreparedStatement[] = [];
+    let asgIdx = -1;
+    let importedIdx = -1;
+    let matIdx = -1;
+    let ttIdx = -1;
+    let courseIdx = -1;
+
+    if (hasClasses) {
+      asgIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+                    a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
+                    a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
+                    a.textbook_id, a.chapter_id, a.knowledge_points_json,
+                    tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
+                    sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+                    gc.class_name, gc.class_name_en,
+                    s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
+                    s.rubric_scores_json AS submission_rubric_scores_json,
+                    s.attachment_key AS submission_attachment_key, s.status AS submission_status,
+                    s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+                    s.submitted_at, s.graded_at, s.started_at, s.flagged_question_ids_json,
+                    s.returned_at, s.return_reason, s.revision_count
+             FROM assignments a
+             JOIN subjects_courses sc ON sc.id = a.course_id
+             JOIN grades_classes gc ON gc.id = a.class_id
+             LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+             LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
+             LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+             WHERE a.class_id IN (${placeholders})
+               AND a.status != 'draft'
+               AND (a.publish_at IS NULL OR a.publish_at <= ?)
+             ORDER BY a.due_at ASC, a.created_at DESC
+             LIMIT 100`,
+          )
+          .bind(student.id, ...classIds, nowIso),
+      );
+
+      importedIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT submission_id, COUNT(*) AS cnt
+             FROM student_mistakes
+             WHERE student_user_id = ? AND submission_id IS NOT NULL
+             GROUP BY submission_id`,
+          )
+          .bind(student.id),
+      );
+
+      matIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT lp.id, lp.class_id, lp.stage, lp.grade_level, lp.subject, lp.topic,
+                    lp.duration_minutes, lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+                    lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at,
+                    gc.class_name, gc.class_name_en,
+                    u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
+             FROM lesson_plans lp
+             JOIN grades_classes gc ON gc.id = lp.class_id
+             JOIN users u ON u.id = lp.teacher_user_id
+             WHERE lp.school_id = ? AND lp.class_id IN (${placeholders})
+             ORDER BY lp.updated_at DESC
+             LIMIT 60`,
+          )
+          .bind(student.schoolId, ...classIds),
+      );
+
+      ttIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT ts.*, gc.class_name, gc.class_name_en
+             FROM class_timetable_slots ts
+             JOIN grades_classes gc ON gc.id = ts.class_id
+             WHERE ts.school_id = ? AND ts.class_id IN (${placeholders})`,
+          )
+          .bind(student.schoolId, ...classIds),
+      );
+
+      courseIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(`SELECT id FROM subjects_courses WHERE class_id IN (${placeholders})`)
+          .bind(...classIds),
+      );
+    }
+
+    const annIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
+                  an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
+                  an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
+                  u.display_name AS author_name, u.display_name_en AS author_name_en
+           FROM announcements an
+           JOIN users u ON u.id = an.author_user_id
+           WHERE an.school_id = ?
+             AND an.audience IN ('all', 'students')
+           ORDER BY an.is_pinned DESC, an.published_at DESC
+           LIMIT 50`,
+        )
+        .bind(student.schoolId),
+    );
+
+    const mistakesStatusIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT mastery_status, COUNT(*) AS cnt
+           FROM student_mistakes
+           WHERE student_user_id = ?
+           GROUP BY mastery_status`,
+        )
+        .bind(student.id),
+    );
+
+    const mistakesDueIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM student_mistakes
+           WHERE student_user_id = ?
+             AND (due_at IS NULL OR due_at <= ?)`,
+        )
+        .bind(student.id, nowIso),
+    );
+
+    const [batchResults, resolvedR2Materials] = await Promise.all([
+      db.batch(batchStmts),
+      Promise.resolve(allR2Materials),
+    ]);
+
+    // Map assignments
+    const importedCountMap = new Map<string, number>();
+    if (importedIdx >= 0) {
+      for (const r of (batchResults[importedIdx]?.results ?? []) as Array<{
+        submission_id: string;
+        cnt: number;
+      }>) {
+        importedCountMap.set(r.submission_id, Number(r.cnt) || 0);
+      }
+    }
+
+    const assignments: StudentAssignmentDetail[] =
+      asgIdx >= 0
+        ? ((batchResults[asgIdx]?.results ?? []) as StudentAssignmentRow[]).map((row) =>
+            this.mapStudentAssignmentRow(row, nowIso, importedCountMap),
+          )
+        : [];
+
+    // Map lesson materials
+    const materials: StudentLessonMaterial[] =
+      matIdx >= 0
+        ? ((batchResults[matIdx]?.results ?? []) as StudentLessonMaterialRow[]).map((row) => ({
+            id: row.id,
+            classId: row.class_id,
+            className: row.class_name,
+            classNameEn: row.class_name_en,
+            teacherName: row.teacher_name,
+            teacherNameEn: row.teacher_name_en,
+            stage: row.stage,
+            gradeLevel: row.grade_level,
+            subject: row.subject,
+            topic: row.topic,
+            durationMinutes: row.duration_minutes,
+            objectives: safeParseJson<string[]>(row.objectives_json, []),
+            keyPoints: safeParseJson<string[]>(row.key_points_json, []),
+            difficultPoints: safeParseJson<string[]>(row.difficult_points_json, []),
+            differentiatedExercises: safeParseJson<LessonPlanExercise[]>(
+              row.differentiated_exercises_json,
+              [],
+            ),
+            attachmentKeys: safeParseJson<string[]>(row.attachment_keys_json, []),
+            notes: row.notes,
+            updatedAt: row.updated_at,
+          }))
+        : [];
+
+    // Map timetable
+    const timetable: StudentTimetableSlot[] =
+      ttIdx >= 0
+        ? ((batchResults[ttIdx]?.results ?? []) as StudentTimetableSlotRow[])
+            .map((row) => ({
+              id: row.id,
+              classId: row.class_id,
+              className: row.class_name,
+              classNameEn: row.class_name_en,
+              teacherUserId: row.teacher_user_id,
+              dayOfWeek: row.day_of_week,
+              periodLabel: row.period_label,
+              startTime: row.start_time,
+              endTime: row.end_time,
+              subject: row.subject,
+              room: row.room,
+              note: row.note,
+              createdAt: row.created_at,
+              updatedAt: row.updated_at,
+            }))
+            .sort((a, b) => {
+              const d = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
+              if (d !== 0) return d;
+              return a.startTime.localeCompare(b.startTime);
+            })
+        : [];
+
+    // Map announcements
+    const allowedClassIdSet = new Set(classIds);
+    const announcements: AnnouncementItem[] = (
+      (batchResults[annIdx]?.results ?? []) as AnnouncementRow[]
+    )
+      .filter((row) => !row.class_id || allowedClassIdSet.has(row.class_id))
+      .map((row) => ({
+        id: row.id,
+        classId: row.class_id,
+        audience: row.audience,
+        titleZh: row.title_zh,
+        titleEn: row.title_en,
+        bodyZh: row.body_zh,
+        bodyEn: row.body_en,
+        priority: row.priority,
+        isPinned: Boolean(row.is_pinned),
+        authorId: row.author_user_id,
+        authorName: row.author_name,
+        authorNameEn: row.author_name_en,
+        publishedAt: row.published_at,
+        updatedAt: row.updated_at ?? null,
+        lastRemindedAt: row.last_reminded_at ?? null,
+        attachmentKey: row.attachment_key ?? null,
+        attachmentName: row.attachment_name ?? null,
+        attachmentMime: row.attachment_mime ?? null,
+      }));
+
+    // Map mistakes summary
+    let unmastered = 0;
+    let reviewing = 0;
+    let mastered = 0;
+    for (const r of (batchResults[mistakesStatusIdx]?.results ?? []) as Array<{
+      mastery_status: MistakeMasteryStatus;
+      cnt: number;
+    }>) {
+      const c = Number(r.cnt) || 0;
+      if (r.mastery_status === "unmastered") unmastered = c;
+      else if (r.mastery_status === "reviewing") reviewing = c;
+      else if (r.mastery_status === "mastered") mastered = c;
+    }
+    const dueRow = (batchResults[mistakesDueIdx]?.results?.[0] ?? null) as { cnt: number } | null;
+    const mistakesSummary = {
+      total: unmastered + reviewing + mastered,
+      unmastered,
+      reviewing,
+      mastered,
+      dueCount: Number(dueRow?.cnt ?? 0),
+    };
 
     // Filter R2 lesson materials to those matching enrolled courses/classes or general school demo materials
-    const db = this.requireDb();
-    let allowedCourseIds = new Set<string>();
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const courseRows = await db
-        .prepare(`SELECT id FROM subjects_courses WHERE class_id IN (${placeholders})`)
-        .bind(...classIds)
-        .all<{ id: string }>();
-      allowedCourseIds = new Set((courseRows.results ?? []).map((r) => r.id));
-    }
-    const allowedClassIdSet = new Set(classIds);
-    const r2Materials = allR2Materials.filter((item) => {
+    const allowedCourseIds = new Set(
+      courseIdx >= 0
+        ? ((batchResults[courseIdx]?.results ?? []) as Array<{ id: string }>).map((r) => r.id)
+        : [],
+    );
+    const r2Materials = resolvedR2Materials.filter((item) => {
       if (item.category !== "lesson-materials") return false;
       if (classIds.length === 0) return false;
       // Match by scope segment: schools/{schoolId}/lesson-materials/{scopeId}/...
@@ -388,114 +642,134 @@ export class StudentLearningHubService {
 
   // ==================== Published Assignments & Submissions ====================
 
-  async listStudentAssignments(student: AuthUser): Promise<StudentAssignmentDetail[]> {
+  private mapStudentAssignmentRow(
+    row: StudentAssignmentRow,
+    nowIso: string,
+    importedCountMap: Map<string, number>,
+  ): StudentAssignmentDetail {
+    const subStatus = row.submission_status ?? "pending";
+    const isOverdue =
+      Boolean(row.due_at) &&
+      nowIso > row.due_at &&
+      (subStatus === "pending" || subStatus === "late");
+
+    return {
+      id: row.id,
+      courseId: row.course_id,
+      classId: row.class_id,
+      className: row.class_name,
+      classNameEn: row.class_name_en,
+      courseNameZh: row.course_name_zh,
+      courseNameEn: row.course_name_en,
+      titleZh: row.title_zh,
+      titleEn: row.title_en,
+      descriptionZh: row.description_zh,
+      descriptionEn: row.description_en,
+      assignmentType: row.assignment_type || "homework",
+      attachmentKey: row.attachment_key ?? null,
+      questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
+      rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
+      dueAt: row.due_at,
+      publishAt: row.publish_at ?? null,
+      timeLimitMinutes: row.time_limit_minutes ?? null,
+      maxScore: row.max_score,
+      status: row.status,
+      submissionId: row.submission_id ?? null,
+      submissionContent: row.submission_content ?? "",
+      quizAnswers: safeParseJson<QuizAnswerItem[]>(row.submission_answers_json, []),
+      rubricScores: safeParseJson<RubricScoreItem[]>(row.submission_rubric_scores_json, []),
+      submissionAttachmentKey: row.submission_attachment_key ?? null,
+      submissionStatus: subStatus,
+      score: row.score ?? null,
+      feedback: row.feedback ?? null,
+      returnedAt: row.returned_at ?? null,
+      returnReason: row.return_reason ?? null,
+      revisionCount: row.revision_count ?? 0,
+      aiSuggestedScore: row.ai_suggested_score ?? null,
+      aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
+      submittedAt: row.submitted_at ?? null,
+      gradedAt: row.graded_at ?? null,
+      startedAt: row.started_at ?? null,
+      flaggedQuestionIds: safeParseJson<string[]>(row.flagged_question_ids_json, []),
+      isOverdue,
+      importedMistakeCount: row.submission_id ? (importedCountMap.get(row.submission_id) ?? 0) : 0,
+      textbookId: row.textbook_id ?? null,
+      chapterId: row.chapter_id ?? null,
+      textbookTitle: row.textbook_title ?? null,
+      textbookTitleEn: row.textbook_title_en ?? null,
+      chapterTitle: row.chapter_title ?? null,
+      chapterTitleEn: row.chapter_title_en ?? null,
+      knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
+    };
+  }
+
+  async listStudentAssignments(
+    student: AuthUser,
+    preloadedClassIds?: string[],
+    options?: { limit?: number },
+  ): Promise<StudentAssignmentDetail[]> {
     this.ensureStudent(student);
     const db = this.requireDb();
-    const classIds = await this.getEnrolledClassIds(student.id);
+    const classIds =
+      preloadedClassIds !== undefined
+        ? preloadedClassIds
+        : await this.getEnrolledClassIds(student.id);
     if (classIds.length === 0) return [];
 
+    const limitVal =
+      options?.limit && Number.isFinite(options.limit)
+        ? Math.min(500, Math.max(1, Math.floor(options.limit)))
+        : 100;
     const placeholders = classIds.map(() => "?").join(", ");
     const nowIso = new Date().toISOString();
-    const rows = await db
-      .prepare(
-        `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
-                a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
-                a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
-                a.textbook_id, a.chapter_id, a.knowledge_points_json,
-                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
-                sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
-                gc.class_name, gc.class_name_en,
-                s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
-                s.rubric_scores_json AS submission_rubric_scores_json,
-                s.attachment_key AS submission_attachment_key, s.status AS submission_status,
-                s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
-                s.submitted_at, s.graded_at, s.started_at, s.flagged_question_ids_json,
-                s.returned_at, s.return_reason, s.revision_count
-         FROM assignments a
-         JOIN subjects_courses sc ON sc.id = a.course_id
-         JOIN grades_classes gc ON gc.id = a.class_id
-         LEFT JOIN textbooks tb ON tb.id = a.textbook_id
-         LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
-         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
-         WHERE a.class_id IN (${placeholders})
-           AND a.status != 'draft'
-           AND (a.publish_at IS NULL OR a.publish_at <= ?)
-         ORDER BY a.due_at ASC, a.created_at DESC`,
-      )
-      .bind(student.id, ...classIds, nowIso)
-      .all<StudentAssignmentRow>();
 
-    const importedCountsRows = await db
-      .prepare(
-        `SELECT submission_id, COUNT(*) AS cnt
-         FROM student_mistakes
-         WHERE student_user_id = ? AND submission_id IS NOT NULL
-         GROUP BY submission_id`,
-      )
-      .bind(student.id)
-      .all<{ submission_id: string; cnt: number }>();
+    const [asgRes, importedRes] = await db.batch([
+      db
+        .prepare(
+          `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+                  a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
+                  a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
+                  a.textbook_id, a.chapter_id, a.knowledge_points_json,
+                  tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
+                  sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+                  gc.class_name, gc.class_name_en,
+                  s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
+                  s.rubric_scores_json AS submission_rubric_scores_json,
+                  s.attachment_key AS submission_attachment_key, s.status AS submission_status,
+                  s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+                  s.submitted_at, s.graded_at, s.started_at, s.flagged_question_ids_json,
+                  s.returned_at, s.return_reason, s.revision_count
+           FROM assignments a
+           JOIN subjects_courses sc ON sc.id = a.course_id
+           JOIN grades_classes gc ON gc.id = a.class_id
+           LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+           LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
+           LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+           WHERE a.class_id IN (${placeholders})
+             AND a.status != 'draft'
+             AND (a.publish_at IS NULL OR a.publish_at <= ?)
+           ORDER BY a.due_at ASC, a.created_at DESC
+           LIMIT ?`,
+        )
+        .bind(student.id, ...classIds, nowIso, limitVal),
+      db
+        .prepare(
+          `SELECT submission_id, COUNT(*) AS cnt
+           FROM student_mistakes
+           WHERE student_user_id = ? AND submission_id IS NOT NULL
+           GROUP BY submission_id`,
+        )
+        .bind(student.id),
+    ]);
 
     const importedCountMap = new Map<string, number>();
-    for (const r of importedCountsRows.results ?? []) {
+    for (const r of (importedRes?.results ?? []) as Array<{ submission_id: string; cnt: number }>) {
       importedCountMap.set(r.submission_id, Number(r.cnt) || 0);
     }
 
-    return (rows.results ?? []).map((row) => {
-      const subStatus = row.submission_status ?? "pending";
-      const isOverdue =
-        Boolean(row.due_at) &&
-        nowIso > row.due_at &&
-        (subStatus === "pending" || subStatus === "late");
-
-      return {
-        id: row.id,
-        courseId: row.course_id,
-        classId: row.class_id,
-        className: row.class_name,
-        classNameEn: row.class_name_en,
-        courseNameZh: row.course_name_zh,
-        courseNameEn: row.course_name_en,
-        titleZh: row.title_zh,
-        titleEn: row.title_en,
-        descriptionZh: row.description_zh,
-        descriptionEn: row.description_en,
-        assignmentType: row.assignment_type || "homework",
-        attachmentKey: row.attachment_key ?? null,
-        questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
-        rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
-        dueAt: row.due_at,
-        publishAt: row.publish_at ?? null,
-        timeLimitMinutes: row.time_limit_minutes ?? null,
-        maxScore: row.max_score,
-        status: row.status,
-        submissionId: row.submission_id ?? null,
-        submissionContent: row.submission_content ?? "",
-        quizAnswers: safeParseJson<QuizAnswerItem[]>(row.submission_answers_json, []),
-        rubricScores: safeParseJson<RubricScoreItem[]>(row.submission_rubric_scores_json, []),
-        submissionAttachmentKey: row.submission_attachment_key ?? null,
-        submissionStatus: subStatus,
-        score: row.score ?? null,
-        feedback: row.feedback ?? null,
-        returnedAt: row.returned_at ?? null,
-        returnReason: row.return_reason ?? null,
-        revisionCount: row.revision_count ?? 0,
-        aiSuggestedScore: row.ai_suggested_score ?? null,
-        aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
-        submittedAt: row.submitted_at ?? null,
-        gradedAt: row.graded_at ?? null,
-        startedAt: row.started_at ?? null,
-        flaggedQuestionIds: safeParseJson<string[]>(row.flagged_question_ids_json, []),
-        isOverdue,
-        importedMistakeCount: row.submission_id ? (importedCountMap.get(row.submission_id) ?? 0) : 0,
-        textbookId: row.textbook_id ?? null,
-        chapterId: row.chapter_id ?? null,
-        textbookTitle: row.textbook_title ?? null,
-        textbookTitleEn: row.textbook_title_en ?? null,
-        chapterTitle: row.chapter_title ?? null,
-        chapterTitleEn: row.chapter_title_en ?? null,
-        knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
-      };
-    });
+    return ((asgRes?.results ?? []) as StudentAssignmentRow[]).map((row) =>
+      this.mapStudentAssignmentRow(row, nowIso, importedCountMap),
+    );
   }
 
   async startAssignmentAttempt(
@@ -897,143 +1171,6 @@ export class StudentLearningHubService {
       aiSuggestedScore: row!.ai_suggested_score ?? null,
       aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
     };
-  }
-
-  // ==================== Class Materials, Timetable & Announcements ====================
-
-  private async listStudentMaterials(
-    student: AuthUser,
-    classIds: string[],
-  ): Promise<StudentLessonMaterial[]> {
-    if (classIds.length === 0) return [];
-    const db = this.requireDb();
-    const placeholders = classIds.map(() => "?").join(", ");
-    const rows = await db
-      .prepare(
-        `SELECT lp.id, lp.class_id, lp.stage, lp.grade_level, lp.subject, lp.topic,
-                lp.duration_minutes, lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
-                lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at,
-                gc.class_name, gc.class_name_en,
-                u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
-         FROM lesson_plans lp
-         JOIN grades_classes gc ON gc.id = lp.class_id
-         JOIN users u ON u.id = lp.teacher_user_id
-         WHERE lp.school_id = ? AND lp.class_id IN (${placeholders})
-         ORDER BY lp.updated_at DESC`,
-      )
-      .bind(student.schoolId, ...classIds)
-      .all<StudentLessonMaterialRow>();
-
-    return (rows.results ?? []).map((row) => ({
-      id: row.id,
-      classId: row.class_id,
-      className: row.class_name,
-      classNameEn: row.class_name_en,
-      teacherName: row.teacher_name,
-      teacherNameEn: row.teacher_name_en,
-      stage: row.stage,
-      gradeLevel: row.grade_level,
-      subject: row.subject,
-      topic: row.topic,
-      durationMinutes: row.duration_minutes,
-      objectives: safeParseJson<string[]>(row.objectives_json, []),
-      keyPoints: safeParseJson<string[]>(row.key_points_json, []),
-      difficultPoints: safeParseJson<string[]>(row.difficult_points_json, []),
-      differentiatedExercises: safeParseJson<LessonPlanExercise[]>(
-        row.differentiated_exercises_json,
-        [],
-      ),
-      attachmentKeys: safeParseJson<string[]>(row.attachment_keys_json, []),
-      notes: row.notes,
-      updatedAt: row.updated_at,
-    }));
-  }
-
-  private async listStudentTimetable(
-    student: AuthUser,
-    classIds: string[],
-  ): Promise<StudentTimetableSlot[]> {
-    if (classIds.length === 0) return [];
-    const db = this.requireDb();
-    const placeholders = classIds.map(() => "?").join(", ");
-    const rows = await db
-      .prepare(
-        `SELECT ts.*, gc.class_name, gc.class_name_en
-         FROM class_timetable_slots ts
-         JOIN grades_classes gc ON gc.id = ts.class_id
-         WHERE ts.school_id = ? AND ts.class_id IN (${placeholders})`,
-      )
-      .bind(student.schoolId, ...classIds)
-      .all<StudentTimetableSlotRow>();
-
-    return (rows.results ?? [])
-      .map((row) => ({
-        id: row.id,
-        classId: row.class_id,
-        className: row.class_name,
-        classNameEn: row.class_name_en,
-        teacherUserId: row.teacher_user_id,
-        dayOfWeek: row.day_of_week,
-        periodLabel: row.period_label,
-        startTime: row.start_time,
-        endTime: row.end_time,
-        subject: row.subject,
-        room: row.room,
-        note: row.note,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
-      }))
-      .sort((a, b) => {
-        const d = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
-        if (d !== 0) return d;
-        return a.startTime.localeCompare(b.startTime);
-      });
-  }
-
-  private async listStudentAnnouncements(
-    student: AuthUser,
-    classIds: string[],
-  ): Promise<AnnouncementItem[]> {
-    const db = this.requireDb();
-    const rows = await db
-      .prepare(
-        `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
-                an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
-                an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
-                u.display_name AS author_name, u.display_name_en AS author_name_en
-         FROM announcements an
-         JOIN users u ON u.id = an.author_user_id
-         WHERE an.school_id = ?
-           AND an.audience IN ('all', 'students')
-         ORDER BY an.is_pinned DESC, an.published_at DESC
-         LIMIT 50`,
-      )
-      .bind(student.schoolId)
-      .all<AnnouncementRow>();
-
-    const classSet = new Set(classIds);
-    return (rows.results ?? [])
-      .filter((row) => !row.class_id || classSet.has(row.class_id))
-      .map((row) => ({
-        id: row.id,
-        classId: row.class_id,
-        audience: row.audience,
-        titleZh: row.title_zh,
-        titleEn: row.title_en,
-        bodyZh: row.body_zh,
-        bodyEn: row.body_en,
-        priority: row.priority,
-        isPinned: Boolean(row.is_pinned),
-        authorId: row.author_user_id,
-        authorName: row.author_name,
-        authorNameEn: row.author_name_en,
-        publishedAt: row.published_at,
-        updatedAt: row.updated_at ?? null,
-        lastRemindedAt: row.last_reminded_at ?? null,
-        attachmentKey: row.attachment_key ?? null,
-        attachmentName: row.attachment_name ?? null,
-        attachmentMime: row.attachment_mime ?? null,
-      }));
   }
 
   // ==================== Mistake Notebook (智能错题本) ====================
@@ -1806,17 +1943,22 @@ export class StudentLearningHubService {
       }
     }
 
-    let totalEarned = 0;
-    const results: PracticeAnswerResult[] = [];
+    const results = new Array<PracticeAnswerResult>(questions.length);
+    const pendingAiTasks: Array<{
+      index: number;
+      question: PracticeQuestionItem;
+      studentAnswer: string;
+    }> = [];
+    const canUseAiGrading = Boolean(aiContext?.registry && aiContext.provider !== "mock");
 
-    for (const q of questions) {
+    for (let index = 0; index < questions.length; index += 1) {
+      const q = questions[index];
       const studentAnswer = answerMap.get(q.id) ?? "";
 
       if (q.type === "multiple-choice") {
         const isCorrect = gradeMultipleChoiceAnswer(studentAnswer, q);
         const earnedPoints = isCorrect ? q.points : 0;
-        totalEarned += earnedPoints;
-        results.push({
+        results[index] = {
           questionId: q.id,
           studentAnswer,
           isCorrect,
@@ -1825,56 +1967,88 @@ export class StudentLearningHubService {
           feedback: isCorrect
             ? "回答正确，思路清晰！"
             : `选项有误，建议对照解析复盘关键步骤：${q.explanation}`,
-        });
+        };
         continue;
       }
 
-      // Subjective question: exact match -> AI semantic grading (if real provider available) -> deterministic key-point fallback
+      // Subjective question: exact match -> AI semantic grading (bounded concurrency pool) -> deterministic key-point fallback
       const normStudent = normalizeAnswerForCheck(studentAnswer);
       const normRef = normalizeAnswerForCheck(q.referenceAnswer);
 
-      let graded: { isCorrect: boolean; earnedPoints: number; feedback: string };
       if (!normStudent) {
-        graded = {
+        results[index] = {
+          questionId: q.id,
+          studentAnswer,
           isCorrect: false,
           earnedPoints: 0,
+          maxPoints: q.points,
           feedback: `未作答，建议对照解析复盘关键步骤：${q.explanation}`,
         };
       } else if (normRef && (normStudent === normRef || normStudent.includes(normRef))) {
-        graded = {
+        results[index] = {
+          questionId: q.id,
+          studentAnswer,
           isCorrect: true,
           earnedPoints: q.points,
+          maxPoints: q.points,
           feedback: "回答正确，思路清晰！",
         };
+      } else if (canUseAiGrading) {
+        pendingAiTasks.push({ index, question: q, studentAnswer });
       } else {
-        let aiGraded: { isCorrect: boolean; earnedPoints: number; feedback: string } | null = null;
-        if (aiContext?.registry && aiContext.provider !== "mock") {
-          aiGraded = await gradePracticeSubjectiveAnswer(aiContext.registry, {
-            subject: row.subject,
-            questionPrompt: q.prompt,
-            referenceAnswer: q.referenceAnswer,
-            explanation: q.explanation,
-            studentAnswer,
-            maxPoints: q.points,
-            provider: aiContext.provider,
-            model: aiContext.model,
-            apiKey: aiContext.apiKey,
-            baseUrl: aiContext.baseUrl,
-            locale: aiContext.locale,
-          });
-        }
-        graded = aiGraded ?? gradeSubjectiveByKeyPoints(studentAnswer, q);
+        const graded = gradeSubjectiveByKeyPoints(studentAnswer, q);
+        results[index] = {
+          questionId: q.id,
+          studentAnswer,
+          isCorrect: graded.isCorrect,
+          earnedPoints: graded.earnedPoints,
+          maxPoints: q.points,
+          feedback: graded.feedback,
+        };
       }
+    }
 
-      totalEarned += graded.earnedPoints;
-      results.push({
-        questionId: q.id,
-        studentAnswer,
-        isCorrect: graded.isCorrect,
-        earnedPoints: graded.earnedPoints,
-        maxPoints: q.points,
-        feedback: graded.feedback,
-      });
+    if (pendingAiTasks.length > 0 && aiContext?.registry) {
+      const registry = aiContext.registry;
+      await runWithConcurrency(
+        pendingAiTasks,
+        PRACTICE_AI_GRADING_CONCURRENCY,
+        async ({ index, question: q, studentAnswer }) => {
+          let aiGraded: { isCorrect: boolean; earnedPoints: number; feedback: string } | null =
+            null;
+          try {
+            aiGraded = await gradePracticeSubjectiveAnswer(registry, {
+              subject: row.subject,
+              questionPrompt: q.prompt,
+              referenceAnswer: q.referenceAnswer,
+              explanation: q.explanation,
+              studentAnswer,
+              maxPoints: q.points,
+              provider: aiContext.provider,
+              model: aiContext.model,
+              apiKey: aiContext.apiKey,
+              baseUrl: aiContext.baseUrl,
+              locale: aiContext.locale,
+            });
+          } catch {
+            aiGraded = null;
+          }
+          const graded = aiGraded ?? gradeSubjectiveByKeyPoints(studentAnswer, q);
+          results[index] = {
+            questionId: q.id,
+            studentAnswer,
+            isCorrect: graded.isCorrect,
+            earnedPoints: graded.earnedPoints,
+            maxPoints: q.points,
+            feedback: graded.feedback,
+          };
+        },
+      );
+    }
+
+    let totalEarned = 0;
+    for (const r of results) {
+      totalEarned += r.earnedPoints;
     }
 
     const now = new Date().toISOString();
@@ -2331,28 +2505,171 @@ export class StudentLearningHubService {
   async getStudentProgress(student: AuthUser): Promise<StudentProgressResponse> {
     this.ensureStudent(student);
     const db = this.requireDb();
-    const assignments = await this.listStudentAssignments(student);
-    const mistakes = await this.listMistakes(student);
-    const practiceSessions = await this.listPracticeSessions(student);
+    const classIds = await this.getEnrolledClassIds(student.id);
+    const hasClasses = classIds.length > 0;
+    const placeholders = classIds.map(() => "?").join(", ");
+    const nowIso = new Date().toISOString();
 
-    const totalAssignments = assignments.length;
-    const completedAssignments = assignments.filter(
-      (a) =>
-        a.submissionStatus === "submitted" ||
-        a.submissionStatus === "graded" ||
-        a.submissionStatus === "late",
-    ).length;
-    const gradedList = assignments.filter(
-      (a) => a.submissionStatus === "graded" && typeof a.score === "number",
+    // Execute all scalar/aggregated progress queries in a single D1 batch (zero large JSON parsing)
+    const batchStmts: D1PreparedStatement[] = [];
+    let asgIdx = -1;
+    let courseIdx = -1;
+    let peerIdx = -1;
+
+    if (hasClasses) {
+      asgIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.course_id, a.title_zh, a.title_en, a.due_at, a.max_score,
+                    sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+                    s.status AS submission_status, s.score, s.submitted_at, s.graded_at
+             FROM assignments a
+             JOIN subjects_courses sc ON sc.id = a.course_id
+             LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+             WHERE a.class_id IN (${placeholders})
+               AND a.status != 'draft'
+               AND (a.publish_at IS NULL OR a.publish_at <= ?)
+             ORDER BY a.due_at ASC, a.created_at DESC`,
+          )
+          .bind(student.id, ...classIds, nowIso),
+      );
+
+      courseIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT id, name_zh, name_en FROM subjects_courses WHERE class_id IN (${placeholders}) ORDER BY id ASC`,
+          )
+          .bind(...classIds),
+      );
+
+      peerIdx = batchStmts.length;
+      batchStmts.push(
+        db
+          .prepare(
+            `SELECT s.score, a.max_score
+             FROM submissions s
+             JOIN assignments a ON a.id = s.assignment_id
+             WHERE a.class_id IN (${placeholders})
+               AND s.status = 'graded'
+               AND s.score IS NOT NULL
+               AND a.max_score > 0`,
+          )
+          .bind(...classIds),
+      );
+    }
+
+    const mistakesAggIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT course_id, subject, mastery_status, COUNT(*) AS cnt
+           FROM student_mistakes
+           WHERE student_user_id = ?
+           GROUP BY course_id, subject, mastery_status`,
+        )
+        .bind(student.id),
     );
+
+    const practiceCountIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM student_practice_sessions
+           WHERE student_user_id = ? AND status = 'completed'`,
+        )
+        .bind(student.id),
+    );
+
+    const attendanceIdx = batchStmts.length;
+    batchStmts.push(
+      db
+        .prepare(
+          `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+                  u.display_name AS student_name, u.display_name_en AS student_name_en
+           FROM attendance_records ar
+           JOIN users u ON u.id = ar.student_user_id
+           WHERE ar.student_user_id = ?
+           ORDER BY ar.record_date DESC
+           LIMIT 50`,
+        )
+        .bind(student.id),
+    );
+
+    const batchResults = await db.batch(batchStmts);
+
+    const assignmentRows =
+      asgIdx >= 0
+        ? ((batchResults[asgIdx]?.results ?? []) as Array<{
+            id: string;
+            course_id: string;
+            title_zh: string;
+            title_en: string;
+            due_at: string;
+            max_score: number;
+            course_name_zh: string;
+            course_name_en: string;
+            submission_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
+            score: number | null;
+            submitted_at: string | null;
+            graded_at: string | null;
+          }>)
+        : [];
+
+    const totalAssignments = assignmentRows.length;
+    let completedAssignments = 0;
+    let pendingAssignments = 0;
+    let overdueAssignments = 0;
+    const gradedList: Array<{
+      id: string;
+      courseId: string;
+      courseNameZh: string;
+      courseNameEn: string;
+      titleZh: string;
+      titleEn: string;
+      score: number;
+      maxScore: number;
+      gradedAt: string;
+    }> = [];
+
+    for (const row of assignmentRows) {
+      const subStatus = row.submission_status ?? "pending";
+      const isOverdue =
+        Boolean(row.due_at) &&
+        nowIso > row.due_at &&
+        (subStatus === "pending" || subStatus === "late");
+      if (subStatus === "submitted" || subStatus === "graded" || subStatus === "late") {
+        completedAssignments += 1;
+      }
+      if (subStatus === "pending") {
+        pendingAssignments += 1;
+      }
+      if (isOverdue) {
+        overdueAssignments += 1;
+      }
+      if (subStatus === "graded" && typeof row.score === "number") {
+        gradedList.push({
+          id: row.id,
+          courseId: row.course_id,
+          courseNameZh: row.course_name_zh,
+          courseNameEn: row.course_name_en,
+          titleZh: row.title_zh,
+          titleEn: row.title_en,
+          score: row.score,
+          maxScore: row.max_score,
+          gradedAt: row.graded_at || row.submitted_at || row.due_at,
+        });
+      }
+    }
+
     const gradedAssignments = gradedList.length;
-    const pendingAssignments = assignments.filter((a) => a.submissionStatus === "pending").length;
-    const overdueAssignments = assignments.filter((a) => a.isOverdue).length;
     const completionRate =
       totalAssignments > 0 ? Math.round((completedAssignments / totalAssignments) * 100) : 0;
 
     const scorePercents = gradedList.map((a) =>
-      a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0,
+      a.maxScore > 0 ? Math.round((a.score / a.maxScore) * 100) : 0,
     );
     const averageScorePercent =
       scorePercents.length > 0
@@ -2366,15 +2683,14 @@ export class StudentLearningHubService {
         titleZh: a.titleZh,
         titleEn: a.titleEn,
         subject: a.courseNameZh,
-        score: a.score ?? 0,
+        score: a.score,
         maxScore: a.maxScore,
-        percent: a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0,
-        gradedAt: a.gradedAt || a.submittedAt || a.dueAt,
+        percent: a.maxScore > 0 ? Math.round((a.score / a.maxScore) * 100) : 0,
+        gradedAt: a.gradedAt,
       }))
       .sort((a, b) => a.gradedAt.localeCompare(b.gradedAt));
 
-    // Subject Mastery combining enrolled courses + graded assignments + mistake mastery
-    const classIds = await this.getEnrolledClassIds(student.id);
+    // Subject Mastery combining enrolled courses + graded assignments + SQL-aggregated mistake mastery
     const subjectMap = new Map<
       string,
       {
@@ -2387,17 +2703,37 @@ export class StudentLearningHubService {
       }
     >();
 
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const courseRows = await db
-        .prepare(
-          `SELECT id, name_zh, name_en FROM subjects_courses WHERE class_id IN (${placeholders}) ORDER BY id ASC`,
-        )
-        .bind(...classIds)
-        .all<{ id: string; name_zh: string; name_en: string }>();
+    // O(1) lookup indexes + per-request substring fallback cache (eliminates O(M * S) scans)
+    const exactSubjectIndex = new Map<string, string>();
+    const exactSubjectEnLowerIndex = new Map<string, string>();
+    const registerSubjectEntry = (
+      key: string,
+      entry: {
+        subject: string;
+        subjectEn: string;
+        courseId?: string;
+        scorePercents: number[];
+        mistakesTotal: number;
+        mistakesMastered: number;
+      },
+    ) => {
+      subjectMap.set(key, entry);
+      if (!exactSubjectIndex.has(entry.subject)) {
+        exactSubjectIndex.set(entry.subject, key);
+      }
+      const lowerEn = entry.subjectEn.toLowerCase();
+      if (!exactSubjectEnLowerIndex.has(lowerEn)) {
+        exactSubjectEnLowerIndex.set(lowerEn, key);
+      }
+    };
 
-      for (const c of courseRows.results ?? []) {
-        subjectMap.set(c.id, {
+    if (courseIdx >= 0) {
+      for (const c of (batchResults[courseIdx]?.results ?? []) as Array<{
+        id: string;
+        name_zh: string;
+        name_en: string;
+      }>) {
+        registerSubjectEntry(c.id, {
           subject: c.name_zh,
           subjectEn: c.name_en,
           courseId: c.id,
@@ -2411,7 +2747,7 @@ export class StudentLearningHubService {
     for (const a of gradedList) {
       const key = a.courseId;
       if (!subjectMap.has(key)) {
-        subjectMap.set(key, {
+        registerSubjectEntry(key, {
           subject: a.courseNameZh,
           subjectEn: a.courseNameEn,
           courseId: a.courseId,
@@ -2420,23 +2756,60 @@ export class StudentLearningHubService {
           mistakesMastered: 0,
         });
       }
-      const pct = a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0;
+      const pct = a.maxScore > 0 ? Math.round((a.score / a.maxScore) * 100) : 0;
       subjectMap.get(key)!.scorePercents.push(pct);
     }
 
-    for (const m of mistakes) {
-      const matchedKey =
-        m.courseId && subjectMap.has(m.courseId)
-          ? m.courseId
-          : [...subjectMap.entries()].find(
-              ([, entry]) =>
-                entry.subject.includes(m.subject) ||
-                m.subject.includes(entry.subject) ||
-                entry.subjectEn.toLowerCase().includes(m.subject.toLowerCase()),
-            )?.[0] ?? `subj_${m.subject}`;
+    const mistakeAggRows = (batchResults[mistakesAggIdx]?.results ?? []) as Array<{
+      course_id: string | null;
+      subject: string;
+      mastery_status: MistakeMasteryStatus;
+      cnt: number;
+    }>;
+
+    const subjectMatchCache = new Map<string, string>();
+    let totalMistakes = 0;
+    let unmastered = 0;
+    let reviewing = 0;
+    let mastered = 0;
+
+    for (const m of mistakeAggRows) {
+      const count = Number(m.cnt ?? 0);
+      totalMistakes += count;
+      if (m.mastery_status === "unmastered") unmastered += count;
+      else if (m.mastery_status === "reviewing") reviewing += count;
+      else if (m.mastery_status === "mastered") mastered += count;
+
+      let matchedKey: string | undefined;
+      if (m.course_id && subjectMap.has(m.course_id)) {
+        matchedKey = m.course_id;
+      } else {
+        matchedKey =
+          exactSubjectIndex.get(m.subject) ??
+          exactSubjectEnLowerIndex.get(m.subject.toLowerCase()) ??
+          subjectMatchCache.get(m.subject);
+
+        if (!matchedKey) {
+          const lowerSubj = m.subject.toLowerCase();
+          for (const [k, entry] of subjectMap.entries()) {
+            if (
+              entry.subject.includes(m.subject) ||
+              m.subject.includes(entry.subject) ||
+              entry.subjectEn.toLowerCase().includes(lowerSubj)
+            ) {
+              matchedKey = k;
+              break;
+            }
+          }
+          if (!matchedKey) {
+            matchedKey = `subj_${m.subject}`;
+          }
+          subjectMatchCache.set(m.subject, matchedKey);
+        }
+      }
 
       if (!subjectMap.has(matchedKey)) {
-        subjectMap.set(matchedKey, {
+        registerSubjectEntry(matchedKey, {
           subject: m.subject,
           subjectEn: m.subject,
           mistakesTotal: 0,
@@ -2445,9 +2818,9 @@ export class StudentLearningHubService {
         });
       }
       const entry = subjectMap.get(matchedKey)!;
-      entry.mistakesTotal += 1;
-      if (m.masteryStatus === "mastered") {
-        entry.mistakesMastered += 1;
+      entry.mistakesTotal += count;
+      if (m.mastery_status === "mastered") {
+        entry.mistakesMastered += count;
       }
     }
 
@@ -2484,13 +2857,11 @@ export class StudentLearningHubService {
       };
     });
 
-    const unmastered = mistakes.filter((m) => m.masteryStatus === "unmastered").length;
-    const reviewing = mistakes.filter((m) => m.masteryStatus === "reviewing").length;
-    const mastered = mistakes.filter((m) => m.masteryStatus === "mastered").length;
-    const masteryRate = mistakes.length > 0 ? Math.round((mastered / mistakes.length) * 100) : 100;
-    const practiceSessionsCompleted = practiceSessions.filter(
-      (p) => p.status === "completed",
-    ).length;
+    const masteryRate = totalMistakes > 0 ? Math.round((mastered / totalMistakes) * 100) : 100;
+    const practiceCountRow = (batchResults[practiceCountIdx]?.results?.[0] ?? null) as {
+      cnt: number;
+    } | null;
+    const practiceSessionsCompleted = Number(practiceCountRow?.cnt ?? 0);
 
     const overallMasteryPercent =
       subjectMastery.length > 0
@@ -2500,20 +2871,8 @@ export class StudentLearningHubService {
         : averageScorePercent ?? 0;
 
     // Attendance summary across enrolled classes
-    const attendanceRows = await db
-      .prepare(
-        `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
-                u.display_name AS student_name, u.display_name_en AS student_name_en
-         FROM attendance_records ar
-         JOIN users u ON u.id = ar.student_user_id
-         WHERE ar.student_user_id = ?
-         ORDER BY ar.record_date DESC
-         LIMIT 50`,
-      )
-      .bind(student.id)
-      .all<AttendanceRow>();
-
-    const recentAttendance: AttendanceItem[] = (attendanceRows.results ?? []).map((r) => ({
+    const attendanceRows = (batchResults[attendanceIdx]?.results ?? []) as AttendanceRow[];
+    const recentAttendance: AttendanceItem[] = attendanceRows.map((r) => ({
       id: r.id,
       classId: r.class_id,
       studentId: r.student_user_id,
@@ -2538,24 +2897,12 @@ export class StudentLearningHubService {
     const scoreTrendStats = computeScoreTrendRegression(scoreTrend.map((p) => p.percent));
 
     let classAnonymousDistribution = null;
-    if (classIds.length > 0) {
-      const placeholders = classIds.map(() => "?").join(", ");
-      const peerScoreRows = await db
-        .prepare(
-          `SELECT s.score, a.max_score
-           FROM submissions s
-           JOIN assignments a ON a.id = s.assignment_id
-           WHERE a.class_id IN (${placeholders})
-             AND s.status = 'graded'
-             AND s.score IS NOT NULL
-             AND a.max_score > 0`,
-        )
-        .bind(...classIds)
-        .all<{ score: number; max_score: number }>();
-
-      const peerPercents = (peerScoreRows.results ?? []).map((r) =>
-        Math.round((r.score / r.max_score) * 100),
-      );
+    if (peerIdx >= 0) {
+      const peerScoreRows = (batchResults[peerIdx]?.results ?? []) as Array<{
+        score: number;
+        max_score: number;
+      }>;
+      const peerPercents = peerScoreRows.map((r) => Math.round((r.score / r.max_score) * 100));
       classAnonymousDistribution = computeScoreDistribution(peerPercents);
     }
 
@@ -2573,7 +2920,7 @@ export class StudentLearningHubService {
       subjectMastery,
       scoreTrend,
       mistakesSummary: {
-        total: mistakes.length,
+        total: totalMistakes,
         unmastered,
         reviewing,
         mastered,
@@ -2594,6 +2941,29 @@ export class StudentLearningHubService {
       classAnonymousDistribution,
     };
   }
+}
+
+const PRACTICE_AI_GRADING_CONCURRENCY = 4;
+
+async function runWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const concurrency = Math.max(1, Math.min(limit, items.length));
+  let nextIndex = 0;
+
+  const runners = Array.from({ length: concurrency }, async () => {
+    while (true) {
+      const current = nextIndex;
+      if (current >= items.length) break;
+      nextIndex += 1;
+      await worker(items[current]);
+    }
+  });
+
+  await Promise.all(runners);
 }
 
 // ==================== Internal Row Types & Mappers ====================
