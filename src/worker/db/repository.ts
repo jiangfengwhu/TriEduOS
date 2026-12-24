@@ -316,10 +316,11 @@ export class TriEduRepository {
       const assignmentRows = await this.db
         .prepare(
           `SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
-                  a.due_at, a.max_score, a.status,
+                  a.attachment_key, a.due_at, a.max_score, a.status,
                   sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                   s.status AS submission_status, s.score, s.feedback,
-                  (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded')) AS submitted_count
+                  (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count,
+                  (SELECT COUNT(DISTINCT ce.student_user_id) FROM class_enrollments ce WHERE ce.class_id = a.class_id) AS enrolled_count
            FROM assignments a
            JOIN subjects_courses sc ON sc.id = a.course_id
            LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
@@ -335,6 +336,7 @@ export class TriEduRepository {
           title_en: string;
           description_zh: string;
           description_en: string;
+          attachment_key: string | null;
           due_at: string;
           max_score: number;
           status: "draft" | "published" | "closed";
@@ -344,6 +346,7 @@ export class TriEduRepository {
           score: number | null;
           feedback: string | null;
           submitted_count: number;
+          enrolled_count: number;
         }>();
 
       const assignments: AssignmentItem[] = (assignmentRows.results ?? [])
@@ -352,17 +355,20 @@ export class TriEduRepository {
           if (role === "teacher") {
             return row.teacher_user_id === authUser.id || scopedClassIds.has(row.class_id);
           }
+          if (row.status === "draft") return false;
           return scopedClassIds.has(row.class_id);
         })
         .map((row) => ({
           id: row.id,
           courseId: row.course_id,
+          classId: row.class_id,
           courseNameZh: row.course_name_zh,
           courseNameEn: row.course_name_en,
           titleZh: row.title_zh,
           titleEn: row.title_en,
           descriptionZh: row.description_zh,
           descriptionEn: row.description_en,
+          attachmentKey: row.attachment_key ?? null,
           dueAt: row.due_at,
           maxScore: row.max_score,
           status: row.status,
@@ -370,7 +376,7 @@ export class TriEduRepository {
           score: row.score,
           feedback: row.feedback,
           submittedCount: row.submitted_count,
-          totalStudents: Math.max(2, row.submitted_count),
+          totalStudents: Math.max(row.enrolled_count || 0, row.submitted_count),
         }));
 
       const attendanceRows = await this.db
@@ -413,25 +419,27 @@ export class TriEduRepository {
 
       const announcementRows = await this.db
         .prepare(
-          `SELECT an.id, an.class_id, an.audience, an.title_zh, an.title_en, an.body_zh, an.body_en,
-                  an.priority, an.published_at,
+          `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en, an.body_zh, an.body_en,
+                  an.priority, an.is_pinned, an.published_at,
                   u.display_name AS author_name, u.display_name_en AS author_name_en
            FROM announcements an
            JOIN users u ON u.id = an.author_user_id
            WHERE an.school_id = ?
-           ORDER BY an.published_at DESC
-           LIMIT 20`,
+           ORDER BY an.is_pinned DESC, an.published_at DESC
+           LIMIT 30`,
         )
         .bind(schoolRow.id)
         .all<{
           id: string;
           class_id: string | null;
+          author_user_id: string;
           audience: "all" | "teachers" | "students" | "parents";
           title_zh: string;
           title_en: string;
           body_zh: string;
           body_en: string;
           priority: "normal" | "important" | "urgent";
+          is_pinned?: number;
           published_at: string;
           author_name: string;
           author_name_en: string;
@@ -445,12 +453,15 @@ export class TriEduRepository {
         })
         .map((row) => ({
           id: row.id,
+          classId: row.class_id,
           audience: row.audience,
           titleZh: row.title_zh,
           titleEn: row.title_en,
           bodyZh: row.body_zh,
           bodyEn: row.body_en,
           priority: row.priority,
+          isPinned: row.is_pinned === 1,
+          authorId: row.author_user_id,
           authorName: row.author_name,
           authorNameEn: row.author_name_en,
           publishedAt: row.published_at,
