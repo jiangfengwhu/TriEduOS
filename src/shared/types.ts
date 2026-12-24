@@ -207,6 +207,8 @@ export interface AssignmentQuestion {
   prompt: string;
   points: number;
   type: "short-answer" | "multiple-choice" | "problem-solving";
+  options?: string[];
+  allowMultiple?: boolean;
   answerKey?: string;
 }
 
@@ -239,6 +241,7 @@ export interface AssignmentItem {
   dueAt: string;
   publishAt?: string | null;
   isScheduled?: boolean;
+  timeLimitMinutes?: number | null;
   maxScore: number;
   status: "draft" | "published" | "closed";
   submissionStatus?: SubmissionStatus;
@@ -345,7 +348,7 @@ export interface HomeSchoolMessageItem {
 
 export interface StorageObjectSummary {
   key: string;
-  category: "homework" | "lesson-materials" | "avatars" | "announcements";
+  category: "homework" | "lesson-materials" | "avatars" | "announcements" | "mistake-photos";
   filename: string;
   size: number;
   contentType: string;
@@ -452,6 +455,7 @@ export interface CreateAssignmentRequest {
   assignmentType?: "homework" | "quiz";
   dueAt: string;
   publishAt?: string | null;
+  timeLimitMinutes?: number | null;
   targetClassIds?: string[];
   maxScore?: number;
   status?: "draft" | "published" | "closed";
@@ -581,6 +585,26 @@ export interface GradebookStudentRow {
   gradedCount: number;
   totalAssignments: number;
   masteryLevel: "excellent" | "proficient" | "developing" | "needs-support" | "no-data";
+  zScore?: number | null;
+  isOutlier?: boolean;
+}
+
+export interface ScoreDistributionStats {
+  count: number;
+  mean: number;
+  median: number;
+  stdDev: number;
+  q1: number;
+  q3: number;
+  iqr: number;
+  min: number;
+  max: number;
+}
+
+export interface ScoreTrendStats {
+  slope: number;
+  intercept: number;
+  direction: "improving" | "stable" | "declining";
 }
 
 export interface GradebookWeakPoint {
@@ -603,6 +627,8 @@ export interface GradebookResponse {
   assignments: GradebookAssignmentSummary[];
   students: GradebookStudentRow[];
   weakPoints: GradebookWeakPoint[];
+  statistics?: ScoreDistributionStats | null;
+  scoreClusters?: number[][];
 }
 
 export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
@@ -810,6 +836,8 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;
   gradedAt: string | null;
+  startedAt?: string | null;
+  flaggedQuestionIds?: string[];
   isOverdue: boolean;
   importedMistakeCount?: number;
 }
@@ -818,6 +846,17 @@ export interface StudentSubmitAssignmentRequest {
   content?: string;
   quizAnswers?: QuizAnswerItem[];
   attachmentKey?: string | null;
+  flaggedQuestionIds?: string[];
+}
+
+export interface StartAssignmentResponse {
+  submissionId: string;
+  assignmentId: string;
+  startedAt: string;
+  timeLimitMinutes: number | null;
+  deadlineAt: string | null;
+  serverNow: string;
+  flaggedQuestionIds: string[];
 }
 
 export interface StudentLessonMaterial {
@@ -848,6 +887,20 @@ export interface StudentTimetableSlot extends TimetableSlot {
 
 export type MistakeDifficulty = "easy" | "medium" | "hard";
 export type MistakeMasteryStatus = "unmastered" | "reviewing" | "mastered";
+export type FsrsRating = 1 | 2 | 3 | 4;
+
+export interface MistakeFsrsState {
+  dueAt: string | null;
+  state: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  scheduledDays: number;
+  learningSteps: number;
+  lastReviewAt: string | null;
+  retrievability: number;
+}
 
 export interface MistakeNotebookItem {
   id: string;
@@ -865,9 +918,12 @@ export interface MistakeNotebookItem {
   difficulty: MistakeDifficulty;
   masteryStatus: MistakeMasteryStatus;
   notes: string;
+  imageKey?: string | null;
   sourceType: "manual" | "submission";
   practiceCount: number;
   lastPracticedAt: string | null;
+  dueAt?: string | null;
+  fsrs?: MistakeFsrsState;
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;
@@ -885,6 +941,7 @@ export interface CreateMistakeRequest {
   submissionId?: string | null;
   textbookId?: string | null;
   chapterId?: string | null;
+  imageKey?: string | null;
   subject: string;
   knowledgePoint: string;
   questionText: string;
@@ -899,6 +956,7 @@ export interface CreateMistakeRequest {
 export interface UpdateMistakeRequest {
   textbookId?: string | null;
   chapterId?: string | null;
+  imageKey?: string | null;
   subject?: string;
   knowledgePoint?: string;
   questionText?: string;
@@ -908,6 +966,35 @@ export interface UpdateMistakeRequest {
   difficulty?: MistakeDifficulty;
   masteryStatus?: MistakeMasteryStatus;
   notes?: string;
+}
+
+export interface ReviewMistakeRequest {
+  rating: FsrsRating;
+  elapsedMs?: number;
+}
+
+export interface DueMistakesResponse {
+  items: MistakeNotebookItem[];
+  dueCount: number;
+  totalCount: number;
+}
+
+export interface RecognizeMistakePhotoRequest extends AIRequestProviderConfig {
+  imageKey?: string;
+  imageDataUrl?: string;
+}
+
+export interface RecognizeMistakePhotoResponse {
+  recognized: boolean;
+  reason?: string;
+  draft: {
+    subject: string;
+    knowledgePoint: string;
+    questionText: string;
+    studentAnswer: string;
+    correctAnswer: string;
+    errorReason: string;
+  } | null;
 }
 
 export interface ImportMistakeFromSubmissionRequest {
@@ -1051,6 +1138,7 @@ export interface StudentHubResponse {
     unmastered: number;
     reviewing: number;
     mastered: number;
+    dueCount?: number;
   };
 }
 
@@ -1108,6 +1196,9 @@ export interface StudentProgressResponse {
     practiceSessionsCompleted: number;
   };
   attendance: StudentAttendanceSummary;
+  statistics?: ScoreDistributionStats | null;
+  scoreTrendStats?: ScoreTrendStats | null;
+  classAnonymousDistribution?: ScoreDistributionStats | null;
 }
 
 // -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
@@ -1467,5 +1558,109 @@ export interface TextbookContextSummary {
   keyPoints?: string[];
   chapterCurriculumStandard?: string;
 }
+
+// -------------------- Loop 8: Textbook Progress, Knowledge Graph (BKT) & OER Bank --------------------
+
+export type ChapterProgressStatus = "not_started" | "in_progress" | "mastered";
+
+export interface StudentChapterProgressItem {
+  chapterId: string;
+  status: ChapterProgressStatus;
+  isBookmarked: boolean;
+  mistakeCount: number;
+  assignmentCount: number;
+  updatedAt: string | null;
+}
+
+export interface TextbookProgressResponse {
+  textbookId: string;
+  chapters: Record<string, StudentChapterProgressItem>;
+  summary: {
+    totalChapters: number;
+    masteredCount: number;
+    inProgressCount: number;
+    bookmarkedCount: number;
+    completionPercent: number;
+  };
+}
+
+export interface UpdateChapterProgressRequest {
+  status?: ChapterProgressStatus;
+  isBookmarked?: boolean;
+}
+
+export interface GenerateChapterPracticeRequest extends AIRequestProviderConfig {
+  knowledgePoint?: string;
+  questionCount?: number;
+}
+
+export interface KnowledgeGraphNode {
+  id: string;
+  subjectCode: string;
+  subjectZh: string;
+  subjectEn: string;
+  nameZh: string;
+  nameEn: string;
+  stage: K12Stage;
+  gradeLevel: number;
+  difficulty: MistakeDifficulty;
+  description: string;
+  pKnow: number;
+  attempts: number;
+  correctCount: number;
+  mistakeCount: number;
+  masteryBand: "mastered" | "developing" | "weak";
+}
+
+export interface KnowledgeGraphEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  relationType: "prerequisite" | "related";
+  weight: number;
+}
+
+export interface KnowledgeGraphResponse {
+  nodes: KnowledgeGraphNode[];
+  edges: KnowledgeGraphEdge[];
+  weakRootCauses: Record<string, string[]>;
+}
+
+export interface OerSourceItem {
+  id: string;
+  name: string;
+  repoUrl: string;
+  codeLicense: string;
+  contentLicense: string;
+  status: "approved" | "rejected";
+  rejectionReason: string;
+  importedCount: number;
+  createdAt: string;
+}
+
+export interface OerQuestionItem {
+  id: string;
+  sourceId: string;
+  sourceName?: string;
+  externalId: string;
+  subjectCode: string;
+  difficulty: MistakeDifficulty;
+  questionText: string;
+  options: string[];
+  answerKey: string;
+  explanation: string;
+  knowledgePointRoutes: string[];
+  knowledgeNodeId: string | null;
+  locale: Locale;
+}
+
+export interface ImportOerSourceRequest {
+  name: string;
+  repoUrl?: string;
+  codeLicense: string;
+  contentLicense: string;
+  records?: Array<Record<string, unknown>>;
+}
+
 
 

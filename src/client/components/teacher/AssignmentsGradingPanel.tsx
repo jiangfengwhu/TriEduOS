@@ -151,6 +151,7 @@ export function AssignmentsGradingPanel({
   const autoFilledAiTopicRef = useRef("");
   const [dueDate, setDueDate] = useState(() => defaultDueDateString(3));
   const [publishAtInput, setPublishAtInput] = useState("");
+  const [timeLimitMinutesInput, setTimeLimitMinutesInput] = useState<string>("");
   const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
   const [maxScore, setMaxScore] = useState(100);
   const [attachmentKey, setAttachmentKey] = useState<string>("");
@@ -398,6 +399,9 @@ export function AssignmentsGradingPanel({
     setAttachmentKey(asg.attachmentKey ?? "");
     setQuestions(asg.questions ?? []);
     setRubric(asg.rubric ?? []);
+    setTimeLimitMinutesInput(
+      asg.timeLimitMinutes && asg.timeLimitMinutes > 0 ? String(asg.timeLimitMinutes) : "",
+    );
     setTextbookId(asg.textbookId ?? null);
     setChapterId(asg.chapterId ?? null);
     setKnowledgePointsText((asg.knowledgePoints ?? []).join(", "));
@@ -465,10 +469,15 @@ export function AssignmentsGradingPanel({
       const publishAtIso = publishAtInput.trim()
         ? new Date(publishAtInput.trim()).toISOString()
         : null;
+      const parsedTimeLimit =
+        timeLimitMinutesInput.trim() && Number(timeLimitMinutesInput) > 0
+          ? Math.round(Number(timeLimitMinutesInput))
+          : null;
       const commonPayload = {
         assignmentType,
         dueAt: `${dueDate}T12:00:00Z`,
         publishAt: publishAtIso,
+        timeLimitMinutes: parsedTimeLimit,
         maxScore,
         status: targetStatus,
         attachmentKey: attachmentKey || null,
@@ -2082,7 +2091,7 @@ export function AssignmentsGradingPanel({
                   )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600">
                       {t.teacher.asgDueDateLabel}
@@ -2105,6 +2114,20 @@ export function AssignmentsGradingPanel({
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                     />
                     <p className="mt-0.5 text-[10px] text-slate-400">{t.loop7.publishAtHint}</p>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                      {locale === "en" ? "Time Limit (min)" : "限时测验（分钟）"}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={300}
+                      placeholder={locale === "en" ? "Optional" : "留空表示不限时"}
+                      value={timeLimitMinutesInput}
+                      onChange={(e) => setTimeLimitMinutesInput(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums"
+                    />
                   </div>
                 </div>
 
@@ -2198,8 +2221,61 @@ export function AssignmentsGradingPanel({
                         key={q.id}
                         className="space-y-1.5 rounded-lg border border-slate-200 bg-white p-2.5 text-xs"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-indigo-700">Q{idx + 1}</span>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-indigo-700">Q{idx + 1}</span>
+                            <select
+                              value={q.type}
+                              onChange={(e) => {
+                                const nextType = e.target.value as AssignmentQuestion["type"];
+                                setQuestions((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          type: nextType,
+                                          options:
+                                            nextType === "multiple-choice"
+                                              ? item.options && item.options.length > 0
+                                                ? item.options
+                                                : ["选项 A", "选项 B", "选项 C", "选项 D"]
+                                              : undefined,
+                                        }
+                                      : item,
+                                  ),
+                                );
+                              }}
+                              className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                            >
+                              <option value="short-answer">
+                                {locale === "en" ? "Short Answer" : "简答题"}
+                              </option>
+                              <option value="multiple-choice">
+                                {locale === "en" ? "Multiple Choice" : "选择题"}
+                              </option>
+                              <option value="problem-solving">
+                                {locale === "en" ? "Problem Solving" : "解答题"}
+                              </option>
+                            </select>
+                            {q.type === "multiple-choice" && (
+                              <label className="inline-flex items-center gap-1 text-[11px] text-slate-600">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(q.allowMultiple)}
+                                  onChange={(e) =>
+                                    setQuestions((prev) =>
+                                      prev.map((item, i) =>
+                                        i === idx
+                                          ? { ...item, allowMultiple: e.target.checked }
+                                          : item,
+                                      ),
+                                    )
+                                  }
+                                />
+                                {locale === "en" ? "Multi" : "多选"}
+                              </label>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2">
                             <label className="text-[11px] text-slate-500">
                               {t.teacher.asgQuestionPointsLabel}
@@ -2244,6 +2320,39 @@ export function AssignmentsGradingPanel({
                           placeholder={t.teacher.asgQuestionPromptPlaceholder}
                           className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
+                        {q.type === "multiple-choice" && (
+                          <div className="space-y-1 rounded-lg border border-indigo-100 bg-indigo-50/30 p-2">
+                            {(q.options ?? []).map((opt, optIdx) => {
+                              const letter = String.fromCharCode(65 + optIdx);
+                              return (
+                                <div key={optIdx} className="flex items-center gap-1.5">
+                                  <span className="w-5 text-center text-[11px] font-bold text-indigo-700">
+                                    {letter}.
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={opt}
+                                    onChange={(e) =>
+                                      setQuestions((prev) =>
+                                        prev.map((item, i) =>
+                                          i === idx
+                                            ? {
+                                                ...item,
+                                                options: (item.options ?? []).map((o, oi) =>
+                                                  oi === optIdx ? e.target.value : o,
+                                                ),
+                                              }
+                                            : item,
+                                        ),
+                                      )
+                                    }
+                                    className="flex-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px]"
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         <input
                           type="text"
                           value={q.answerKey ?? ""}

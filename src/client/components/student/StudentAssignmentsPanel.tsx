@@ -4,8 +4,11 @@ import {
   Camera,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Download,
+  Flag,
   Paperclip,
+  Play,
   RotateCcw,
   Save,
   Send,
@@ -19,12 +22,15 @@ import { useI18n } from "../../i18n/context";
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
+  startStudentAssignment,
   submitStudentAssignment,
   unsubmitStudentAssignment,
   uploadStorageFile,
 } from "../../lib/api";
+import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { SplitWorkbenchSkeleton } from "../ui/Skeleton";
 
@@ -82,16 +88,24 @@ export function StudentAssignmentsPanel({
   onRefresh,
   onStartTutor,
 }: StudentAssignmentsPanelProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [answerText, setAnswerText] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
+  const [flaggedIds, setFlaggedIds] = useState<Record<string, boolean>>({});
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
   const [attachmentSize, setAttachmentSize] = useState<number | null>(null);
   const [attachmentTouched, setAttachmentTouched] = useState(false);
+  const [photoModalOpen, setPhotoModalOpen] = useState(false);
+
+  // Timed quiz state (server-anchored startedAt + remainingSeconds countdown)
+  const [startedAtMap, setStartedAtMap] = useState<Record<string, string>>({});
+  const [remainingSec, setRemainingSec] = useState<number | null>(null);
+  const [startingQuiz, setStartingQuiz] = useState(false);
+  const autoSubmittedRef = useRef<Record<string, boolean>>({});
 
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +203,14 @@ export function StudentAssignmentsPanel({
         setDraftSavedAt(null);
         setNotice(null);
         setError(null);
+      }
+      const nextFlagged: Record<string, boolean> = {};
+      for (const fid of asg.flaggedQuestionIds ?? []) {
+        nextFlagged[fid] = true;
+      }
+      setFlaggedIds(nextFlagged);
+      if (asg.startedAt) {
+        setStartedAtMap((prev) => ({ ...prev, [asg.id]: asg.startedAt! }));
       }
     },
     [currentUserId],
@@ -393,6 +415,7 @@ export function StudentAssignmentsPanel({
       if (!ok) return;
     }
 
+    const flaggedList = Object.keys(flaggedIds).filter((k) => flaggedIds[k]);
     setSubmitting(true);
     try {
       await submitStudentAssignment(effectiveSelected.id, {
@@ -401,6 +424,7 @@ export function StudentAssignmentsPanel({
         attachmentKey: attachmentTouched
           ? attachmentKey
           : (effectiveSelected.submissionAttachmentKey ?? undefined),
+        flaggedQuestionIds: flaggedList,
       });
       clearLocalDraft(effectiveSelected.id);
       setAttachmentTouched(false);
@@ -411,6 +435,105 @@ export function StudentAssignmentsPanel({
     } finally {
       setSubmitting(false);
     }
+  }
+
+  async function handleStartTimedQuiz() {
+    if (!effectiveSelected || startingQuiz) return;
+    setStartingQuiz(true);
+    setError(null);
+    try {
+      const res = await startStudentAssignment(effectiveSelected.id);
+      setStartedAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.startedAt }));
+      if (res.deadlineAt) {
+        const serverNowMs = new Date(res.serverNow).getTime();
+        const deadlineMs = new Date(res.deadlineAt).getTime();
+        setRemainingSec(Math.max(0, Math.floor((deadlineMs - serverNowMs) / 1000)));
+      }
+      await onRefresh();
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setStartingQuiz(false);
+    }
+  }
+
+  // Server-synced countdown timer for timed quizzes
+  const activeStartedAt = effectiveSelected
+    ? (startedAtMap[effectiveSelected.id] ?? effectiveSelected.startedAt ?? null)
+    : null;
+  const isTimedQuiz = Boolean(
+    effectiveSelected &&
+      effectiveSelected.timeLimitMinutes &&
+      effectiveSelected.timeLimitMinutes > 0 &&
+      effectiveSelected.submissionStatus !== "graded" &&
+      effectiveSelected.submissionStatus !== "submitted" &&
+      effectiveSelected.submissionStatus !== "late",
+  );
+  const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
+
+  useEffect(() => {
+    if (!isTimedQuiz || !activeStartedAt || !effectiveSelected?.timeLimitMinutes) {
+      setRemainingSec(null);
+      return;
+    }
+    const deadlineMs =
+      new Date(activeStartedAt).getTime() + effectiveSelected.timeLimitMinutes * 60 * 1000;
+    const tick = () => {
+      const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setRemainingSec(rem);
+      if (rem === 0 && !autoSubmittedRef.current[effectiveSelected.id]) {
+        autoSubmittedRef.current[effectiveSelected.id] = true;
+        void submitStudentAssignment(effectiveSelected.id, {
+          content: answerText.trim() || "(Timed Quiz Auto-Submitted)",
+          quizAnswers: effectiveSelected.questions
+            .map((q) => ({ questionId: q.id, answer: (quizAnswers[q.id] ?? "").trim() }))
+            .filter((item) => item.answer.length > 0),
+          flaggedQuestionIds: Object.keys(flaggedIds).filter((k) => flaggedIds[k]),
+        })
+          .then(() => {
+            clearLocalDraft(effectiveSelected.id);
+            setNotice(
+              locale === "en"
+                ? "Time expired — quiz auto-submitted."
+                : "限时测验倒计时结束，系统已自动交卷。",
+            );
+            return onRefresh();
+          })
+          .catch(() => {
+            // ignore auto-submit errors if already submitted
+          });
+      }
+    };
+    tick();
+    const interval = window.setInterval(tick, 1000);
+    return () => window.clearInterval(interval);
+  }, [
+    activeStartedAt,
+    answerText,
+    clearLocalDraft,
+    effectiveSelected,
+    flaggedIds,
+    isTimedQuiz,
+    locale,
+    onRefresh,
+    quizAnswers,
+  ]);
+
+  async function handleHomeworkPhotoConfirmed(result: ProcessedPhotoResult) {
+    setPhotoModalOpen(false);
+    await handleUploadFile(result.file);
+  }
+
+  function toggleMultiChoiceOption(questionId: string, optionLabel: string) {
+    const current = (quizAnswers[questionId] ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const exists = current.includes(optionLabel);
+    const next = exists
+      ? current.filter((item) => item !== optionLabel)
+      : [...current, optionLabel].sort();
+    setQuizAnswers((prev) => ({ ...prev, [questionId]: next.join(",") }));
   }
 
   async function handleUnsubmit() {
@@ -866,20 +989,135 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
+              {/* Loop 8: Timed Quiz Server-Synced Timer Banner & Start Gate */}
+              {effectiveSelected.timeLimitMinutes && effectiveSelected.timeLimitMinutes > 0 && (
+                <div
+                  className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                    remainingSec !== null && remainingSec <= 120
+                      ? "border-rose-300 bg-rose-50 text-rose-800"
+                      : "border-indigo-200 bg-indigo-50/70 text-indigo-900"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Clock className="h-4 w-4 shrink-0" />
+                    {quizLockedBeforeStart ? (
+                      <span>
+                        {locale === "en"
+                          ? `Timed Quiz (${effectiveSelected.timeLimitMinutes} min) — Click Start to begin server timer`
+                          : `限时测验（限时 ${effectiveSelected.timeLimitMinutes} 分钟）— 点击“开始答题”启动服务端计时`}
+                      </span>
+                    ) : remainingSec !== null ? (
+                      <span className="tabular-nums">
+                        {locale === "en" ? "Remaining Time" : "剩余时间"}:{" "}
+                        {String(Math.floor(remainingSec / 60)).padStart(2, "0")}:
+                        {String(remainingSec % 60).padStart(2, "0")}
+                      </span>
+                    ) : (
+                      <span>
+                        {locale === "en"
+                          ? `Time Limit: ${effectiveSelected.timeLimitMinutes} min`
+                          : `测验限时：${effectiveSelected.timeLimitMinutes} 分钟`}
+                      </span>
+                    )}
+                  </div>
+                  {quizLockedBeforeStart && (
+                    <button
+                      type="button"
+                      disabled={startingQuiz}
+                      onClick={() => void handleStartTimedQuiz()}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {startingQuiz
+                        ? locale === "en"
+                          ? "Starting..."
+                          : "正在开始..."
+                        : locale === "en"
+                          ? "Start Timed Quiz"
+                          : "开始限时答题"}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Structured Quiz Questions */}
-              {effectiveSelected.questions.length > 0 && (
+              {effectiveSelected.questions.length > 0 && !quizLockedBeforeStart && (
                 <div className="mt-4 space-y-3">
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                    {t.student.quizQuestionsTitle}
-                  </h4>
+                  {/* Question Number Navigation Grid + Flag Status */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2.5">
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                      {t.student.quizQuestionsTitle} ({effectiveSelected.questions.length})
+                    </h4>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {effectiveSelected.questions.map((q, idx) => {
+                        const ans = (quizAnswers[q.id] ?? "").trim();
+                        const isFlagged = Boolean(flaggedIds[q.id]);
+                        return (
+                          <button
+                            key={`nav-${q.id}`}
+                            type="button"
+                            onClick={() => {
+                              document
+                                .getElementById(`student-q-${q.id}`)
+                                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                            }}
+                            className={`relative flex h-7 w-7 items-center justify-center rounded-lg border text-xs font-bold transition ${
+                              isFlagged
+                                ? "border-amber-400 bg-amber-100 text-amber-900"
+                                : ans
+                                  ? "border-emerald-400 bg-emerald-100 text-emerald-800"
+                                  : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
+                            }`}
+                            title={
+                              isFlagged
+                                ? locale === "en"
+                                  ? "Flagged for review"
+                                  : "已标记待复查"
+                                : ans
+                                  ? locale === "en"
+                                    ? "Answered"
+                                    : "已作答"
+                                  : locale === "en"
+                                    ? "Unanswered"
+                                    : "未作答"
+                            }
+                          >
+                            {idx + 1}
+                            {isFlagged && (
+                              <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-amber-500" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   {effectiveSelected.questions.map((q, idx) => {
                     const qImportKey = effectiveSelected.submissionId
                       ? `${effectiveSelected.submissionId}:${q.id}`
                       : null;
+                    const currentAnswer =
+                      selectedId === effectiveSelected.id
+                        ? (quizAnswers[q.id] ?? "")
+                        : (effectiveSelected.quizAnswers.find((a) => a.questionId === q.id)
+                            ?.answer ?? "");
+                    const isFlagged = Boolean(flaggedIds[q.id]);
+                    const hasOptions =
+                      q.type === "multiple-choice" && Array.isArray(q.options) && q.options.length > 0;
+                    const selectedMulti = currentAnswer
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean);
+
                     return (
                       <div
+                        id={`student-q-${q.id}`}
                         key={q.id}
-                        className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5"
+                        className={`rounded-xl border p-3.5 transition ${
+                          isFlagged
+                            ? "border-amber-300 bg-amber-50/35"
+                            : "border-slate-200 bg-slate-50/60"
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2 text-xs font-semibold text-slate-800">
                           <div className="flex min-w-0 items-start gap-1.5">
@@ -887,6 +1125,28 @@ export function StudentAssignmentsPanel({
                             <RichContentRenderer content={q.prompt} compact />
                           </div>
                           <div className="flex shrink-0 items-center gap-2">
+                            {effectiveSelected.submissionStatus !== "graded" && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFlaggedIds((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
+                                }
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition ${
+                                  isFlagged
+                                    ? "border-amber-300 bg-amber-100 text-amber-800"
+                                    : "border-slate-200 bg-white text-slate-500 hover:text-amber-700"
+                                }`}
+                              >
+                                <Flag className="h-3 w-3" />
+                                {isFlagged
+                                  ? locale === "en"
+                                    ? "Flagged"
+                                    : "已标记"
+                                  : locale === "en"
+                                    ? "Flag"
+                                    : "标记复查"}
+                              </button>
+                            )}
                             <span className="text-emerald-700 tabular-nums">
                               {q.points} {t.teacher.asgPointsUnit}
                             </span>
@@ -908,24 +1168,75 @@ export function StudentAssignmentsPanel({
                               )}
                           </div>
                         </div>
-                        <input
-                          type="text"
-                          disabled={effectiveSelected.submissionStatus === "graded"}
-                          value={
-                            selectedId === effectiveSelected.id
-                              ? (quizAnswers[q.id] ?? "")
-                              : (effectiveSelected.quizAnswers.find((a) => a.questionId === q.id)
-                                  ?.answer ?? "")
-                          }
-                          onChange={(e) => {
-                            if (selectedId !== effectiveSelected.id) {
-                              hydrateDraftFromAssignment(effectiveSelected);
-                            }
-                            setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
-                          }}
-                          placeholder={t.student.quizAnswerPlaceholder}
-                          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
-                        />
+
+                        {hasOptions ? (
+                          <div className="mt-2.5 space-y-1.5">
+                            {q.allowMultiple && (
+                              <p className="text-[11px] font-medium text-indigo-700">
+                                {locale === "en"
+                                  ? "Multiple selection allowed"
+                                  : "多选题（可选择多个选项）"}
+                              </p>
+                            )}
+                            {q.options!.map((opt, optIdx) => {
+                              const letter = String.fromCharCode(65 + optIdx);
+                              const optLabel = opt.trim();
+                              const checked = q.allowMultiple
+                                ? selectedMulti.includes(letter) ||
+                                  selectedMulti.includes(optLabel)
+                                : currentAnswer.trim().toUpperCase() === letter ||
+                                  currentAnswer.trim() === optLabel;
+                              return (
+                                <label
+                                  key={optIdx}
+                                  className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-3 py-2 text-xs transition ${
+                                    checked
+                                      ? "border-emerald-400 bg-emerald-50 font-semibold text-emerald-950"
+                                      : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300"
+                                  }`}
+                                >
+                                  <input
+                                    type={q.allowMultiple ? "checkbox" : "radio"}
+                                    name={`student-asg-${q.id}`}
+                                    disabled={effectiveSelected.submissionStatus === "graded"}
+                                    checked={checked}
+                                    onChange={() => {
+                                      if (selectedId !== effectiveSelected.id) {
+                                        hydrateDraftFromAssignment(effectiveSelected);
+                                      }
+                                      if (q.allowMultiple) {
+                                        toggleMultiChoiceOption(q.id, letter);
+                                      } else {
+                                        setQuizAnswers((prev) => ({ ...prev, [q.id]: letter }));
+                                      }
+                                    }}
+                                    className="accent-emerald-600"
+                                  />
+                                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[11px] font-bold text-slate-700">
+                                    {letter}
+                                  </span>
+                                  <div className="min-w-0 flex-1">
+                                    <RichContentRenderer content={optLabel} compact />
+                                  </div>
+                                </label>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <input
+                            type="text"
+                            disabled={effectiveSelected.submissionStatus === "graded"}
+                            value={currentAnswer}
+                            onChange={(e) => {
+                              if (selectedId !== effectiveSelected.id) {
+                                hydrateDraftFromAssignment(effectiveSelected);
+                              }
+                              setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
+                            }}
+                            placeholder={t.student.quizAnswerPlaceholder}
+                            className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -977,7 +1288,7 @@ export function StudentAssignmentsPanel({
                       <button
                         type="button"
                         disabled={uploading}
-                        onClick={() => cameraInputRef.current?.click()}
+                        onClick={() => setPhotoModalOpen(true)}
                         className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                       >
                         <Camera className="h-3 w-3" />
@@ -1128,6 +1439,13 @@ export function StudentAssignmentsPanel({
           )}
         </div>
       )}
+      <PhotoCaptureModal
+        open={photoModalOpen}
+        locale={locale}
+        title={locale === "en" ? "Crop & Enhance Homework Photo" : "拍照裁剪与去阴影增强作业照片"}
+        onClose={() => setPhotoModalOpen(false)}
+        onConfirm={handleHomeworkPhotoConfirmed}
+      />
     </div>
   );
 }

@@ -1,5 +1,10 @@
 import type { ApiErrorCode } from "../../shared/error-codes";
 import {
+  clusterStudentScores,
+  computeScoreDistribution,
+  computeStudentZScore,
+} from "../../shared/stats-engine";
+import {
   detectBatchTimetableConflicts,
   detectTimetableSlotConflicts,
 } from "../../shared/timetable-engine";
@@ -430,7 +435,7 @@ export class TeacherWorkbenchService {
     const stmt = db.prepare(
       `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
               a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
-              a.due_at, a.publish_at, a.max_score, a.status,
+              a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
               a.textbook_id, a.chapter_id, a.knowledge_points_json,
               tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
               sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
@@ -463,6 +468,7 @@ export class TeacherWorkbenchService {
       dueAt: row.due_at,
       publishAt: row.publish_at ?? null,
       isScheduled: Boolean(row.status === "published" && row.publish_at && row.publish_at > nowIso),
+      timeLimitMinutes: row.time_limit_minutes ?? null,
       maxScore: row.max_score,
       status: row.status,
       submittedCount: row.submitted_count,
@@ -552,6 +558,10 @@ export class TeacherWorkbenchService {
       ? input.status!
       : "draft";
     const maxScore = Math.min(1000, Math.max(1, Number(input.maxScore) || 100));
+    const timeLimitMinutes =
+      input.timeLimitMinutes !== undefined && input.timeLimitMinutes !== null && Number(input.timeLimitMinutes) > 0
+        ? Math.min(300, Math.max(1, Math.round(Number(input.timeLimitMinutes))))
+        : null;
 
     const db = this.requireDb();
     const knowledgePoints = Array.isArray(input.knowledgePoints)
@@ -571,9 +581,9 @@ export class TeacherWorkbenchService {
         .prepare(
           `INSERT INTO assignments (
             id, course_id, class_id, teacher_user_id, title_zh, title_en,
-            description_zh, description_en, attachment_key, due_at, publish_at, max_score, status,
+            description_zh, description_en, attachment_key, due_at, publish_at, time_limit_minutes, max_score, status,
             assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id,
@@ -587,6 +597,7 @@ export class TeacherWorkbenchService {
           input.attachmentKey ?? null,
           dueAt,
           publishAt,
+          timeLimitMinutes,
           maxScore,
           status,
           assignmentType,
@@ -858,6 +869,7 @@ export class TeacherWorkbenchService {
         textbook_id: string | null;
         chapter_id: string | null;
         knowledge_points_json: string;
+        time_limit_minutes: number | null;
       }>();
 
     if (!existing) {
@@ -891,12 +903,18 @@ export class TeacherWorkbenchService {
       input.maxScore !== undefined
         ? Math.min(1000, Math.max(1, Number(input.maxScore) || existing.max_score))
         : existing.max_score;
+    const nextTimeLimitMinutes =
+      input.timeLimitMinutes !== undefined
+        ? input.timeLimitMinutes !== null && Number(input.timeLimitMinutes) > 0
+          ? Math.min(300, Math.max(1, Math.round(Number(input.timeLimitMinutes))))
+          : null
+        : existing.time_limit_minutes ?? null;
 
     await db
       .prepare(
         `UPDATE assignments SET
           title_zh = ?, title_en = ?, description_zh = ?, description_en = ?,
-          attachment_key = ?, due_at = ?, publish_at = ?, max_score = ?, status = ?,
+          attachment_key = ?, due_at = ?, publish_at = ?, time_limit_minutes = ?, max_score = ?, status = ?,
           assignment_type = ?, questions_json = ?, rubric_json = ?,
           textbook_id = ?, chapter_id = ?, knowledge_points_json = ?
          WHERE id = ?`,
@@ -909,6 +927,7 @@ export class TeacherWorkbenchService {
         input.attachmentKey !== undefined ? input.attachmentKey : existing.attachment_key,
         nextDueAt,
         nextPublishAt ?? null,
+        nextTimeLimitMinutes,
         maxScore,
         status,
         assignmentType,
@@ -1516,6 +1535,21 @@ export class TeacherWorkbenchService {
     });
 
     const studentsWithAvg = studentRows.filter((s) => s.averageScore !== null);
+    const avgScoresList = studentsWithAvg.map((s) => s.averageScore as number);
+    const statistics = computeScoreDistribution(avgScoresList);
+    const scoreClusters = clusterStudentScores(avgScoresList, 3);
+
+    for (const row of studentRows) {
+      if (row.averageScore !== null) {
+        const zInfo = computeStudentZScore(row.averageScore, statistics);
+        row.zScore = zInfo.zScore;
+        row.isOutlier = zInfo.isOutlier;
+      } else {
+        row.zScore = null;
+        row.isOutlier = false;
+      }
+    }
+
     const classAveragePercent =
       studentsWithAvg.length > 0
         ? Math.round(
@@ -1541,6 +1575,8 @@ export class TeacherWorkbenchService {
       assignments: assignmentSummaries,
       students: studentRows,
       weakPoints: weakPoints.sort((a, b) => a.averagePercent - b.averagePercent),
+      statistics,
+      scoreClusters,
     };
   }
 
@@ -3004,6 +3040,7 @@ interface AssignmentRow {
   rubric_json: string;
   due_at: string;
   publish_at?: string | null;
+  time_limit_minutes?: number | null;
   max_score: number;
   status: "draft" | "published" | "closed";
   course_name_zh: string;

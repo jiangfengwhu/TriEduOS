@@ -1,3 +1,12 @@
+import {
+  computeRetrievability,
+  reviewMistakeCard,
+  scoreRatioToFsrsRating,
+} from "../../shared/fsrs-engine";
+import {
+  computeScoreDistribution,
+  computeScoreTrendRegression,
+} from "../../shared/stats-engine";
 import type {
   AIGradeSuggestion,
   AIProviderId,
@@ -9,6 +18,8 @@ import type {
   CreateMistakeRequest,
   CreateTutorSessionRequest,
   DayOfWeek,
+  DueMistakesResponse,
+  FsrsRating,
   ImportMistakeResponse,
   K12Stage,
   LessonPlanExercise,
@@ -22,6 +33,7 @@ import type {
   RubricScoreItem,
   SchoolClassSummary,
   ScoreTrendPoint,
+  StartAssignmentResponse,
   StorageObjectSummary,
   StudentAssignmentDetail,
   StudentHubResponse,
@@ -40,6 +52,7 @@ import type {
 import type { AIProviderRegistry } from "../ai/registry";
 import { gradePracticeSubjectiveAnswer } from "../ai/structured";
 import { AuthService } from "../auth/service";
+import { KnowledgeOerService } from "./knowledge-oer";
 import { WorkbenchError } from "./teacher-workbench";
 import { TextbookCurriculumService } from "./textbook-curriculum";
 
@@ -387,7 +400,7 @@ export class StudentLearningHubService {
       .prepare(
         `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
-                a.due_at, a.publish_at, a.max_score, a.status,
+                a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
                 a.textbook_id, a.chapter_id, a.knowledge_points_json,
                 tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
@@ -396,7 +409,8 @@ export class StudentLearningHubService {
                 s.rubric_scores_json AS submission_rubric_scores_json,
                 s.attachment_key AS submission_attachment_key, s.status AS submission_status,
                 s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
-                s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count
+                s.submitted_at, s.graded_at, s.started_at, s.flagged_question_ids_json,
+                s.returned_at, s.return_reason, s.revision_count
          FROM assignments a
          JOIN subjects_courses sc ON sc.id = a.course_id
          JOIN grades_classes gc ON gc.id = a.class_id
@@ -451,6 +465,7 @@ export class StudentLearningHubService {
         rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
         dueAt: row.due_at,
         publishAt: row.publish_at ?? null,
+        timeLimitMinutes: row.time_limit_minutes ?? null,
         maxScore: row.max_score,
         status: row.status,
         submissionId: row.submission_id ?? null,
@@ -468,6 +483,8 @@ export class StudentLearningHubService {
         aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
         submittedAt: row.submitted_at ?? null,
         gradedAt: row.graded_at ?? null,
+        startedAt: row.started_at ?? null,
+        flaggedQuestionIds: safeParseJson<string[]>(row.flagged_question_ids_json, []),
         isOverdue,
         importedMistakeCount: row.submission_id ? (importedCountMap.get(row.submission_id) ?? 0) : 0,
         textbookId: row.textbook_id ?? null,
@@ -481,11 +498,87 @@ export class StudentLearningHubService {
     });
   }
 
+  async startAssignmentAttempt(
+    student: AuthUser,
+    assignmentId: string,
+  ): Promise<StartAssignmentResponse> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const asg = await db
+      .prepare(
+        "SELECT id, class_id, status, due_at, publish_at, time_limit_minutes FROM assignments WHERE id = ? LIMIT 1",
+      )
+      .bind(assignmentId)
+      .first<{
+        id: string;
+        class_id: string;
+        status: string;
+        due_at: string;
+        publish_at: string | null;
+        time_limit_minutes: number | null;
+      }>();
+
+    if (!asg) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
+    }
+    const enrolled = await this.isEnrolledInClass(student.id, asg.class_id);
+    if (!enrolled) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
+    }
+
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+    if (asg.status !== "published" || (asg.publish_at && asg.publish_at > nowIso)) {
+      throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open");
+    }
+
+    const existing = await db
+      .prepare(
+        "SELECT id, started_at, flagged_question_ids_json FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+      )
+      .bind(assignmentId, student.id)
+      .first<{ id: string; started_at: string | null; flagged_question_ids_json: string | null }>();
+
+    const submissionId = existing?.id ?? `sub_${crypto.randomUUID().slice(0, 10)}`;
+    const startedAt = existing?.started_at ?? nowIso;
+    const flaggedQuestionIds = safeParseJson<string[]>(existing?.flagged_question_ids_json, []);
+
+    if (!existing) {
+      await db
+        .prepare(
+          `INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, status, started_at, flagged_question_ids_json)
+           VALUES (?, ?, ?, '', '[]', 'pending', ?, '[]')`,
+        )
+        .bind(submissionId, assignmentId, student.id, startedAt)
+        .run();
+    } else if (!existing.started_at) {
+      await db
+        .prepare("UPDATE submissions SET started_at = ? WHERE id = ?")
+        .bind(startedAt, submissionId)
+        .run();
+    }
+
+    const deadlineAt =
+      asg.time_limit_minutes && asg.time_limit_minutes > 0
+        ? new Date(Date.parse(startedAt) + asg.time_limit_minutes * 60_000).toISOString()
+        : null;
+
+    return {
+      submissionId,
+      assignmentId,
+      startedAt,
+      timeLimitMinutes: asg.time_limit_minutes ?? null,
+      deadlineAt,
+      serverNow: nowIso,
+      flaggedQuestionIds,
+    };
+  }
+
   async submitStudentAssignment(
     student: AuthUser,
     assignmentId: string,
     input: StudentSubmitAssignmentRequest,
-  ): Promise<SubmissionItem & { quizAnswers: QuizAnswerItem[] }> {
+  ): Promise<SubmissionItem & { quizAnswers: QuizAnswerItem[]; flaggedQuestionIds?: string[] }> {
     this.ensureStudent(student);
 
     const quizAnswers: QuizAnswerItem[] = Array.isArray(input.quizAnswers)
@@ -494,6 +587,10 @@ export class StudentLearningHubService {
           .map((a) => ({ questionId: a.questionId.trim(), answer: a.answer.trim() }))
           .filter((a) => a.questionId && a.answer)
       : [];
+
+    const flaggedQuestionIds = Array.isArray(input.flaggedQuestionIds)
+      ? input.flaggedQuestionIds.map((id) => String(id).trim()).filter(Boolean)
+      : undefined;
 
     let content = input.content?.trim() ?? "";
     if (!content && quizAnswers.length > 0) {
@@ -511,9 +608,21 @@ export class StudentLearningHubService {
 
     const db = this.requireDb();
     const asg = await db
-      .prepare("SELECT id, class_id, status, due_at, publish_at FROM assignments WHERE id = ? LIMIT 1")
+      .prepare(
+        "SELECT id, class_id, status, due_at, publish_at, time_limit_minutes, max_score, questions_json, knowledge_points_json FROM assignments WHERE id = ? LIMIT 1",
+      )
       .bind(assignmentId)
-      .first<{ id: string; class_id: string; status: string; due_at: string; publish_at: string | null }>();
+      .first<{
+        id: string;
+        class_id: string;
+        status: string;
+        due_at: string;
+        publish_at: string | null;
+        time_limit_minutes: number | null;
+        max_score: number;
+        questions_json: string | null;
+        knowledge_points_json: string | null;
+      }>();
 
     if (!asg) {
       throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
@@ -524,17 +633,25 @@ export class StudentLearningHubService {
       throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
     }
 
-    const now = new Date().toISOString();
+    const nowDate = new Date();
+    const now = nowDate.toISOString();
     if (asg.status !== "published" || (asg.publish_at && asg.publish_at > now)) {
       throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open for submission");
     }
 
     const existing = await db
       .prepare(
-        "SELECT id, status, attachment_key, revision_count FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+        "SELECT id, status, attachment_key, revision_count, started_at, flagged_question_ids_json FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
       )
       .bind(assignmentId, student.id)
-      .first<{ id: string; status: string; attachment_key: string | null; revision_count: number }>();
+      .first<{
+        id: string;
+        status: string;
+        attachment_key: string | null;
+        revision_count: number;
+        started_at: string | null;
+        flagged_question_ids_json: string | null;
+      }>();
 
     if (existing && existing.status === "graded") {
       throw new WorkbenchError(
@@ -544,8 +661,56 @@ export class StudentLearningHubService {
       );
     }
 
-    const isLate = Boolean(asg.due_at && now > asg.due_at);
-    const status = isLate ? "late" : "submitted";
+    // Server-authoritative time limit check (with 30s network grace window)
+    let isTimerExceeded = false;
+    if (asg.time_limit_minutes && asg.time_limit_minutes > 0 && existing?.started_at) {
+      const deadlineMs = Date.parse(existing.started_at) + asg.time_limit_minutes * 60_000 + 30_000;
+      if (nowDate.getTime() > deadlineMs) {
+        isTimerExceeded = true;
+      }
+    }
+
+    const isLate = Boolean((asg.due_at && now > asg.due_at) || isTimerExceeded);
+
+    // Objective multiple-choice auto-grading
+    const questions = safeParseJson<AssignmentQuestion[]>(asg.questions_json, []);
+    const mcQuestionsWithKey = questions.filter(
+      (q) => q.type === "multiple-choice" && Boolean(q.answerKey?.trim()),
+    );
+    const allAutoGradable =
+      questions.length > 0 && mcQuestionsWithKey.length === questions.length;
+
+    let autoScore: number | null = null;
+    let autoFeedbackText: string | null = null;
+    let gradedAt: string | null = null;
+    let status: "submitted" | "late" | "graded" = isLate ? "late" : "submitted";
+
+    if (mcQuestionsWithKey.length > 0 && quizAnswers.length > 0) {
+      const answerMap = new Map(quizAnswers.map((a) => [a.questionId, a.answer]));
+      let earned = 0;
+      let totalMcPoints = 0;
+      let correctCount = 0;
+      for (const q of mcQuestionsWithKey) {
+        totalMcPoints += q.points || 0;
+        const rawAns = (answerMap.get(q.id) ?? "").trim();
+        const isCorrect = gradeObjectiveAssignmentQuestion(rawAns, q);
+        if (isCorrect) {
+          earned += q.points || 0;
+          correctCount += 1;
+        }
+      }
+      if (allAutoGradable) {
+        const scaledScore =
+          totalMcPoints > 0 ? Math.round((earned / totalMcPoints) * asg.max_score) : earned;
+        autoScore = Math.min(asg.max_score, Math.max(0, scaledScore));
+        status = "graded";
+        gradedAt = now;
+        autoFeedbackText = isTimerExceeded
+          ? `超时自动交卷 · 客观题自动批改：答对 ${correctCount}/${mcQuestionsWithKey.length} 题（${autoScore}/${asg.max_score} 分）`
+          : `客观题自动批改：答对 ${correctCount}/${mcQuestionsWithKey.length} 题（${autoScore}/${asg.max_score} 分）`;
+      }
+    }
+
     const id = existing?.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
     const nextAttachmentKey =
       input.attachmentKey === undefined ? (existing?.attachment_key ?? null) : input.attachmentKey;
@@ -553,19 +718,30 @@ export class StudentLearningHubService {
       existing && existing.status === "returned"
         ? (existing.revision_count ?? 0) + 1
         : (existing?.revision_count ?? 0);
+    const nextFlagsJson =
+      flaggedQuestionIds !== undefined
+        ? JSON.stringify(flaggedQuestionIds)
+        : (existing?.flagged_question_ids_json ?? "[]");
 
     await db
       .prepare(
-        `INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, attachment_key, status, submitted_at, revision_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO submissions (
+          id, assignment_id, student_user_id, content, answers_json, attachment_key,
+          score, feedback, status, submitted_at, graded_at, revision_count, flagged_question_ids_json
+        )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
            content = excluded.content,
            answers_json = excluded.answers_json,
            attachment_key = excluded.attachment_key,
+           score = COALESCE(excluded.score, submissions.score),
+           feedback = COALESCE(excluded.feedback, submissions.feedback),
            status = excluded.status,
            submitted_at = excluded.submitted_at,
+           graded_at = COALESCE(excluded.graded_at, submissions.graded_at),
            returned_at = NULL,
-           revision_count = excluded.revision_count`,
+           revision_count = excluded.revision_count,
+           flagged_question_ids_json = excluded.flagged_question_ids_json`,
       )
       .bind(
         id,
@@ -574,11 +750,25 @@ export class StudentLearningHubService {
         content,
         JSON.stringify(quizAnswers),
         nextAttachmentKey,
+        autoScore,
+        autoFeedbackText,
         status,
         now,
+        gradedAt,
         nextRevisionCount,
+        nextFlagsJson,
       )
       .run();
+
+    // Update BKT mastery when auto-graded
+    if (autoScore !== null && asg.max_score > 0) {
+      const kps = safeParseJson<string[]>(asg.knowledge_points_json, []);
+      const passed = autoScore / asg.max_score >= 0.7;
+      const kgSvc = new KnowledgeOerService(this.db);
+      for (const kp of kps) {
+        await kgSvc.recordKnowledgeObservationByName(student, kp, passed).catch(() => null);
+      }
+    }
 
     const row = await db
       .prepare(
@@ -615,6 +805,7 @@ export class StudentLearningHubService {
       revisionCount: row!.revision_count ?? 0,
       aiSuggestedScore: row!.ai_suggested_score ?? null,
       aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
+      flaggedQuestionIds: safeParseJson<string[]>(nextFlagsJson, []),
     };
   }
 
@@ -852,6 +1043,7 @@ export class StudentLearningHubService {
     unmastered: number;
     reviewing: number;
     mastered: number;
+    dueCount: number;
   }> {
     const db = this.requireDb();
     const rows = await db
@@ -863,6 +1055,17 @@ export class StudentLearningHubService {
       )
       .bind(studentId)
       .all<{ mastery_status: MistakeMasteryStatus; cnt: number }>();
+
+    const nowIso = new Date().toISOString();
+    const dueRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS cnt
+         FROM student_mistakes
+         WHERE student_user_id = ?
+           AND (due_at IS NULL OR due_at <= ?)`,
+      )
+      .bind(studentId, nowIso)
+      .first<{ cnt: number }>();
 
     let unmastered = 0;
     let reviewing = 0;
@@ -877,30 +1080,59 @@ export class StudentLearningHubService {
       unmastered,
       reviewing,
       mastered,
+      dueCount: Number(dueRow?.cnt) || 0,
     };
   }
 
   async listMistakes(
     student: AuthUser,
-    filters?: { subject?: string; masteryStatus?: string },
+    filters?: {
+      subject?: string;
+      masteryStatus?: string;
+      difficulty?: string;
+      q?: string;
+      dueOnly?: boolean;
+    },
   ): Promise<MistakeNotebookItem[]> {
     this.ensureStudent(student);
     const db = this.requireDb();
 
-    const clauses = ["student_user_id = ?"];
+    const clauses = ["m.student_user_id = ?"];
     const params: unknown[] = [student.id];
 
     if (filters?.subject?.trim()) {
-      clauses.push("subject = ?");
+      clauses.push("m.subject = ?");
       params.push(filters.subject.trim());
     }
     if (
       filters?.masteryStatus &&
       VALID_MASTERY_STATUSES.includes(filters.masteryStatus as MistakeMasteryStatus)
     ) {
-      clauses.push("mastery_status = ?");
+      clauses.push("m.mastery_status = ?");
       params.push(filters.masteryStatus);
     }
+    if (
+      filters?.difficulty &&
+      VALID_DIFFICULTIES.includes(filters.difficulty as MistakeDifficulty)
+    ) {
+      clauses.push("m.difficulty = ?");
+      params.push(filters.difficulty);
+    }
+    if (filters?.q?.trim()) {
+      const like = `%${filters.q.trim()}%`;
+      clauses.push(
+        "(m.question_text LIKE ? OR m.knowledge_point LIKE ? OR m.error_reason LIKE ? OR m.notes LIKE ? OR m.subject LIKE ?)",
+      );
+      params.push(like, like, like, like, like);
+    }
+    if (filters?.dueOnly) {
+      clauses.push("(m.due_at IS NULL OR m.due_at <= ?)");
+      params.push(new Date().toISOString());
+    }
+
+    const orderBy = filters?.dueOnly
+      ? "ORDER BY COALESCE(m.due_at, m.created_at) ASC, m.updated_at DESC"
+      : "ORDER BY m.updated_at DESC, m.created_at DESC";
 
     const rows = await db
       .prepare(
@@ -908,13 +1140,127 @@ export class StudentLearningHubService {
          FROM student_mistakes m
          LEFT JOIN textbooks tb ON tb.id = m.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
-         WHERE ${clauses.map((c) => `m.${c}`).join(" AND ")}
-         ORDER BY m.updated_at DESC, m.created_at DESC`,
+         WHERE ${clauses.join(" AND ")}
+         ${orderBy}`,
       )
       .bind(...params)
       .all<MistakeRow>();
 
     return (rows.results ?? []).map(mapMistakeRow);
+  }
+
+  async listDueMistakes(student: AuthUser): Promise<DueMistakesResponse> {
+    this.ensureStudent(student);
+    const items = await this.listMistakes(student, { dueOnly: true });
+    const summary = await this.getMistakesCountSummary(student.id);
+    return {
+      items,
+      dueCount: items.length,
+      totalCount: summary.total,
+    };
+  }
+
+  async reviewMistake(
+    student: AuthUser,
+    mistakeId: string,
+    input: { rating: FsrsRating; elapsedMs?: number },
+  ): Promise<MistakeNotebookItem> {
+    this.ensureStudent(student);
+    const rating = Number(input.rating) as FsrsRating;
+    if (![1, 2, 3, 4].includes(rating)) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)");
+    }
+
+    const existing = await this.getOwnedMistake(student, mistakeId);
+    const nowDate = new Date();
+    const nowIso = nowDate.toISOString();
+
+    const outcome = reviewMistakeCard(
+      {
+        dueAt: existing.fsrs?.dueAt ?? existing.dueAt,
+        fsrsState: existing.fsrs?.state ?? 0,
+        fsrsStability: existing.fsrs?.stability ?? 0,
+        fsrsDifficulty: existing.fsrs?.difficulty ?? 0,
+        fsrsReps: existing.fsrs?.reps ?? 0,
+        fsrsLapses: existing.fsrs?.lapses ?? 0,
+        fsrsScheduledDays: existing.fsrs?.scheduledDays ?? 0,
+        fsrsLearningSteps: existing.fsrs?.learningSteps ?? 0,
+        fsrsLastReviewAt: existing.fsrs?.lastReviewAt ?? null,
+      },
+      rating,
+      nowDate,
+    );
+
+    const db = this.requireDb();
+    const logId = `mrl_${crypto.randomUUID().slice(0, 10)}`;
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE student_mistakes SET
+            due_at = ?,
+            fsrs_state = ?,
+            fsrs_stability = ?,
+            fsrs_difficulty = ?,
+            fsrs_reps = ?,
+            fsrs_lapses = ?,
+            fsrs_scheduled_days = ?,
+            fsrs_learning_steps = ?,
+            fsrs_last_review_at = ?,
+            mastery_status = ?,
+            practice_count = practice_count + 1,
+            last_practiced_at = ?,
+            updated_at = ?
+           WHERE id = ? AND student_user_id = ?`,
+        )
+        .bind(
+          outcome.fsrs.dueAt,
+          outcome.fsrs.state,
+          outcome.fsrs.stability,
+          outcome.fsrs.difficulty,
+          outcome.fsrs.reps,
+          outcome.fsrs.lapses,
+          outcome.fsrs.scheduledDays,
+          outcome.fsrs.learningSteps,
+          outcome.fsrs.lastReviewAt,
+          outcome.derivedMasteryStatus,
+          nowIso,
+          nowIso,
+          mistakeId,
+          student.id,
+        ),
+      db
+        .prepare(
+          `INSERT INTO mistake_review_logs (
+            id, mistake_id, student_user_id, school_id, rating,
+            state_before, state_after, stability_after, difficulty_after,
+            scheduled_days, due_after, elapsed_ms, source, reviewed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'flashcard', ?)`,
+        )
+        .bind(
+          logId,
+          mistakeId,
+          student.id,
+          student.schoolId,
+          rating,
+          outcome.stateBefore,
+          outcome.fsrs.state,
+          outcome.fsrs.stability,
+          outcome.fsrs.difficulty,
+          outcome.fsrs.scheduledDays,
+          outcome.fsrs.dueAt ?? nowIso,
+          input.elapsedMs !== undefined ? Math.max(0, Math.round(input.elapsedMs)) : null,
+          nowIso,
+        ),
+    ]);
+
+    // Update BKT mastery for linked knowledge point
+    const kgSvc = new KnowledgeOerService(this.db);
+    await kgSvc
+      .recordKnowledgeObservationByName(student, existing.knowledgePoint, rating >= 3)
+      .catch(() => null);
+
+    return this.getOwnedMistake(student, mistakeId);
   }
 
   async getOwnedMistake(student: AuthUser, mistakeId: string): Promise<MistakeNotebookItem> {
@@ -982,10 +1328,10 @@ export class StudentLearningHubService {
       .prepare(
         `INSERT INTO student_mistakes (
           id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
-          textbook_id, chapter_id,
+          textbook_id, chapter_id, image_key, due_at,
           subject, knowledge_point, question_text, student_answer, correct_answer,
           error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
       )
       .bind(
         id,
@@ -997,6 +1343,8 @@ export class StudentLearningHubService {
         input.submissionId ?? null,
         input.textbookId ?? null,
         input.chapterId ?? null,
+        input.imageKey ?? null,
+        now,
         subject,
         knowledgePoint,
         questionText,
@@ -1160,8 +1508,8 @@ export class StudentLearningHubService {
               id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
               textbook_id, chapter_id,
               subject, knowledge_point, question_text, student_answer, correct_answer,
-              error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+              error_reason, difficulty, mastery_status, notes, source_type, due_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?, ?)`,
           )
           .bind(
             id,
@@ -1181,6 +1529,7 @@ export class StudentLearningHubService {
             inferredErrorReason,
             difficulty,
             scoreNote,
+            now,
             now,
             now,
           )
@@ -1232,8 +1581,8 @@ export class StudentLearningHubService {
           id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
           textbook_id, chapter_id,
           subject, knowledge_point, question_text, student_answer, correct_answer,
-          error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+          error_reason, difficulty, mastery_status, notes, source_type, due_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?, ?)`,
       )
       .bind(
         id,
@@ -1253,6 +1602,7 @@ export class StudentLearningHubService {
         inferredErrorReason,
         difficulty,
         sub.score !== null ? `原作业得分：${sub.score}/${sub.max_score}` : "",
+        now,
         now,
         now,
       )
@@ -1302,7 +1652,7 @@ export class StudentLearningHubService {
     await db
       .prepare(
         `UPDATE student_mistakes SET
-          textbook_id = ?, chapter_id = ?,
+          textbook_id = ?, chapter_id = ?, image_key = ?,
           subject = ?, knowledge_point = ?, question_text = ?,
           student_answer = ?, correct_answer = ?, error_reason = ?,
           difficulty = ?, mastery_status = ?, notes = ?, updated_at = ?
@@ -1311,6 +1661,7 @@ export class StudentLearningHubService {
       .bind(
         input.textbookId !== undefined ? input.textbookId : existing.textbookId ?? null,
         input.chapterId !== undefined ? input.chapterId : existing.chapterId ?? null,
+        input.imageKey !== undefined ? input.imageKey : existing.imageKey ?? null,
         subject,
         knowledgePoint,
         questionText,
@@ -1367,6 +1718,8 @@ export class StudentLearningHubService {
     student: AuthUser,
     input: {
       mistakeId: string | null;
+      textbookId?: string | null;
+      chapterId?: string | null;
       subject: string;
       knowledgePoint: string;
       title: string;
@@ -1384,15 +1737,17 @@ export class StudentLearningHubService {
     await db
       .prepare(
         `INSERT INTO student_practice_sessions (
-          id, school_id, student_user_id, mistake_id, subject, knowledge_point,
+          id, school_id, student_user_id, mistake_id, textbook_id, chapter_id, subject, knowledge_point,
           title, questions_json, answers_json, max_score, status, ai_provider, ai_model, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 'in_progress', ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 'in_progress', ?, ?, ?)`,
       )
       .bind(
         id,
         student.schoolId,
         student.id,
         input.mistakeId,
+        input.textbookId ?? null,
+        input.chapterId ?? null,
         input.subject,
         input.knowledgePoint,
         input.title,
@@ -1533,6 +1888,7 @@ export class StudentLearningHubService {
       .run();
 
     let updatedMistake: MistakeNotebookItem | undefined;
+    const scoreRatio = row.max_score > 0 ? totalEarned / row.max_score : 0;
     if (row.mistake_id) {
       const mistakeRow = await db
         .prepare("SELECT * FROM student_mistakes WHERE id = ? AND student_user_id = ? LIMIT 1")
@@ -1540,29 +1896,96 @@ export class StudentLearningHubService {
         .first<MistakeRow>();
 
       if (mistakeRow) {
-        const scoreRatio = row.max_score > 0 ? totalEarned / row.max_score : 0;
-        let nextStatus = mistakeRow.mastery_status;
-        if (scoreRatio >= 0.85) {
-          nextStatus = "mastered";
-        } else if (nextStatus === "unmastered") {
-          nextStatus = "reviewing";
-        }
+        const mappedRating = scoreRatioToFsrsRating(scoreRatio);
+        const nowDate = new Date(now);
+        const outcome = reviewMistakeCard(
+          {
+            dueAt: mistakeRow.due_at,
+            fsrsState: mistakeRow.fsrs_state,
+            fsrsStability: mistakeRow.fsrs_stability,
+            fsrsDifficulty: mistakeRow.fsrs_difficulty,
+            fsrsReps: mistakeRow.fsrs_reps,
+            fsrsLapses: mistakeRow.fsrs_lapses,
+            fsrsScheduledDays: mistakeRow.fsrs_scheduled_days,
+            fsrsLearningSteps: mistakeRow.fsrs_learning_steps,
+            fsrsLastReviewAt: mistakeRow.fsrs_last_review_at,
+          },
+          mappedRating,
+          nowDate,
+        );
+        const logId = `mrl_${crypto.randomUUID().slice(0, 10)}`;
+        const practiceMasteryStatus =
+          outcome.derivedMasteryStatus === "mastered" && scoreRatio >= 0.85
+            ? "mastered"
+            : "reviewing";
 
-        await db
-          .prepare(
-            `UPDATE student_mistakes
-             SET practice_count = practice_count + 1,
-                 last_practiced_at = ?,
-                 mastery_status = ?,
-                 updated_at = ?
-             WHERE id = ?`,
-          )
-          .bind(now, nextStatus, now, mistakeRow.id)
-          .run();
+        await db.batch([
+          db
+            .prepare(
+              `UPDATE student_mistakes
+               SET practice_count = practice_count + 1,
+                   last_practiced_at = ?,
+                   mastery_status = ?,
+                   due_at = ?,
+                   fsrs_state = ?,
+                   fsrs_stability = ?,
+                   fsrs_difficulty = ?,
+                   fsrs_reps = ?,
+                   fsrs_lapses = ?,
+                   fsrs_scheduled_days = ?,
+                   fsrs_learning_steps = ?,
+                   fsrs_last_review_at = ?,
+                   updated_at = ?
+               WHERE id = ?`,
+            )
+            .bind(
+              now,
+              practiceMasteryStatus,
+              outcome.fsrs.dueAt,
+              outcome.fsrs.state,
+              outcome.fsrs.stability,
+              outcome.fsrs.difficulty,
+              outcome.fsrs.reps,
+              outcome.fsrs.lapses,
+              outcome.fsrs.scheduledDays,
+              outcome.fsrs.learningSteps,
+              outcome.fsrs.lastReviewAt,
+              now,
+              mistakeRow.id,
+            ),
+          db
+            .prepare(
+              `INSERT INTO mistake_review_logs (
+                id, mistake_id, student_user_id, school_id, rating,
+                state_before, state_after, stability_after, difficulty_after,
+                scheduled_days, due_after, elapsed_ms, source, reviewed_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'practice', ?)`,
+            )
+            .bind(
+              logId,
+              mistakeRow.id,
+              student.id,
+              student.schoolId,
+              mappedRating,
+              outcome.stateBefore,
+              outcome.fsrs.state,
+              outcome.fsrs.stability,
+              outcome.fsrs.difficulty,
+              outcome.fsrs.scheduledDays,
+              outcome.fsrs.dueAt ?? now,
+              now,
+            ),
+        ]);
 
         updatedMistake = await this.getOwnedMistake(student, mistakeRow.id);
       }
     }
+
+    // Update BKT mastery for the practiced knowledge point
+    const kgSvc = new KnowledgeOerService(this.db);
+    await kgSvc
+      .recordKnowledgeObservationByName(student, row.knowledge_point, scoreRatio >= 0.7)
+      .catch(() => null);
 
     const updatedSession = await db
       .prepare("SELECT * FROM student_practice_sessions WHERE id = ? LIMIT 1")
@@ -2110,6 +2533,32 @@ export class StudentLearningHubService {
     const attendanceRate =
       attTotal > 0 ? Math.round((present / attTotal) * 100) : 100;
 
+    // Compute standardized statistics via simple-statistics & anonymous class quantile comparison (zero peer PII)
+    const statistics = computeScoreDistribution(scorePercents);
+    const scoreTrendStats = computeScoreTrendRegression(scoreTrend.map((p) => p.percent));
+
+    let classAnonymousDistribution = null;
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      const peerScoreRows = await db
+        .prepare(
+          `SELECT s.score, a.max_score
+           FROM submissions s
+           JOIN assignments a ON a.id = s.assignment_id
+           WHERE a.class_id IN (${placeholders})
+             AND s.status = 'graded'
+             AND s.score IS NOT NULL
+             AND a.max_score > 0`,
+        )
+        .bind(...classIds)
+        .all<{ score: number; max_score: number }>();
+
+      const peerPercents = (peerScoreRows.results ?? []).map((r) =>
+        Math.round((r.score / r.max_score) * 100),
+      );
+      classAnonymousDistribution = computeScoreDistribution(peerPercents);
+    }
+
     return {
       overview: {
         totalAssignments,
@@ -2140,6 +2589,9 @@ export class StudentLearningHubService {
         attendanceRate,
         recent: recentAttendance.slice(0, 10),
       },
+      statistics,
+      scoreTrendStats,
+      classAnonymousDistribution,
     };
   }
 }
@@ -2163,6 +2615,7 @@ interface StudentAssignmentRow {
   questions_json: string;
   rubric_json: string;
   due_at: string;
+  time_limit_minutes?: number | null;
   max_score: number;
   status: "draft" | "published" | "closed";
   submission_id: string | null;
@@ -2176,6 +2629,8 @@ interface StudentAssignmentRow {
   ai_suggested_score: number | null;
   ai_feedback_json: string | null;
   submitted_at: string | null;
+  started_at?: string | null;
+  flagged_question_ids_json?: string | null;
   graded_at: string | null;
   returned_at?: string | null;
   return_reason?: string | null;
@@ -2287,9 +2742,19 @@ interface MistakeRow {
   difficulty: MistakeDifficulty;
   mastery_status: MistakeMasteryStatus;
   notes: string;
+  image_key?: string | null;
   source_type: "manual" | "submission";
   practice_count: number;
   last_practiced_at: string | null;
+  due_at?: string | null;
+  fsrs_state?: number | null;
+  fsrs_stability?: number | null;
+  fsrs_difficulty?: number | null;
+  fsrs_reps?: number | null;
+  fsrs_lapses?: number | null;
+  fsrs_scheduled_days?: number | null;
+  fsrs_learning_steps?: number | null;
+  fsrs_last_review_at?: string | null;
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
@@ -2365,7 +2830,54 @@ interface AttendanceRow {
   student_name_en: string;
 }
 
+function gradeObjectiveAssignmentQuestion(
+  studentAnswer: string,
+  question: AssignmentQuestion,
+): boolean {
+  const ref = (question.answerKey ?? "").trim();
+  const ans = studentAnswer.trim();
+  if (!ref || !ans) return false;
+
+  if (question.allowMultiple) {
+    const parseSet = (raw: string) =>
+      [
+        ...new Set(
+          raw
+            .split(/[,，;；|\s]+/)
+            .map((part) => extractOptionLetter(part) ?? normalizeAnswerForCheck(part))
+            .filter(Boolean),
+        ),
+      ].sort();
+    const refTokens = parseSet(ref);
+    const ansTokens = parseSet(ans);
+    if (refTokens.length === 0 || refTokens.length !== ansTokens.length) return false;
+    return refTokens.every((tok, idx) => tok === ansTokens[idx]);
+  }
+
+  return gradeMultipleChoiceAnswer(ans, {
+    id: question.id,
+    prompt: question.prompt,
+    type: "multiple-choice",
+    options: question.options,
+    hint: "",
+    referenceAnswer: ref,
+    explanation: "",
+    points: question.points,
+  });
+}
+
 function mapMistakeRow(row: MistakeRow): MistakeNotebookItem {
+  const fsrsInput = {
+    dueAt: row.due_at ?? null,
+    fsrsState: row.fsrs_state ?? 0,
+    fsrsStability: row.fsrs_stability ?? 0,
+    fsrsDifficulty: row.fsrs_difficulty ?? 0,
+    fsrsReps: row.fsrs_reps ?? 0,
+    fsrsLapses: row.fsrs_lapses ?? 0,
+    fsrsScheduledDays: row.fsrs_scheduled_days ?? 0,
+    fsrsLearningSteps: row.fsrs_learning_steps ?? 0,
+    fsrsLastReviewAt: row.fsrs_last_review_at ?? null,
+  };
   return {
     id: row.id,
     studentUserId: row.student_user_id,
@@ -2382,9 +2894,23 @@ function mapMistakeRow(row: MistakeRow): MistakeNotebookItem {
     difficulty: row.difficulty,
     masteryStatus: row.mastery_status,
     notes: row.notes,
+    imageKey: row.image_key ?? null,
     sourceType: row.source_type,
     practiceCount: row.practice_count,
     lastPracticedAt: row.last_practiced_at,
+    dueAt: row.due_at ?? null,
+    fsrs: {
+      dueAt: row.due_at ?? null,
+      state: Number(row.fsrs_state ?? 0),
+      stability: Number(row.fsrs_stability ?? 0),
+      difficulty: Number(row.fsrs_difficulty ?? 0),
+      reps: Number(row.fsrs_reps ?? 0),
+      lapses: Number(row.fsrs_lapses ?? 0),
+      scheduledDays: Number(row.fsrs_scheduled_days ?? 0),
+      learningSteps: Number(row.fsrs_learning_steps ?? 0),
+      lastReviewAt: row.fsrs_last_review_at ?? null,
+      retrievability: computeRetrievability(fsrsInput),
+    },
     textbookId: row.textbook_id ?? null,
     chapterId: row.chapter_id ?? null,
     textbookTitle: row.textbook_title ?? null,

@@ -61,6 +61,9 @@ export const API_ERROR_CODES = [
   "UPLOAD_ERROR",
   "INVALID_FORM_DATA",
   "MISSING_KEY",
+  // Knowledge graph & OER compliance
+  "DAG_CYCLE_DETECTED",
+  "LICENSE_COMPLIANCE_REJECTED",
   // Database
   "DB_UNAVAILABLE",
 ] as const;

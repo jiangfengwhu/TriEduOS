@@ -270,6 +270,8 @@ export const zhCN: TranslationDictionary = {
     CANNOT_UNSUBMIT: "当前状态不支持撤回提交（仅未批改的已提交作业可撤回）。",
     REMIND_COOLDOWN: "距离上次催促不足 5 分钟，请稍后再试。",
     TIMETABLE_CONFLICT: "排课存在时间冲突（班级、教师或教室重叠），请调整后再保存。",
+    DAG_CYCLE_DETECTED: "知识图谱连线存在闭环（必须保持有向无环图 DAG），请调整前置关系。",
+    LICENSE_COMPLIANCE_REJECTED: "该开源题库的内容许可证不在允许白名单内（禁止 NC / GPL / AGPL 等非商用或传染性协议），已拦截导入。",
     INTERNAL_ERROR: "服务暂时开小差了，请稍后重试。",
   },
   common: {
