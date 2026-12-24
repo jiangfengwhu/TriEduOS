@@ -16,7 +16,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type SubmitEvent } from "react";
 import type {
   ClientAISettings,
   K12Stage,
@@ -421,7 +421,7 @@ export function LessonPrepStudio({
     }
   }
 
-  async function handleSavePlan(e: FormEvent) {
+  async function handleSavePlan(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!subject.trim() || !topic.trim()) return;
     setSaving(true);
@@ -611,7 +611,7 @@ export function LessonPrepStudio({
     setExercises((prev) => prev.map((ex, i) => (i === idx ? { ...ex, ...patch } : ex)));
   }
 
-  async function handleUploadMaterial(e: FormEvent) {
+  async function handleUploadMaterial(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!filename.trim() || !fileContent.trim()) return;
     setUploading(true);

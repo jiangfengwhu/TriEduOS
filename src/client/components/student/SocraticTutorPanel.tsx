@@ -12,7 +12,7 @@ import {
   Undo2,
   User,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   ClientAISettings,
   CourseItem,
@@ -364,7 +364,7 @@ export function SocraticTutorPanel({
     }
   }
 
-  async function handleCreateSession(e: FormEvent) {
+  async function handleCreateSession(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setCreating(true);
     setError(null);

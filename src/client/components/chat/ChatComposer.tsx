@@ -1,5 +1,5 @@
 import { Send, Square } from "lucide-react";
-import { useEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, type KeyboardEvent, type ReactNode, type SubmitEvent } from "react";
 
 export interface ChatScaffoldChip {
   label: string;
@@ -53,7 +53,7 @@ export function ChatComposer({
     el.style.height = `${nextHeight}px`;
   }, [value]);
 
-  function handleFormSubmit(e: FormEvent) {
+  function handleFormSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (disabled || sending || !value.trim()) return;
     onSubmit();

@@ -22,7 +22,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   AIGradeSuggestion,
   AssignmentItem,
@@ -459,7 +459,7 @@ export function AssignmentsGradingPanel({
   }
 
   async function handleSaveAssignment(
-    e: FormEvent | null,
+    e: SubmitEvent<HTMLFormElement> | null,
     targetStatus: "draft" | "published" | "closed",
   ) {
     if (e) e.preventDefault();

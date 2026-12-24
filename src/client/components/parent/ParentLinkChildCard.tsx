@@ -1,5 +1,5 @@
 import { CheckCircle2, Link2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useState, type SubmitEvent } from "react";
 import { useI18n } from "../../i18n/context";
 import { redeemParentLinkCode } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
@@ -22,7 +22,7 @@ export function ParentLinkChildCard({
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  async function handleRedeemLinkCode(e: FormEvent) {
+  async function handleRedeemLinkCode(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!linkCode.trim()) return;
     setRedeeming(true);

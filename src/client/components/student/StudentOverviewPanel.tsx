@@ -17,7 +17,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
   DayOfWeek,
   StudentHubResponse,
@@ -90,7 +90,7 @@ export function StudentOverviewPanel({
     Sun: t.teacher.ttDaysSun,
   };
 
-  async function handleJoinClass(e: FormEvent) {
+  async function handleJoinClass(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!inviteCode.trim()) return;
     setJoining(true);

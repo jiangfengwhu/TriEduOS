@@ -9,7 +9,7 @@ import {
   Pin,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type { DayOfWeek, LeaveRequest, LeaveType, ParentChildHubResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
@@ -127,7 +127,7 @@ export function ParentTimetableNoticesPanel({
     }
   }
 
-  async function handleSubmitLeave(e: FormEvent) {
+  async function handleSubmitLeave(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!studentId || !reason.trim()) return;
     setSubmittingLeave(true);

@@ -13,7 +13,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
 import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
@@ -148,7 +148,7 @@ export function AnnouncementsPanel({
     }
   }
 
-  async function handlePublish(e: FormEvent) {
+  async function handlePublish(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!annTitle.trim() || !annBody.trim()) return;
     setPublishing(true);
@@ -197,7 +197,7 @@ export function AnnouncementsPanel({
     );
   }
 
-  async function handleSaveEditAnnouncement(e: FormEvent) {
+  async function handleSaveEditAnnouncement(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!editingAnn || !editTitle.trim() || !editBody.trim()) return;
     setSavingEdit(true);

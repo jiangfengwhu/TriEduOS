@@ -1,5 +1,5 @@
 import { Eye, EyeOff, KeyRound, LogOut, ShieldAlert, Sparkles } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useState, type SubmitEvent } from "react";
 import type { AuthUser, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import { loginAccount, loginDemoAccount } from "../lib/api";
@@ -31,7 +31,7 @@ export function ReAuthModal({
   const [demoLoading, setDemoLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);

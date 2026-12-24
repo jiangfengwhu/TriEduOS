@@ -9,7 +9,7 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type SubmitEvent } from "react";
 import type { AuthUser, UserSessionSummary } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import {
@@ -115,7 +115,7 @@ export function ChangePasswordModal({
     }
   }, [open, activeTab, loadSessions]);
 
-  async function handleProfileSubmit(e: FormEvent) {
+  async function handleProfileSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (authUser.isDemo) return;
     setProfileError(null);
@@ -165,7 +165,7 @@ export function ChangePasswordModal({
     }
   }
 
-  async function handlePasswordSubmit(e: FormEvent) {
+  async function handlePasswordSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (authUser.isDemo) return;
     setError(null);
