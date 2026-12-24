@@ -92,4 +92,33 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0004_teacher_workbench.sql cleanly on top of 0001-0003", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    const tableNames = tables.map((t) => t.name);
+
+    expect(tableNames).toContain("lesson_plans");
+    expect(tableNames).toContain("class_timetable_slots");
+
+    const lpCount = db.prepare("SELECT COUNT(*) AS cnt FROM lesson_plans").get() as { cnt: number };
+    const ttCount = db.prepare("SELECT COUNT(*) AS cnt FROM class_timetable_slots").get() as {
+      cnt: number;
+    };
+    expect(lpCount.cnt).toBeGreaterThanOrEqual(1);
+    expect(ttCount.cnt).toBeGreaterThanOrEqual(5);
+
+    db.close();
+  });
 });

@@ -9,6 +9,11 @@ import type {
   WorkspaceRole,
 } from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
+import {
+  generateStructuredAssignmentContent,
+  generateStructuredLessonPlan,
+  generateSubmissionAIGrade,
+} from "./ai/structured";
 import { sanitizeSecret } from "./ai/types";
 import {
   buildClearSessionCookie,
@@ -20,13 +25,14 @@ import {
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
+import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
 
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
 const VALID_CATEGORIES: readonly StorageCategory[] = ["homework", "lesson-materials", "avatars"];
 
 function handleAuthError(error: unknown): { status: ContentfulStatusCode; body: { error: { code: string; message: string } } } {
-  if (error instanceof AuthServiceError) {
+  if (error instanceof AuthServiceError || error instanceof WorkbenchError) {
     return {
       status: error.status as ContentfulStatusCode,
       body: { error: { code: error.code, message: error.message } },
@@ -582,6 +588,21 @@ export function createApp() {
 
   // -------------------- Announcements & Messages (Role-Isolated) --------------------
 
+  app.get("/api/announcements", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const classId = c.req.query("classId");
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const announcements = await workbench.listAnnouncements(auth.user, classId || undefined);
+      return c.json({ announcements });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.post("/api/announcements", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
@@ -635,6 +656,595 @@ export function createApp() {
     });
 
     return c.json({ announcement: created }, 201);
+  });
+
+  app.patch("/api/announcements/:id/pin", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { isPinned?: boolean } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as { isPinned?: boolean };
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.setAnnouncementPinned(
+        auth.user,
+        c.req.param("id"),
+        typeof body.isPinned === "boolean" ? body.isPinned : undefined,
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/announcements/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      await workbench.deleteAnnouncement(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Phase 2: AI Lesson Prep Studio --------------------
+
+  app.post("/api/teacher/lesson-plans/generate", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<typeof generateStructuredLessonPlan>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (!body.subject?.trim() || !body.topic?.trim()) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "subject and topic are required" } },
+        400,
+      );
+    }
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+    if (body.classId) {
+      const workbench = new TeacherWorkbenchService(c.env.DB);
+      try {
+        await workbench.ensureTeacherOwnsClass(auth.user, body.classId);
+      } catch (error) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+    }
+
+    const registry = createAIRegistry(c.env);
+    try {
+      const result = await generateStructuredLessonPlan(registry, {
+        ...body,
+        stage: body.stage || "middle",
+        gradeLevel: Number(body.gradeLevel) || 8,
+        subject: body.subject.trim(),
+        topic: body.topic.trim(),
+        locale: body.locale === "en" ? "en" : "zh-CN",
+      });
+      return c.json(result);
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : "AI generation failed";
+      return c.json({ error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } }, 502);
+    }
+  });
+
+  app.get("/api/teacher/lesson-plans", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const classId = c.req.query("classId");
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const lessonPlans = await workbench.listLessonPlans(auth.user, classId || undefined);
+      return c.json({ lessonPlans });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/teacher/lesson-plans", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["createLessonPlan"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const lessonPlan = await workbench.createLessonPlan(auth.user, body);
+      return c.json({ lessonPlan }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/teacher/lesson-plans/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["updateLessonPlan"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const lessonPlan = await workbench.updateLessonPlan(auth.user, c.req.param("id"), body);
+      return c.json({ lessonPlan });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/teacher/lesson-plans/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      await workbench.deleteLessonPlan(auth.user, c.req.param("id"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Phase 2: Assignments, Quizzes, Submissions & AI Grading --------------------
+
+  app.post("/api/teacher/assignments/generate", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<typeof generateStructuredAssignmentContent>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (!body.subject?.trim() || !body.topic?.trim()) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "subject and topic are required" } },
+        400,
+      );
+    }
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const registry = createAIRegistry(c.env);
+    try {
+      const result = await generateStructuredAssignmentContent(registry, {
+        ...body,
+        subject: body.subject.trim(),
+        topic: body.topic.trim(),
+        gradeLevel: Number(body.gradeLevel) || 8,
+        locale: body.locale === "en" ? "en" : "zh-CN",
+      });
+      return c.json(result);
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : "AI generation failed";
+      return c.json({ error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } }, 502);
+    }
+  });
+
+  app.get("/api/classes/:classId/assignments", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const assignments = await workbench.listClassAssignments(auth.user, c.req.param("classId"));
+      return c.json({ assignments });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/:classId/assignments", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["createAssignment"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const assignment = await workbench.createAssignment(auth.user, c.req.param("classId"), body);
+      return c.json({ assignment }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/assignments/:assignmentId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["updateAssignment"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const assignment = await workbench.updateAssignment(
+        auth.user,
+        c.req.param("assignmentId"),
+        body,
+      );
+      return c.json({ assignment });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/assignments/:assignmentId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      await workbench.deleteAssignment(auth.user, c.req.param("assignmentId"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/assignments/:assignmentId/submissions", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.listSubmissionsForAssignment(
+        auth.user,
+        c.req.param("assignmentId"),
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/assignments/:assignmentId/submit", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { content?: string; attachmentKey?: string | null };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const submission = await workbench.submitAssignment(auth.user, c.req.param("assignmentId"), {
+        content: body.content ?? "",
+        attachmentKey: body.attachmentKey ?? null,
+      });
+      return c.json({ submission }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/submissions/:submissionId/ai-grade", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text);
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const submissionId = c.req.param("submissionId");
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const ctx = await workbench.getSubmissionContextForTeacher(auth.user, submissionId);
+      const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
+      const registry = createAIRegistry(c.env);
+      const suggestion = await generateSubmissionAIGrade(registry, {
+        assignmentTitle: locale === "en" ? ctx.assignmentTitleEn : ctx.assignmentTitleZh,
+        assignmentDescription:
+          locale === "en" ? ctx.assignmentDescriptionEn : ctx.assignmentDescriptionZh,
+        maxScore: ctx.maxScore,
+        rubric: ctx.rubric,
+        studentName:
+          locale === "en" ? ctx.submission.studentNameEn : ctx.submission.studentName,
+        submissionContent: ctx.submission.content,
+        provider: body.provider,
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale,
+      });
+      await workbench.saveAIGradeSuggestion(submissionId, suggestion);
+      return c.json({ suggestion });
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "AI grading failed";
+      return c.json({ error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } }, 502);
+    }
+  });
+
+  app.put("/api/submissions/:submissionId/grade", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { score?: number; feedback?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const submission = await workbench.gradeSubmission(auth.user, c.req.param("submissionId"), {
+        score: Number(body.score),
+        feedback: body.feedback,
+      });
+      return c.json({ submission });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/classes/:classId/gradebook", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const gradebook = await workbench.getClassGradebook(auth.user, c.req.param("classId"));
+      return c.json(gradebook);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Phase 2: Roster, Attendance & Weekly Timetable --------------------
+
+  app.get("/api/classes/:classId/students", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const students = await workbench.listClassStudents(auth.user, c.req.param("classId"));
+      return c.json({ students });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/classes/:classId/attendance", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const date = c.req.query("date") || undefined;
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const data = await workbench.getClassAttendance(auth.user, c.req.param("classId"), date);
+      return c.json(data);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/:classId/attendance/bulk", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      recordDate?: string;
+      records?: Parameters<TeacherWorkbenchService["bulkUpsertAttendance"]>[3];
+    };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const data = await workbench.bulkUpsertAttendance(
+        auth.user,
+        c.req.param("classId"),
+        body.recordDate ?? "",
+        body.records ?? [],
+      );
+      return c.json(data);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/classes/:classId/timetable", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const slots = await workbench.listClassTimetable(auth.user, c.req.param("classId"));
+      return c.json({ slots });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/:classId/timetable", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["createTimetableSlot"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const slot = await workbench.createTimetableSlot(auth.user, c.req.param("classId"), body);
+      return c.json({ slot }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.put("/api/timetable/:slotId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["updateTimetableSlot"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const slot = await workbench.updateTimetableSlot(auth.user, c.req.param("slotId"), body);
+      return c.json({ slot });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/timetable/:slotId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      await workbench.deleteTimetableSlot(auth.user, c.req.param("slotId"));
+      return c.json({ deleted: true });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
   });
 
   app.post("/api/messages", async (c) => {

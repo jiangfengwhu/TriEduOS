@@ -169,15 +169,34 @@ export interface CourseItem {
   schedule: Array<{ day: string; time: string; room: string }>;
 }
 
+export interface AssignmentQuestion {
+  id: string;
+  prompt: string;
+  points: number;
+  type: "short-answer" | "multiple-choice" | "problem-solving";
+  answerKey?: string;
+}
+
+export interface AssignmentRubricItem {
+  criterion: string;
+  maxPoints: number;
+  description: string;
+}
+
 export interface AssignmentItem {
   id: string;
   courseId: string;
+  classId?: string;
   courseNameZh: string;
   courseNameEn: string;
   titleZh: string;
   titleEn: string;
   descriptionZh: string;
   descriptionEn: string;
+  assignmentType?: "homework" | "quiz";
+  attachmentKey?: string | null;
+  questions?: AssignmentQuestion[];
+  rubric?: AssignmentRubricItem[];
   dueAt: string;
   maxScore: number;
   status: "draft" | "published" | "closed";
@@ -190,6 +209,7 @@ export interface AssignmentItem {
 
 export interface AttendanceItem {
   id: string;
+  classId?: string;
   studentId: string;
   studentName: string;
   studentNameEn: string;
@@ -201,12 +221,15 @@ export interface AttendanceItem {
 
 export interface AnnouncementItem {
   id: string;
+  classId?: string | null;
   audience: "all" | "teachers" | "students" | "parents";
   titleZh: string;
   titleEn: string;
   bodyZh: string;
   bodyEn: string;
   priority: "normal" | "important" | "urgent";
+  isPinned?: boolean;
+  authorId?: string;
   authorName: string;
   authorNameEn: string;
   publishedAt: string;
@@ -233,6 +256,267 @@ export interface StorageObjectSummary {
   size: number;
   contentType: string;
   uploadedAt: string;
+}
+
+// -------------------- Phase 2: Teacher Workbench Types --------------------
+
+export interface AIRequestProviderConfig {
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  locale?: Locale;
+}
+
+export interface LessonPlanFlowStep {
+  phase: string;
+  durationMinutes: number;
+  activity: string;
+}
+
+export interface LessonPlanExercise {
+  level: "foundation" | "standard" | "challenge";
+  prompt: string;
+  hint?: string;
+}
+
+export interface LessonPlanItem {
+  id: string;
+  classId: string | null;
+  teacherUserId: string;
+  stage: K12Stage;
+  gradeLevel: number;
+  subject: string;
+  topic: string;
+  durationMinutes: number;
+  objectives: string[];
+  keyPoints: string[];
+  difficultPoints: string[];
+  teachingFlow: LessonPlanFlowStep[];
+  differentiatedExercises: LessonPlanExercise[];
+  attachmentKeys: string[];
+  notes: string;
+  aiProvider?: string | null;
+  aiModel?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GenerateLessonPlanRequest extends AIRequestProviderConfig {
+  classId?: string;
+  stage: K12Stage;
+  gradeLevel: number;
+  subject: string;
+  topic: string;
+  durationMinutes?: number;
+  additionalContext?: string;
+}
+
+export interface GenerateLessonPlanResponse {
+  draft: Omit<LessonPlanItem, "id" | "teacherUserId" | "createdAt" | "updatedAt">;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface CreateLessonPlanRequest {
+  classId?: string | null;
+  stage: K12Stage;
+  gradeLevel: number;
+  subject: string;
+  topic: string;
+  durationMinutes?: number;
+  objectives: string[];
+  keyPoints: string[];
+  difficultPoints: string[];
+  teachingFlow: LessonPlanFlowStep[];
+  differentiatedExercises: LessonPlanExercise[];
+  attachmentKeys?: string[];
+  notes?: string;
+  aiProvider?: string | null;
+  aiModel?: string | null;
+}
+
+export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
+
+export interface CreateAssignmentRequest {
+  courseId?: string;
+  titleZh: string;
+  titleEn?: string;
+  descriptionZh?: string;
+  descriptionEn?: string;
+  assignmentType?: "homework" | "quiz";
+  dueAt: string;
+  maxScore?: number;
+  status?: "draft" | "published" | "closed";
+  attachmentKey?: string | null;
+  questions?: AssignmentQuestion[];
+  rubric?: AssignmentRubricItem[];
+}
+
+export type UpdateAssignmentRequest = Partial<CreateAssignmentRequest>;
+
+export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
+  subject: string;
+  topic: string;
+  gradeLevel: number;
+  stage?: K12Stage;
+  assignmentType?: "homework" | "quiz";
+  questionCount?: number;
+  maxScore?: number;
+}
+
+export interface GenerateAssignmentAIResponse {
+  titleZh: string;
+  titleEn: string;
+  descriptionZh: string;
+  descriptionEn: string;
+  questions: AssignmentQuestion[];
+  rubric: AssignmentRubricItem[];
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface AIGradeSuggestion {
+  suggestedScore: number;
+  maxScore: number;
+  strengths: string[];
+  weaknesses: string[];
+  knowledgeGaps: string[];
+  feedback: string;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface SubmissionItem {
+  id: string;
+  assignmentId: string;
+  studentUserId: string;
+  studentName: string;
+  studentNameEn: string;
+  studentEmail?: string;
+  content: string;
+  attachmentKey?: string | null;
+  score: number | null;
+  feedback: string | null;
+  status: "pending" | "submitted" | "graded" | "late";
+  submittedAt: string | null;
+  gradedAt: string | null;
+  aiSuggestedScore?: number | null;
+  aiFeedback?: AIGradeSuggestion | null;
+}
+
+export interface ClassStudentSummary {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  enrolledAt?: string;
+}
+
+export interface GradebookAssignmentSummary {
+  id: string;
+  titleZh: string;
+  titleEn: string;
+  assignmentType: "homework" | "quiz";
+  maxScore: number;
+  dueAt: string;
+  status: "draft" | "published" | "closed";
+  averageScore: number | null;
+  gradedCount: number;
+  submittedCount: number;
+  completionRate: number;
+}
+
+export interface GradebookStudentRow {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  scores: Record<
+    string,
+    {
+      submissionId?: string;
+      score: number | null;
+      status: "pending" | "submitted" | "graded" | "late";
+    }
+  >;
+  averageScore: number | null;
+  completionRate: number;
+  gradedCount: number;
+  totalAssignments: number;
+  masteryLevel: "excellent" | "proficient" | "developing" | "needs-support" | "no-data";
+}
+
+export interface GradebookWeakPoint {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  averagePercent: number;
+  belowThresholdCount: number;
+  knowledgeGaps: string[];
+}
+
+export interface GradebookResponse {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  totalStudents: number;
+  totalAssignments: number;
+  classAveragePercent: number | null;
+  overallCompletionRate: number;
+  assignments: GradebookAssignmentSummary[];
+  students: GradebookStudentRow[];
+  weakPoints: GradebookWeakPoint[];
+}
+
+export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
+
+export interface TimetableSlot {
+  id: string;
+  classId: string;
+  teacherUserId: string;
+  dayOfWeek: DayOfWeek;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  room: string;
+  note: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTimetableSlotRequest {
+  dayOfWeek: DayOfWeek;
+  periodLabel?: string;
+  startTime: string;
+  endTime: string;
+  subject: string;
+  room?: string;
+  note?: string;
+}
+
+export type UpdateTimetableSlotRequest = Partial<CreateTimetableSlotRequest>;
+
+export interface BulkAttendanceEntry {
+  studentUserId: string;
+  status: "present" | "late" | "absent" | "excused";
+  noteZh?: string;
+  noteEn?: string;
+}
+
+export interface BulkAttendanceRequest {
+  recordDate: string;
+  records: BulkAttendanceEntry[];
+}
+
+export interface ClassAttendanceResponse {
+  classId: string;
+  date?: string;
+  students: ClassStudentSummary[];
+  records: AttendanceItem[];
 }
 
 export interface WorkspaceDashboardResponse {

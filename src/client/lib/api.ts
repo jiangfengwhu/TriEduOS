@@ -1,19 +1,39 @@
 import type {
   AIChatRequest,
   AIChatResponse,
+  AIGradeSuggestion,
   AIProvidersResponse,
+  AIRequestProviderConfig,
   AITestConnectionRequest,
   AITestConnectionResponse,
   AnnouncementItem,
+  AssignmentItem,
   AuthSessionResponse,
+  BulkAttendanceRequest,
+  ClassAttendanceResponse,
   ClassInviteCodeInfo,
+  ClassStudentSummary,
+  CreateAssignmentRequest,
+  CreateLessonPlanRequest,
+  CreateTimetableSlotRequest,
+  GenerateAssignmentAIRequest,
+  GenerateAssignmentAIResponse,
+  GenerateLessonPlanRequest,
+  GenerateLessonPlanResponse,
+  GradebookResponse,
   HomeSchoolMessageItem,
   K12Stage,
+  LessonPlanItem,
   LinkedChildSummary,
   Locale,
   ParentLinkCodeInfo,
   SchoolClassSummary,
   StorageObjectSummary,
+  SubmissionItem,
+  TimetableSlot,
+  UpdateAssignmentRequest,
+  UpdateLessonPlanRequest,
+  UpdateTimetableSlotRequest,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
@@ -231,5 +251,230 @@ export function uploadStorageMaterial(payload: {
   return requestJson<{ object: StorageObjectSummary }>("/storage/upload", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+// -------------------- Phase 2: Teacher Workbench APIs --------------------
+
+export function generateLessonPlanAI(
+  payload: GenerateLessonPlanRequest,
+): Promise<GenerateLessonPlanResponse> {
+  return requestJson<GenerateLessonPlanResponse>("/teacher/lesson-plans/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listLessonPlans(classId?: string): Promise<{ lessonPlans: LessonPlanItem[] }> {
+  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  return requestJson<{ lessonPlans: LessonPlanItem[] }>(`/teacher/lesson-plans${qs}`);
+}
+
+export function createLessonPlan(
+  payload: CreateLessonPlanRequest,
+): Promise<{ lessonPlan: LessonPlanItem }> {
+  return requestJson<{ lessonPlan: LessonPlanItem }>("/teacher/lesson-plans", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateLessonPlan(
+  id: string,
+  payload: UpdateLessonPlanRequest,
+): Promise<{ lessonPlan: LessonPlanItem }> {
+  return requestJson<{ lessonPlan: LessonPlanItem }>(
+    `/teacher/lesson-plans/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteLessonPlan(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/teacher/lesson-plans/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function generateAssignmentAI(
+  payload: GenerateAssignmentAIRequest,
+): Promise<GenerateAssignmentAIResponse> {
+  return requestJson<GenerateAssignmentAIResponse>("/teacher/assignments/generate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listClassAssignments(
+  classId: string,
+): Promise<{ assignments: AssignmentItem[] }> {
+  return requestJson<{ assignments: AssignmentItem[] }>(
+    `/classes/${encodeURIComponent(classId)}/assignments`,
+  );
+}
+
+export function createClassAssignment(
+  classId: string,
+  payload: CreateAssignmentRequest,
+): Promise<{ assignment: AssignmentItem }> {
+  return requestJson<{ assignment: AssignmentItem }>(
+    `/classes/${encodeURIComponent(classId)}/assignments`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateAssignment(
+  assignmentId: string,
+  payload: UpdateAssignmentRequest,
+): Promise<{ assignment: AssignmentItem }> {
+  return requestJson<{ assignment: AssignmentItem }>(
+    `/assignments/${encodeURIComponent(assignmentId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteAssignment(assignmentId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/assignments/${encodeURIComponent(assignmentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function listAssignmentSubmissions(
+  assignmentId: string,
+): Promise<{ assignment: AssignmentItem; submissions: SubmissionItem[] }> {
+  return requestJson<{ assignment: AssignmentItem; submissions: SubmissionItem[] }>(
+    `/assignments/${encodeURIComponent(assignmentId)}/submissions`,
+  );
+}
+
+export function requestAIGradeSuggestion(
+  submissionId: string,
+  payload: AIRequestProviderConfig,
+): Promise<{ suggestion: AIGradeSuggestion }> {
+  return requestJson<{ suggestion: AIGradeSuggestion }>(
+    `/submissions/${encodeURIComponent(submissionId)}/ai-grade`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function gradeSubmission(
+  submissionId: string,
+  payload: { score: number; feedback: string },
+): Promise<{ submission: SubmissionItem }> {
+  return requestJson<{ submission: SubmissionItem }>(
+    `/submissions/${encodeURIComponent(submissionId)}/grade`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchClassGradebook(classId: string): Promise<GradebookResponse> {
+  return requestJson<GradebookResponse>(`/classes/${encodeURIComponent(classId)}/gradebook`);
+}
+
+export function listClassStudents(
+  classId: string,
+): Promise<{ students: ClassStudentSummary[] }> {
+  return requestJson<{ students: ClassStudentSummary[] }>(
+    `/classes/${encodeURIComponent(classId)}/students`,
+  );
+}
+
+export function fetchClassAttendance(
+  classId: string,
+  date?: string,
+): Promise<ClassAttendanceResponse> {
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return requestJson<ClassAttendanceResponse>(
+    `/classes/${encodeURIComponent(classId)}/attendance${qs}`,
+  );
+}
+
+export function bulkMarkAttendance(
+  classId: string,
+  payload: BulkAttendanceRequest,
+): Promise<ClassAttendanceResponse> {
+  return requestJson<ClassAttendanceResponse>(
+    `/classes/${encodeURIComponent(classId)}/attendance/bulk`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listClassTimetable(classId: string): Promise<{ slots: TimetableSlot[] }> {
+  return requestJson<{ slots: TimetableSlot[] }>(
+    `/classes/${encodeURIComponent(classId)}/timetable`,
+  );
+}
+
+export function createTimetableSlot(
+  classId: string,
+  payload: CreateTimetableSlotRequest,
+): Promise<{ slot: TimetableSlot }> {
+  return requestJson<{ slot: TimetableSlot }>(
+    `/classes/${encodeURIComponent(classId)}/timetable`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateTimetableSlot(
+  slotId: string,
+  payload: UpdateTimetableSlotRequest,
+): Promise<{ slot: TimetableSlot }> {
+  return requestJson<{ slot: TimetableSlot }>(
+    `/timetable/${encodeURIComponent(slotId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteTimetableSlot(slotId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/timetable/${encodeURIComponent(slotId)}`, {
+    method: "DELETE",
+  });
+}
+
+export function listAnnouncements(classId?: string): Promise<{ announcements: AnnouncementItem[] }> {
+  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  return requestJson<{ announcements: AnnouncementItem[] }>(`/announcements${qs}`);
+}
+
+export function toggleAnnouncementPin(
+  id: string,
+  isPinned?: boolean,
+): Promise<{ id: string; isPinned: boolean }> {
+  return requestJson<{ id: string; isPinned: boolean }>(
+    `/announcements/${encodeURIComponent(id)}/pin`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(typeof isPinned === "boolean" ? { isPinned } : {}),
+    },
+  );
+}
+
+export function deleteAnnouncement(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/announcements/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
 }

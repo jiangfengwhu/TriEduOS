@@ -23,6 +23,7 @@ export function createTestD1Database(): { db: D1Database; close: () => void } {
     "migrations/0001_initial_schema.sql",
     "migrations/0002_seed_demo_data.sql",
     "migrations/0003_auth_and_invites.sql",
+    "migrations/0004_teacher_workbench.sql",
   ]) {
     const sql = readFileSync(path.resolve(process.cwd(), file), "utf-8");
     sqlite.exec(sql);
