@@ -1,5 +1,6 @@
 import type {
   AIGradeSuggestion,
+  AIProviderId,
   AnnouncementItem,
   AssignmentQuestion,
   AssignmentRubricItem,
@@ -8,6 +9,7 @@ import type {
   CreateMistakeRequest,
   CreateTutorSessionRequest,
   DayOfWeek,
+  ImportMistakeResponse,
   K12Stage,
   LessonPlanExercise,
   Locale,
@@ -35,6 +37,8 @@ import type {
   TutorSessionItem,
   UpdateMistakeRequest,
 } from "../../shared/types";
+import type { AIProviderRegistry } from "../ai/registry";
+import { gradePracticeSubjectiveAnswer } from "../ai/structured";
 import { AuthService } from "../auth/service";
 import { WorkbenchError } from "./teacher-workbench";
 import { TextbookCurriculumService } from "./textbook-curriculum";
@@ -66,6 +70,216 @@ function normalizeAnswerForCheck(text: string): string {
     .toLowerCase()
     .replace(/[\s,.;:!?'"()[\]{}，。；：！？、“”‘’（）【】]/g, "")
     .trim();
+}
+
+function extractOptionLetter(text: string): string | null {
+  const trimmed = text.trim();
+  if (/^[A-Fa-f]$/.test(trimmed)) return trimmed.toUpperCase();
+  const match = trimmed.match(/^([A-Fa-f])\s*[.、:：)\]]/);
+  return match ? match[1].toUpperCase() : null;
+}
+
+function stripOptionPrefix(text: string): string {
+  return text.trim().replace(/^[A-Fa-f]\s*[.、:：)\]]\s*/, "").trim();
+}
+
+function gradeMultipleChoiceAnswer(
+  studentAnswer: string,
+  question: PracticeQuestionItem,
+): boolean {
+  const trimmedStudent = studentAnswer.trim();
+  const trimmedRef = question.referenceAnswer.trim();
+  if (!trimmedStudent || !trimmedRef) return false;
+
+  const normStudent = normalizeAnswerForCheck(trimmedStudent);
+  const normRef = normalizeAnswerForCheck(trimmedRef);
+  if (normStudent === normRef) return true;
+
+  const options = Array.isArray(question.options) ? question.options : [];
+
+  // Resolve the canonical correct option (both letter and stripped body) if options exist
+  const refLetter = extractOptionLetter(trimmedRef);
+  const refBodyNorm = normalizeAnswerForCheck(stripOptionPrefix(trimmedRef));
+
+  let matchedOption: string | null = null;
+  let matchedOptionIndex = -1;
+  for (let i = 0; i < options.length; i++) {
+    const opt = options[i] ?? "";
+    const optLetter = extractOptionLetter(opt) ?? String.fromCharCode(65 + i);
+    const optNorm = normalizeAnswerForCheck(opt);
+    const optBodyNorm = normalizeAnswerForCheck(stripOptionPrefix(opt));
+    if (
+      optNorm === normRef ||
+      (refBodyNorm && optBodyNorm === refBodyNorm) ||
+      (refLetter && optLetter === refLetter)
+    ) {
+      matchedOption = opt;
+      matchedOptionIndex = i;
+      break;
+    }
+  }
+
+  const studentLetter = extractOptionLetter(trimmedStudent);
+  const studentBodyNorm = normalizeAnswerForCheck(stripOptionPrefix(trimmedStudent));
+
+  if (matchedOption !== null) {
+    const canonicalLetter =
+      extractOptionLetter(matchedOption) ?? String.fromCharCode(65 + matchedOptionIndex);
+    const canonicalNorm = normalizeAnswerForCheck(matchedOption);
+    const canonicalBodyNorm = normalizeAnswerForCheck(stripOptionPrefix(matchedOption));
+
+    // Exact match on full option text or stripped body
+    if (normStudent === canonicalNorm || (studentBodyNorm && studentBodyNorm === canonicalBodyNorm)) {
+      return true;
+    }
+    // Exact match on option letter ONLY when student submitted a letter-labeled option (e.g. "B" or "B. ...")
+    if (studentLetter && studentLetter === canonicalLetter) {
+      // If student provided text after the letter, verify it doesn't contradict the canonical body
+      if (!studentBodyNorm || studentBodyNorm === canonicalBodyNorm) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Fallback when no options list is present
+  if (refLetter && studentLetter && refLetter === studentLetter) {
+    return true;
+  }
+  return Boolean(refBodyNorm && studentBodyNorm && refBodyNorm === studentBodyNorm);
+}
+
+const KEYWORD_STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "that",
+  "with",
+  "this",
+  "from",
+  "into",
+  "then",
+  "than",
+  "when",
+  "what",
+  "which",
+  "where",
+  "have",
+  "will",
+  "your",
+  "answer",
+  "because",
+  "therefore",
+  "所以",
+  "因为",
+  "然后",
+  "可以",
+  "应该",
+  "答案",
+  "解析",
+  "步骤",
+  "我们",
+  "一个",
+  "这个",
+  "就是",
+]);
+
+function extractKeyPoints(referenceAnswer: string): string[] {
+  const tokens = new Set<string>();
+  const lower = referenceAnswer.toLowerCase();
+
+  // Extract math expressions / numbers (e.g. x=2, 3/4, -5, 90)
+  const mathMatches = lower.match(/[a-z]\s*=\s*-?\d+(?:\.\d+)?|-?\d+(?:\.\d+)?(?:\/\d+)?/g) ?? [];
+  for (const m of mathMatches) {
+    const cleaned = m.replace(/\s+/g, "");
+    if (cleaned) tokens.add(cleaned);
+  }
+
+  // Extract English words (>= 3 chars)
+  const enMatches = lower.match(/[a-z]{3,}/g) ?? [];
+  for (const w of enMatches) {
+    if (!KEYWORD_STOP_WORDS.has(w)) tokens.add(w);
+  }
+
+  // Extract Chinese phrases/keywords (split by punctuation & connectors)
+  const cjkSegments = referenceAnswer.match(/[\u4e00-\u9fff]{2,}/g) ?? [];
+  for (const seg of cjkSegments) {
+    if (seg.length <= 4) {
+      if (!KEYWORD_STOP_WORDS.has(seg)) tokens.add(seg);
+    } else {
+      // Break long CJK clauses into meaningful 2-char bigrams for resilient key-point matching
+      for (let i = 0; i <= seg.length - 2; i += 2) {
+        const piece = seg.slice(i, i + 2);
+        if (!KEYWORD_STOP_WORDS.has(piece)) tokens.add(piece);
+      }
+    }
+  }
+
+  return [...tokens].slice(0, 12);
+}
+
+function gradeSubjectiveByKeyPoints(
+  studentAnswer: string,
+  question: PracticeQuestionItem,
+): { isCorrect: boolean; earnedPoints: number; feedback: string } {
+  const normStudent = normalizeAnswerForCheck(studentAnswer);
+  const normRef = normalizeAnswerForCheck(question.referenceAnswer);
+
+  if (!normStudent) {
+    return {
+      isCorrect: false,
+      earnedPoints: 0,
+      feedback: `未作答，建议对照解析复盘关键步骤：${question.explanation}`,
+    };
+  }
+
+  if (normRef && (normStudent === normRef || normStudent.includes(normRef))) {
+    return {
+      isCorrect: true,
+      earnedPoints: question.points,
+      feedback: "回答正确，思路清晰！",
+    };
+  }
+
+  const keyPoints = extractKeyPoints(question.referenceAnswer);
+  if (keyPoints.length === 0) {
+    return {
+      isCorrect: false,
+      earnedPoints: 0,
+      feedback: `建议对照解析复盘关键步骤：${question.explanation}`,
+    };
+  }
+
+  const normalizedStudentLower = studentAnswer.toLowerCase().replace(/\s+/g, "");
+  let matchedCount = 0;
+  for (const kp of keyPoints) {
+    if (normalizedStudentLower.includes(kp) || normStudent.includes(normalizeAnswerForCheck(kp))) {
+      matchedCount++;
+    }
+  }
+
+  const hitRatio = matchedCount / keyPoints.length;
+  if (hitRatio >= 0.75 && matchedCount >= 1) {
+    return {
+      isCorrect: true,
+      earnedPoints: question.points,
+      feedback: "回答准确，关键要点已覆盖！",
+    };
+  }
+
+  if (hitRatio >= 0.4 && (matchedCount >= 2 || keyPoints.length <= 2)) {
+    return {
+      isCorrect: false,
+      earnedPoints: Math.round(question.points * hitRatio),
+      feedback: `答出了部分要点，建议结合解析补全细节：${question.explanation}`,
+    };
+  }
+
+  return {
+    isCorrect: false,
+    earnedPoints: 0,
+    feedback: `核心要点未命中，建议对照解析重新梳理：${question.explanation}`,
+  };
 }
 
 export class StudentLearningHubService {
@@ -197,6 +411,21 @@ export class StudentLearningHubService {
 
     const nowIso = new Date().toISOString();
 
+    const importedCountsRows = await db
+      .prepare(
+        `SELECT submission_id, COUNT(*) AS cnt
+         FROM student_mistakes
+         WHERE student_user_id = ? AND submission_id IS NOT NULL
+         GROUP BY submission_id`,
+      )
+      .bind(student.id)
+      .all<{ submission_id: string; cnt: number }>();
+
+    const importedCountMap = new Map<string, number>();
+    for (const r of importedCountsRows.results ?? []) {
+      importedCountMap.set(r.submission_id, Number(r.cnt) || 0);
+    }
+
     return (rows.results ?? []).map((row) => {
       const subStatus = row.submission_status ?? "pending";
       const isOverdue =
@@ -236,6 +465,7 @@ export class StudentLearningHubService {
         submittedAt: row.submitted_at ?? null,
         gradedAt: row.graded_at ?? null,
         isOverdue,
+        importedMistakeCount: row.submission_id ? (importedCountMap.get(row.submission_id) ?? 0) : 0,
         textbookId: row.textbook_id ?? null,
         chapterId: row.chapter_id ?? null,
         textbookTitle: row.textbook_title ?? null,
@@ -675,11 +905,13 @@ export class StudentLearningHubService {
     student: AuthUser,
     input: {
       submissionId: string;
+      questionId?: string;
+      splitByQuestion?: boolean;
       knowledgePoint?: string;
       errorReason?: string;
       difficulty?: MistakeDifficulty;
     },
-  ): Promise<MistakeNotebookItem> {
+  ): Promise<ImportMistakeResponse> {
     this.ensureStudent(student);
     const submissionId = input.submissionId?.trim();
     if (!submissionId) {
@@ -689,9 +921,9 @@ export class StudentLearningHubService {
     const db = this.requireDb();
     const sub = await db
       .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.score, s.feedback,
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.score, s.feedback,
                 s.status, s.ai_feedback_json,
-                a.class_id, a.course_id, a.title_zh, a.title_en, a.description_zh, a.max_score,
+                a.class_id, a.course_id, a.title_zh, a.title_en, a.description_zh, a.questions_json, a.max_score,
                 sc.name_zh AS course_name_zh
          FROM submissions s
          JOIN assignments a ON a.id = s.assignment_id
@@ -705,6 +937,7 @@ export class StudentLearningHubService {
         assignment_id: string;
         student_user_id: string;
         content: string;
+        answers_json: string | null;
         score: number | null;
         feedback: string | null;
         status: string;
@@ -714,6 +947,7 @@ export class StudentLearningHubService {
         title_zh: string;
         title_en: string;
         description_zh: string;
+        questions_json: string | null;
         max_score: number;
         course_name_zh: string;
       }>();
@@ -728,6 +962,23 @@ export class StudentLearningHubService {
         "You can only import mistakes from your own submissions",
       );
     }
+
+    const existingRows = await db
+      .prepare(
+        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+         FROM student_mistakes m
+         LEFT JOIN textbooks tb ON tb.id = m.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
+         WHERE m.student_user_id = ? AND m.submission_id = ?
+         ORDER BY m.created_at ASC`,
+      )
+      .bind(student.id, sub.id)
+      .all<MistakeRow>();
+    const existingMistakes = (existingRows.results ?? []).map(mapMistakeRow);
+
+    const questions = safeParseJson<AssignmentQuestion[]>(sub.questions_json, []);
+    const quizAnswers = safeParseJson<QuizAnswerItem[]>(sub.answers_json, []);
+    const quizAnswerMap = new Map(quizAnswers.map((qa) => [qa.questionId, qa.answer]));
 
     const aiFeedback = safeParseJson<AIGradeSuggestion | null>(sub.ai_feedback_json, null);
     const inferredKnowledgePoint =
@@ -746,9 +997,108 @@ export class StudentLearningHubService {
       : sub.score !== null && sub.max_score > 0 && sub.score / sub.max_score < 0.7
         ? "hard"
         : "medium";
+    const now = new Date().toISOString();
+
+    const targetQuestionId = input.questionId?.trim();
+    const shouldSplit =
+      Boolean(targetQuestionId) ||
+      (input.splitByQuestion !== false && questions.length >= 2);
+
+    if (shouldSplit && questions.length > 0) {
+      const targetQuestions = targetQuestionId
+        ? questions.filter((q) => q.id === targetQuestionId)
+        : questions;
+
+      if (targetQuestionId && targetQuestions.length === 0) {
+        throw new WorkbenchError(404, "NOT_FOUND", "Question not found in assignment");
+      }
+
+      const created: MistakeNotebookItem[] = [];
+      const matchedExisting: MistakeNotebookItem[] = [];
+
+      for (const q of targetQuestions) {
+        const marker = `[Q:${q.id}]`;
+        const already = existingMistakes.find(
+          (m) => m.notes.includes(marker) || m.questionText.trim() === q.prompt.trim(),
+        );
+        if (already) {
+          matchedExisting.push(already);
+          continue;
+        }
+
+        const id = `mst_${crypto.randomUUID().slice(0, 10)}`;
+        const studentAns = quizAnswerMap.get(q.id) ?? sub.content ?? "";
+        const correctAns =
+          q.answerKey?.trim() ||
+          aiFeedback?.feedback ||
+          sub.feedback ||
+          "请结合老师评语与课堂例题梳理完整规范解法。";
+        const scoreNote =
+          sub.score !== null
+            ? `${marker} 原作业《${sub.title_zh}》得分：${sub.score}/${sub.max_score}`
+            : `${marker} 原作业《${sub.title_zh}》`;
+
+        await db
+          .prepare(
+            `INSERT INTO student_mistakes (
+              id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+              subject, knowledge_point, question_text, student_answer, correct_answer,
+              error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+          )
+          .bind(
+            id,
+            student.schoolId,
+            student.id,
+            sub.class_id,
+            sub.course_id,
+            sub.assignment_id,
+            sub.id,
+            sub.course_name_zh,
+            inferredKnowledgePoint,
+            q.prompt,
+            studentAns,
+            correctAns,
+            inferredErrorReason,
+            difficulty,
+            scoreNote,
+            now,
+            now,
+          )
+          .run();
+
+        created.push(await this.getOwnedMistake(student, id));
+      }
+
+      if (created.length === 0) {
+        const list = matchedExisting.length > 0 ? matchedExisting : existingMistakes;
+        return {
+          mistake: list[0],
+          mistakes: list,
+          createdCount: 0,
+          alreadyImported: true,
+        };
+      }
+
+      return {
+        mistake: created[0],
+        mistakes: created,
+        createdCount: created.length,
+        alreadyImported: false,
+      };
+    }
+
+    // Non-split single-submission import -> deduplicate by submission_id
+    if (existingMistakes.length > 0) {
+      return {
+        mistake: existingMistakes[0],
+        mistakes: existingMistakes,
+        createdCount: 0,
+        alreadyImported: true,
+      };
+    }
 
     const id = `mst_${crypto.randomUUID().slice(0, 10)}`;
-    const now = new Date().toISOString();
     const questionText = sub.description_zh
       ? `${sub.title_zh}：${sub.description_zh}`
       : sub.title_zh;
@@ -786,7 +1136,13 @@ export class StudentLearningHubService {
       )
       .run();
 
-    return this.getOwnedMistake(student, id);
+    const created = await this.getOwnedMistake(student, id);
+    return {
+      mistake: created,
+      mistakes: [created],
+      createdCount: 1,
+      alreadyImported: false,
+    };
   }
 
   async updateMistake(
@@ -938,6 +1294,14 @@ export class StudentLearningHubService {
     student: AuthUser,
     sessionId: string,
     answers: QuizAnswerItem[],
+    aiContext?: {
+      registry?: AIProviderRegistry;
+      provider?: AIProviderId;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    },
   ): Promise<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }> {
     this.ensureStudent(student);
     if (!Array.isArray(answers) || answers.length === 0) {
@@ -966,45 +1330,75 @@ export class StudentLearningHubService {
     }
 
     let totalEarned = 0;
-    const results: PracticeAnswerResult[] = questions.map((q) => {
+    const results: PracticeAnswerResult[] = [];
+
+    for (const q of questions) {
       const studentAnswer = answerMap.get(q.id) ?? "";
+
+      if (q.type === "multiple-choice") {
+        const isCorrect = gradeMultipleChoiceAnswer(studentAnswer, q);
+        const earnedPoints = isCorrect ? q.points : 0;
+        totalEarned += earnedPoints;
+        results.push({
+          questionId: q.id,
+          studentAnswer,
+          isCorrect,
+          earnedPoints,
+          maxPoints: q.points,
+          feedback: isCorrect
+            ? "回答正确，思路清晰！"
+            : `选项有误，建议对照解析复盘关键步骤：${q.explanation}`,
+        });
+        continue;
+      }
+
+      // Subjective question: exact match -> AI semantic grading (if real provider available) -> deterministic key-point fallback
       const normStudent = normalizeAnswerForCheck(studentAnswer);
       const normRef = normalizeAnswerForCheck(q.referenceAnswer);
 
-      let isCorrect = false;
-      if (normStudent.length > 0) {
-        if (q.type === "multiple-choice") {
-          isCorrect =
-            normStudent === normRef ||
-            normStudent.startsWith(normRef.slice(0, 1)) && normRef.length <= 2 ||
-            normRef.includes(normStudent) ||
-            normStudent.includes(normRef);
-        } else {
-          isCorrect =
-            normStudent === normRef ||
-            normStudent.includes(normRef) ||
-            (normStudent.length >= 6 && normRef.includes(normStudent));
+      let graded: { isCorrect: boolean; earnedPoints: number; feedback: string };
+      if (!normStudent) {
+        graded = {
+          isCorrect: false,
+          earnedPoints: 0,
+          feedback: `未作答，建议对照解析复盘关键步骤：${q.explanation}`,
+        };
+      } else if (normRef && (normStudent === normRef || normStudent.includes(normRef))) {
+        graded = {
+          isCorrect: true,
+          earnedPoints: q.points,
+          feedback: "回答正确，思路清晰！",
+        };
+      } else {
+        let aiGraded: { isCorrect: boolean; earnedPoints: number; feedback: string } | null = null;
+        if (aiContext?.registry && aiContext.provider !== "mock") {
+          aiGraded = await gradePracticeSubjectiveAnswer(aiContext.registry, {
+            subject: row.subject,
+            questionPrompt: q.prompt,
+            referenceAnswer: q.referenceAnswer,
+            explanation: q.explanation,
+            studentAnswer,
+            maxPoints: q.points,
+            provider: aiContext.provider,
+            model: aiContext.model,
+            apiKey: aiContext.apiKey,
+            baseUrl: aiContext.baseUrl,
+            locale: aiContext.locale,
+          });
         }
+        graded = aiGraded ?? gradeSubjectiveByKeyPoints(studentAnswer, q);
       }
 
-      const earnedPoints = isCorrect
-        ? q.points
-        : normStudent.length >= 8
-          ? Math.round(q.points * 0.5)
-          : 0;
-      totalEarned += earnedPoints;
-
-      return {
+      totalEarned += graded.earnedPoints;
+      results.push({
         questionId: q.id,
         studentAnswer,
-        isCorrect,
-        earnedPoints,
+        isCorrect: graded.isCorrect,
+        earnedPoints: graded.earnedPoints,
         maxPoints: q.points,
-        feedback: isCorrect
-          ? "回答正确，思路清晰！"
-          : `建议对照解析复盘关键步骤：${q.explanation}`,
-      };
-    });
+        feedback: graded.feedback,
+      });
+    }
 
     const now = new Date().toISOString();
     await db

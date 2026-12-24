@@ -1279,3 +1279,77 @@ export async function generateParentWeeklyReport(
     usedFallback: aiResponse.usedFallback,
   };
 }
+
+export async function gradePracticeSubjectiveAnswer(
+  registry: AIProviderRegistry,
+  input: {
+    subject: string;
+    questionPrompt: string;
+    referenceAnswer: string;
+    explanation: string;
+    studentAnswer: string;
+    maxPoints: number;
+    provider?: AIProviderId;
+    model?: string;
+    apiKey?: string;
+    baseUrl?: string;
+    locale?: Locale;
+  },
+): Promise<{ isCorrect: boolean; earnedPoints: number; feedback: string } | null> {
+  const locale: Locale = input.locale === "en" ? "en" : "zh-CN";
+  const systemPrompt =
+    locale === "en"
+      ? "You are a strict, fair K12 teacher grading a student's short-answer or problem-solving practice response. Return ONLY valid JSON with fields {\"isCorrect\": boolean, \"scoreRatio\": number (0 to 1), \"feedback\": string}. Give 0 if the answer is wrong or irrelevant regardless of length."
+      : "你是一名严谨、公正的中小学学科教师，负责对学生的举一反三主观题作答进行语义判分。仅返回合法 JSON：{\"isCorrect\": boolean, \"scoreRatio\": number (0到1之间), \"feedback\": string}。若学生答非所问、核心概念错误或结论错误，无论字数多少一律给 0 分。";
+
+  const userPrompt = [
+    `Subject: ${input.subject}`,
+    `Question: ${input.questionPrompt}`,
+    `Reference Answer: ${input.referenceAnswer}`,
+    `Explanation: ${input.explanation}`,
+    `Student Answer: ${input.studentAnswer}`,
+    `Max Points: ${input.maxPoints}`,
+  ].join("\n");
+
+  try {
+    const aiResponse = await registry.chat({
+      provider: input.provider,
+      model: input.model,
+      apiKey: input.apiKey,
+      baseUrl: input.baseUrl,
+      role: "teacher",
+      locale,
+      allowFallback: false,
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userPrompt },
+      ],
+    });
+
+    if (aiResponse.provider === "mock") {
+      return null;
+    }
+
+    const parsed = extractJsonObject(aiResponse.reply);
+    if (!parsed) return null;
+
+    const rawRatio = Number(parsed.scoreRatio);
+    const ratio = Number.isFinite(rawRatio) ? Math.min(1, Math.max(0, rawRatio)) : 0;
+    const isCorrect = Boolean(parsed.isCorrect) || ratio >= 0.85;
+    const earnedPoints = isCorrect ? input.maxPoints : Math.round(input.maxPoints * ratio);
+    const feedback =
+      typeof parsed.feedback === "string" && parsed.feedback.trim()
+        ? parsed.feedback.trim()
+        : isCorrect
+          ? locale === "en"
+            ? "Great job! Your reasoning matches the key concepts."
+            : "回答准确，解题思路清晰！"
+          : locale === "en"
+            ? `Review the key steps: ${input.explanation}`
+            : `建议对照解析复盘关键步骤：${input.explanation}`;
+
+    return { isCorrect, earnedPoints, feedback };
+  } catch {
+    return null;
+  }
+}

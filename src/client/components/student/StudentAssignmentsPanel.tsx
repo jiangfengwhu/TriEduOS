@@ -1,5 +1,6 @@
 import {
   BookMarked,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   Download,
@@ -9,7 +10,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
@@ -18,12 +19,32 @@ import {
   submitStudentAssignment,
   uploadStorageFile,
 } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { RichContentRenderer } from "../ui/RichContentRenderer";
 
 const MAX_STUDENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function buildQuizAnswerMap(asg: StudentAssignmentDetail): Record<string, string> {
+  const qMap: Record<string, string> = {};
+  for (const qa of asg.quizAnswers ?? []) {
+    qMap[qa.questionId] = qa.answer;
+  }
+  return qMap;
+}
 
 interface StudentAssignmentsPanelProps {
   assignments: StudentAssignmentDetail[];
   loading: boolean;
+  initialAssignmentId?: string | null;
+  onConsumeInitialAssignment?: () => void;
   onRefresh: () => Promise<void>;
   onStartTutor: (opts: { subject?: string; assignmentId?: string }) => void;
 }
@@ -33,61 +54,137 @@ type StatusFilter = "all" | "pending" | "submitted" | "graded";
 export function StudentAssignmentsPanel({
   assignments,
   loading,
+  initialAssignmentId,
+  onConsumeInitialAssignment,
   onRefresh,
   onStartTutor,
 }: StudentAssignmentsPanelProps) {
   const { t, pick } = useI18n();
+  const confirm = useConfirm();
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const [answerText, setAnswerText] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
+  const [attachmentSize, setAttachmentSize] = useState<number | null>(null);
   const [attachmentTouched, setAttachmentTouched] = useState(false);
 
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [importingMistakeId, setImportingMistakeId] = useState<string | null>(null);
+  const [importingKey, setImportingKey] = useState<string | null>(null);
 
-  const filtered = assignments.filter((a) => {
-    if (filter === "all") return true;
-    if (filter === "pending") return a.submissionStatus === "pending";
-    if (filter === "submitted")
-      return a.submissionStatus === "submitted" || a.submissionStatus === "late";
-    return a.submissionStatus === "graded";
-  });
+  const filtered = useMemo(
+    () =>
+      assignments.filter((a) => {
+        if (filter === "all") return true;
+        if (filter === "pending") return a.submissionStatus === "pending";
+        if (filter === "submitted")
+          return a.submissionStatus === "submitted" || a.submissionStatus === "late";
+        return a.submissionStatus === "graded";
+      }),
+    [assignments, filter],
+  );
 
-  const activeAsg =
+  const effectiveSelected =
     filtered.find((a) => a.id === selectedId) ??
     assignments.find((a) => a.id === selectedId) ??
     filtered[0] ??
     null;
 
-  function selectAssignment(asg: StudentAssignmentDetail) {
+  const hydrateDraftFromAssignment = useCallback((asg: StudentAssignmentDetail) => {
     setSelectedId(asg.id);
     setAnswerText(asg.submissionContent || "");
-    const qMap: Record<string, string> = {};
-    for (const qa of asg.quizAnswers ?? []) {
-      qMap[qa.questionId] = qa.answer;
-    }
-    setQuizAnswers(qMap);
+    setQuizAnswers(buildQuizAnswerMap(asg));
     setAttachmentKey(asg.submissionAttachmentKey ?? null);
+    setAttachmentSize(null);
     setAttachmentTouched(false);
     setNotice(null);
     setError(null);
+  }, []);
+
+  const isDirty = useMemo(() => {
+    if (!effectiveSelected || selectedId !== effectiveSelected.id) return false;
+    if (effectiveSelected.submissionStatus === "graded") return false;
+    if (answerText !== (effectiveSelected.submissionContent || "")) return true;
+    if (attachmentTouched && attachmentKey !== (effectiveSelected.submissionAttachmentKey ?? null)) {
+      return true;
+    }
+    const savedQuiz = buildQuizAnswerMap(effectiveSelected);
+    for (const q of effectiveSelected.questions) {
+      if ((quizAnswers[q.id] ?? "") !== (savedQuiz[q.id] ?? "")) {
+        return true;
+      }
+    }
+    return false;
+  }, [
+    effectiveSelected,
+    selectedId,
+    answerText,
+    attachmentTouched,
+    attachmentKey,
+    quizAnswers,
+  ]);
+
+  // Handle deep-link from Overview / other panels
+  useEffect(() => {
+    if (!initialAssignmentId || assignments.length === 0) return;
+    const target = assignments.find((a) => a.id === initialAssignmentId);
+    if (target) {
+      if (filter !== "all") {
+        setFilter("all");
+      }
+      hydrateDraftFromAssignment(target);
+    }
+    onConsumeInitialAssignment?.();
+  }, [initialAssignmentId, assignments, filter, hydrateDraftFromAssignment, onConsumeInitialAssignment]);
+
+  // Auto-sync first assignment when list loads or selected assignment disappears
+  useEffect(() => {
+    if (!effectiveSelected) return;
+    if (selectedId !== effectiveSelected.id) {
+      hydrateDraftFromAssignment(effectiveSelected);
+    }
+  }, [effectiveSelected, selectedId, hydrateDraftFromAssignment]);
+
+  async function selectAssignment(asg: StudentAssignmentDetail) {
+    if (asg.id === selectedId) return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: t.student.unsavedDraftTitle,
+        description: t.student.unsavedDraftDesc,
+      });
+      if (!ok) return;
+    }
+    hydrateDraftFromAssignment(asg);
   }
 
-  // Sync initial editor state when first assignment is shown
-  const effectiveSelected = activeAsg;
+  async function handleFilterChange(nextFilter: StatusFilter) {
+    if (nextFilter === filter) return;
+    if (isDirty) {
+      const ok = await confirm({
+        title: t.student.unsavedDraftTitle,
+        description: t.student.unsavedDraftDesc,
+      });
+      if (!ok) return;
+    }
+    setFilter(nextFilter);
+  }
+
   const currentAttachmentKey =
     selectedId === effectiveSelected?.id || attachmentTouched
       ? attachmentKey
       : (effectiveSelected?.submissionAttachmentKey ?? null);
+
+  const isImageAttachment = Boolean(
+    currentAttachmentKey && IMAGE_EXT_REGEX.test(currentAttachmentKey),
+  );
 
   async function handleUploadFile(file: File | null | undefined) {
     if (!effectiveSelected || !file) return;
@@ -98,7 +195,7 @@ export function StudentAssignmentsPanel({
       return;
     }
     if (selectedId !== effectiveSelected.id) {
-      selectAssignment(effectiveSelected);
+      hydrateDraftFromAssignment(effectiveSelected);
     }
     setUploading(true);
     try {
@@ -108,12 +205,14 @@ export function StudentAssignmentsPanel({
         scopeId: effectiveSelected.id,
       });
       setAttachmentKey(res.object.key);
+      setAttachmentSize(res.object.size ?? file.size);
       setAttachmentTouched(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Upload failed");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+      if (cameraInputRef.current) cameraInputRef.current.value = "";
     }
   }
 
@@ -127,28 +226,57 @@ export function StudentAssignmentsPanel({
   function handleRemoveAttachment() {
     if (!effectiveSelected) return;
     if (selectedId !== effectiveSelected.id) {
-      selectAssignment(effectiveSelected);
+      hydrateDraftFromAssignment(effectiveSelected);
     }
     setAttachmentKey(null);
+    setAttachmentSize(null);
     setAttachmentTouched(true);
     setNotice(t.student.attachmentRemovedNotice);
   }
 
   async function handleSubmit() {
-    if (!effectiveSelected) return;
-    setSubmitting(true);
+    if (!effectiveSelected || submitting) return;
     setNotice(null);
     setError(null);
-    try {
-      const structured: QuizAnswerItem[] = effectiveSelected.questions
-        .map((q) => ({ questionId: q.id, answer: (quizAnswers[q.id] ?? "").trim() }))
-        .filter((item) => item.answer.length > 0);
 
+    const finalContent =
+      selectedId === effectiveSelected.id
+        ? answerText.trim()
+        : (effectiveSelected.submissionContent || "").trim();
+
+    const structured: QuizAnswerItem[] = effectiveSelected.questions
+      .map((q) => ({ questionId: q.id, answer: (quizAnswers[q.id] ?? "").trim() }))
+      .filter((item) => item.answer.length > 0);
+
+    const finalAttachmentKey = attachmentTouched
+      ? attachmentKey
+      : (effectiveSelected.submissionAttachmentKey ?? null);
+
+    // Block completely empty submissions
+    if (!finalContent && structured.length === 0 && !finalAttachmentKey) {
+      setError(t.student.emptySubmitError);
+      return;
+    }
+
+    // Confirm before clearing previously submitted written text
+    const hadPreviousText = (effectiveSelected.submissionContent || "").trim().length > 0;
+    if (
+      effectiveSelected.submissionStatus !== "pending" &&
+      hadPreviousText &&
+      finalContent.length === 0
+    ) {
+      const ok = await confirm({
+        title: t.student.clearResubmitTitle,
+        description: t.student.clearResubmitDesc,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+
+    setSubmitting(true);
+    try {
       await submitStudentAssignment(effectiveSelected.id, {
-        content:
-          selectedId === effectiveSelected.id
-            ? answerText.trim()
-            : effectiveSelected.submissionContent,
+        content: finalContent,
         quizAnswers: structured,
         attachmentKey: attachmentTouched
           ? attachmentKey
@@ -158,24 +286,34 @@ export function StudentAssignmentsPanel({
       setNotice(t.student.submitSuccess);
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Submission failed");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSubmitting(false);
     }
   }
 
-  async function handleImportMistake(submissionId: string) {
-    setImportingMistakeId(submissionId);
+  async function handleImportMistake(submissionId: string, questionId?: string) {
+    const key = questionId ? `${submissionId}:${questionId}` : submissionId;
+    setImportingKey(key);
     setNotice(null);
     setError(null);
     try {
-      await importMistakeFromSubmission({ submissionId });
-      setNotice(t.student.addedToMistakesNotice);
+      const res = await importMistakeFromSubmission({
+        submissionId,
+        questionId,
+      });
+      if (res.alreadyImported) {
+        setNotice(t.student.importDuplicateNotice);
+      } else if (res.createdCount > 1) {
+        setNotice(t.student.importSplitNotice.replace("{count}", String(res.createdCount)));
+      } else {
+        setNotice(t.student.addedToMistakesNotice);
+      }
       await onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed");
+      setError(getLocalizedErrorMessage(err, t));
     } finally {
-      setImportingMistakeId(null);
+      setImportingKey(null);
     }
   }
 
@@ -215,7 +353,7 @@ export function StudentAssignmentsPanel({
             <button
               key={key}
               type="button"
-              onClick={() => setFilter(key)}
+              onClick={() => void handleFilterChange(key)}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 filter === key
                   ? "bg-emerald-600 text-white"
@@ -247,7 +385,7 @@ export function StudentAssignmentsPanel({
                 <button
                   key={asg.id}
                   type="button"
-                  onClick={() => selectAssignment(asg)}
+                  onClick={() => void selectAssignment(asg)}
                   className={`w-full rounded-2xl border p-4 text-left transition ${
                     isSelected
                       ? "border-emerald-500 bg-emerald-50/40 shadow-xs"
@@ -267,6 +405,11 @@ export function StudentAssignmentsPanel({
                             {t.student.overdueBadge}
                           </span>
                         )}
+                        {(asg.importedMistakeCount ?? 0) > 0 && (
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            {t.student.alreadyImportedBadge}
+                          </span>
+                        )}
                       </div>
                       <h3 className="mt-1.5 truncate text-sm font-semibold text-slate-900">
                         {pick(asg.titleZh, asg.titleEn)}
@@ -275,11 +418,13 @@ export function StudentAssignmentsPanel({
                         {pick(asg.courseNameZh, asg.courseNameEn)}
                       </p>
                     </div>
-                    <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.cls}`}>
+                    <span
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.cls}`}
+                    >
                       {badge.label}
                     </span>
                   </div>
-                  <div className="mt-3 flex items-center justify-between text-xs text-slate-500">
+                  <div className="mt-3 flex items-center justify-between text-xs text-slate-500 tabular-nums">
                     <span>
                       {t.common.dueDate}: {asg.dueAt.slice(0, 10)}
                     </span>
@@ -302,7 +447,7 @@ export function StudentAssignmentsPanel({
           {effectiveSelected && (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-7">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
-                <div>
+                <div className="min-w-0 flex-1">
                   <span className="text-xs font-semibold text-emerald-700">
                     {pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn)} ·{" "}
                     {pick(effectiveSelected.className, effectiveSelected.classNameEn)}
@@ -310,9 +455,15 @@ export function StudentAssignmentsPanel({
                   <h3 className="mt-1 text-lg font-bold text-slate-900">
                     {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
                   </h3>
-                  <p className="mt-1 text-sm text-slate-600">
-                    {pick(effectiveSelected.descriptionZh, effectiveSelected.descriptionEn)}
-                  </p>
+                  <div className="mt-1.5 text-sm text-slate-600">
+                    <RichContentRenderer
+                      content={pick(
+                        effectiveSelected.descriptionZh,
+                        effectiveSelected.descriptionEn,
+                      )}
+                      compact
+                    />
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -322,7 +473,7 @@ export function StudentAssignmentsPanel({
                       assignmentId: effectiveSelected.id,
                     })
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   {t.student.askTutorBtn}
@@ -347,24 +498,32 @@ export function StudentAssignmentsPanel({
               {effectiveSelected.submissionStatus === "graded" && (
                 <div className="mt-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-emerald-900">
+                    <span className="text-sm font-bold text-emerald-900 tabular-nums">
                       {t.common.score}: {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
                     </span>
-                    {effectiveSelected.submissionId && (
-                      <button
-                        type="button"
-                        disabled={importingMistakeId === effectiveSelected.submissionId}
-                        onClick={() => void handleImportMistake(effectiveSelected.submissionId!)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                      >
-                        <BookMarked className="h-3.5 w-3.5" />
-                        <span>
-                          {importingMistakeId === effectiveSelected.submissionId
-                            ? t.student.importingMistake
-                            : t.student.addToMistakesBtn}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(effectiveSelected.importedMistakeCount ?? 0) > 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          {t.student.alreadyImportedBadge}
                         </span>
-                      </button>
-                    )}
+                      )}
+                      {effectiveSelected.submissionId && (
+                        <button
+                          type="button"
+                          disabled={importingKey === effectiveSelected.submissionId}
+                          onClick={() => void handleImportMistake(effectiveSelected.submissionId!)}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          <BookMarked className="h-3.5 w-3.5" />
+                          <span>
+                            {importingKey === effectiveSelected.submissionId
+                              ? t.student.importingMistake
+                              : t.student.addToMistakesBtn}
+                          </span>
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   {effectiveSelected.feedback && (
@@ -372,14 +531,21 @@ export function StudentAssignmentsPanel({
                       <p className="font-semibold text-emerald-800">
                         {t.student.teacherFeedbackLabel}
                       </p>
-                      <p className="mt-1 leading-relaxed">{effectiveSelected.feedback}</p>
+                      <div className="mt-1">
+                        <RichContentRenderer content={effectiveSelected.feedback} compact />
+                      </div>
                     </div>
                   )}
 
                   {effectiveSelected.aiFeedback && (
-                    <div className="rounded-lg border border-indigo-100 bg-indigo-50/50 p-3 text-xs text-slate-700">
-                      <p className="font-semibold text-indigo-800">{t.student.aiFeedbackTitle}</p>
-                      <p className="mt-1 leading-relaxed">{effectiveSelected.aiFeedback.feedback}</p>
+                    <div className="rounded-lg border border-teal-200/80 bg-teal-50/50 p-3 text-xs text-slate-700">
+                      <p className="font-semibold text-teal-800">{t.student.aiFeedbackTitle}</p>
+                      <div className="mt-1">
+                        <RichContentRenderer
+                          content={effectiveSelected.aiFeedback.feedback}
+                          compact
+                        />
+                      </div>
                       {effectiveSelected.aiFeedback.strengths.length > 0 && (
                         <p className="mt-2">
                           <span className="font-semibold text-emerald-700">
@@ -453,36 +619,63 @@ export function StudentAssignmentsPanel({
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
                     {t.student.quizQuestionsTitle}
                   </h4>
-                  {effectiveSelected.questions.map((q, idx) => (
-                    <div key={q.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
-                      <div className="flex items-start justify-between gap-2 text-xs font-semibold text-slate-800">
-                        <span>
-                          {idx + 1}. {q.prompt}
-                        </span>
-                        <span className="shrink-0 text-emerald-700">
-                          {q.points} {t.teacher.asgPointsUnit}
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        disabled={effectiveSelected.submissionStatus === "graded"}
-                        value={
-                          selectedId === effectiveSelected.id
-                            ? (quizAnswers[q.id] ?? "")
-                            : (effectiveSelected.quizAnswers.find((a) => a.questionId === q.id)
-                                ?.answer ?? "")
-                        }
-                        onChange={(e) => {
-                          if (selectedId !== effectiveSelected.id) {
-                            selectAssignment(effectiveSelected);
+                  {effectiveSelected.questions.map((q, idx) => {
+                    const qImportKey = effectiveSelected.submissionId
+                      ? `${effectiveSelected.submissionId}:${q.id}`
+                      : null;
+                    return (
+                      <div
+                        key={q.id}
+                        className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5"
+                      >
+                        <div className="flex items-start justify-between gap-2 text-xs font-semibold text-slate-800">
+                          <div className="flex min-w-0 items-start gap-1.5">
+                            <span className="shrink-0">{idx + 1}.</span>
+                            <RichContentRenderer content={q.prompt} compact />
+                          </div>
+                          <div className="flex shrink-0 items-center gap-2">
+                            <span className="text-emerald-700 tabular-nums">
+                              {q.points} {t.teacher.asgPointsUnit}
+                            </span>
+                            {effectiveSelected.submissionStatus === "graded" &&
+                              effectiveSelected.submissionId &&
+                              effectiveSelected.questions.length >= 2 && (
+                                <button
+                                  type="button"
+                                  disabled={importingKey === qImportKey}
+                                  onClick={() =>
+                                    void handleImportMistake(effectiveSelected.submissionId!, q.id)
+                                  }
+                                  className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                                >
+                                  {importingKey === qImportKey
+                                    ? t.student.importingMistake
+                                    : t.student.importSingleQuestionBtn}
+                                </button>
+                              )}
+                          </div>
+                        </div>
+                        <input
+                          type="text"
+                          disabled={effectiveSelected.submissionStatus === "graded"}
+                          value={
+                            selectedId === effectiveSelected.id
+                              ? (quizAnswers[q.id] ?? "")
+                              : (effectiveSelected.quizAnswers.find((a) => a.questionId === q.id)
+                                  ?.answer ?? "")
                           }
-                          setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
-                        }}
-                        placeholder={t.student.quizAnswerPlaceholder}
-                        className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
-                      />
-                    </div>
-                  ))}
+                          onChange={(e) => {
+                            if (selectedId !== effectiveSelected.id) {
+                              hydrateDraftFromAssignment(effectiveSelected);
+                            }
+                            setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
+                          }}
+                          placeholder={t.student.quizAnswerPlaceholder}
+                          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -501,7 +694,7 @@ export function StudentAssignmentsPanel({
                   }
                   onChange={(e) => {
                     if (selectedId !== effectiveSelected.id) {
-                      selectAssignment(effectiveSelected);
+                      hydrateDraftFromAssignment(effectiveSelected);
                     }
                     setAnswerText(e.target.value);
                   }}
@@ -510,13 +703,35 @@ export function StudentAssignmentsPanel({
                 />
               </div>
 
-              {/* Optional Real File Attachment Dropzone */}
+              {/* File & Photo Attachment Dropzone */}
               {effectiveSelected.submissionStatus !== "graded" && (
                 <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                  <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-                    <Paperclip className="h-3.5 w-3.5 text-emerald-600" />
-                    {t.student.attachFileTitle}
-                  </p>
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                      <Paperclip className="h-3.5 w-3.5 text-emerald-600" />
+                      {t.student.attachFileTitle}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-50"
+                      >
+                        <Upload className="h-3 w-3" />
+                        {t.student.selectFileBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={uploading}
+                        onClick={() => cameraInputRef.current?.click()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                      >
+                        <Camera className="h-3 w-3" />
+                        {t.student.takePhotoBtn}
+                      </button>
+                    </div>
+                  </div>
                   <div
                     onDragOver={(e) => {
                       e.preventDefault();
@@ -543,33 +758,63 @@ export function StudentAssignmentsPanel({
                       onChange={(e) => void handleUploadFile(e.target.files?.[0])}
                       className="hidden"
                     />
+                    <input
+                      ref={cameraInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      disabled={uploading}
+                      onChange={(e) => void handleUploadFile(e.target.files?.[0])}
+                      className="hidden"
+                    />
                   </div>
                 </div>
               )}
 
               {currentAttachmentKey && (
-                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-100 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-800">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
-                    <span className="shrink-0 font-semibold">{t.student.attachedFileLabel}:</span>
+                <div className="mt-3 space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/50 p-3 text-xs text-emerald-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                      <span className="shrink-0 font-semibold">{t.student.attachedFileLabel}:</span>
+                      <a
+                        href={buildStorageDownloadUrl(currentAttachmentKey, "inline")}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="truncate underline"
+                      >
+                        {currentAttachmentKey.split("/").pop()}
+                      </a>
+                      {attachmentSize !== null && (
+                        <span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 tabular-nums">
+                          {formatBytes(attachmentSize)}
+                        </span>
+                      )}
+                    </div>
+                    {effectiveSelected.submissionStatus !== "graded" && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveAttachment}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>{t.student.removeAttachmentBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                  {isImageAttachment && (
                     <a
                       href={buildStorageDownloadUrl(currentAttachmentKey, "inline")}
                       target="_blank"
                       rel="noreferrer"
-                      className="truncate underline"
+                      className="block w-fit overflow-hidden rounded-lg border border-emerald-200/80 bg-white"
                     >
-                      {currentAttachmentKey.split("/").pop()}
+                      <img
+                        src={buildStorageDownloadUrl(currentAttachmentKey, "inline")}
+                        alt={currentAttachmentKey.split("/").pop() ?? "attachment"}
+                        className="max-h-36 max-w-full object-contain"
+                      />
                     </a>
-                  </div>
-                  {effectiveSelected.submissionStatus !== "graded" && (
-                    <button
-                      type="button"
-                      onClick={handleRemoveAttachment}
-                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>{t.student.removeAttachmentBtn}</span>
-                    </button>
                   )}
                 </div>
               )}
@@ -589,7 +834,7 @@ export function StudentAssignmentsPanel({
                       type="button"
                       disabled={submitting}
                       onClick={() => void handleSubmit()}
-                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                      className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
                     >
                       <Send className="h-3.5 w-3.5" />
                       <span>

@@ -1583,8 +1583,8 @@ export function createApp() {
 
     const studentHub = new StudentLearningHubService(c.env.DB);
     try {
-      const mistake = await studentHub.importMistakeFromSubmission(auth.user, body);
-      return c.json({ mistake }, 201);
+      const result = await studentHub.importMistakeFromSubmission(auth.user, body);
+      return c.json(result, result.alreadyImported ? 200 : 201);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
@@ -1743,7 +1743,14 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: { answers?: Array<{ questionId: string; answer: string }> };
+    let body: {
+      answers?: Array<{ questionId: string; answer: string }>;
+      provider?: AIChatRequest["provider"];
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -1754,11 +1761,20 @@ export function createApp() {
     }
 
     const studentHub = new StudentLearningHubService(c.env.DB);
+    const registry = createAIRegistry(c.env);
     try {
       const result = await studentHub.submitPracticeSession(
         auth.user,
         c.req.param("sessionId"),
         body.answers ?? [],
+        {
+          registry,
+          provider: body.provider,
+          model: body.model,
+          apiKey: body.apiKey,
+          baseUrl: body.baseUrl,
+          locale: body.locale === "en" ? "en" : "zh-CN",
+        },
       );
       return c.json(result);
     } catch (error) {

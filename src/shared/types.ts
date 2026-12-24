@@ -640,6 +640,7 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   submittedAt: string | null;
   gradedAt: string | null;
   isOverdue: boolean;
+  importedMistakeCount?: number;
 }
 
 export interface StudentSubmitAssignmentRequest {
@@ -738,9 +739,18 @@ export interface UpdateMistakeRequest {
 
 export interface ImportMistakeFromSubmissionRequest {
   submissionId: string;
+  questionId?: string;
+  splitByQuestion?: boolean;
   knowledgePoint?: string;
   errorReason?: string;
   difficulty?: MistakeDifficulty;
+}
+
+export interface ImportMistakeResponse {
+  mistake: MistakeNotebookItem;
+  mistakes: MistakeNotebookItem[];
+  createdCount: number;
+  alreadyImported: boolean;
 }
 
 export interface PracticeQuestionItem {

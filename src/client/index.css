@@ -168,6 +168,179 @@
   filter: brightness(0.96);
 }
 
+/* Tactile 3D Emerald CTA button for Student Workspace */
+.btn-3d-emerald {
+  background-color: #059669;
+  box-shadow: 0 3px 0 0 #047857;
+  transition:
+    transform 100ms ease,
+    box-shadow 100ms ease,
+    background-color 150ms ease;
+}
+
+.btn-3d-emerald:hover:not(:disabled) {
+  background-color: #047857;
+}
+
+.btn-3d-emerald:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 0 #047857;
+}
+
+/* Compact Safe Markdown & KaTeX Rich Content Styling */
+.rich-content {
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.rich-content > :first-child {
+  margin-top: 0;
+}
+
+.rich-content > :last-child {
+  margin-bottom: 0;
+}
+
+.rich-content p {
+  margin: 0.4em 0;
+}
+
+.rich-content h1,
+.rich-content h2,
+.rich-content h3,
+.rich-content h4 {
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0.75em 0 0.35em;
+}
+
+.rich-content h1 {
+  font-size: 1.15em;
+}
+
+.rich-content h2 {
+  font-size: 1.08em;
+}
+
+.rich-content h3,
+.rich-content h4 {
+  font-size: 1em;
+}
+
+.rich-content ul,
+.rich-content ol {
+  margin: 0.45em 0;
+  padding-left: 1.35em;
+}
+
+.rich-content ul {
+  list-style-type: disc;
+}
+
+.rich-content ol {
+  list-style-type: decimal;
+}
+
+.rich-content li {
+  margin: 0.2em 0;
+}
+
+.rich-content blockquote {
+  margin: 0.55em 0;
+  padding: 0.35em 0.75em;
+  border-left: 3px solid #10b981;
+  background-color: rgba(16, 185, 129, 0.06);
+  border-radius: 0 0.5rem 0.5rem 0;
+}
+
+.rich-content code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 0.12em 0.35em;
+  border-radius: 0.35rem;
+  background-color: rgba(15, 23, 42, 0.07);
+}
+
+.rich-content pre {
+  margin: 0.55em 0;
+  padding: 0.75em 0.9em;
+  border-radius: 0.75rem;
+  background-color: #0f172a;
+  color: #f8fafc;
+  overflow-x: auto;
+  font-size: 0.85em;
+  line-height: 1.5;
+}
+
+.rich-content pre code {
+  background-color: transparent;
+  color: inherit;
+  padding: 0;
+  font-size: inherit;
+}
+
+.rich-content table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6em 0;
+  font-size: 0.9em;
+}
+
+.rich-content th,
+.rich-content td {
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  padding: 0.4em 0.65em;
+  text-align: left;
+}
+
+.rich-content th {
+  background-color: rgba(15, 23, 42, 0.04);
+  font-weight: 600;
+}
+
+.rich-content a {
+  color: #047857;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.rich-content .katex-display {
+  margin: 0.6em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.25em 0;
+}
+
+.rich-content-inverted code {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.rich-content-inverted blockquote {
+  border-left-color: #6ee7b7;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.rich-content-inverted a {
+  color: #6ee7b7;
+}
+
+.rich-content-inverted th,
+.rich-content-inverted td {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.rich-content-inverted th {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-theme="dark"] .rich-content code {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+[data-theme="dark"] .rich-content a {
+  color: #6ee7b7;
+}
+
 /* Smooth appearance overrides for eyecare & dark modes across existing utility panels */
 [data-theme="eyecare"] .bg-slate-50,
 [data-theme="eyecare"] .bg-slate-50\/70,

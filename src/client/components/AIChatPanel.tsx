@@ -1,14 +1,19 @@
-import { Bot, Send, Sparkles, User } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { AlertCircle, Bot, MessageSquarePlus, RotateCcw, Sparkles, Undo2, User } from "lucide-react";
+import { useState } from "react";
 import type { AIProviderId, ClientAISettings, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import { sendAIChat } from "../lib/api";
+import { ChatComposer } from "./chat/ChatComposer";
+import { ThinkingBubble } from "./chat/ThinkingBubble";
+import { useChatScroll } from "./chat/useChatScroll";
+import { RichContentRenderer } from "./ui/RichContentRenderer";
 
 interface ChatTurn {
   id: string;
   role: "user" | "assistant";
   content: string;
+  failed?: boolean;
   meta?: {
     provider: AIProviderId;
     model: string;
@@ -37,7 +42,10 @@ export function AIChatPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
-  const showDevMeta = import.meta.env.DEV;
+
+  const isStudent = workspaceRole === "student";
+  const accent = isStudent ? "emerald" : "indigo";
+  const { containerRef, handleScroll, scrollToBottom } = useChatScroll([turns.length, loading]);
 
   const placeholder =
     workspaceRole === "teacher"
@@ -60,20 +68,32 @@ export function AIChatPanel({
         ? [t.ai.quickPromptStudent1, t.ai.quickPromptStudent2]
         : [t.ai.quickPromptParent1, t.ai.quickPromptParent2];
 
-  async function submitPrompt(promptText: string) {
+  async function submitPrompt(promptText: string, retryTurnId?: string) {
     const trimmed = promptText.trim();
     if (!trimmed || loading) return;
 
     setError(null);
-    const userTurn: ChatTurn = {
-      id: `u_${Date.now()}`,
-      role: "user",
-      content: trimmed,
-    };
-    const nextTurns = [...turns, userTurn];
-    setTurns(nextTurns);
-    setInput("");
+    const turnId = retryTurnId ?? `u_${Date.now()}`;
+    let historyForRequest: ChatTurn[];
+
+    if (retryTurnId) {
+      historyForRequest = turns.map((item) =>
+        item.id === retryTurnId ? { ...item, failed: false } : item,
+      );
+      setTurns(historyForRequest);
+    } else {
+      const userTurn: ChatTurn = {
+        id: turnId,
+        role: "user",
+        content: trimmed,
+      };
+      historyForRequest = [...turns.filter((item) => !item.failed), userTurn];
+      setTurns(historyForRequest);
+      setInput("");
+    }
+
     setLoading(true);
+    scrollToBottom("smooth");
 
     try {
       const providerConfig = getActiveProviderRequestConfig(aiSettings);
@@ -85,15 +105,17 @@ export function AIChatPanel({
         role: workspaceRole,
         locale,
         sessionId,
-        messages: nextTurns.map((item) => ({
-          role: item.role,
-          content: item.content,
-        })),
+        messages: historyForRequest
+          .filter((item) => !item.failed)
+          .map((item) => ({
+            role: item.role,
+            content: item.content,
+          })),
       });
 
       setSessionId(response.sessionId);
       setTurns((prev) => [
-        ...prev,
+        ...prev.map((item) => (item.id === turnId ? { ...item, failed: false } : item)),
         {
           id: response.id,
           role: "assistant",
@@ -109,21 +131,36 @@ export function AIChatPanel({
       ]);
     } catch {
       setError(t.ai.errorMessage);
+      setTurns((prev) =>
+        prev.map((item) => (item.id === turnId ? { ...item, failed: true } : item)),
+      );
     } finally {
       setLoading(false);
     }
   }
 
-  function handleSubmit(e: FormEvent) {
-    e.preventDefault();
-    void submitPrompt(input);
+  function handleRestoreDraft(turn: ChatTurn) {
+    setInput(turn.content);
+    setTurns((prev) => prev.filter((item) => item.id !== turn.id));
+    setError(null);
+  }
+
+  function handleNewChat() {
+    if (loading) return;
+    setTurns([]);
+    setSessionId(undefined);
+    setError(null);
   }
 
   return (
     <section className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-xs">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <div
+            className={`flex h-9 w-9 items-center justify-center rounded-xl ${
+              isStudent ? "bg-emerald-50 text-emerald-600" : "bg-indigo-50 text-indigo-600"
+            }`}
+          >
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
@@ -131,16 +168,37 @@ export function AIChatPanel({
             <p className="text-xs text-slate-500">{subtitle}</p>
           </div>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-          <span>{t.ai.friendlyEngineName}</span>
-        </span>
+        <div className="flex items-center gap-2">
+          {turns.length > 0 && (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleNewChat}
+              className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+            >
+              <MessageSquarePlus className="h-3.5 w-3.5" />
+              <span>{t.ai.newChatBtn}</span>
+            </button>
+          )}
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span>{t.ai.friendlyEngineName}</span>
+          </span>
+        </div>
       </div>
 
-      <div className="flex min-h-[280px] max-h-[420px] flex-1 flex-col gap-3 overflow-y-auto p-5">
+      <div
+        ref={containerRef}
+        onScroll={handleScroll}
+        className="flex min-h-[280px] max-h-[460px] flex-1 flex-col gap-3 overflow-y-auto p-5"
+      >
         {turns.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
+            <div
+              className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
+                isStudent ? "bg-emerald-50 text-emerald-600" : "bg-indigo-50 text-indigo-600"
+              }`}
+            >
               <Bot className="h-6 w-6" />
             </div>
             <p className="max-w-md text-sm text-slate-600">{emptyState}</p>
@@ -150,7 +208,11 @@ export function AIChatPanel({
                   key={prompt}
                   type="button"
                   onClick={() => void submitPrompt(prompt)}
-                  className="rounded-full border border-indigo-200 bg-indigo-50/50 px-3.5 py-1.5 text-xs font-medium text-indigo-700 transition hover:bg-indigo-100"
+                  className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
+                    isStudent
+                      ? "border-emerald-200 bg-emerald-50/50 text-emerald-700 hover:bg-emerald-100"
+                      : "border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:bg-indigo-100"
+                  }`}
                 >
                   {prompt}
                 </button>
@@ -158,56 +220,80 @@ export function AIChatPanel({
             </div>
           </div>
         ) : (
-          turns.map((turn) => (
-            <div
-              key={turn.id}
-              className={`flex gap-3 ${turn.role === "user" ? "justify-end" : "justify-start"}`}
-            >
-              {turn.role === "assistant" && (
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white">
-                  <Bot className="h-4 w-4" />
-                </div>
-              )}
+          <>
+            {turns.map((turn) => (
               <div
-                className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                  turn.role === "user"
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-800"
-                }`}
+                key={turn.id}
+                className={`flex gap-3 ${turn.role === "user" ? "justify-end" : "justify-start"}`}
               >
-                {turn.content}
-                {turn.meta && (showDevMeta || turn.meta.usedFallback) && (
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
-                    {showDevMeta && (
-                      <>
-                        <span className="font-mono">{turn.meta.provider}</span>
-                        <span>·</span>
-                        <span className="font-mono">{turn.meta.model}</span>
-                        <span>·</span>
-                        <span className="tabular-nums">
-                          {t.ai.tokensMeta}: {turn.meta.totalTokens}
+                {turn.role === "assistant" && (
+                  <div
+                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${
+                      isStudent ? "bg-emerald-600" : "bg-indigo-600"
+                    }`}
+                  >
+                    <Bot className="h-4 w-4" />
+                  </div>
+                )}
+                <div className="max-w-[85%] space-y-1.5">
+                  <div
+                    className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                      turn.role === "user"
+                        ? turn.failed
+                          ? "border border-rose-300 bg-slate-800 text-white"
+                          : "bg-slate-900 text-white"
+                        : "border border-slate-200 bg-slate-50 text-slate-800"
+                    }`}
+                  >
+                    <RichContentRenderer
+                      content={turn.content}
+                      inverted={turn.role === "user"}
+                    />
+                    {turn.meta?.usedFallback && (
+                      <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
+                          {t.ai.fallbackBadge}
                         </span>
-                        <span>·</span>
-                        <span className="tabular-nums">
-                          {t.ai.latencyMeta}: {turn.meta.latencyMs}ms
-                        </span>
-                      </>
+                      </div>
                     )}
-                    {turn.meta.usedFallback && (
-                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
-                        {t.ai.fallbackBadge}
+                  </div>
+
+                  {turn.failed && turn.role === "user" && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1 font-medium text-rose-600">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        {t.ai.sendFailedTag}
                       </span>
-                    )}
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void submitPrompt(turn.content, turn.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {t.ai.retrySendBtn}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => handleRestoreDraft(turn)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        {t.ai.restoreDraftBtn}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {turn.role === "user" && (
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
+                    <User className="h-4 w-4" />
                   </div>
                 )}
               </div>
-              {turn.role === "user" && (
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
-                  <User className="h-4 w-4" />
-                </div>
-              )}
-            </div>
-          ))
+            ))}
+            {loading && <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />}
+          </>
         )}
       </div>
 
@@ -217,27 +303,17 @@ export function AIChatPanel({
         </div>
       )}
 
-      <form
-        onSubmit={handleSubmit}
-        className="flex items-center gap-2 border-t border-slate-100 p-4"
-      >
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={placeholder}
-          disabled={loading}
-          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={loading || !input.trim()}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <Send className="h-4 w-4" />
-          <span>{loading ? t.ai.sending : t.ai.send}</span>
-        </button>
-      </form>
+      <ChatComposer
+        value={input}
+        onChange={setInput}
+        onSubmit={() => void submitPrompt(input)}
+        placeholder={placeholder}
+        sendLabel={t.ai.send}
+        sendingLabel={t.ai.sending}
+        hintText={t.ai.composerHint}
+        sending={loading}
+        accent={accent}
+      />
     </section>
   );
 }
