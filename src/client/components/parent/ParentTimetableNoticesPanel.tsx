@@ -1,16 +1,36 @@
-import { Calendar, CalendarCheck, CheckCircle2, Download, Megaphone, Pin } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { DayOfWeek, ParentChildHubResponse } from "../../../shared/types";
+import {
+  Calendar,
+  CalendarCheck,
+  CheckCircle2,
+  Download,
+  FilePlus2,
+  Megaphone,
+  Paperclip,
+  Pin,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import type { DayOfWeek, LeaveRequest, LeaveType, ParentChildHubResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { acknowledgeAnnouncement, buildStorageDownloadUrl } from "../../lib/api";
+import {
+  acknowledgeAnnouncement,
+  buildStorageDownloadUrl,
+  cancelParentLeaveRequestApi,
+  createParentLeaveRequestApi,
+  fetchParentLeaveRequests,
+  uploadStorageFile,
+} from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 interface ParentTimetableNoticesPanelProps {
   hub: ParentChildHubResponse | null;
+  currentUserId?: string;
   loading: boolean;
   hubError?: string | null;
   hasLinkedChild?: boolean;
@@ -28,6 +48,7 @@ function getTodayDayOfWeek(): DayOfWeek {
 
 export function ParentTimetableNoticesPanel({
   hub,
+  currentUserId,
   loading,
   hubError,
   hasLinkedChild,
@@ -36,11 +57,125 @@ export function ParentTimetableNoticesPanel({
   onAnnouncementAcknowledged,
 }: ParentTimetableNoticesPanelProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
+  const l9 = t.loop9;
+  const leaveModalTitleId = useId();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [ackError, setAckError] = useState<string | null>(null);
   const [localAckMap, setLocalAckMap] = useState<Record<string, string>>({});
+
+  // Leave Request State
+  const todayStr = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }, []);
+  const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+  const [loadingLeaves, setLoadingLeaves] = useState(false);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [leaveType, setLeaveType] = useState<LeaveType>("sick");
+  const [startDate, setStartDate] = useState(todayStr);
+  const [endDate, setEndDate] = useState(todayStr);
+  const [reason, setReason] = useState("");
+  const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
+  const [attachmentName, setAttachmentName] = useState<string | null>(null);
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
+  const [submittingLeave, setSubmittingLeave] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [leaveError, setLeaveError] = useState<string | null>(null);
+  const [leaveNotice, setLeaveNotice] = useState<string | null>(null);
+
+  const studentId = hub?.child.studentId;
+  const loadLeaves = useCallback(async () => {
+    if (!studentId) return;
+    setLoadingLeaves(true);
+    try {
+      const res = await fetchParentLeaveRequests(studentId);
+      setLeaveRequests(res.leaveRequests);
+    } catch {
+      // ignore transient leave fetch errors
+    } finally {
+      setLoadingLeaves(false);
+    }
+  }, [studentId]);
+
+  useEffect(() => {
+    if (studentId) {
+      void loadLeaves();
+    } else {
+      setLeaveRequests([]);
+    }
+  }, [studentId, loadLeaves]);
+
+  async function handleUploadLeaveAttachment(file: File) {
+    setUploadingAttachment(true);
+    setLeaveError(null);
+    try {
+      const uploaded = await uploadStorageFile({
+        file,
+        category: "leave-attachments",
+        scopeId: currentUserId || studentId || "parent",
+      });
+      setAttachmentKey(uploaded.object.key);
+      setAttachmentName(file.name);
+    } catch (err) {
+      setLeaveError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  async function handleSubmitLeave(e: FormEvent) {
+    e.preventDefault();
+    if (!studentId || !reason.trim()) return;
+    setSubmittingLeave(true);
+    setLeaveError(null);
+    setLeaveNotice(null);
+    try {
+      await createParentLeaveRequestApi(studentId, {
+        leaveType,
+        startDate,
+        endDate,
+        reason: reason.trim(),
+        attachmentKey: attachmentKey ?? undefined,
+        attachmentName: attachmentName ?? undefined,
+      });
+      setLeaveModalOpen(false);
+      setReason("");
+      setAttachmentKey(null);
+      setAttachmentName(null);
+      setLeaveNotice(l9.leaveSubmitSuccess);
+      await loadLeaves();
+    } catch (err) {
+      setLeaveError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSubmittingLeave(false);
+    }
+  }
+
+  async function handleCancelLeave(leaveId: string) {
+    if (!studentId) return;
+    const ok = await confirm({
+      title: l9.leaveCancelBtn,
+      description: l9.leaveCancelBtn,
+      confirmLabel: l9.leaveCancelBtn,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setCancellingId(leaveId);
+    setLeaveError(null);
+    try {
+      await cancelParentLeaveRequestApi(studentId, leaveId);
+      setLeaveNotice(l9.leaveCancelSuccess);
+      await loadLeaves();
+    } catch (err) {
+      setLeaveError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setCancellingId(null);
+    }
+  }
 
   async function handleConfirmReceipt(announcementId: string) {
     setAckingId(announcementId);
@@ -223,6 +358,268 @@ export function ParentTimetableNoticesPanel({
           </>
         )}
       </section>
+
+      {/* Leave Requests Section */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FilePlus2 className="h-5 w-5 text-amber-600" />
+            <h2 className="text-base font-semibold text-slate-900">{l9.leaveTitle}</h2>
+          </div>
+          <button
+            type="button"
+            data-testid="request-leave-button"
+            onClick={() => {
+              setLeaveError(null);
+              setLeaveModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700"
+          >
+            <FilePlus2 className="h-3.5 w-3.5" />
+            <span>{l9.leaveRequestBtn}</span>
+          </button>
+        </div>
+
+        {leaveNotice && (
+          <p className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+            {leaveNotice}
+          </p>
+        )}
+        {leaveError && !leaveModalOpen && (
+          <p className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {leaveError}
+          </p>
+        )}
+
+        {loadingLeaves ? (
+          <p className="text-xs text-slate-500">{t.common.loading}</p>
+        ) : leaveRequests.length === 0 ? (
+          <p className="text-sm text-slate-500">{l9.leaveEmpty}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {leaveRequests.map((lr) => {
+              const statusBadge =
+                lr.status === "approved"
+                  ? "bg-emerald-100 text-emerald-700"
+                  : lr.status === "rejected"
+                    ? "bg-rose-100 text-rose-700"
+                    : lr.status === "cancelled"
+                      ? "bg-slate-100 text-slate-500"
+                      : "bg-amber-100 text-amber-800";
+              const statusText =
+                lr.status === "approved"
+                  ? l9.leaveStatusApproved
+                  : lr.status === "rejected"
+                    ? l9.leaveStatusRejected
+                    : lr.status === "cancelled"
+                      ? l9.leaveStatusCancelled
+                      : l9.leaveStatusPending;
+              return (
+                <div
+                  key={lr.id}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-amber-100/80 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                        {lr.leaveType === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
+                      </span>
+                      <span className="text-xs font-semibold text-slate-900 tabular-nums">
+                        {lr.startDate} ~ {lr.endDate}
+                      </span>
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
+                        {statusText}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-700">{lr.reason}</p>
+                    {lr.reviewNote && (
+                      <p className="text-[11px] text-slate-500">
+                        {l9.leaveReviewerNoteLabel}: {lr.reviewNote}
+                      </p>
+                    )}
+                    {lr.attachmentKey && (
+                      <a
+                        href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-50"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{lr.attachmentName || l9.leaveViewAttachment}</span>
+                      </a>
+                    )}
+                  </div>
+                  {lr.status === "pending" && (
+                    <button
+                      type="button"
+                      disabled={cancellingId === lr.id}
+                      onClick={() => void handleCancelLeave(lr.id)}
+                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                    >
+                      {l9.leaveCancelBtn}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Request Leave Modal */}
+      <Dialog
+        open={leaveModalOpen}
+        onClose={() => setLeaveModalOpen(false)}
+        labelledBy={leaveModalTitleId}
+        maxWidthClassName="max-w-md"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <h3 id={leaveModalTitleId} className="text-base font-semibold text-slate-900">
+            {l9.leaveModalTitle}
+          </h3>
+          <button
+            type="button"
+            onClick={() => setLeaveModalOpen(false)}
+            aria-label={t.common.closeDialog}
+            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmitLeave} className="space-y-4 px-5 py-4">
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+              {l9.leaveTypeLabel}
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["sick", "personal"] as const).map((tp) => (
+                <button
+                  key={tp}
+                  type="button"
+                  onClick={() => setLeaveType(tp)}
+                  className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                    leaveType === tp
+                      ? "border-amber-600 bg-amber-50 text-amber-900"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  {tp === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                {l9.leaveStartDateLabel}
+              </label>
+              <input
+                type="date"
+                required
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  if (e.target.value > endDate) setEndDate(e.target.value);
+                }}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                {l9.leaveEndDateLabel}
+              </label>
+              <input
+                type="date"
+                required
+                min={startDate}
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              {l9.leaveReasonLabel}
+            </label>
+            <textarea
+              rows={3}
+              required
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={l9.leaveReasonPlaceholder}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">
+              {l9.leaveAttachmentLabel}
+            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleUploadLeaveAttachment(f);
+                e.target.value = "";
+              }}
+            />
+            {attachmentKey ? (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
+                <span className="truncate font-medium text-amber-900">{attachmentName}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachmentKey(null);
+                    setAttachmentName(null);
+                  }}
+                  className="text-xs font-semibold text-rose-600 hover:underline"
+                >
+                  {l9.leaveRemoveAttachment}
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={uploadingAttachment}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+              >
+                <Paperclip className="h-3.5 w-3.5" />
+                <span>{uploadingAttachment ? l9.leaveUploading : l9.leaveUploadBtn}</span>
+              </button>
+            )}
+          </div>
+
+          {leaveError && (
+            <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {leaveError}
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={() => setLeaveModalOpen(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {t.ai.close}
+            </button>
+            <button
+              type="submit"
+              disabled={submittingLeave || uploadingAttachment || !reason.trim()}
+              className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              {submittingLeave ? l9.leaveSubmitting : l9.leaveSubmitBtn}
+            </button>
+          </div>
+        </form>
+      </Dialog>
 
       {/* Attendance & Announcements */}
       <div className="grid gap-6 lg:grid-cols-2">

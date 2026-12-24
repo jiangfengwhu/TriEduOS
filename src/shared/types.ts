@@ -126,6 +126,8 @@ export interface AuthUser {
   id: string;
   schoolId: string;
   email: string;
+  phone?: string | null;
+  avatarKey?: string | null;
   displayName: string;
   displayNameEn: string;
   role: UserRole;
@@ -348,7 +350,14 @@ export interface HomeSchoolMessageItem {
 
 export interface StorageObjectSummary {
   key: string;
-  category: "homework" | "lesson-materials" | "avatars" | "announcements" | "mistake-photos";
+  category:
+    | "homework"
+    | "lesson-materials"
+    | "avatars"
+    | "announcements"
+    | "mistake-photos"
+    | "leave-attachments"
+    | "messages";
   filename: string;
   size: number;
   contentType: string;
@@ -753,6 +762,7 @@ export interface BulkAttendanceEntry {
 export interface BulkAttendanceRequest {
   recordDate: string;
   records: BulkAttendanceEntry[];
+  notifyGuardiansOnAnomaly?: boolean;
 }
 
 export interface ClassAttendanceResponse {
@@ -760,6 +770,7 @@ export interface ClassAttendanceResponse {
   date?: string;
   students: ClassStudentSummary[];
   records: AttendanceItem[];
+  notifiedParentsCount?: number;
 }
 
 export interface WorkspaceDashboardResponse {
@@ -1412,6 +1423,14 @@ export interface HomeSchoolThreadMessage {
   body: string;
   readAt: string | null;
   createdAt: string;
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
+  attachmentSize?: number | null;
+  recalledAt?: string | null;
+  recalledBy?: string | null;
+  isRecalled?: boolean;
+  translations?: Partial<Record<Locale, string>>;
 }
 
 export interface ParentThreadsResponse {
@@ -1439,8 +1458,12 @@ export interface ThreadMessagesResponse {
 
 export interface SendHomeSchoolThreadMessageRequest {
   subject?: string;
-  body: string;
+  body?: string;
   classId?: string | null;
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
+  attachmentSize?: number | null;
 }
 
 // -------------------- Phase 5: Built-in K12 Textbook & Regional Curriculum System --------------------
@@ -1661,6 +1684,156 @@ export interface ImportOerSourceRequest {
   contentLicense: string;
   records?: Array<Record<string, unknown>>;
 }
+
+// -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
+
+export type LeaveType = "sick" | "personal";
+export type LeaveRequestStatus = "pending" | "approved" | "rejected" | "cancelled";
+
+export interface LeaveRequest {
+  id: string;
+  schoolId: string;
+  classId: string;
+  className?: string;
+  classNameEn?: string;
+  studentId: string;
+  studentName?: string;
+  studentNameEn?: string;
+  parentId: string;
+  parentName?: string;
+  parentNameEn?: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  attachmentKey: string | null;
+  attachmentName: string | null;
+  status: LeaveRequestStatus;
+  reviewerId: string | null;
+  reviewerName?: string | null;
+  reviewerNameEn?: string | null;
+  reviewNote: string;
+  reviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateLeaveRequestInput {
+  classId?: string;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+}
+
+export interface ReviewLeaveRequestInput {
+  decision: "approved" | "rejected";
+  reviewNote?: string;
+}
+
+export interface ReviewLeaveRequestResponse {
+  leaveRequest: LeaveRequest;
+  syncedAttendanceDays: number;
+  overwrittenPresentDays: number;
+}
+
+export interface TranslateMessageRequest extends AIRequestProviderConfig {
+  targetLocale: Locale;
+}
+
+export interface TranslateMessageResponse {
+  messageId: string;
+  targetLocale: Locale;
+  translatedText: string;
+  cached: boolean;
+  provider?: AIProviderId;
+}
+
+export interface UpdateProfileRequest {
+  displayName?: string;
+  displayNameEn?: string;
+  phone?: string | null;
+  avatarKey?: string | null;
+}
+
+export interface UserSessionSummary {
+  id: string;
+  createdAt: string;
+  expiresAt: string;
+  isCurrent: boolean;
+}
+
+export interface ActiveSessionsResponse {
+  sessions: UserSessionSummary[];
+  isDemo: boolean;
+}
+
+export interface RevokeSessionsRequest {
+  keepCurrent?: boolean;
+}
+
+export interface UpdateChildRelationshipRequest {
+  relationship: "mother" | "father" | "guardian";
+}
+
+export type NotificationCategory =
+  | "grade"
+  | "assignment"
+  | "announcement"
+  | "attendance"
+  | "message";
+
+export type NotificationSeverity = "info" | "warning" | "urgent";
+
+export interface NotificationItem {
+  id: string;
+  schoolId: string;
+  userId: string;
+  role: UserRole;
+  category: NotificationCategory;
+  severity: NotificationSeverity;
+  title: string;
+  body: string;
+  targetView: string;
+  targetEntityId: string | null;
+  childStudentId: string | null;
+  isRead: boolean;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface NotificationListResponse {
+  notifications: NotificationItem[];
+  unreadCount: number;
+  total: number;
+}
+
+export interface NotificationPreferences {
+  userId: string;
+  enableGradeAlerts: boolean;
+  gradeThreshold: number;
+  enableAssignmentAlerts: boolean;
+  enableAnnouncementAlerts: boolean;
+  enableAttendanceAlerts: boolean;
+  enableMessageAlerts: boolean;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
+  updatedAt: string;
+}
+
+export interface UpdateNotificationPreferencesRequest {
+  enableGradeAlerts?: boolean;
+  gradeThreshold?: number;
+  enableAssignmentAlerts?: boolean;
+  enableAnnouncementAlerts?: boolean;
+  enableAttendanceAlerts?: boolean;
+  enableMessageAlerts?: boolean;
+  quietHoursStart?: string | null;
+  quietHoursEnd?: string | null;
+}
+
 
 
 

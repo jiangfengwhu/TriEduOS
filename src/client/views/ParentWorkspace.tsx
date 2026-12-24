@@ -1,4 +1,4 @@
-import { Plus, UserCheck, Users, X } from "lucide-react";
+import { Plus, Settings2, Trash2, UserCheck, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClientAISettings,
@@ -14,8 +14,13 @@ import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverview
 import { ParentTimetableNoticesPanel } from "../components/parent/ParentTimetableNoticesPanel";
 import { ParentWeeklyReportPanel } from "../components/parent/ParentWeeklyReportPanel";
 import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
+import { useConfirm } from "../components/ui/ConfirmDialog";
 import { useI18n } from "../i18n/context";
-import { fetchParentChildHub } from "../lib/api";
+import {
+  fetchParentChildHub,
+  unlinkParentChildApi,
+  updateParentChildRelationshipApi,
+} from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { isAbortError } from "../lib/useAsyncResource";
 
@@ -24,7 +29,7 @@ interface ParentWorkspaceProps {
   dashboard: WorkspaceDashboardResponse;
   aiSettings: ClientAISettings;
   selectedChildId?: string;
-  onSelectChild: (studentId: string) => void;
+  onSelectChild: (studentId: string | undefined) => void;
   onRefresh: (studentId?: string) => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
@@ -45,10 +50,16 @@ export function ParentWorkspace({
   onRefreshUnread,
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
   const [showBindDrawer, setShowBindDrawer] = useState(false);
+  const [showManageDrawer, setShowManageDrawer] = useState(false);
+  const [relDrafts, setRelDrafts] = useState<Record<string, "mother" | "father" | "guardian">>({});
+  const [manageBusyId, setManageBusyId] = useState<string | null>(null);
+  const [manageNotice, setManageNotice] = useState<string | null>(null);
+  const [manageError, setManageError] = useState<string | null>(null);
   const [messagingDraft, setMessagingDraft] = useState<ParentMessagingDraft | null>(null);
   const [aiAdvisorInitialPrompt, setAiAdvisorInitialPrompt] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
@@ -94,6 +105,55 @@ export function ParentWorkspace({
     onSelectChild(studentId);
     await onRefresh(studentId);
     await loadChildHub(studentId);
+  }
+
+  async function handleSaveRelationship(studentId: string) {
+    const child = linkedChildren.find((c) => c.studentId === studentId);
+    const nextRel = relDrafts[studentId] ?? child?.relationship ?? "guardian";
+    setManageBusyId(studentId);
+    setManageError(null);
+    setManageNotice(null);
+    try {
+      await updateParentChildRelationshipApi(studentId, nextRel);
+      setManageNotice(t.loop9.relationshipSaved);
+      await onRefresh(activeChildId);
+    } catch (err) {
+      setManageError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setManageBusyId(null);
+    }
+  }
+
+  async function handleUnlinkChild(studentId: string, childName: string) {
+    const ok = await confirm({
+      title: t.loop9.unlinkConfirmTitle,
+      description: `${childName} — ${t.loop9.unlinkConfirmDesc}`,
+      confirmLabel: t.loop9.unlinkChildBtn,
+      variant: "danger",
+    });
+    if (!ok) return;
+
+    setManageBusyId(studentId);
+    setManageError(null);
+    setManageNotice(null);
+    try {
+      await unlinkParentChildApi(studentId);
+      setManageNotice(t.loop9.unlinkSuccess);
+      const remaining = linkedChildren.filter((c) => c.studentId !== studentId);
+      const nextChildId =
+        activeChildId === studentId ? remaining[0]?.studentId : activeChildId;
+      onSelectChild(nextChildId);
+      if (remaining.length === 0) {
+        setShowManageDrawer(false);
+        setHub(null);
+      }
+      await onRefresh(nextChildId);
+      onRefreshUnread?.();
+    } catch (err) {
+      setManageError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setManageBusyId(null);
+    }
   }
 
   function handleContactTeacher(draft: ParentMessagingDraft) {
@@ -228,7 +288,10 @@ export function ParentWorkspace({
                 })}
                 <button
                   type="button"
-                  onClick={() => setShowBindDrawer((prev) => !prev)}
+                  onClick={() => {
+                    setShowBindDrawer((prev) => !prev);
+                    setShowManageDrawer(false);
+                  }}
                   className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-amber-50"
                 >
                   {showBindDrawer ? (
@@ -242,6 +305,22 @@ export function ParentWorkspace({
                       <span>{t.parent.bindAnotherChildBtn}</span>
                     </>
                   )}
+                </button>
+                <button
+                  type="button"
+                  data-testid="manage-children-button"
+                  onClick={() => {
+                    setShowManageDrawer((prev) => !prev);
+                    setShowBindDrawer(false);
+                    setManageError(null);
+                    setManageNotice(null);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
+                >
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span>
+                    {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
+                  </span>
                 </button>
               </div>
             </div>
@@ -272,6 +351,86 @@ export function ParentWorkspace({
                 onChildLinked={handleChildLinked}
                 onClose={() => setShowBindDrawer(false)}
               />
+            </div>
+          )}
+
+          {showManageDrawer && (
+            <div
+              data-testid="manage-children-drawer"
+              className="mt-3 space-y-2.5 border-t border-[var(--surface-border)] pt-3"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-[var(--ink-primary)]">
+                  {t.loop9.manageChildrenTitle}
+                </h3>
+                {manageNotice && (
+                  <span className="text-xs font-medium text-emerald-700">{manageNotice}</span>
+                )}
+              </div>
+              {manageError && (
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
+                  {manageError}
+                </p>
+              )}
+              <div className="space-y-2">
+                {linkedChildren.map((child) => {
+                  const childName = pick(child.displayName, child.displayNameEn);
+                  const relValue = relDrafts[child.studentId] ?? child.relationship;
+                  const busy = manageBusyId === child.studentId;
+                  return (
+                    <div
+                      key={child.studentId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                          {childName}
+                        </p>
+                        <p className="text-[11px] text-[var(--ink-muted)]">
+                          {pick(child.className, child.classNameEn)}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                          {t.loop9.relationshipLabel}
+                        </label>
+                        <select
+                          value={relValue}
+                          disabled={busy}
+                          onChange={(e) =>
+                            setRelDrafts((prev) => ({
+                              ...prev,
+                              [child.studentId]: e.target.value as "mother" | "father" | "guardian",
+                            }))
+                          }
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
+                        >
+                          <option value="mother">{t.parent.relMother}</option>
+                          <option value="father">{t.parent.relFather}</option>
+                          <option value="guardian">{t.parent.relGuardian}</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleSaveRelationship(child.studentId)}
+                          className="rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                        >
+                          {t.loop9.saveRelationshipBtn}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleUnlinkChild(child.studentId, childName)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          <span>{t.loop9.unlinkChildBtn}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </section>
@@ -335,6 +494,7 @@ export function ParentWorkspace({
       {activeTab === "attendance" && (
         <ParentTimetableNoticesPanel
           hub={hub}
+          currentUserId={dashboard.currentUser.id}
           loading={loadingHub}
           hubError={hubError}
           hasLinkedChild={Boolean(activeChildId)}

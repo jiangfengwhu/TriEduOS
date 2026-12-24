@@ -2,10 +2,16 @@ import {
   ArrowLeft,
   Check,
   CheckCheck,
+  Download,
+  FileText,
+  Languages,
   MessageSquareHeart,
+  Paperclip,
   RefreshCw,
   Send,
+  Undo2,
   UserRound,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type {
@@ -14,14 +20,19 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
+  buildStorageDownloadUrl,
   fetchParentThreadMessages,
   fetchParentThreads,
+  recallMessageApi,
   sendParentThreadMessageApi,
+  translateMessageApi,
+  uploadStorageFile,
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { useConfirm } from "../ui/ConfirmDialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
@@ -59,6 +70,9 @@ export function ParentMessagingPanel({
   onRefreshUnread,
 }: ParentMessagingPanelProps) {
   const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
+  const l9 = t.loop9;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [teachers, setTeachers] = useState<HomeSchoolContactTeacher[]>([]);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(null);
   const [mobileThreadOpen, setMobileThreadOpen] = useState(false);
@@ -68,13 +82,30 @@ export function ParentMessagingPanel({
   const [refreshing, setRefreshing] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
+  const [pendingAttachment, setPendingAttachment] = useState<{
+    key: string;
+    name: string;
+    mime: string;
+    size: number;
+  } | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState(false);
+  const [recallingId, setRecallingId] = useState<string | null>(null);
+  const [translatingId, setTranslatingId] = useState<string | null>(null);
+  const [visibleTranslations, setVisibleTranslations] = useState<
+    Record<string, { text: string; locale: "zh-CN" | "en" }>
+  >({});
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
   const teachersRef = useRef<HomeSchoolContactTeacher[]>([]);
   teachersRef.current = teachers;
+  const onUnreadChangeRef = useRef(onUnreadChange);
+  onUnreadChangeRef.current = onUnreadChange;
+  const onRefreshUnreadRef = useRef(onRefreshUnread);
+  onRefreshUnreadRef.current = onRefreshUnread;
   const threadsSeqRef = useRef(0);
   const messagesSeqRef = useRef(0);
   const forceScrollNextRef = useRef(true);
@@ -104,10 +135,10 @@ export function ParentMessagingPanel({
         const res = await fetchParentThreads(targetStudentId, options?.signal);
         if (options?.signal?.aborted || seq !== threadsSeqRef.current) return;
         setTeachers(res.teachers);
-        if (onRefreshUnread) {
-          onRefreshUnread();
+        if (onRefreshUnreadRef.current) {
+          onRefreshUnreadRef.current();
         } else {
-          onUnreadChange?.(res.totalUnread);
+          onUnreadChangeRef.current?.(res.totalUnread);
         }
         setSelectedTeacherId((prev) =>
           prev && res.teachers.some((item) => item.teacherId === prev)
@@ -125,7 +156,7 @@ export function ParentMessagingPanel({
         }
       }
     },
-    [t, onUnreadChange, onRefreshUnread],
+    [t],
   );
 
   const loadMessages = useCallback(
@@ -151,11 +182,11 @@ export function ParentMessagingPanel({
             item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
           );
           setTeachers(nextTeachers);
-          if (onRefreshUnread) {
-            onRefreshUnread();
+          if (onRefreshUnreadRef.current) {
+            onRefreshUnreadRef.current();
           } else {
             const nextUnread = nextTeachers.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
-            onUnreadChange?.(nextUnread);
+            onUnreadChangeRef.current?.(nextUnread);
           }
         }
         if (forceScrollNextRef.current || (wasNearBottom && res.messages.length > prevMsgCountRef.current)) {
@@ -174,7 +205,7 @@ export function ParentMessagingPanel({
         }
       }
     },
-    [t, isNearBottom, scrollToBottom, onUnreadChange, onRefreshUnread],
+    [t, isNearBottom, scrollToBottom],
   );
 
   // Initial load on student change
@@ -289,9 +320,109 @@ export function ParentMessagingPanel({
     }
   }
 
+  async function handleAttachFile(file: File) {
+    setUploadingFile(true);
+    setError(null);
+    try {
+      const uploaded = await uploadStorageFile({
+        file,
+        category: "messages",
+        scopeId: currentUserId,
+      });
+      setPendingAttachment({
+        key: uploaded.object.key,
+        name: file.name,
+        mime: file.type || "application/octet-stream",
+        size: file.size,
+      });
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUploadingFile(false);
+    }
+  }
+
+  async function handleRecall(msg: HomeSchoolThreadMessage) {
+    const ok = await confirm({
+      title: l9.msgRecallConfirmTitle,
+      description: l9.msgRecallConfirmDesc,
+      confirmLabel: l9.msgRecallBtn,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setRecallingId(msg.id);
+    setError(null);
+    try {
+      const res = await recallMessageApi(msg.id);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                isRecalled: true,
+                recalledAt: res.recalledAt,
+                body: "",
+                attachmentKey: null,
+                attachmentName: null,
+                attachmentMime: null,
+                attachmentSize: null,
+              }
+            : m,
+        ),
+      );
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setRecallingId(null);
+    }
+  }
+
+  async function handleTranslate(msg: HomeSchoolThreadMessage) {
+    if (visibleTranslations[msg.id]) {
+      setVisibleTranslations((prev) => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      return;
+    }
+    const targetLocale: "zh-CN" | "en" = locale === "zh-CN" ? "en" : "zh-CN";
+    const cached = msg.translations?.[targetLocale];
+    if (cached) {
+      setVisibleTranslations((prev) => ({
+        ...prev,
+        [msg.id]: { text: cached, locale: targetLocale },
+      }));
+      return;
+    }
+    setTranslatingId(msg.id);
+    setError(null);
+    try {
+      const res = await translateMessageApi(msg.id, { targetLocale });
+      setVisibleTranslations((prev) => ({
+        ...prev,
+        [msg.id]: { text: res.translatedText, locale: targetLocale },
+      }));
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msg.id
+            ? {
+                ...m,
+                translations: { ...(m.translations ?? {}), [targetLocale]: res.translatedText },
+              }
+            : m,
+        ),
+      );
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setTranslatingId(null);
+    }
+  }
+
   async function handleSend(e: FormEvent) {
     e.preventDefault();
-    if (!studentId || !selectedTeacherId || !body.trim()) return;
+    if (!studentId || !selectedTeacherId || (!body.trim() && !pendingAttachment)) return;
     setSending(true);
     setError(null);
     try {
@@ -300,6 +431,10 @@ export function ParentMessagingPanel({
         subject: subject.trim() || undefined,
         body: body.trim(),
         classId: activeTeacher?.classId,
+        attachmentKey: pendingAttachment?.key,
+        attachmentName: pendingAttachment?.name,
+        attachmentMime: pendingAttachment?.mime,
+        attachmentSize: pendingAttachment?.size,
       });
       setMessages((prev) => {
         const next = [...prev, res.message];
@@ -313,13 +448,16 @@ export function ParentMessagingPanel({
             ? {
                 ...item,
                 lastMessageAt: res.message.createdAt,
-                lastMessagePreview: res.message.body.slice(0, 80),
+                lastMessagePreview:
+                  res.message.body.slice(0, 80) ||
+                  (res.message.attachmentName ? `[${res.message.attachmentName}]` : ""),
               }
             : item,
         ),
       );
       setSubject("");
       setBody("");
+      setPendingAttachment(null);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -507,34 +645,102 @@ export function ParentMessagingPanel({
                     msg.subject && !LEGACY_PLACEHOLDER_SUBJECTS.has(msg.subject.trim())
                       ? msg.subject.trim()
                       : "";
+                  const withinRecallWindow =
+                    isMine &&
+                    !msg.isRecalled &&
+                    Date.now() - new Date(msg.createdAt).getTime() <= 120_000;
+                  const shownTranslation = visibleTranslations[msg.id];
+                  const isImageAttachment = Boolean(
+                    msg.attachmentKey && msg.attachmentMime?.startsWith("image/"),
+                  );
                   return (
                     <div
                       key={msg.id}
                       className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
                     >
-                      <div
-                        className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
-                          isMine
-                            ? "bg-[var(--role-primary)] text-white"
-                            : "border border-[var(--surface-border)] bg-white text-[var(--ink-primary)]"
-                        }`}
-                      >
-                        {cleanSubject && (
-                          <p
-                            className={`mb-1 text-xs font-semibold ${
-                              isMine ? "text-amber-100" : "text-[var(--ink-primary)]"
-                            }`}
-                          >
-                            {cleanSubject}
-                          </p>
-                        )}
-                        <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.body}</p>
-                      </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      {msg.isRecalled ? (
+                        <div className="max-w-[85%] rounded-2xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-2 text-xs italic text-[var(--ink-muted)]">
+                          {isMine ? l9.msgRecalledMine : l9.msgRecalledOther}
+                        </div>
+                      ) : (
+                        <div
+                          className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
+                            isMine
+                              ? "bg-[var(--role-primary)] text-white"
+                              : "border border-[var(--surface-border)] bg-white text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          {cleanSubject && (
+                            <p
+                              className={`mb-1 text-xs font-semibold ${
+                                isMine ? "text-amber-100" : "text-[var(--ink-primary)]"
+                              }`}
+                            >
+                              {cleanSubject}
+                            </p>
+                          )}
+                          {msg.body && (
+                            <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.body}</p>
+                          )}
+                          {msg.attachmentKey && (
+                            <div className="mt-2">
+                              {isImageAttachment ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLightboxUrl(buildStorageDownloadUrl(msg.attachmentKey!, "inline"))
+                                  }
+                                  className="block overflow-hidden rounded-xl border border-black/10"
+                                >
+                                  <img
+                                    src={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                    alt={msg.attachmentName || t.common.imagePreviewAlt}
+                                    className="max-h-48 max-w-full object-cover"
+                                  />
+                                </button>
+                              ) : (
+                                <a
+                                  href={buildStorageDownloadUrl(msg.attachmentKey, "inline")}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                                    isMine
+                                      ? "border-white/30 bg-white/15 text-white hover:bg-white/25"
+                                      : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                                  }`}
+                                >
+                                  <FileText className="h-3.5 w-3.5 shrink-0" />
+                                  <span className="truncate max-w-[180px]">
+                                    {msg.attachmentName || l9.msgDownloadAttachment}
+                                  </span>
+                                  <Download className="h-3 w-3 shrink-0" />
+                                </a>
+                              )}
+                            </div>
+                          )}
+                          {shownTranslation && (
+                            <div
+                              className={`mt-2 rounded-xl border px-3 py-2 text-xs ${
+                                isMine
+                                  ? "border-white/25 bg-black/15 text-amber-50"
+                                  : "border-amber-200 bg-amber-50/70 text-slate-700"
+                              }`}
+                            >
+                              <p className="mb-0.5 text-[10px] font-semibold opacity-80">
+                                {l9.msgTranslationLabel}
+                              </p>
+                              <p className="whitespace-pre-wrap leading-relaxed">
+                                {shownTranslation.text}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums">
                         <span>{pick(msg.senderName, msg.senderNameEn)}</span>
                         <span>·</span>
                         <span>{formatLocalDateTime(msg.createdAt, locale)}</span>
-                        {isMine && (
+                        {isMine && !msg.isRecalled && (
                           <span className="inline-flex items-center gap-0.5">
                             {msg.readAt ? (
                               <>
@@ -549,6 +755,34 @@ export function ParentMessagingPanel({
                             )}
                           </span>
                         )}
+                        {!msg.isRecalled && msg.body.trim() && (
+                          <button
+                            type="button"
+                            disabled={translatingId === msg.id}
+                            onClick={() => void handleTranslate(msg)}
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          >
+                            <Languages className="h-3 w-3" />
+                            <span>
+                              {translatingId === msg.id
+                                ? l9.msgTranslating
+                                : shownTranslation
+                                  ? l9.msgHideTranslationBtn
+                                  : l9.msgTranslateBtn}
+                            </span>
+                          </button>
+                        )}
+                        {withinRecallWindow && (
+                          <button
+                            type="button"
+                            disabled={recallingId === msg.id}
+                            onClick={() => void handleRecall(msg)}
+                            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                            <span>{l9.msgRecallBtn}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -559,6 +793,22 @@ export function ParentMessagingPanel({
             {/* Composer */}
             <form onSubmit={handleSend} className="space-y-2.5 border-t border-[var(--surface-border)] p-4">
               {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+              {pendingAttachment && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-amber-900">
+                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{pendingAttachment.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPendingAttachment(null)}
+                    aria-label={l9.msgRemoveAttachment}
+                    className="text-rose-600 hover:text-rose-800"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <input
                 type="text"
                 value={subject}
@@ -567,6 +817,27 @@ export function ParentMessagingPanel({
                 className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
               <div className="flex items-end gap-2">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleAttachFile(f);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingFile}
+                  onClick={() => fileInputRef.current?.click()}
+                  title={l9.msgAttachBtn}
+                  aria-label={l9.msgAttachBtn}
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                >
+                  <Paperclip className="h-4 w-4" />
+                </button>
                 <textarea
                   rows={2}
                   value={body}
@@ -576,7 +847,7 @@ export function ParentMessagingPanel({
                 />
                 <button
                   type="submit"
-                  disabled={sending || !body.trim()}
+                  disabled={sending || uploadingFile || (!body.trim() && !pendingAttachment)}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
@@ -584,6 +855,21 @@ export function ParentMessagingPanel({
                 </button>
               </div>
             </form>
+
+            {lightboxUrl && (
+              <div
+                role="dialog"
+                aria-modal="true"
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+                onClick={() => setLightboxUrl(null)}
+              >
+                <img
+                  src={lightboxUrl}
+                  alt={t.common.imagePreviewAlt}
+                  className="max-h-[85vh] max-w-[90vw] rounded-xl object-contain shadow-2xl"
+                />
+              </div>
+            )}
           </>
         )}
       </section>

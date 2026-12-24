@@ -1,5 +1,6 @@
 import type { ApiErrorCode } from "../../shared/error-codes";
 import type {
+  ActiveSessionsResponse,
   AuthUser,
   ClassInviteCodeInfo,
   K12Stage,
@@ -7,7 +8,9 @@ import type {
   Locale,
   ParentLinkCodeInfo,
   SchoolClassSummary,
+  UpdateProfileRequest,
   UserRole,
+  UserSessionSummary,
   WorkspaceRole,
 } from "../../shared/types";
 import { DEMO_CLASSES } from "../db/demo-data";
@@ -114,6 +117,7 @@ interface MemorySessionRecord {
   userId: string;
   tokenHash: string;
   expiresAt: string;
+  createdAt?: string;
   revokedAt?: string;
 }
 
@@ -552,7 +556,7 @@ export class AuthService {
 
     const row = await this.db
       .prepare(
-        `SELECT u.id, u.school_id, u.email, u.display_name, u.display_name_en, u.role, u.preferred_locale
+        `SELECT u.id, u.school_id, u.email, u.phone, u.avatar_key, u.display_name, u.display_name_en, u.role, u.preferred_locale
          FROM user_sessions s
          JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ?
@@ -566,6 +570,8 @@ export class AuthService {
         id: string;
         school_id: string;
         email: string;
+        phone: string | null;
+        avatar_key: string | null;
         display_name: string;
         display_name_en: string;
         role: UserRole;
@@ -578,12 +584,242 @@ export class AuthService {
       id: row.id,
       schoolId: row.school_id,
       email: row.email,
+      phone: row.phone,
+      avatarKey: row.avatar_key,
       displayName: row.display_name,
       displayNameEn: row.display_name_en,
       role: row.role,
       preferredLocale: row.preferred_locale,
       isDemo: DEMO_USER_IDS.has(row.id),
     };
+  }
+
+  async updateUserProfile(user: AuthUser, input: UpdateProfileRequest): Promise<AuthUser> {
+    if (user.isDemo || DEMO_USER_IDS.has(user.id)) {
+      throw new AuthServiceError(
+        403,
+        "DEMO_ACCOUNT_READONLY",
+        "Demo accounts are read-only and cannot modify profile settings",
+      );
+    }
+
+    const nextDisplayName =
+      input.displayName !== undefined ? input.displayName.trim() : user.displayName;
+    if (!nextDisplayName || nextDisplayName.length > 80) {
+      throw new AuthServiceError(
+        400,
+        "INVALID_NAME",
+        "Display name must be between 1 and 80 characters",
+      );
+    }
+
+    const nextDisplayNameEn =
+      input.displayNameEn !== undefined
+        ? input.displayNameEn.trim() || nextDisplayName
+        : user.displayNameEn;
+    if (nextDisplayNameEn.length > 80) {
+      throw new AuthServiceError(
+        400,
+        "INVALID_NAME",
+        "English display name must be at most 80 characters",
+      );
+    }
+
+    let nextPhone: string | null = user.phone ?? null;
+    if (input.phone !== undefined) {
+      const trimmedPhone = input.phone === null ? "" : input.phone.trim();
+      if (trimmedPhone.length > 0 && !/^[+\d][\d\s\-()]{5,24}$/.test(trimmedPhone)) {
+        throw new AuthServiceError(
+          400,
+          "VALIDATION_ERROR",
+          "Phone number must be 6-25 valid digits or phone characters",
+        );
+      }
+      nextPhone = trimmedPhone || null;
+    }
+
+    let nextAvatarKey: string | null = user.avatarKey ?? null;
+    if (input.avatarKey !== undefined) {
+      const trimmedAvatar = input.avatarKey === null ? "" : input.avatarKey.trim();
+      if (
+        trimmedAvatar.length > 0 &&
+        (!trimmedAvatar.startsWith(`schools/${user.schoolId}/avatars/`) ||
+          trimmedAvatar.includes(".."))
+      ) {
+        throw new AuthServiceError(
+          400,
+          "VALIDATION_ERROR",
+          "Avatar key must reference an uploaded avatar in your school",
+        );
+      }
+      nextAvatarKey = trimmedAvatar || null;
+    }
+
+    const updatedUser: AuthUser = {
+      ...user,
+      displayName: nextDisplayName,
+      displayNameEn: nextDisplayNameEn,
+      phone: nextPhone,
+      avatarKey: nextAvatarKey,
+    };
+
+    if (!this.db) {
+      const rec = memUsers.get(user.id);
+      if (rec) {
+        rec.user = updatedUser;
+      }
+      return updatedUser;
+    }
+
+    const nowIso = new Date().toISOString();
+    await this.db
+      .prepare(
+        `UPDATE users
+         SET display_name = ?, display_name_en = ?, phone = ?, avatar_key = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(nextDisplayName, nextDisplayNameEn, nextPhone, nextAvatarKey, nowIso, user.id)
+      .run();
+
+    return updatedUser;
+  }
+
+  async listActiveSessions(
+    user: AuthUser,
+    currentToken?: string | null,
+  ): Promise<ActiveSessionsResponse> {
+    const currentTokenHash = currentToken ? await hashSessionToken(currentToken) : null;
+    const nowIso = new Date().toISOString();
+    const isDemo = Boolean(user.isDemo || DEMO_USER_IDS.has(user.id));
+
+    if (!this.db) {
+      const sessions: UserSessionSummary[] = [];
+      for (const s of memSessions.values()) {
+        if (s.userId === user.id && !s.revokedAt && s.expiresAt > nowIso) {
+          sessions.push({
+            id: s.id,
+            createdAt: s.createdAt ?? nowIso,
+            expiresAt: s.expiresAt,
+            isCurrent: Boolean(currentTokenHash && s.tokenHash === currentTokenHash),
+          });
+        }
+      }
+      sessions.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      return { sessions, isDemo };
+    }
+
+    const rows = await this.db
+      .prepare(
+        `SELECT id, token_hash, created_at, expires_at
+         FROM user_sessions
+         WHERE user_id = ? AND revoked_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC`,
+      )
+      .bind(user.id, nowIso)
+      .all<{ id: string; token_hash: string; created_at: string; expires_at: string }>();
+
+    // Never expose token_hash in the response
+    const sessions: UserSessionSummary[] = (rows.results ?? []).map((row) => ({
+      id: row.id,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+      isCurrent: Boolean(currentTokenHash && row.token_hash === currentTokenHash),
+    }));
+
+    return { sessions, isDemo };
+  }
+
+  async revokeAllUserSessions(
+    user: AuthUser,
+    keepCurrent: boolean,
+    currentToken?: string | null,
+  ): Promise<{ ok: true; keepCurrent: boolean }> {
+    if (user.isDemo || DEMO_USER_IDS.has(user.id)) {
+      throw new AuthServiceError(
+        403,
+        "DEMO_ACCOUNT_READONLY",
+        "Demo accounts are read-only and cannot revoke shared demo sessions",
+      );
+    }
+
+    const currentTokenHash =
+      keepCurrent && currentToken ? await hashSessionToken(currentToken) : undefined;
+    await this.revokeUserSessions(user.id, currentTokenHash);
+    return { ok: true, keepCurrent };
+  }
+
+  async updateParentChildRelationship(
+    parent: AuthUser,
+    studentId: string,
+    relationship: "mother" | "father" | "guardian",
+  ): Promise<{ studentId: string; relationship: "mother" | "father" | "guardian" }> {
+    if (parent.role !== "parent") {
+      throw new AuthServiceError(403, "FORBIDDEN", "Only parents can update child relationships");
+    }
+    if (!["mother", "father", "guardian"].includes(relationship)) {
+      throw new AuthServiceError(
+        400,
+        "VALIDATION_ERROR",
+        "Relationship must be mother, father, or guardian",
+      );
+    }
+
+    const linked = await this.isParentLinkedToStudent(parent.id, studentId);
+    if (!linked) {
+      throw new AuthServiceError(403, "FORBIDDEN", "You are not linked to this student");
+    }
+
+    if (!this.db) {
+      const link = memParentLinks.find(
+        (l) => l.parentUserId === parent.id && l.studentUserId === studentId,
+      );
+      if (link) {
+        link.relationship = relationship;
+      }
+      return { studentId, relationship };
+    }
+
+    await this.db
+      .prepare(
+        `UPDATE parent_student_links
+         SET relationship = ?
+         WHERE parent_user_id = ? AND student_user_id = ?`,
+      )
+      .bind(relationship, parent.id, studentId)
+      .run();
+
+    return { studentId, relationship };
+  }
+
+  async unlinkParentChild(parent: AuthUser, studentId: string): Promise<{ unlinked: true; studentId: string }> {
+    if (parent.role !== "parent") {
+      throw new AuthServiceError(403, "FORBIDDEN", "Only parents can unlink a child");
+    }
+
+    const linked = await this.isParentLinkedToStudent(parent.id, studentId);
+    if (!linked) {
+      throw new AuthServiceError(403, "FORBIDDEN", "You are not linked to this student");
+    }
+
+    if (!this.db) {
+      const idx = memParentLinks.findIndex(
+        (l) => l.parentUserId === parent.id && l.studentUserId === studentId,
+      );
+      if (idx >= 0) {
+        memParentLinks.splice(idx, 1);
+      }
+      return { unlinked: true, studentId };
+    }
+
+    await this.db
+      .prepare(
+        `DELETE FROM parent_student_links
+         WHERE parent_user_id = ? AND student_user_id = ?`,
+      )
+      .bind(parent.id, studentId)
+      .run();
+
+    return { unlinked: true, studentId };
   }
 
   async revokeSession(token: string): Promise<void> {
