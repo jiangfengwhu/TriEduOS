@@ -26,11 +26,29 @@ describe("TriEduOS Worker API", () => {
     expect(json.ai.activeProvider).toBe("mock");
   });
 
-  it("GET /api/ai/providers returns all configured and unconfigured providers", async () => {
+  it("GET /api/ai/providers returns all configured and unconfigured providers including custom", async () => {
     const res = await app.request("/api/ai/providers", undefined, testEnv);
     expect(res.status).toBe(200);
     const json = (await res.json()) as { providers: Array<{ id: string }> };
-    expect(json.providers.length).toBe(5);
+    expect(json.providers.length).toBe(6);
+    expect(json.providers.map((p) => p.id)).toContain("custom");
+  });
+
+  it("POST /api/ai/test validates connection and returns latency/status", async () => {
+    const res = await app.request(
+      "/api/ai/test",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "mock" }),
+      },
+      testEnv,
+    );
+    expect(res.status).toBe(200);
+    const data = (await res.json()) as { ok: boolean; provider: string; latencyMs: number };
+    expect(data.ok).toBe(true);
+    expect(data.provider).toBe("mock");
+    expect(data.latencyMs).toBeGreaterThanOrEqual(0);
   });
 
   it("POST /api/ai/chat validates input and returns a role-aware response", async () => {
@@ -64,25 +82,65 @@ describe("TriEduOS Worker API", () => {
     expect(data.usedFallback).toBe(true);
   });
 
-  it("GET /api/workspace/:role serves teacher, student, and parent dashboards", async () => {
+  it("GET /api/workspace/:role serves teacher, student, and parent dashboards when authenticated via demo mode", async () => {
     for (const role of ["teacher", "student", "parent"] as const) {
-      const res = await app.request(`/api/workspace/${role}`, undefined, testEnv);
+      const demoRes = await app.request(
+        "/api/auth/demo",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ role }),
+        },
+        testEnv,
+      );
+      expect(demoRes.status).toBe(200);
+      const { token } = (await demoRes.json()) as { token: string };
+
+      const res = await app.request(
+        `/api/workspace/${role}`,
+        { headers: { Authorization: `Bearer ${token}` } },
+        testEnv,
+      );
       expect(res.status).toBe(200);
       const body = (await res.json()) as { role: string; school: { code: string } };
       expect(body.role).toBe(role);
       expect(body.school.code).toBe("STARLIGHT-K12");
     }
 
-    const invalid = await app.request("/api/workspace/unknown", undefined, testEnv);
+    const demoTeacher = (await (
+      await app.request(
+        "/api/auth/demo",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: "teacher" }) },
+        testEnv,
+      )
+    ).json()) as { token: string };
+    const invalid = await app.request(
+      "/api/workspace/unknown",
+      { headers: { Authorization: `Bearer ${demoTeacher.token}` } },
+      testEnv,
+    );
     expect(invalid.status).toBe(400);
   });
 
-  it("supports creating announcements, home-school messages, and uploading R2 materials", async () => {
+  it("supports creating announcements, home-school messages, and uploading R2 materials when authenticated", async () => {
+    const teacherDemo = (await (
+      await app.request(
+        "/api/auth/demo",
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: "teacher" }) },
+        testEnv,
+      )
+    ).json()) as { token: string };
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${teacherDemo.token}`,
+    };
+
     const annRes = await app.request(
       "/api/announcements",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders,
         body: JSON.stringify({
           titleZh: "测试公告",
           bodyZh: "本周五下午召开教研会。",
@@ -98,7 +156,7 @@ describe("TriEduOS Worker API", () => {
       "/api/messages",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders,
         body: JSON.stringify({
           subject: "作业咨询",
           body: "请问数学练习第 6 题是否需要画图？",
@@ -112,7 +170,7 @@ describe("TriEduOS Worker API", () => {
       "/api/storage/upload",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: authHeaders,
         body: JSON.stringify({
           category: "lesson-materials",
           scopeId: "crs_math_8a",
@@ -128,7 +186,7 @@ describe("TriEduOS Worker API", () => {
 
     const downloadRes = await app.request(
       `/api/storage/download?key=${encodeURIComponent(object.key)}`,
-      undefined,
+      { headers: { Authorization: `Bearer ${teacherDemo.token}` } },
       testEnv,
     );
     expect(downloadRes.status).toBe(200);

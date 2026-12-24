@@ -1,0 +1,112 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { SQLInputValue } from "node:sqlite";
+
+function normalizeParam(value: unknown): SQLInputValue {
+  if (value === undefined) return null;
+  if (
+    value === null ||
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "bigint" ||
+    value instanceof Uint8Array
+  ) {
+    return value;
+  }
+  return String(value);
+}
+
+export function createTestD1Database(): { db: D1Database; close: () => void } {
+  const sqlite = new DatabaseSync(":memory:");
+  for (const file of [
+    "migrations/0001_initial_schema.sql",
+    "migrations/0002_seed_demo_data.sql",
+    "migrations/0003_auth_and_invites.sql",
+  ]) {
+    const sql = readFileSync(path.resolve(process.cwd(), file), "utf-8");
+    sqlite.exec(sql);
+  }
+
+  const createStatement = (sql: string, boundParams: SQLInputValue[] = []) => {
+    const stmt = {
+      bind(...params: unknown[]) {
+        return createStatement(sql, params.map(normalizeParam));
+      },
+      async first<T = Record<string, unknown>>(colName?: string): Promise<T | null> {
+        const prepared = sqlite.prepare(sql);
+        const row = prepared.get(...boundParams) as Record<string, unknown> | undefined;
+        if (!row) return null;
+        if (colName) {
+          return (row[colName] as T) ?? null;
+        }
+        return row as T;
+      },
+      async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+        const prepared = sqlite.prepare(sql);
+        const rows = prepared.all(...boundParams) as T[];
+        return {
+          results: rows,
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: rows.length,
+            rows_written: 0,
+            last_row_id: 0,
+            changed_db: false,
+            changes: 0,
+          },
+        };
+      },
+      async run(): Promise<D1Result<unknown>> {
+        const prepared = sqlite.prepare(sql);
+        const info = prepared.run(...boundParams);
+        return {
+          results: [],
+          success: true,
+          meta: {
+            duration: 0,
+            size_after: 0,
+            rows_read: 0,
+            rows_written: Number(info.changes),
+            last_row_id: Number(info.lastInsertRowid),
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes),
+          },
+        };
+      },
+      async raw<T = unknown[]>(): Promise<T[]> {
+        const prepared = sqlite.prepare(sql);
+        const rows = prepared.all(...boundParams) as Array<Record<string, unknown>>;
+        return rows.map((row) => Object.values(row)) as T[];
+      },
+    };
+    return stmt;
+  };
+
+  const db = {
+    prepare(sql: string) {
+      return createStatement(sql);
+    },
+    async exec(sql: string) {
+      sqlite.exec(sql);
+      return { count: 1, duration: 0 };
+    },
+    async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<Array<D1Result<T>>> {
+      const results: Array<D1Result<T>> = [];
+      for (const s of statements) {
+        results.push((await s.all()) as D1Result<T>);
+      }
+      return results;
+    },
+    async dump(): Promise<ArrayBuffer> {
+      return new ArrayBuffer(0);
+    },
+  } as unknown as D1Database;
+
+  return {
+    db,
+    close: () => sqlite.close(),
+  };
+}

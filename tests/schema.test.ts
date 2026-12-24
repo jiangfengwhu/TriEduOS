@@ -58,4 +58,38 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0003_auth_and_invites.sql cleanly on top of 0001 and 0002", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    const tableNames = tables.map((t) => t.name);
+
+    expect(tableNames).toContain("user_credentials");
+    expect(tableNames).toContain("user_sessions");
+    expect(tableNames).toContain("class_enrollments");
+    expect(tableNames).toContain("class_invite_codes");
+    expect(tableNames).toContain("parent_link_codes");
+
+    const inviteCount = db.prepare("SELECT COUNT(*) AS cnt FROM class_invite_codes").get() as {
+      cnt: number;
+    };
+    const enrollmentCount = db.prepare("SELECT COUNT(*) AS cnt FROM class_enrollments").get() as {
+      cnt: number;
+    };
+
+    expect(inviteCount.cnt).toBeGreaterThanOrEqual(2);
+    expect(enrollmentCount.cnt).toBeGreaterThanOrEqual(2);
+
+    db.close();
+  });
 });

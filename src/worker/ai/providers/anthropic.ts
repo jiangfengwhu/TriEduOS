@@ -1,6 +1,12 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
-import { estimateTokens, type AIProviderAdapter, type AIProviderInvocationResult } from "../types";
+import {
+  estimateTokens,
+  normalizeBaseUrl,
+  sanitizeSecret,
+  type AIProviderAdapter,
+  type AIProviderInvocationResult,
+} from "../types";
 
 export class AnthropicProvider implements AIProviderAdapter {
   readonly id = "anthropic" as const;
@@ -25,6 +31,10 @@ export class AnthropicProvider implements AIProviderAdapter {
     return Boolean(this.apiKey);
   }
 
+  isConfiguredForRequest(request: Pick<AIChatRequest, "apiKey" | "baseUrl">): boolean {
+    return Boolean(request.apiKey?.trim() || this.apiKey);
+  }
+
   getStatus(isDefault: boolean): AIProviderStatus {
     const configured = this.isConfigured();
     return {
@@ -41,11 +51,12 @@ export class AnthropicProvider implements AIProviderAdapter {
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
-    if (!this.apiKey) {
+    const apiKey = request.apiKey?.trim() || this.apiKey;
+    if (!apiKey) {
       throw new Error("ANTHROPIC_API_KEY is not configured");
     }
 
-    const model = request.model || this.defaultModel;
+    const model = request.model?.trim() || this.defaultModel;
     const system = request.messages
       .filter((m) => m.role === "system")
       .map((m) => m.content)
@@ -57,11 +68,16 @@ export class AnthropicProvider implements AIProviderAdapter {
         content: m.content,
       }));
 
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const baseUrl = request.baseUrl?.trim()
+      ? normalizeBaseUrl(request.baseUrl)
+      : "https://api.anthropic.com/v1";
+    const endpoint = baseUrl.endsWith("/messages") ? baseUrl : `${baseUrl}/messages`;
+
+    const response = await fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-api-key": this.apiKey,
+        "x-api-key": apiKey,
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
@@ -73,7 +89,7 @@ export class AnthropicProvider implements AIProviderAdapter {
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
+      const errorText = sanitizeSecret(await response.text(), apiKey);
       throw new Error(`Anthropic API error (${response.status}): ${errorText.slice(0, 200)}`);
     }
 

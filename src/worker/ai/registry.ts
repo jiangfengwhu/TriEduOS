@@ -5,22 +5,26 @@ import type {
   AIProviderId,
   AIProvidersResponse,
   AIProviderStatus,
+  AITestConnectionRequest,
+  AITestConnectionResponse,
   Locale,
   WorkspaceRole,
 } from "../../shared/types";
 import type { Env } from "../env";
 import { AnthropicProvider } from "./providers/anthropic";
+import { CustomOpenAIProvider } from "./providers/custom";
 import { GeminiProvider } from "./providers/gemini";
 import { MockAIProvider } from "./providers/mock";
 import { OpenAIProvider } from "./providers/openai";
 import { WorkersAIProvider } from "./providers/workers-ai";
-import type { AIProviderAdapter } from "./types";
+import { sanitizeSecret, type AIProviderAdapter } from "./types";
 
 const VALID_PROVIDER_IDS: readonly AIProviderId[] = [
   "workers-ai",
   "openai",
   "gemini",
   "anthropic",
+  "custom",
   "mock",
 ];
 
@@ -94,9 +98,38 @@ export class AIProviderRegistry {
       throw new Error(`Unknown AI provider: ${requestedProvider}`);
     }
 
-    if (!adapter.isConfigured()) {
+    const isConfigured = adapter.isConfiguredForRequest
+      ? adapter.isConfiguredForRequest(normalizedRequest)
+      : adapter.isConfigured();
+
+    if (!isConfigured) {
       if (!allowFallback) {
         throw new Error(`AI provider "${requestedProvider}" is not configured`);
+      }
+      const workersAdapter = this.providers.get("workers-ai");
+      if (requestedProvider !== "workers-ai" && workersAdapter?.isConfigured()) {
+        try {
+          const workersResult = await workersAdapter.chat(normalizedRequest);
+          return {
+            id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+            sessionId,
+            provider: "workers-ai",
+            requestedProvider,
+            model: workersResult.model,
+            reply: workersResult.reply,
+            usedFallback: true,
+            fallbackReason: `Provider "${requestedProvider}" is not configured; fell back to Cloudflare Workers AI.`,
+            usage: {
+              promptTokens: workersResult.promptTokens,
+              completionTokens: workersResult.completionTokens,
+              totalTokens: workersResult.totalTokens,
+              latencyMs: Math.max(1, Date.now() - startedAt),
+            },
+            createdAt: new Date().toISOString(),
+          };
+        } catch {
+          // Continue to local mock fallback
+        }
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
       return {
@@ -137,11 +170,12 @@ export class AIProviderRegistry {
         createdAt: new Date().toISOString(),
       };
     } catch (error) {
+      const rawReason = error instanceof Error ? error.message : "Provider invocation failed";
+      const safeReason = sanitizeSecret(rawReason, request.apiKey);
       if (!allowFallback || adapter.id === "mock") {
-        throw error;
+        throw new Error(safeReason);
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
-      const reason = error instanceof Error ? error.message : "Provider invocation failed";
       return {
         id: `msg_${crypto.randomUUID().slice(0, 12)}`,
         sessionId,
@@ -150,7 +184,7 @@ export class AIProviderRegistry {
         model: fallbackResult.model,
         reply: fallbackResult.reply,
         usedFallback: true,
-        fallbackReason: `${reason}; switched to safe local fallback.`,
+        fallbackReason: `${safeReason}; switched to safe local fallback.`,
         usage: {
           promptTokens: fallbackResult.promptTokens,
           completionTokens: fallbackResult.completionTokens,
@@ -158,6 +192,62 @@ export class AIProviderRegistry {
           latencyMs: Math.max(1, Date.now() - startedAt),
         },
         createdAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  async testConnection(request: AITestConnectionRequest): Promise<AITestConnectionResponse> {
+    const startedAt = Date.now();
+    const adapter = this.providers.get(request.provider);
+    if (!adapter) {
+      return {
+        ok: false,
+        provider: request.provider,
+        model: request.model || "",
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        error: `Unknown AI provider: ${request.provider}`,
+      };
+    }
+
+    const model = request.model?.trim() || adapter.defaultModel;
+    const isConfigured = adapter.isConfiguredForRequest
+      ? adapter.isConfiguredForRequest(request)
+      : adapter.isConfigured();
+
+    if (!isConfigured) {
+      return {
+        ok: false,
+        provider: request.provider,
+        model,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        error: `AI provider "${request.provider}" is not configured`,
+      };
+    }
+
+    try {
+      const result = await adapter.chat({
+        provider: request.provider,
+        model,
+        apiKey: request.apiKey,
+        baseUrl: request.baseUrl,
+        allowFallback: false,
+        messages: [{ role: "user", content: "Reply with OK." }],
+      });
+      return {
+        ok: true,
+        provider: request.provider,
+        model: result.model,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        message: result.reply.slice(0, 120),
+      };
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : "Connection test failed";
+      return {
+        ok: false,
+        provider: request.provider,
+        model,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+        error: sanitizeSecret(rawMessage, request.apiKey),
       };
     }
   }
@@ -203,6 +293,7 @@ export function createAIRegistry(env: Env): AIProviderRegistry {
       new OpenAIProvider(env),
       new GeminiProvider(env),
       new AnthropicProvider(env),
+      new CustomOpenAIProvider(env),
       new MockAIProvider(),
     ],
     configuredDefault,
