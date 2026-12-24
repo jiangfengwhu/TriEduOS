@@ -62,6 +62,7 @@ import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
+import { useSelectedClassId } from "./useSelectedClassId";
 
 const STEM_SNIPPETS = {
   mafs: "\n```mafs\n{\"title\":\"函数图像\",\"xDomain\":[-5,5],\"yDomain\":[-4,6],\"functions\":[{\"expr\":\"x^2 - 2*x\",\"color\":\"#4f46e5\",\"label\":\"f(x)=x²-2x\"}],\"points\":[{\"x\":1,\"y\":-1,\"label\":\"顶点(1,-1)\"}]}\n```\n",
@@ -132,18 +133,11 @@ export function AssignmentsGradingPanel({
   const confirm = useConfirm();
   const drawerTitleId = useId();
 
-  const [localClassId, setLocalClassId] = useState<string>(
-    controlledClassId || classes[0]?.id || "",
-  );
-  const selectedClassId =
-    controlledClassId && classes.some((c) => c.id === controlledClassId)
-      ? controlledClassId
-      : localClassId;
-
-  const setSelectedClassId = (nextId: string) => {
-    setLocalClassId(nextId);
-    onSelectClassId?.(nextId);
-  };
+  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+    classes,
+    controlledClassId,
+    onSelectClassId,
+  });
 
   const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -266,8 +260,7 @@ export function AssignmentsGradingPanel({
     if (!launchContext) return;
     const { textbook, chapter, classId: ctxClassId } = launchContext;
     if (ctxClassId && classes.some((c) => c.id === ctxClassId)) {
-      setLocalClassId(ctxClassId);
-      onSelectClassId?.(ctxClassId);
+      setSelectedClassId(ctxClassId);
     }
     resetForm();
     setTextbookId(textbook.id);
@@ -390,12 +383,6 @@ export function AssignmentsGradingPanel({
     },
     [handleInspectSubmissions, initialAssignmentId, initialStudentId, onConsumeInitialTarget, t],
   );
-
-  useEffect(() => {
-    if (!selectedClassId && classes[0]?.id) {
-      setLocalClassId(classes[0].id);
-    }
-  }, [classes, selectedClassId]);
 
   useEffect(() => {
     if (!selectedClassId) return;

@@ -12,7 +12,7 @@ import {
   Undo2,
   User,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   ClientAISettings,
   CourseItem,
@@ -34,6 +34,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { createDeltaBatcher, type DeltaBatcher } from "../../lib/rafBatcher";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
@@ -63,6 +64,92 @@ interface DisplayTutorMessage extends TutorMessageItem {
   streaming?: boolean;
   stopped?: boolean;
 }
+
+interface TutorMessageRowProps {
+  msg: DisplayTutorMessage;
+  sending: boolean;
+  hintLevelBadge: string;
+  stoppedNotice: string;
+  sendFailedTag: string;
+  retrySendBtn: string;
+  restoreDraftBtn: string;
+  onRetry: (msg: DisplayTutorMessage) => void;
+  onRestoreDraft: (msg: DisplayTutorMessage) => void;
+}
+
+const TutorMessageRow = memo(function TutorMessageRow({
+  msg,
+  sending,
+  hintLevelBadge,
+  stoppedNotice,
+  sendFailedTag,
+  retrySendBtn,
+  restoreDraftBtn,
+  onRetry,
+  onRestoreDraft,
+}: TutorMessageRowProps) {
+  const isUser = msg.role === "user";
+  return (
+    <div className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}>
+      <div
+        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+          isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
+        }`}
+      >
+        {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+      </div>
+      <div className="max-w-[82%] space-y-1.5">
+        <div
+          className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+            isUser
+              ? msg.failed
+                ? "border border-rose-300 bg-slate-800 text-white"
+                : "bg-slate-900 text-white"
+              : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
+          }`}
+        >
+          {!isUser && msg.hintLevel > 0 && (
+            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+              <Lightbulb className="h-3 w-3" />
+              {hintLevelBadge} #{msg.hintLevel}
+            </span>
+          )}
+          <RichContentRenderer content={msg.content} inverted={isUser} />
+          {msg.stopped && (
+            <p className="mt-2 text-[11px] font-medium text-slate-400">{stoppedNotice}</p>
+          )}
+        </div>
+
+        {msg.failed && isUser && (
+          <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1 font-medium text-rose-600">
+              <AlertCircle className="h-3.5 w-3.5" />
+              {sendFailedTag}
+            </span>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => onRetry(msg)}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+            >
+              <RotateCcw className="h-3 w-3" />
+              {retrySendBtn}
+            </button>
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => onRestoreDraft(msg)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Undo2 className="h-3 w-3" />
+              {restoreDraftBtn}
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 interface SocraticTutorPanelProps {
   courses: CourseItem[];
@@ -112,6 +199,10 @@ export function SocraticTutorPanel({
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailSeqRef = useRef(0);
   const streamAbortRef = useRef<AbortController | null>(null);
+  const deltaBatcherRef = useRef<DeltaBatcher | null>(null);
+  const handleSendRef = useRef<
+    (opts?: { overrideText?: string; requestHint?: boolean; retryMessageId?: string }) => Promise<void>
+  >(async () => {});
 
   const lastMessageLen =
     activeDetail?.messages[activeDetail.messages.length - 1]?.content.length ?? 0;
@@ -124,6 +215,8 @@ export function SocraticTutorPanel({
 
   useEffect(() => {
     return () => {
+      deltaBatcherRef.current?.cancel();
+      deltaBatcherRef.current = null;
       detailAbortRef.current?.abort();
       streamAbortRef.current?.abort();
     };
@@ -321,6 +414,7 @@ export function SocraticTutorPanel({
   }
 
   function handleStop() {
+    deltaBatcherRef.current?.flush();
     streamAbortRef.current?.abort();
   }
 
@@ -335,6 +429,7 @@ export function SocraticTutorPanel({
       (opts?.overrideText ?? input).trim() || (requestHint ? t.student.tutorNeedHintBtn : "");
     if (!text) return;
 
+    deltaBatcherRef.current?.cancel();
     streamAbortRef.current?.abort();
     const controller = new AbortController();
     streamAbortRef.current = controller;
@@ -418,6 +513,20 @@ export function SocraticTutorPanel({
       scrollToBottom("smooth");
 
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const batcher = createDeltaBatcher((chunk) => {
+        setActiveDetail((prev) =>
+          prev && prev.session.id === targetSessionId
+            ? {
+                ...prev,
+                messages: prev.messages.map((m) =>
+                  m.id === streamingAssistantId ? { ...m, content: m.content + chunk } : m,
+                ),
+              }
+            : prev,
+        );
+      });
+      deltaBatcherRef.current = batcher;
+
       const res = await streamTutorMessage(
         targetSessionId,
         {
@@ -429,20 +538,12 @@ export function SocraticTutorPanel({
         {
           signal: controller.signal,
           onDelta: (delta) => {
-            setActiveDetail((prev) =>
-              prev && prev.session.id === targetSessionId
-                ? {
-                    ...prev,
-                    messages: prev.messages.map((m) =>
-                      m.id === streamingAssistantId ? { ...m, content: m.content + delta } : m,
-                    ),
-                  }
-                : prev,
-            );
+            batcher.push(delta);
           },
         },
       );
 
+      batcher.flush();
       setActiveDetail((prev) => {
         if (prev && prev.session.id !== targetSessionId) return prev;
         return {
@@ -460,6 +561,7 @@ export function SocraticTutorPanel({
       setSessions(listRes.sessions);
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) {
+        deltaBatcherRef.current?.flush();
         setActiveDetail((prev) =>
           prev && prev.session.id === targetSessionId
             ? {
@@ -475,6 +577,7 @@ export function SocraticTutorPanel({
             : prev,
         );
       } else {
+        deltaBatcherRef.current?.cancel();
         setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
         setActiveDetail((prev) =>
           prev && prev.session.id === targetSessionId
@@ -488,6 +591,7 @@ export function SocraticTutorPanel({
         );
       }
     } finally {
+      deltaBatcherRef.current = null;
       if (streamAbortRef.current === controller) {
         streamAbortRef.current = null;
       }
@@ -495,13 +599,23 @@ export function SocraticTutorPanel({
     }
   }
 
-  function handleRestoreDraft(msg: DisplayTutorMessage) {
+  handleSendRef.current = handleSend;
+
+  const handleRetryMessage = useCallback((msg: DisplayTutorMessage) => {
+    void handleSendRef.current({
+      overrideText: msg.content,
+      requestHint: msg.requestHint,
+      retryMessageId: msg.id,
+    });
+  }, []);
+
+  const handleRestoreDraft = useCallback((msg: DisplayTutorMessage) => {
     setInput(msg.content);
     setActiveDetail((prev) =>
       prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== msg.id) } : prev,
     );
     setError(null);
-  }
+  }, []);
 
   const linkedAssignment = activeDetail?.session.assignmentId
     ? assignments.find((a) => a.id === activeDetail.session.assignmentId)
@@ -757,80 +871,20 @@ export function SocraticTutorPanel({
             <>
               {activeDetail.messages
                 .filter((msg) => !(msg.role === "assistant" && msg.streaming && !msg.content))
-                .map((msg) => {
-                  const isUser = msg.role === "user";
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}
-                    >
-                      <div
-                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                          isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
-                        }`}
-                      >
-                        {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-                      </div>
-                      <div className="max-w-[82%] space-y-1.5">
-                        <div
-                          className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                            isUser
-                              ? msg.failed
-                                ? "border border-rose-300 bg-slate-800 text-white"
-                                : "bg-slate-900 text-white"
-                              : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
-                          }`}
-                        >
-                          {!isUser && msg.hintLevel > 0 && (
-                            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                              <Lightbulb className="h-3 w-3" />
-                              {t.student.tutorHintLevelBadge} #{msg.hintLevel}
-                            </span>
-                          )}
-                          <RichContentRenderer content={msg.content} inverted={isUser} />
-                          {msg.stopped && (
-                            <p className="mt-2 text-[11px] font-medium text-slate-400">
-                              {t.ai.stoppedNotice}
-                            </p>
-                          )}
-                        </div>
-
-                        {msg.failed && isUser && (
-                          <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
-                            <span className="inline-flex items-center gap-1 font-medium text-rose-600">
-                              <AlertCircle className="h-3.5 w-3.5" />
-                              {t.ai.sendFailedTag}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={sending}
-                              onClick={() =>
-                                void handleSend({
-                                  overrideText: msg.content,
-                                  requestHint: msg.requestHint,
-                                  retryMessageId: msg.id,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              {t.ai.retrySendBtn}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={sending}
-                              onClick={() => handleRestoreDraft(msg)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              <Undo2 className="h-3 w-3" />
-                              {t.ai.restoreDraftBtn}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                .map((msg) => (
+                  <TutorMessageRow
+                    key={msg.id}
+                    msg={msg}
+                    sending={sending}
+                    hintLevelBadge={t.student.tutorHintLevelBadge}
+                    stoppedNotice={t.ai.stoppedNotice}
+                    sendFailedTag={t.ai.sendFailedTag}
+                    retrySendBtn={t.ai.retrySendBtn}
+                    restoreDraftBtn={t.ai.restoreDraftBtn}
+                    onRetry={handleRetryMessage}
+                    onRestoreDraft={handleRestoreDraft}
+                  />
+                ))}
               {sending &&
                 !activeDetail.messages.some(
                   (m) => m.role === "assistant" && m.streaming && m.content.length > 0,

@@ -22,7 +22,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { TimelineSkeleton } from "../ui/Skeleton";
-import { ParentLinkChildCard } from "./ParentLinkChildCard";
+import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
 interface ParentOverviewTimelinePanelProps {
@@ -636,7 +636,7 @@ export function ParentOverviewTimelinePanel({
           </div>
         </div>
       ) : !hasLinkedChild ? (
-        <ParentLinkChildCard onChildLinked={onChildLinked} />
+        <ParentUnlinkedGuard onChildLinked={onChildLinked} />
       ) : null}
     </div>
   );

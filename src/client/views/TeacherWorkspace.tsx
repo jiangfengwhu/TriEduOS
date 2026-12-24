@@ -44,6 +44,7 @@ import {
   type TextbookPrepLaunchPayload,
 } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { CardListSkeleton, Skeleton } from "../components/ui/Skeleton";
 import { useI18n } from "../i18n/context";
 import {
@@ -495,6 +496,7 @@ export function TeacherWorkspace({
         </section>
       )}
 
+      <ErrorBoundary key={activeTab} onReset={() => void onRefresh()}>
       {/* Overview */}
       {activeTab === "overview" && (
         <div className="space-y-6">
@@ -1343,6 +1345,7 @@ export function TeacherWorkspace({
           onUnreadChange={onUnreadChange}
         />
       )}
+      </ErrorBoundary>
 
       {/* QR Code Classroom Projection Modal */}
       {qrModalClass && (

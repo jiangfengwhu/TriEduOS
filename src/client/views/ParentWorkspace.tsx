@@ -15,6 +15,7 @@ import { ParentTimetableNoticesPanel } from "../components/parent/ParentTimetabl
 import { ParentWeeklyReportPanel } from "../components/parent/ParentWeeklyReportPanel";
 import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { useI18n } from "../i18n/context";
 import {
   fetchParentChildHub,
@@ -33,6 +34,7 @@ interface ParentWorkspaceProps {
   onRefresh: (studentId?: string) => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
+  onChildUnreadChange?: (studentId: string, count: number) => void;
   unreadByChild?: Record<string, number>;
   onRefreshUnread?: () => void;
 }
@@ -46,6 +48,7 @@ export function ParentWorkspace({
   onRefresh,
   onChangeTab,
   onUnreadChange,
+  onChildUnreadChange,
   unreadByChild,
   onRefreshUnread,
 }: ParentWorkspaceProps) {
@@ -436,6 +439,15 @@ export function ParentWorkspace({
         </section>
       )}
 
+      <ErrorBoundary
+        key={activeTab}
+        onReset={() => {
+          void onRefresh(activeChildId);
+          if (activeChildId) {
+            void loadChildHub(activeChildId);
+          }
+        }}
+      >
       {activeTab === "overview" && (
         <ParentOverviewTimelinePanel
           hub={hub}
@@ -512,9 +524,11 @@ export function ParentWorkspace({
           draft={messagingDraft}
           onConsumeDraft={() => setMessagingDraft(null)}
           onUnreadChange={onUnreadChange}
+          onChildUnreadChange={onChildUnreadChange}
           onRefreshUnread={onRefreshUnread}
         />
       )}
+      </ErrorBoundary>
     </div>
   );
 }

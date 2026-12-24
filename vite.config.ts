@@ -19,6 +19,37 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (
+            id.includes("node_modules/react/") ||
+            id.includes("node_modules/react-dom/") ||
+            id.includes("node_modules/scheduler/")
+          ) {
+            return "react-vendor";
+          }
+          if (id.includes("node_modules/lucide-react/")) {
+            return "icons-vendor";
+          }
+          if (
+            id.includes("node_modules/katex/") ||
+            id.includes("node_modules/react-markdown/") ||
+            id.includes("node_modules/remark-") ||
+            id.includes("node_modules/rehype-") ||
+            id.includes("node_modules/unified/") ||
+            id.includes("node_modules/micromark") ||
+            id.includes("node_modules/mdast-") ||
+            id.includes("node_modules/hast-") ||
+            id.includes("node_modules/unist-") ||
+            id.includes("node_modules/vfile") ||
+            id.includes("node_modules/property-information/") ||
+            id.includes("node_modules/comma-separated-tokens/") ||
+            id.includes("node_modules/space-separated-tokens/") ||
+            id.includes("node_modules/zwitch/") ||
+            id.includes("node_modules/decode-named-character-reference/") ||
+            id.includes("node_modules/character-entities")
+          ) {
+            return "markdown-vendor";
+          }
           if (id.includes("node_modules/@cortex-js/compute-engine")) return "vendor-compute-engine";
           if (id.includes("node_modules/mathlive")) return "vendor-mathlive";
           if (id.includes("node_modules/pdfjs-dist") || id.includes("node_modules/react-pdf")) {

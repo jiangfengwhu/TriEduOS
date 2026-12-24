@@ -30,8 +30,11 @@ import {
   uploadStorageFile,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { runInFlightDedup } from "../../lib/polling";
+import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
+import { useSelectedClassId } from "./useSelectedClassId";
 
 interface TeacherMessagesPanelProps {
   classes: SchoolClassSummary[];
@@ -54,12 +57,12 @@ export function TeacherMessagesPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
-  const [localClassId, setLocalClassId] = useState<string>(controlledClassId ?? "");
-  const selectedClassId = controlledClassId !== undefined ? controlledClassId : localClassId;
-  const setSelectedClassId = (next: string) => {
-    setLocalClassId(next);
-    onSelectClassId?.(next);
-  };
+  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+    classes,
+    controlledClassId,
+    onSelectClassId,
+    allowEmpty: true,
+  });
   const [contactSearch, setContactSearch] = useState("");
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -116,7 +119,10 @@ export function TeacherMessagesPanel({
         setError(null);
       }
       try {
-        const res = await fetchTeacherMessageThreads(classId || undefined);
+        const dedupKey = `teacher-threads:${classId || "all"}`;
+        const res = silent
+          ? await runInFlightDedup(dedupKey, () => fetchTeacherMessageThreads(classId || undefined))
+          : await fetchTeacherMessageThreads(classId || undefined);
         if (seq !== contactsSeqRef.current) return;
         setContacts(res.contacts);
         onUnreadChangeRef.current?.(res.totalUnread);
@@ -173,7 +179,10 @@ export function TeacherMessagesPanel({
         forceScrollNextRef.current = true;
       }
       try {
-        const res = await fetchTeacherThreadMessages(studentId, parentId);
+        const dedupKey = `teacher-messages:${studentId}::${parentId}`;
+        const res = silent
+          ? await runInFlightDedup(dedupKey, () => fetchTeacherThreadMessages(studentId, parentId))
+          : await fetchTeacherThreadMessages(studentId, parentId);
         if (seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
@@ -216,28 +225,15 @@ export function TeacherMessagesPanel({
     void loadMessages(activeStudentId, activeParentId);
   }, [activeStudentId, activeParentId, loadMessages]);
 
-  // 15s background polling + focus/visibilitychange sync
-  useEffect(() => {
-    const syncSilent = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void loadContacts(selectedClassId, { silent: true });
-      if (activeStudentId && activeParentId) {
-        void loadMessages(activeStudentId, activeParentId, { silent: true });
-      }
-    };
-    const interval = setInterval(syncSilent, 15_000);
-    const onVisibility = () => {
-      if (!document.hidden) syncSilent();
-    };
-    const onFocus = () => syncSilent();
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
+  // 15s background polling + debounced focus/visibilitychange sync
+  const syncSilent = useCallback(() => {
+    void loadContacts(selectedClassId, { silent: true });
+    if (activeStudentId && activeParentId) {
+      void loadMessages(activeStudentId, activeParentId, { silent: true });
+    }
   }, [selectedClassId, activeStudentId, activeParentId, loadContacts, loadMessages]);
+
+  useVisibilityPolling(syncSilent, 15_000, true);
 
   async function handleManualRefresh() {
     if (refreshing) return;
