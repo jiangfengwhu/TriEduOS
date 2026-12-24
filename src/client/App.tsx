@@ -3,9 +3,11 @@ import type {
   AIProvidersResponse,
   AuthUser,
   ClientAISettings,
+  NotificationItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../shared/types";
+import { GlobalAgentProvider } from "./agent/GlobalAgentProvider";
 import { AppShell } from "./components/AppShell";
 import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
@@ -394,11 +396,12 @@ function TriEduOSAppInner() {
   function handleNavigateNotification(
     targetView: string | null,
     childStudentId?: string | null,
+    _item?: NotificationItem,
   ) {
     if (role === "parent" && childStudentId) {
       setSelectedChildId(childStudentId);
     }
-    if (targetView) {
+    if (targetView && targetView !== "ai_assistant") {
       setActiveTab(targetView);
     }
   }
@@ -436,23 +439,32 @@ function TriEduOSAppInner() {
   }
 
   return (
-    <AppShell
+    <GlobalAgentProvider
       authUser={authUser}
       role={role}
-      onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
-      onSignOut={() => void handleSignOut()}
       activeTab={activeTab}
-      onChangeTab={setActiveTab}
-      dashboard={dashboard}
-      providersData={providersData}
+      selectedChildId={selectedChildId}
       aiSettings={aiSettings}
-      onOpenAIModal={() => setAIModalOpen(true)}
-      onOpenChangePassword={() => setChangePasswordOpen(true)}
-      unreadMessageCount={unreadMessageCount}
-      unreadNotificationCount={unreadNotificationCount}
-      onUnreadNotificationCountChange={setUnreadNotificationCount}
-      onNavigateNotification={handleNavigateNotification}
+      onChangeTab={setActiveTab}
+      onSelectChild={(studentId) => setSelectedChildId(studentId)}
     >
+      <AppShell
+        authUser={authUser}
+        role={role}
+        onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
+        onSignOut={() => void handleSignOut()}
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        dashboard={dashboard}
+        providersData={providersData}
+        aiSettings={aiSettings}
+        onOpenAIModal={() => setAIModalOpen(true)}
+        onOpenChangePassword={() => setChangePasswordOpen(true)}
+        unreadMessageCount={unreadMessageCount}
+        unreadNotificationCount={unreadNotificationCount}
+        onUnreadNotificationCountChange={setUnreadNotificationCount}
+        onNavigateNotification={handleNavigateNotification}
+      >
       {error && dashboard && (
         <InlineErrorAlert
           message={error}
@@ -573,7 +585,8 @@ function TriEduOSAppInner() {
           />
         </Suspense>
       )}
-    </AppShell>
+      </AppShell>
+    </GlobalAgentProvider>
   );
 }
 

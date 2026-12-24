@@ -724,6 +724,36 @@ export class AgentRuntimeService {
 
     // Carry recent history from the latest completed run in this session if present
     const historyMessages: AIMessage[] = [];
+    if (input.agentContext) {
+      const ctxLines: string[] = [];
+      ctxLines.push(
+        `角色: ${input.agentContext.role} | 页面: ${input.agentContext.tabLabel ?? input.agentContext.activeTab}`,
+      );
+      if (input.agentContext.classId) {
+        ctxLines.push(
+          `当前班级: ${input.agentContext.className ? `${input.agentContext.className} (${input.agentContext.classId})` : input.agentContext.classId}`,
+        );
+      }
+      if (input.agentContext.studentId) {
+        ctxLines.push(
+          `当前关联学生: ${input.agentContext.studentName ? `${input.agentContext.studentName} (${input.agentContext.studentId})` : input.agentContext.studentId}`,
+        );
+      }
+      if (input.agentContext.entities && input.agentContext.entities.length > 0) {
+        const entityText = input.agentContext.entities
+          .slice(0, 6)
+          .map((e) => `[${e.type}] ${e.label} (${e.id})${e.sublabel ? ` - ${e.sublabel}` : ""}`)
+          .join("；");
+        ctxLines.push(`聚焦业务对象: ${entityText}`);
+      }
+      if (input.agentContext.summary) {
+        ctxLines.push(`页面摘要: ${input.agentContext.summary.slice(0, 400)}`);
+      }
+      historyMessages.push({
+        role: "system",
+        content: `[TriEduOS 实时工作台上下文]\n${ctxLines.join("\n")}`,
+      });
+    }
     if (session.lastRunId) {
       const prevRun = await db
         .prepare("SELECT messages_json FROM agent_runs WHERE id = ? AND user_id = ? LIMIT 1")

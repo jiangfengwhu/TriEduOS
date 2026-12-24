@@ -1,10 +1,13 @@
 import { CheckCircle2, Flame, Link2, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
+  AgentFocusedEntity,
   ClientAISettings,
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
+import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
+import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { MistakeNotebookPanel } from "../components/student/MistakeNotebookPanel";
 import {
   SocraticTutorPanel,
@@ -41,6 +44,7 @@ export function StudentWorkspace({
   onConsumeJoinCode,
 }: StudentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
+  const agent = useOptionalGlobalAgent();
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState<boolean>(true);
   const [hubError, setHubError] = useState<string | null>(null);
@@ -108,6 +112,36 @@ export function StudentWorkspace({
   }
 
   function handleStartTutor(ctx: TutorLaunchContext) {
+    if (agent) {
+      const transientEntity: AgentFocusedEntity | undefined = ctx.chapterId
+        ? {
+            type: "chapter",
+            id: ctx.chapterId,
+            label: ctx.title ?? ctx.knowledgePoint ?? ctx.chapterId,
+            sublabel: ctx.subject,
+          }
+        : ctx.assignmentId
+          ? {
+              type: "assignment",
+              id: ctx.assignmentId,
+              label: ctx.title ?? ctx.assignmentId,
+              sublabel: ctx.subject,
+            }
+          : ctx.mistakeId
+            ? {
+                type: "mistake",
+                id: ctx.mistakeId,
+                label: ctx.knowledgePoint ?? ctx.title ?? ctx.mistakeId,
+                sublabel: ctx.subject,
+              }
+            : undefined;
+      agent.openDrawer({
+        mode: "socratic",
+        socraticContext: ctx,
+        transientEntity,
+      });
+      return;
+    }
     setTutorLaunchContext(ctx);
     onChangeTab?.("ai-tutor");
   }
@@ -118,6 +152,28 @@ export function StudentWorkspace({
   }
 
   const assignments = useMemo(() => hub?.assignments ?? [], [hub]);
+
+  const studentAgentContext = useMemo(() => {
+    const entities: AgentFocusedEntity[] = [];
+    const focusedAsg =
+      (targetAssignmentId ? assignments.find((a) => a.id === targetAssignmentId) : undefined) ??
+      assignments.find((a) => a.submissionStatus === "pending") ??
+      assignments[0];
+    if (focusedAsg) {
+      entities.push({
+        type: "assignment",
+        id: focusedAsg.id,
+        label: pick(focusedAsg.titleZh, focusedAsg.titleEn),
+        sublabel: pick(focusedAsg.courseNameZh, focusedAsg.courseNameEn),
+      });
+    }
+    return {
+      entities,
+      summary: `当前待完成作业 ${assignments.filter((a) => a.submissionStatus === "pending").length} 项`,
+    };
+  }, [assignments, pick, targetAssignmentId]);
+
+  useAgentContextBridge("student-workspace", studentAgentContext);
   const pendingCount = hub
     ? assignments.filter((a) => a.submissionStatus === "pending").length
     : dashboard.stats.secondaryCount;
@@ -427,6 +483,8 @@ export function StudentWorkspace({
           aiSettings={aiSettings}
           launchContext={tutorLaunchContext}
           onConsumeLaunchContext={() => setTutorLaunchContext(null)}
+          initialSessionId={agent?.sharedTutorSessionId}
+          onSessionChange={agent?.setSharedTutorSessionId}
         />
       )}
 

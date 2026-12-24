@@ -21,18 +21,25 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   AIProvidersResponse,
   AuthUser,
   ClientAISettings,
+  NotificationItem,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
+import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
 import { useTheme, type AppearanceTheme } from "../theme/context";
+import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
+
+const LazyGlobalAgentDrawer = lazy(() =>
+  import("./agent/GlobalAgentDrawer").then((m) => ({ default: m.GlobalAgentDrawer })),
+);
 
 export interface NavItem {
   id: string;
@@ -56,7 +63,11 @@ interface AppShellProps {
   unreadMessageCount?: number;
   unreadNotificationCount?: number;
   onUnreadNotificationCountChange?: (count: number) => void;
-  onNavigateNotification?: (targetView: string | null, childStudentId?: string | null) => void;
+  onNavigateNotification?: (
+    targetView: string | null,
+    childStudentId?: string | null,
+    item?: NotificationItem,
+  ) => void;
   children: ReactNode;
 }
 
@@ -91,10 +102,77 @@ export function AppShell({
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
+  const agent = useOptionalGlobalAgent();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
+  const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
   const selectedProvider = aiSettings.activeProvider;
+
+  // Mutual exclusion between mobile nav drawer and global agent drawer
+  useEffect(() => {
+    if (agent?.drawerOpen && mobileMenuOpen) {
+      setMobileMenuOpen(false);
+    }
+  }, [agent?.drawerOpen, mobileMenuOpen]);
+
+  // Global Cmd/Ctrl+K shortcut & layered Escape priority for GlobalAgentDrawer
+  useEffect(() => {
+    if (!agent) return;
+    function handleGlobalShortcut(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        if (agent?.drawerOpen) {
+          const textarea = document.querySelector<HTMLTextAreaElement>(
+            "#global-agent-drawer textarea:not([disabled])",
+          );
+          textarea?.focus();
+        } else {
+          agent?.openDrawer();
+        }
+        return;
+      }
+
+      if (e.key === "Escape" && agent?.drawerOpen) {
+        // Respect any higher modal dialog (e.g. ConfirmDialog, AIProviderModal, NotificationPopover)
+        const modalDialogs = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[role='dialog'][aria-modal='true'], [data-testid='notification-popover']",
+          ),
+        ).filter((el) => el.id !== "mobile-nav-drawer" && el.id !== "global-agent-drawer");
+        if (modalDialogs.length > 0) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        agent.closeDrawer();
+      }
+    }
+
+    document.addEventListener("keydown", handleGlobalShortcut);
+    return () => {
+      document.removeEventListener("keydown", handleGlobalShortcut);
+    };
+  }, [agent]);
+
+  function handleNotificationNavigate(
+    targetView: string | null,
+    childStudentId?: string | null,
+    item?: NotificationItem,
+  ) {
+    if (
+      agent &&
+      item &&
+      (item.category === "agent" || targetView === "ai_assistant")
+    ) {
+      if (role === "parent" && childStudentId) {
+        onNavigateNotification?.(null, childStudentId, item);
+      }
+      void agent.openFromNotification(item);
+      return;
+    }
+    onNavigateNotification?.(targetView, childStudentId, item);
+  }
 
   // Escape key, focus trap, focus restoration, body scroll lock & resize close for mobile drawer
   useEffect(() => {
@@ -559,7 +637,7 @@ export function AppShell({
               role={role}
               unreadCount={unreadNotificationCount}
               onUnreadCountChange={(count) => onUnreadNotificationCountChange?.(count)}
-              onNavigate={onNavigateNotification}
+              onNavigate={handleNotificationNavigate}
             />
 
             {/* Account & Security Button */}
@@ -662,6 +740,21 @@ export function AppShell({
           {children}
         </main>
       </div>
+
+      {/* Persistent Global Agent Floating Entry & Lazy Drawer (All 3 Roles) */}
+      {agent && (
+        <>
+          <GlobalAgentFloatingTrigger buttonRef={agentTriggerRef} />
+          {agent.drawerOpen && (
+            <Suspense fallback={null}>
+              <LazyGlobalAgentDrawer
+                triggerRef={agentTriggerRef}
+                studentCourses={dashboard?.courses ?? []}
+              />
+            </Suspense>
+          )}
+        </>
+      )}
     </div>
   );
 }

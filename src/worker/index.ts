@@ -627,8 +627,11 @@ export function createApp(options?: { agent?: AgentRoutesOptions }) {
     let chatMessages: AIMessage[] = body.messages;
 
     // Parent context-aware AI Advisor: verify parent-child link before injecting child metrics
-    if (role === "parent" && body.studentId?.trim()) {
-      const targetStudentId = body.studentId.trim();
+    const effectiveStudentId = body.studentId?.trim() || body.agentContext?.studentId?.trim();
+    const effectiveParentContext = body.parentContext ?? body.agentContext?.parentContext;
+
+    if (role === "parent" && effectiveStudentId) {
+      const targetStudentId = effectiveStudentId;
       if (!authUser || (authUser.role !== "parent" && authUser.role !== "admin")) {
         return c.json(
           { error: { code: "FORBIDDEN", message: "Parent authentication required to access child learning context" } },
@@ -644,7 +647,7 @@ export function createApp(options?: { agent?: AgentRoutesOptions }) {
         const parentSystemPrompt = buildParentAdvisorSystemPrompt(
           locale,
           childSummary,
-          body.parentContext,
+          effectiveParentContext,
         );
         const nonSystemMessages = body.messages.filter((m) => m.role !== "system");
         chatMessages = [{ role: "system", content: parentSystemPrompt }, ...nonSystemMessages];
@@ -657,6 +660,27 @@ export function createApp(options?: { agent?: AgentRoutesOptions }) {
           { error: { code: "FORBIDDEN", message: "Unable to verify parent-child binding" } },
           403,
         );
+      }
+    } else if (body.agentContext) {
+      const ctxParts = [
+        `Role: ${body.agentContext.role}`,
+        `Tab: ${body.agentContext.tabLabel ?? body.agentContext.activeTab}`,
+        body.agentContext.className || body.agentContext.classId
+          ? `Class: ${body.agentContext.className ?? ""} (${body.agentContext.classId ?? ""})`
+          : "",
+        body.agentContext.entities?.length
+          ? `Focused: ${body.agentContext.entities
+              .slice(0, 5)
+              .map((e) => `${e.type}:${e.label}`)
+              .join(", ")}`
+          : "",
+        body.agentContext.summary ? `Summary: ${body.agentContext.summary.slice(0, 300)}` : "",
+      ].filter(Boolean);
+      if (ctxParts.length > 0) {
+        chatMessages = [
+          { role: "system", content: `[Workspace Context] ${ctxParts.join(" | ")}` },
+          ...chatMessages,
+        ];
       }
     }
 

@@ -1,5 +1,12 @@
 import type {
   ActiveSessionsResponse,
+  AgentPendingActionItem,
+  AgentPendingActionStatus,
+  AgentRunDetailResponse,
+  AgentRunItem,
+  AgentRunStepItem,
+  AgentSessionDetailResponse,
+  AgentSessionItem,
   AIChatRequest,
   AIChatResponse,
   AIGradeSuggestion,
@@ -15,12 +22,19 @@ import type {
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BulkAttendanceRequest,
+  CancelAgentActionRequest,
+  CancelAgentActionResponse,
   ChapterProgressStatus,
   ClassAttendanceResponse,
   ClassInviteCodeInfo,
   ClassStudentSummary,
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
+  ConfirmAgentActionRequest,
+  ConfirmAgentActionResponse,
+  CreateAgentRunRequest,
+  CreateAgentRunResponse,
+  CreateAgentSessionRequest,
   CreateAssignmentRequest,
   CreateDocumentAnnotationRequest,
   CreateLeaveRequestInput,
@@ -1734,5 +1748,288 @@ export function deleteDocumentAnnotationApi(
   return requestJson<{ deleted: boolean }>(
     `/documents/${encodeURIComponent(documentId)}/annotations/${encodeURIComponent(annotationId)}`,
     { method: "DELETE" },
+  );
+}
+
+// -------------------- Wave 2 & 3: Persistent Global Agent Runtime & HITL --------------------
+
+export function listAgentSessionsApi(
+  params?: { studentId?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<{ sessions: AgentSessionItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ sessions: AgentSessionItem[] }>(`/agent/sessions${query}`, { signal });
+}
+
+export function createAgentSessionApi(
+  payload: CreateAgentSessionRequest = {},
+): Promise<{ session: AgentSessionItem }> {
+  return requestJson<{ session: AgentSessionItem }>("/agent/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAgentSessionDetailApi(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<AgentSessionDetailResponse> {
+  return requestJson<AgentSessionDetailResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+  );
+}
+
+export function archiveAgentSessionApi(
+  sessionId: string,
+): Promise<{ session: AgentSessionItem; archived: boolean }> {
+  return requestJson<{ session: AgentSessionItem; archived: boolean }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function createAgentRunApi(
+  payload: CreateAgentRunRequest,
+): Promise<CreateAgentRunResponse> {
+  return requestJson<CreateAgentRunResponse>("/agent/runs", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAgentRunDetailApi(
+  runId: string,
+  afterSeq = 0,
+  signal?: AbortSignal,
+): Promise<AgentRunDetailResponse> {
+  const qs = afterSeq > 0 ? `?afterSeq=${Math.floor(afterSeq)}` : "";
+  return requestJson<AgentRunDetailResponse>(
+    `/agent/runs/${encodeURIComponent(runId)}${qs}`,
+    { signal },
+  );
+}
+
+export interface AgentRunEventStreamHandlers {
+  signal?: AbortSignal;
+  onStep?: (step: AgentRunStepItem) => void;
+  onSync?: (sync: {
+    run: AgentRunItem;
+    pendingActions: AgentPendingActionItem[];
+    lastSeq: number;
+  }) => void;
+  onDone?: (done: { runId: string; status: AgentRunItem["status"]; lastSeq: number }) => void;
+}
+
+export async function streamAgentRunEventsApi(
+  runId: string,
+  afterSeq = 0,
+  handlers: AgentRunEventStreamHandlers = {},
+): Promise<{
+  run?: AgentRunItem;
+  pendingActions?: AgentPendingActionItem[];
+  lastSeq: number;
+  status?: AgentRunItem["status"];
+}> {
+  const qs = afterSeq > 0 ? `?afterSeq=${Math.floor(afterSeq)}` : "";
+  const response = await fetch(
+    `${API_BASE}/agent/runs/${encodeURIComponent(runId)}/events${qs}`,
+    {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        Accept: "text/event-stream, application/json",
+      },
+      signal: handlers.signal,
+    },
+  );
+
+  if (response.status === 401 && unauthorizedHandler) {
+    unauthorizedHandler();
+  }
+
+  if (!response.ok) {
+    const rawText = await response.text();
+    let message = `Request failed (${response.status})`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(rawText) as { error?: { code?: string; message?: string } };
+      message = parsed.error?.message || message;
+      code = parsed.error?.code;
+    } catch {
+      if (rawText) message = rawText;
+    }
+    throw new ApiError(response.status, message, code);
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  if (!contentType.includes("text/event-stream") || !response.body) {
+    const json = (await response.json()) as AgentRunDetailResponse;
+    for (const step of json.steps ?? []) {
+      handlers.onStep?.(step);
+    }
+    handlers.onSync?.({
+      run: json.run,
+      pendingActions: json.pendingActions ?? [],
+      lastSeq: json.lastSeq ?? afterSeq,
+    });
+    handlers.onDone?.({
+      runId: json.run.id,
+      status: json.run.status,
+      lastSeq: json.lastSeq ?? afterSeq,
+    });
+    return {
+      run: json.run,
+      pendingActions: json.pendingActions,
+      lastSeq: json.lastSeq ?? afterSeq,
+      status: json.run.status,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let latestSeq = afterSeq;
+  let latestRun: AgentRunItem | undefined;
+  let latestPendingActions: AgentPendingActionItem[] | undefined;
+  let latestStatus: AgentRunItem["status"] | undefined;
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join("\n");
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(rawData) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+
+    if (eventName === "step") {
+      const step = parsed as unknown as AgentRunStepItem;
+      if (typeof step.seq === "number") {
+        latestSeq = Math.max(latestSeq, step.seq);
+      }
+      handlers.onStep?.(step);
+    } else if (eventName === "sync") {
+      const syncPayload = parsed as unknown as {
+        run: AgentRunItem;
+        pendingActions: AgentPendingActionItem[];
+        lastSeq: number;
+      };
+      latestRun = syncPayload.run;
+      latestPendingActions = syncPayload.pendingActions;
+      latestStatus = syncPayload.run?.status;
+      if (typeof syncPayload.lastSeq === "number") {
+        latestSeq = Math.max(latestSeq, syncPayload.lastSeq);
+      }
+      handlers.onSync?.(syncPayload);
+    } else if (eventName === "done") {
+      const donePayload = parsed as unknown as {
+        runId: string;
+        status: AgentRunItem["status"];
+        lastSeq: number;
+      };
+      latestStatus = donePayload.status;
+      if (typeof donePayload.lastSeq === "number") {
+        latestSeq = Math.max(latestSeq, donePayload.lastSeq);
+      }
+      handlers.onDone?.(donePayload);
+    } else if (eventName === "error") {
+      const errObj = parsed.error as { code?: string; message?: string } | undefined;
+      throw new ApiError(502, errObj?.message || "Agent stream error", errObj?.code || "AI_ERROR");
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() ?? "";
+      for (const part of parts) {
+        if (part.trim()) processBlock(part);
+      }
+    }
+    if (buffer.trim()) {
+      processBlock(buffer);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  return {
+    run: latestRun,
+    pendingActions: latestPendingActions,
+    lastSeq: latestSeq,
+    status: latestStatus,
+  };
+}
+
+export function cancelAgentRunApi(runId: string): Promise<{ run: AgentRunItem }> {
+  return requestJson<{ run: AgentRunItem }>(
+    `/agent/runs/${encodeURIComponent(runId)}/cancel`,
+    { method: "POST" },
+  );
+}
+
+export function listAgentPendingActionsApi(
+  params?: { status?: AgentPendingActionStatus | "all"; runId?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<{ actions: AgentPendingActionItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.runId) qs.set("runId", params.runId);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ actions: AgentPendingActionItem[] }>(`/agent/actions${query}`, { signal });
+}
+
+export function fetchAgentPendingActionApi(
+  actionId: string,
+  signal?: AbortSignal,
+): Promise<{ action: AgentPendingActionItem }> {
+  return requestJson<{ action: AgentPendingActionItem }>(
+    `/agent/actions/${encodeURIComponent(actionId)}`,
+    { signal },
+  );
+}
+
+export function confirmAgentActionApi(
+  actionId: string,
+  payload: ConfirmAgentActionRequest = {},
+): Promise<ConfirmAgentActionResponse> {
+  return requestJson<ConfirmAgentActionResponse>(
+    `/agent/actions/${encodeURIComponent(actionId)}/confirm`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function cancelAgentActionApi(
+  actionId: string,
+  payload: CancelAgentActionRequest = {},
+): Promise<CancelAgentActionResponse> {
+  return requestJson<CancelAgentActionResponse>(
+    `/agent/actions/${encodeURIComponent(actionId)}/cancel`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
   );
 }
