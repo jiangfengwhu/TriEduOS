@@ -17,7 +17,7 @@ import {
   Sun,
   UserPlus,
 } from "lucide-react";
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useState, type SubmitEvent } from "react";
 import type { AuthUser, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import {
@@ -93,7 +93,7 @@ export function AuthScreen({
     setInfoNotice(null);
   }
 
-  async function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setInfoNotice(null);
@@ -127,7 +127,7 @@ export function AuthScreen({
     }
   }
 
-  async function handleForgotSubmit(e: FormEvent) {
+  async function handleForgotSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setInfoNotice(null);
@@ -142,7 +142,7 @@ export function AuthScreen({
     }
   }
 
-  async function handleResetSubmit(e: FormEvent) {
+  async function handleResetSubmit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
     setInfoNotice(null);

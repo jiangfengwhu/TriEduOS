@@ -13,7 +13,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
@@ -350,7 +350,7 @@ export function TeacherMessagesPanel({
     }
   }
 
-  async function handleSend(e: FormEvent) {
+  async function handleSend(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!activeContact || (!body.trim() && !pendingAttachment)) return;
     setSending(true);

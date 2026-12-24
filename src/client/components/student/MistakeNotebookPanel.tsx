@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import {
   formatIntervalLabel,
   previewMistakeSchedule,
@@ -739,7 +739,7 @@ export function MistakeNotebookPanel({
     });
   }
 
-  async function handleSaveEdit(e: FormEvent) {
+  async function handleSaveEdit(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!editingMistake) return;
     setSavingEdit(true);
@@ -796,7 +796,7 @@ export function MistakeNotebookPanel({
     setRevealedHints({});
   }
 
-  async function handleCreateMistake(e: FormEvent) {
+  async function handleCreateMistake(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!subject.trim() || !knowledgePoint.trim() || !questionText.trim()) return;
     setSaving(true);

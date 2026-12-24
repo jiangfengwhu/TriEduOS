@@ -21,7 +21,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import {
   DEFAULT_PERIOD_TEMPLATES,
   detectTimetableSlotConflicts,
@@ -469,7 +469,7 @@ export function AttendanceTimetablePanel({
     setServerConflicts([]);
   }
 
-  async function handleSubmitSlot(e: FormEvent) {
+  async function handleSubmitSlot(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!selectedClassId || !subject.trim()) return;
     if (startTime >= endTime) {

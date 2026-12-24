@@ -14,7 +14,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type SubmitEvent } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import type {
   AnnotationColor,
@@ -134,7 +134,7 @@ export default function PdfAnnotatorViewer({
     );
   }, [detail, pageNumber]);
 
-  async function handleAddAnnotation(e: React.FormEvent) {
+  async function handleAddAnnotation(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!detail || (!noteContent.trim() && !highlightText.trim())) return;
     setSavingNote(true);

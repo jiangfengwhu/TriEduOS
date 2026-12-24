@@ -24,7 +24,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type {
   BatchImportClassStudentsResponse,
   ClassStudentSummary,
@@ -254,7 +254,7 @@ export function TeacherWorkspace({
     }
   }
 
-  async function handleCreateClass(e: FormEvent) {
+  async function handleCreateClass(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!newClassName.trim()) return;
     setCreatingClass(true);

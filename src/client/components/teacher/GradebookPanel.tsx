@@ -8,7 +8,7 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type {
   GradebookAssignmentSummary,
   GradebookResponse,
@@ -179,7 +179,7 @@ export function GradebookPanel({
     URL.revokeObjectURL(url);
   }
 
-  async function handleSaveInlineGrade(e: FormEvent) {
+  async function handleSaveInlineGrade(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!inlineCell) return;
     const numeric = Number(inlineCell.score);
