@@ -1,0 +1,53 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "trieduos",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2025-02-14",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./dist/client",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "routes": [
+    {
+      "pattern": "297782.xyz",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.297782.xyz",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "APP_DOMAIN": "297782.xyz",
+    "DEFAULT_LOCALE": "zh-CN",
+    "AI_DEFAULT_PROVIDER": "workers-ai",
+    "WORKERS_AI_MODEL": "@cf/meta/llama-3.1-8b-instruct",
+    "OPENAI_MODEL": "gpt-4o-mini",
+    "GEMINI_MODEL": "gemini-2.0-flash",
+    "ANTHROPIC_MODEL": "claude-3-5-sonnet-latest"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "trieduos-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STORAGE",
+      "bucket_name": "trieduos-storage"
+    }
+  ],
+  "ai": {
+    "binding": "AI"
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "name": "trieduos",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TriEduOS — All-in-one AI-native K12 Education OS for Teachers, Students, and Parents on Cloudflare Workers",
+  "scripts": {
+    "dev:client": "vite",
+    "dev:worker": "wrangler dev --local",
+    "dev:worker:remote": "wrangler dev",
+    "dev": "concurrently -k -n client,worker -c cyan,magenta \"npm run dev:client\" \"npm run dev:worker\"",
+    "build:client": "vite build",
+    "build:worker": "wrangler deploy --dry-run --outdir dist/worker",
+    "build": "npm run build:client && npm run build:worker",
+    "preview": "npm run build:client && wrangler dev --local",
+    "typecheck": "tsc --noEmit -p tsconfig.client.json && tsc --noEmit -p tsconfig.worker.json && tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src tests",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "db:migrate:local": "wrangler d1 migrations apply trieduos-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply trieduos-db --remote",
+    "deploy": "npm run build:client && wrangler deploy"
+  },
+  "dependencies": {
+    "hono": "^4.7.4",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "@eslint/js": "^9.20.0",
+    "@tailwindcss/vite": "^4.0.6",
+    "@types/node": "^22.13.4",
+    "@types/react": "^19.0.6",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.20.0",
+    "eslint-plugin-react-hooks": "^5.1.0",
+    "globals": "^15.15.0",
+    "tailwindcss": "^4.0.6",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.24.0",
+    "vite": "^6.1.1",
+    "vitest": "^3.0.6",
+    "wrangler": "^4.177.0"
+  }
+}
