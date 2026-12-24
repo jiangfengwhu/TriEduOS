@@ -17,6 +17,7 @@ import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 export function StudentProgressPanel() {
   const { locale, t, pick } = useI18n();
@@ -52,8 +53,8 @@ export function StudentProgressPanel() {
 
   if (loading && !progress) {
     return (
-      <div className="rounded-2xl border border-[#EBE6DF] bg-white p-6 text-sm text-slate-500">
-        {t.common.loading}
+      <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-6">
+        <CardListSkeleton count={3} />
       </div>
     );
   }
@@ -70,7 +71,7 @@ export function StudentProgressPanel() {
 
   if (!progress) {
     return (
-      <div className="rounded-2xl border border-[#EBE6DF] bg-white p-6 text-sm text-slate-500">
+      <div className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-6 text-sm text-slate-500">
         {t.common.noData}
       </div>
     );
@@ -119,7 +120,7 @@ export function StudentProgressPanel() {
 
       {/* Subject Mastery Radar Chart & Score Trend Line Chart */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
           <div className="mb-4 flex items-center gap-2">
             <TrendingUp className="h-5 w-5 text-emerald-600" />
             <div>
@@ -131,7 +132,7 @@ export function StudentProgressPanel() {
           </div>
 
           {progress.subjectMastery.length === 0 ? (
-            <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">{t.common.noData}</p>
+            <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">{t.common.noData}</p>
           ) : (
             <div className="space-y-4">
               <SubjectMasteryRadarChart
@@ -142,7 +143,7 @@ export function StudentProgressPanel() {
                 {progress.subjectMastery.map((item) => (
                   <div
                     key={item.courseId || item.subject}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/70 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-slate-800">
@@ -163,7 +164,7 @@ export function StudentProgressPanel() {
         </section>
 
         {/* Score Trend Line Chart */}
-        <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
           <div className="mb-4 flex items-center gap-2">
             <Award className="h-5 w-5 text-teal-600" />
             <div>
@@ -175,7 +176,7 @@ export function StudentProgressPanel() {
           </div>
 
           {progress.scoreTrend.length === 0 ? (
-            <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">
+            <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
               {t.student.progressScoreTrendEmpty}
             </p>
           ) : (
@@ -189,7 +190,7 @@ export function StudentProgressPanel() {
                 {progress.scoreTrend.map((point) => (
                   <div
                     key={point.assignmentId}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/70 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <p className="truncate font-semibold text-slate-900">
@@ -212,7 +213,7 @@ export function StudentProgressPanel() {
 
       {/* Mistake Mastery Breakdown & Attendance Summary */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
           <div className="mb-4 flex items-center gap-2">
             <BookMarked className="h-5 w-5 text-amber-600" />
             <h2 className="text-base font-bold text-slate-900">
@@ -247,7 +248,7 @@ export function StudentProgressPanel() {
           </p>
         </section>
 
-        <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
           <div className="mb-4 flex items-center gap-2">
             <CalendarCheck2 className="h-5 w-5 text-teal-600" />
             <h2 className="text-base font-bold text-slate-900">
@@ -256,7 +257,7 @@ export function StudentProgressPanel() {
           </div>
 
           {progress.attendance.recent.length === 0 ? (
-            <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">
+            <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
               {t.student.progressAttendanceEmpty}
             </p>
           ) : (
@@ -266,7 +267,7 @@ export function StudentProgressPanel() {
                 return (
                   <div
                     key={rec.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/70 px-3.5 py-2.5 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3.5 py-2.5 text-xs"
                   >
                     <div>
                       <span className="font-semibold text-slate-900 tabular-nums">
@@ -330,13 +331,14 @@ function SubjectMasteryRadarChart({
     })
     .join(" ");
 
+  const { t } = useI18n();
   return (
-    <div className="flex justify-center rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/60 p-3">
+    <div className="flex justify-center rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3">
       <svg
         viewBox="0 0 320 256"
         className="h-56 w-full max-w-[320px]"
         role="img"
-        aria-label="Subject mastery radar chart"
+        aria-label={t.common.radarChartAriaLabel}
       >
         {/* Concentric grid polygons */}
         {levels.map((lvl) => {
@@ -351,7 +353,7 @@ function SubjectMasteryRadarChart({
               key={lvl}
               points={pts}
               fill="none"
-              stroke="#E2E8F0"
+              stroke="var(--chart-grid)"
               strokeWidth="1"
               strokeDasharray={lvl < 100 ? "3 3" : undefined}
             />
@@ -368,7 +370,7 @@ function SubjectMasteryRadarChart({
               y1={cy}
               x2={end.x}
               y2={end.y}
-              stroke="#CBD5E1"
+              stroke="var(--chart-axis)"
               strokeWidth="1"
             />
           );
@@ -378,7 +380,7 @@ function SubjectMasteryRadarChart({
         <polygon
           points={dataPolygon}
           fill="rgba(16, 185, 129, 0.22)"
-          stroke="#059669"
+          stroke="var(--role-primary)"
           strokeWidth="2.2"
           strokeLinejoin="round"
         />
@@ -393,14 +395,22 @@ function SubjectMasteryRadarChart({
             <g key={idx}>
               {!axis.isPlaceholder && (
                 <>
-                  <circle cx={p.x} cy={p.y} r="4" fill="#059669" stroke="#ffffff" strokeWidth="1.5">
+                  <circle
+                    cx={p.x}
+                    cy={p.y}
+                    r="4"
+                    fill="var(--role-primary)"
+                    stroke="var(--chart-dot-stroke)"
+                    strokeWidth="1.5"
+                  >
                     <title>{`${axis.label}: ${axis.value}%`}</title>
                   </circle>
                   <text
                     x={lbl.x}
                     y={lbl.y + 4}
                     textAnchor={anchor}
-                    className="fill-slate-700 text-[11px] font-semibold"
+                    fill="var(--chart-label)"
+                    className="text-[11px] font-semibold"
                   >
                     {axis.label}
                   </text>
@@ -450,20 +460,21 @@ function ScoreTrendLineChart({
         ` L ${coords[coords.length - 1].x.toFixed(1)},${(padTop + plotH).toFixed(1)} Z`
       : "";
 
+  const { t } = useI18n();
   const yTicks = [0, 25, 50, 75, 100];
 
   return (
-    <div className="rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/60 p-3">
+    <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="h-52 w-full"
         role="img"
-        aria-label="Recent score trend line chart"
+        aria-label={t.common.trendChartAriaLabel}
       >
         <defs>
           <linearGradient id="studentScoreAreaGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+            <stop offset="0%" stopColor="var(--role-primary)" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="var(--role-primary)" stopOpacity="0.02" />
           </linearGradient>
         </defs>
 
@@ -477,7 +488,7 @@ function ScoreTrendLineChart({
                 y1={y}
                 x2={width - padRight}
                 y2={y}
-                stroke="#E2E8F0"
+                stroke="var(--chart-grid)"
                 strokeWidth="1"
                 strokeDasharray={tick === 0 ? undefined : "3 3"}
               />
@@ -485,7 +496,8 @@ function ScoreTrendLineChart({
                 x={padLeft - 6}
                 y={y + 3.5}
                 textAnchor="end"
-                className="fill-slate-400 text-[10px] tabular-nums"
+                fill="var(--chart-label)"
+                className="text-[10px] tabular-nums"
               >
                 {tick}%
               </text>
@@ -501,7 +513,7 @@ function ScoreTrendLineChart({
           <polyline
             points={polyline}
             fill="none"
-            stroke="#0d9488"
+            stroke="var(--role-primary)"
             strokeWidth="2.5"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -511,7 +523,14 @@ function ScoreTrendLineChart({
         {/* Data points + X-axis labels */}
         {coords.map(({ x, y, pt }) => (
           <g key={pt.assignmentId}>
-            <circle cx={x} cy={y} r="4.5" fill="#059669" stroke="#ffffff" strokeWidth="2">
+            <circle
+              cx={x}
+              cy={y}
+              r="4.5"
+              fill="var(--role-primary)"
+              stroke="var(--chart-dot-stroke)"
+              strokeWidth="2"
+            >
               <title>{`${getTitle(pt)} · ${pt.score}/${pt.maxScore} (${pt.percent}%)`}</title>
             </circle>
             <text
@@ -549,7 +568,7 @@ function KpiCard({
   sub: string;
 }) {
   return (
-    <div className="rounded-2xl border border-[#EBE6DF] bg-white p-4 shadow-2xs">
+    <div className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-slate-500">{label}</span>
         {icon}

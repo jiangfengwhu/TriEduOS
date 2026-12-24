@@ -33,6 +33,8 @@ import {
   fetchTextbooks,
   upsertTextbookBinding,
 } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 export interface TextbookPrepLaunchPayload {
   textbook: TextbookSummary;
@@ -220,7 +222,7 @@ export function TextbookLibraryPanel({
     } catch (err) {
       setFeedback({
         type: "err",
-        text: err instanceof Error ? err.message : "Failed to bind textbook",
+        text: getLocalizedErrorMessage(err, t, t.textbooks.bindFailed),
       });
     } finally {
       setBindingBusy(false);
@@ -236,7 +238,7 @@ export function TextbookLibraryPanel({
     } catch (err) {
       setFeedback({
         type: "err",
-        text: err instanceof Error ? err.message : "Failed to unbind textbook",
+        text: getLocalizedErrorMessage(err, t, t.textbooks.unbindFailed),
       });
     }
   }
@@ -256,7 +258,7 @@ export function TextbookLibraryPanel({
           <div>
             <div className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-semibold backdrop-blur-xs">
               <BookMarked className="h-3.5 w-3.5" />
-              <span>2024 / 2025 K12 New Curriculum Standards</span>
+              <span>{t.textbooks.curriculumBannerBadge}</span>
             </div>
             <h2 className="mt-2 text-2xl font-bold tracking-tight">{t.textbooks.title}</h2>
             <p className="mt-1 max-w-3xl text-sm text-indigo-50">{t.textbooks.subtitle}</p>
@@ -406,7 +408,7 @@ export function TextbookLibraryPanel({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.textbooks.searchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
@@ -417,7 +419,7 @@ export function TextbookLibraryPanel({
               setStageFilter(e.target.value as "" | K12Stage);
               setGradeFilter("");
             }}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus:outline-none"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
             <option value="">{t.textbooks.allStages}</option>
             <option value="elementary">{t.stages.elementary}</option>
@@ -429,7 +431,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.schoolSystemLabel}
             value={schoolSystemFilter}
             onChange={(e) => setSchoolSystemFilter(e.target.value as "" | SchoolSystem)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus:outline-none"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
             <option value="">{t.textbooks.allSchoolSystems}</option>
             <option value="6-3">{t.textbooks.schoolSystem63}</option>
@@ -440,7 +442,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.gradeLabel}
             value={gradeFilter}
             onChange={(e) => setGradeFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus:outline-none"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
             <option value="">{t.textbooks.allGrades}</option>
             {stageGrades.map((g) => (
@@ -454,7 +456,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.subjectLabel}
             value={subjectFilter}
             onChange={(e) => setSubjectFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus:outline-none"
+            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
             <option value="">{t.textbooks.allSubjects}</option>
             {SUBJECT_OPTIONS.map((subj) => (
@@ -478,7 +480,7 @@ export function TextbookLibraryPanel({
           </div>
 
           {loadingCatalog ? (
-            <div className="py-10 text-center text-sm text-slate-500">{t.common.loading}</div>
+            <CardListSkeleton count={4} />
           ) : textbooks.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
               {t.textbooks.emptyCatalog}
@@ -532,7 +534,7 @@ export function TextbookLibraryPanel({
         {/* Right: Detail & Hierarchical Chapter Tree */}
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-7">
           {loadingDetail ? (
-            <div className="py-16 text-center text-sm text-slate-500">{t.common.loading}</div>
+            <CardListSkeleton count={3} className="py-4" />
           ) : !detail ? (
             <div className="flex min-h-[300px] flex-col items-center justify-center gap-2 text-center text-sm text-slate-500">
               <BookOpen className="h-8 w-8 text-slate-300" />

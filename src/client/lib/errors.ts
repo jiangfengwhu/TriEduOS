@@ -1,33 +1,6 @@
+import { API_ERROR_CODE_SET, type ApiErrorCode } from "../../shared/error-codes";
 import type { TranslationDictionary } from "../i18n/types";
 import { ApiError } from "./api";
-
-type ErrorCodeKey = keyof TranslationDictionary["errors"];
-
-const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCodeKey>([
-  "GENERIC",
-  "NETWORK_ERROR",
-  "INVALID_JSON",
-  "INVALID_EMAIL",
-  "WEAK_PASSWORD",
-  "INVALID_NAME",
-  "INVALID_ROLE",
-  "EMAIL_EXISTS",
-  "MISSING_CREDENTIALS",
-  "INVALID_CREDENTIALS",
-  "UNAUTHORIZED",
-  "FORBIDDEN",
-  "NOT_FOUND",
-  "VALIDATION_ERROR",
-  "INVALID_SCORE",
-  "INVALID_CODE",
-  "EXPIRED_CODE",
-  "DEMO_ACCOUNT_RESTRICTED",
-  "INVALID_RESET_TOKEN",
-  "EXPIRED_RESET_TOKEN",
-  "INVALID_CURRENT_PASSWORD",
-  "RATE_LIMITED",
-  "INTERNAL_ERROR",
-]);
 
 export function getLocalizedErrorMessage(
   error: unknown,
@@ -35,8 +8,8 @@ export function getLocalizedErrorMessage(
   fallback?: string,
 ): string {
   if (error instanceof ApiError) {
-    if (error.code && KNOWN_ERROR_CODES.has(error.code)) {
-      return t.errors[error.code as ErrorCodeKey];
+    if (error.code && API_ERROR_CODE_SET.has(error.code)) {
+      return t.errors[error.code as ApiErrorCode];
     }
     if (error.status === 401) return t.errors.UNAUTHORIZED;
     if (error.status === 403) return t.errors.FORBIDDEN;

@@ -15,7 +15,7 @@ interface I18nContextValue {
   locale: Locale;
   setLocale: (locale: Locale) => void;
   t: TranslationDictionary;
-  pick: (zh: string, enText: string) => string;
+  pick: (zh: string, enText?: string | null) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -46,8 +46,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       locale,
       setLocale: setLocaleState,
       t: DICTIONARIES[locale],
-      pick: (zh: string, enText: string) =>
-        locale === "zh-CN" ? zh || enText : enText || zh,
+      pick: (zh: string, enText?: string | null) =>
+        locale === "zh-CN" ? zh || enText || "" : enText || zh,
     }),
     [locale],
   );

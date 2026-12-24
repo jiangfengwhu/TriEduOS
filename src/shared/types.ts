@@ -214,7 +214,9 @@ export interface AssignmentItem {
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;
+  textbookTitleEn?: string | null;
   chapterTitle?: string | null;
+  chapterTitleEn?: string | null;
   knowledgePoints?: string[];
 }
 
@@ -334,7 +336,9 @@ export interface LessonPlanItem {
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;
+  textbookTitleEn?: string | null;
   chapterTitle?: string | null;
+  chapterTitleEn?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -700,7 +704,9 @@ export interface MistakeNotebookItem {
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;
+  textbookTitleEn?: string | null;
   chapterTitle?: string | null;
+  chapterTitleEn?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -810,7 +816,9 @@ export interface TutorSessionItem {
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;
+  textbookTitleEn?: string | null;
   chapterTitle?: string | null;
+  chapterTitleEn?: string | null;
   knowledgePoint?: string;
   locale: Locale;
   aiProvider: string | null;

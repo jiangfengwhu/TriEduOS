@@ -1,4 +1,7 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+
+export type DialogVariant = "modal" | "drawer" | "lightbox";
 
 interface DialogProps {
   open: boolean;
@@ -6,8 +9,11 @@ interface DialogProps {
   labelledBy?: string;
   ariaLabel?: string;
   role?: "dialog" | "alertdialog";
+  variant?: DialogVariant;
   zIndexClassName?: string;
   maxWidthClassName?: string;
+  panelClassName?: string;
+  backdropClassName?: string;
   closeOnBackdropClick?: boolean;
   closeOnEscape?: boolean;
   children: ReactNode;
@@ -22,34 +28,67 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ");
 
+// Module-level open dialog stack & body scroll-lock ref count
+const openDialogStack: string[] = [];
+let bodyLockCount = 0;
+let savedBodyOverflow = "";
+
+function lockBodyScroll() {
+  if (typeof document === "undefined") return;
+  if (bodyLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+  }
+  bodyLockCount += 1;
+}
+
+function unlockBodyScroll() {
+  if (typeof document === "undefined") return;
+  bodyLockCount = Math.max(0, bodyLockCount - 1);
+  if (bodyLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow;
+  }
+}
+
 export function Dialog({
   open,
   onClose,
   labelledBy,
   ariaLabel,
   role = "dialog",
+  variant = "modal",
   zIndexClassName = "z-50",
   maxWidthClassName = "max-w-lg",
+  panelClassName,
+  backdropClassName,
   closeOnBackdropClick = true,
   closeOnEscape = true,
   children,
 }: DialogProps) {
+  const dialogId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  // Keep latest callbacks in refs so polling re-renders never re-run the focus effect
+  const onCloseRef = useRef(onClose);
+  const closeOnEscapeRef = useRef(closeOnEscape);
+  onCloseRef.current = onClose;
+  closeOnEscapeRef.current = closeOnEscape;
 
   useEffect(() => {
     if (!open) return;
 
+    openDialogStack.push(dialogId);
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockBodyScroll();
 
     // Move focus into dialog on open
     const focusTimer = window.setTimeout(() => {
       const panel = panelRef.current;
       if (!panel) return;
+      if (panel.contains(document.activeElement)) return;
       const focusables = panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
       if (focusables.length > 0) {
         focusables[0].focus();
@@ -59,9 +98,13 @@ export function Dialog({
     }, 0);
 
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && closeOnEscape) {
+      // Only top-most dialog in the stack responds to Escape & Tab
+      if (openDialogStack[openDialogStack.length - 1] !== dialogId) return;
+
+      if (event.key === "Escape" && closeOnEscapeRef.current) {
+        event.preventDefault();
         event.stopPropagation();
-        onClose();
+        onCloseRef.current();
         return;
       }
 
@@ -76,7 +119,10 @@ export function Dialog({
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
         if (event.shiftKey) {
-          if (document.activeElement === first || !panelRef.current.contains(document.activeElement)) {
+          if (
+            document.activeElement === first ||
+            !panelRef.current.contains(document.activeElement)
+          ) {
             event.preventDefault();
             last.focus();
           }
@@ -95,33 +141,56 @@ export function Dialog({
     return () => {
       window.clearTimeout(focusTimer);
       document.removeEventListener("keydown", handleKeyDown);
-      document.body.style.overflow = prevOverflow;
-      previousFocusRef.current?.focus();
+      const idx = openDialogStack.lastIndexOf(dialogId);
+      if (idx !== -1) openDialogStack.splice(idx, 1);
+      unlockBodyScroll();
+      if (previousFocusRef.current && document.contains(previousFocusRef.current)) {
+        previousFocusRef.current.focus();
+      }
     };
-  }, [open, onClose, closeOnEscape]);
+  }, [open, dialogId]);
 
   if (!open) return null;
 
-  return (
+  const defaultBackdropClass =
+    variant === "drawer"
+      ? "flex justify-end bg-slate-950/55 backdrop-blur-xs"
+      : variant === "lightbox"
+        ? "flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
+        : "flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs";
+
+  const defaultPanelClass =
+    variant === "drawer"
+      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl outline-none`
+      : variant === "lightbox"
+        ? `relative flex max-h-[92vh] w-full ${maxWidthClassName} flex-col items-center justify-center outline-none`
+        : `flex max-h-[90vh] w-full ${maxWidthClassName} flex-col rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl outline-none`;
+
+  const dialogNode = (
     <div
-      className={`fixed inset-0 ${zIndexClassName} flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs`}
+      className={`fixed inset-0 ${zIndexClassName} ${backdropClassName ?? defaultBackdropClass}`}
       role={role}
       aria-modal="true"
       aria-labelledby={labelledBy}
       aria-label={labelledBy ? undefined : ariaLabel}
       onMouseDown={(e) => {
         if (closeOnBackdropClick && e.target === e.currentTarget) {
-          onClose();
+          onCloseRef.current();
         }
       }}
     >
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={`flex max-h-[90vh] w-full ${maxWidthClassName} flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl outline-none`}
+        className={panelClassName ?? defaultPanelClass}
       >
         {children}
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined" && document.body) {
+    return createPortal(dialogNode, document.body);
+  }
+  return dialogNode;
 }

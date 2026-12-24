@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   AIGradeSuggestion,
   AssignmentItem,
@@ -45,7 +45,9 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 interface AssignmentsGradingPanelProps {
   classes: SchoolClassSummary[];
@@ -85,6 +87,10 @@ function isInlinePreviewableKey(key: string): boolean {
   return ["png", "jpg", "jpeg", "webp", "pdf", "txt", "md"].includes(getFileExtension(key));
 }
 
+function isUnsubmittedSubmission(sub: SubmissionItem): boolean {
+  return sub.status === "pending" || sub.id.startsWith("pending_");
+}
+
 export function AssignmentsGradingPanel({
   classes,
   materials,
@@ -99,6 +105,7 @@ export function AssignmentsGradingPanel({
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const drawerTitleId = useId();
 
   const [localClassId, setLocalClassId] = useState<string>(
     controlledClassId || classes[0]?.id || "",
@@ -589,7 +596,7 @@ export function AssignmentsGradingPanel({
   // Batch AI Pre-Grade (max 2 concurrent, cancellable)
   async function handleBatchAiPreGrade() {
     const candidates = submissions.filter(
-      (s) => !s.id.startsWith("pending_") && (s.status === "submitted" || s.status === "late"),
+      (s) => !isUnsubmittedSubmission(s) && (s.status === "submitted" || s.status === "late"),
     );
     if (candidates.length === 0) return;
 
@@ -630,7 +637,7 @@ export function AssignmentsGradingPanel({
   // Batch Confirm all submissions that have valid draft scores and unsaved changes
   const draftableSubmissions = useMemo(() => {
     return submissions.filter((s) => {
-      if (s.id.startsWith("pending_")) return false;
+      if (isUnsubmittedSubmission(s)) return false;
       const rawScore = draftScores[s.id];
       if (!rawScore || !Number.isFinite(Number(rawScore))) return false;
       return hasUnsavedDraft(s) || s.status !== "graded";
@@ -673,7 +680,7 @@ export function AssignmentsGradingPanel({
       const isInputFocused = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
 
       if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && activeSubmission) {
-        if (!activeSubmission.id.startsWith("pending_")) {
+        if (!isUnsubmittedSubmission(activeSubmission)) {
           e.preventDefault();
           void handleConfirmGrade(activeSubmission, true);
         }
@@ -705,7 +712,7 @@ export function AssignmentsGradingPanel({
   const pendingToGradeCount = useMemo(
     () =>
       submissions.filter(
-        (s) => !s.id.startsWith("pending_") && (s.status === "submitted" || s.status === "late"),
+        (s) => !isUnsubmittedSubmission(s) && (s.status === "submitted" || s.status === "late"),
       ).length,
     [submissions],
   );
@@ -752,7 +759,7 @@ export function AssignmentsGradingPanel({
             <select
               value={selectedClassId}
               onChange={(e) => setSelectedClassId(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus:outline-none"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
@@ -843,7 +850,7 @@ export function AssignmentsGradingPanel({
       {/* Horizontal Assignment Strip */}
       <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
         {loading ? (
-          <p className="py-3 text-center text-xs text-slate-400">{t.common.loading}</p>
+          <CardListSkeleton count={2} />
         ) : assignments.length === 0 ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-4">
             <p className="text-xs text-slate-500">{t.teacher.asgEmptyList}</p>
@@ -989,13 +996,13 @@ export function AssignmentsGradingPanel({
                 value={subSearch}
                 onChange={(e) => setSubSearch(e.target.value)}
                 placeholder={t.teacher.subSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
 
             {/* Queue List */}
             {loadingSubs ? (
-              <p className="py-10 text-center text-xs text-slate-400">{t.common.loading}</p>
+              <CardListSkeleton count={4} />
             ) : filteredSubmissions.length === 0 ? (
               <p className="py-10 text-center text-xs text-slate-400">{t.teacher.subEmptyList}</p>
             ) : (
@@ -1003,7 +1010,7 @@ export function AssignmentsGradingPanel({
                 {filteredSubmissions.map((sub) => {
                   const isActive = activeSubmission?.id === sub.id;
                   const dirty = hasUnsavedDraft(sub);
-                  const isPendingVirtual = sub.id.startsWith("pending_");
+                  const isPendingVirtual = isUnsubmittedSubmission(sub);
                   return (
                     <button
                       key={sub.id}
@@ -1070,7 +1077,7 @@ export function AssignmentsGradingPanel({
             ) : (
               (() => {
                 const sub = activeSubmission;
-                const isVirtualPending = sub.id.startsWith("pending_");
+                const isVirtualPending = isUnsubmittedSubmission(sub);
                 const aiSug = aiSuggestions[sub.id];
                 const rubricMap = draftRubricScores[sub.id] ?? {};
                 return (
@@ -1331,7 +1338,7 @@ export function AssignmentsGradingPanel({
                                       [sub.id]: String(sum),
                                     }));
                                   }}
-                                  className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                                  className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-right text-xs font-semibold tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                                 />
                                 <span className="text-[11px] text-slate-500 tabular-nums">
                                   / {r.maxPoints}
@@ -1360,7 +1367,7 @@ export function AssignmentsGradingPanel({
                               onChange={(e) =>
                                 setDraftScores((prev) => ({ ...prev, [sub.id]: e.target.value }))
                               }
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base font-bold text-indigo-700 tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base font-bold text-indigo-700 tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                             />
                           </div>
                           <div className="sm:col-span-3">
@@ -1377,7 +1384,7 @@ export function AssignmentsGradingPanel({
                                 }))
                               }
                               placeholder={t.teacher.subFeedbackPlaceholder}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed focus:border-indigo-500 focus:bg-white focus:outline-none"
+                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                             />
                           </div>
                         </div>
@@ -1422,24 +1429,29 @@ export function AssignmentsGradingPanel({
       )}
 
       {/* Slide-Over Drawer: Create / Edit Assignment with Visual Questions & Rubric Editor */}
-      {drawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
-          <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <div className="flex items-center gap-2">
-                <FileText className="h-5 w-5 text-indigo-600" />
-                <h3 className="text-base font-bold text-slate-900">
-                  {editingId ? t.teacher.asgEditTitle : t.teacher.asgCreateTitle}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
+      <Dialog
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        variant="drawer"
+        labelledBy={drawerTitleId}
+        panelClassName="w-full max-w-2xl bg-[var(--surface-elevated)]"
+      >
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <FileText className="h-5 w-5 text-indigo-600" />
+            <h3 id={drawerTitleId} className="text-base font-bold text-slate-900">
+              {editingId ? t.teacher.asgEditTitle : t.teacher.asgCreateTitle}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(false)}
+            aria-label={t.common.closeDialog}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
 
             <div className="flex-1 overflow-y-auto p-5">
               {/* AI Question & Rubric Generator Bar */}
@@ -1453,7 +1465,7 @@ export function AssignmentsGradingPanel({
                     value={aiTopic}
                     onChange={(e) => setAiTopic(e.target.value)}
                     placeholder={t.teacher.lpTopicPlaceholder}
-                    className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                    className="min-w-[160px] flex-1 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                   <div className="flex items-center gap-1">
                     <span className="text-[11px] font-medium text-indigo-800">
@@ -1518,7 +1530,7 @@ export function AssignmentsGradingPanel({
                     value={knowledgePointsText}
                     onChange={(e) => setKnowledgePointsText(e.target.value)}
                     placeholder={t.textbooks.knowledgePointsPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
 
@@ -1561,7 +1573,7 @@ export function AssignmentsGradingPanel({
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={t.teacher.asgTitlePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
 
@@ -1574,7 +1586,7 @@ export function AssignmentsGradingPanel({
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder={t.teacher.asgInstructionsPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
 
@@ -1685,7 +1697,7 @@ export function AssignmentsGradingPanel({
                             )
                           }
                           placeholder={t.teacher.asgQuestionPromptPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                         <input
                           type="text"
@@ -1698,7 +1710,7 @@ export function AssignmentsGradingPanel({
                             )
                           }
                           placeholder={t.teacher.asgQuestionAnswerKeyPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-white focus:outline-none"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                       </div>
                     ))}
@@ -1760,7 +1772,7 @@ export function AssignmentsGradingPanel({
                               )
                             }
                             placeholder={t.teacher.asgRubricCriterionPlaceholder}
-                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold focus:border-indigo-500 focus:bg-white focus:outline-none"
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                           />
                           <input
                             type="number"
@@ -1801,7 +1813,7 @@ export function AssignmentsGradingPanel({
                             )
                           }
                           placeholder={t.teacher.asgRubricDescPlaceholder}
-                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-white focus:outline-none"
+                          className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                       </div>
                     ))}
@@ -1845,31 +1857,33 @@ export function AssignmentsGradingPanel({
                 <span>{t.teacher.asgPublishBtn}</span>
               </button>
             </div>
-          </div>
-        </div>
-      )}
+      </Dialog>
 
       {/* Image Attachment Lightbox */}
-      {lightboxUrl && (
-        <div
-          onClick={() => setLightboxUrl(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-6"
-        >
-          <button
-            type="button"
-            onClick={() => setLightboxUrl(null)}
-            className="absolute right-5 top-5 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
-          >
-            <X className="h-5 w-5" />
-          </button>
-          <img
-            src={lightboxUrl}
-            alt="Preview"
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
-          />
-        </div>
-      )}
+      <Dialog
+        open={Boolean(lightboxUrl)}
+        onClose={() => setLightboxUrl(null)}
+        variant="lightbox"
+        ariaLabel={t.common.imagePreviewAlt}
+      >
+        {lightboxUrl && (
+          <div className="relative flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => setLightboxUrl(null)}
+              aria-label={t.common.closeDialog}
+              className="fixed right-5 top-5 rounded-full bg-white/15 p-2 text-white hover:bg-white/25"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <img
+              src={lightboxUrl}
+              alt={t.common.imagePreviewAlt}
+              className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
+            />
+          </div>
+        )}
+      </Dialog>
     </div>
   );
 }

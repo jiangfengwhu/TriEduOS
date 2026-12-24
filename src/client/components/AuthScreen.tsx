@@ -59,6 +59,7 @@ export function AuthScreen({
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("teacher");
+  const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
 
   // Password recovery state
   const [resetToken, setResetToken] = useState(initialResetToken);
@@ -74,6 +75,7 @@ export function AuthScreen({
   const displayNameId = useId();
   const emailId = useId();
   const passwordId = useId();
+  const registerConfirmPasswordId = useId();
   const forgotEmailId = useId();
   const resetTokenId = useId();
   const newPasswordId = useId();
@@ -95,6 +97,16 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     setInfoNotice(null);
+    if (mode === "register") {
+      if (password.length < 8) {
+        setError(t.errors.WEAK_PASSWORD);
+        return;
+      }
+      if (password !== registerConfirmPassword) {
+        setError(t.auth.passwordMismatch);
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       const res =
@@ -430,13 +442,13 @@ export function AuthScreen({
                       role="tab"
                       aria-selected={mode === "login"}
                       onClick={() => switchMode("login")}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-[13.5px] transition ${
+                      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2.5 text-[13.5px] transition ${
                         mode === "login"
                           ? "bg-white font-semibold text-slate-900 shadow-xs"
                           : "font-medium text-slate-500 hover:text-slate-700"
                       }`}
                     >
-                      <KeyRound className={`h-4 w-4 ${mode === "login" ? "text-indigo-600" : ""}`} />
+                      <KeyRound className={`h-4 w-4 shrink-0 ${mode === "login" ? "text-indigo-600" : ""}`} />
                       <span>{t.auth.signInTab}</span>
                     </button>
                     <button
@@ -444,13 +456,13 @@ export function AuthScreen({
                       role="tab"
                       aria-selected={mode === "register"}
                       onClick={() => switchMode("register")}
-                      className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2.5 text-[13.5px] transition ${
+                      className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2.5 text-[13.5px] transition ${
                         mode === "register"
                           ? "bg-white font-semibold text-slate-900 shadow-xs"
                           : "font-medium text-slate-500 hover:text-slate-700"
                       }`}
                     >
-                      <UserPlus className="h-4 w-4" />
+                      <UserPlus className="h-4 w-4 shrink-0" />
                       <span>{t.auth.registerTab}</span>
                     </button>
                   </div>
@@ -462,11 +474,17 @@ export function AuthScreen({
                           <span className="mb-1.5 block text-xs font-semibold text-slate-700">
                             {t.auth.selectRoleLabel}
                           </span>
-                          <div className="grid grid-cols-3 gap-2">
+                          <div
+                            role="radiogroup"
+                            aria-label={t.auth.selectRoleLabel}
+                            className="grid grid-cols-3 gap-2"
+                          >
                             {(["teacher", "student", "parent"] as const).map((r) => (
                               <button
                                 key={r}
                                 type="button"
+                                role="radio"
+                                aria-checked={role === r}
                                 onClick={() => setRole(r)}
                                 className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                                   role === r
@@ -495,7 +513,7 @@ export function AuthScreen({
                             value={displayName}
                             onChange={(e) => setDisplayName(e.target.value)}
                             placeholder={t.auth.displayNamePlaceholder}
-                            className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                            className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                           />
                         </div>
                       </>
@@ -516,7 +534,7 @@ export function AuthScreen({
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder={t.auth.emailPlaceholder}
-                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
 
@@ -548,7 +566,7 @@ export function AuthScreen({
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           placeholder={t.auth.passwordPlaceholder}
-                          className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 pr-11 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                          className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 pr-11 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                         <button
                           type="button"
@@ -559,7 +577,34 @@ export function AuthScreen({
                           {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                         </button>
                       </div>
+                      {mode === "register" && (
+                        <p className="mt-1.5 text-[11px] text-slate-500">
+                          {t.auth.passwordMinLengthHint}
+                        </p>
+                      )}
                     </div>
+
+                    {mode === "register" && (
+                      <div>
+                        <label
+                          htmlFor={registerConfirmPasswordId}
+                          className="mb-1.5 block text-xs font-semibold text-slate-700"
+                        >
+                          {t.auth.confirmPasswordLabel}
+                        </label>
+                        <input
+                          id={registerConfirmPasswordId}
+                          type={showPassword ? "text" : "password"}
+                          required
+                          minLength={8}
+                          autoComplete="new-password"
+                          value={registerConfirmPassword}
+                          onChange={(e) => setRegisterConfirmPassword(e.target.value)}
+                          placeholder={t.auth.confirmPasswordPlaceholder}
+                          className="h-11 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        />
+                      </div>
+                    )}
 
                     {infoNotice && (
                       <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-800">
@@ -628,7 +673,7 @@ export function AuthScreen({
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder={t.auth.emailPlaceholder}
-                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
 
@@ -700,7 +745,7 @@ export function AuthScreen({
                         value={resetToken}
                         onChange={(e) => setResetToken(e.target.value)}
                         placeholder={t.auth.resetTokenPlaceholder}
-                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 font-mono text-xs text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
 
@@ -721,7 +766,7 @@ export function AuthScreen({
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
                           placeholder={t.auth.newPasswordPlaceholder}
-                          className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 pr-11 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                          className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 pr-11 pl-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                         <button
                           type="button"
@@ -750,7 +795,7 @@ export function AuthScreen({
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder={t.auth.confirmPasswordPlaceholder}
-                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-white focus:ring-4 focus:ring-indigo-500/15 focus:outline-none"
+                        className="h-11 w-full rounded-xl border border-slate-200/90 bg-slate-50/70 px-3.5 text-sm text-slate-900 placeholder:text-slate-400 transition focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-indigo-500/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
 

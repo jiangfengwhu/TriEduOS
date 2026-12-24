@@ -16,7 +16,9 @@ import { useMemo, useState } from "react";
 import type { ParentChildHubResponse, ParentTimelineEvent } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { formatLocalDate } from "../../lib/datetime";
+import { localizeSubjectName } from "../../lib/subject";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { TimelineSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
@@ -29,14 +31,6 @@ interface ParentOverviewTimelinePanelProps {
   onChildLinked: (studentId: string) => Promise<void>;
   onContactTeacher?: (draft: ParentMessagingDraft) => void;
   onOpenWeeklyReports?: () => void;
-}
-
-function localizeSubjectName(raw: string, locale: "zh-CN" | "en"): string {
-  const parts = raw.split(" / ");
-  if (parts.length === 2) {
-    return locale === "en" ? parts[1].trim() : parts[0].trim();
-  }
-  return raw;
 }
 
 function getLocalDateKey(date: Date): string {
@@ -111,7 +105,7 @@ export function ParentOverviewTimelinePanel({
     if (tone === "emerald") return "bg-emerald-100 text-emerald-800";
     if (tone === "amber") return "bg-amber-100 text-amber-900";
     if (tone === "rose") return "bg-rose-100 text-rose-800";
-    if (tone === "indigo") return "bg-[#F4EFE6] text-[#5C3822]";
+    if (tone === "indigo") return "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)]";
     return "bg-stone-100 text-stone-700";
   };
 
@@ -119,7 +113,7 @@ export function ParentOverviewTimelinePanel({
     if (tone === "emerald") return "bg-emerald-500 ring-emerald-100";
     if (tone === "amber") return "bg-amber-500 ring-amber-100";
     if (tone === "rose") return "bg-rose-500 ring-rose-100";
-    if (tone === "indigo") return "bg-[#C86D2D] ring-amber-100";
+    if (tone === "indigo") return "bg-[var(--role-primary)] ring-amber-100";
     return "bg-stone-400 ring-stone-100";
   };
 
@@ -134,7 +128,7 @@ export function ParentOverviewTimelinePanel({
     if (type === "grade") {
       return (
         <Award
-          className={`h-3.5 w-3.5 ${tone === "rose" ? "text-rose-600" : "text-[#C86D2D]"}`}
+          className={`h-3.5 w-3.5 ${tone === "rose" ? "text-rose-600" : "text-[var(--role-primary)]"}`}
         />
       );
     }
@@ -194,25 +188,25 @@ export function ParentOverviewTimelinePanel({
       )}
 
       {loading && !hub ? (
-        <div className="parent-editorial-card flex min-h-[200px] items-center justify-center rounded-2xl text-sm text-[#7A685C]">
-          {t.common.loading}
+        <div className="parent-editorial-card rounded-2xl p-5">
+          <TimelineSkeleton count={4} />
         </div>
       ) : hubError && !hub ? (
         <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
       ) : hub ? (
         <div className="grid gap-6 xl:grid-cols-12">
           {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
-          <section className="parent-editorial-card rounded-2xl p-5 xl:col-span-7">
+          <section className="parent-editorial-card min-w-0 rounded-2xl p-5 xl:col-span-7">
             <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
               <div>
                 <div className="flex items-center gap-2">
-                  <Clock className="h-5 w-5 text-[#C86D2D]" />
-                  <h2 className="text-base font-bold text-[#2D221C]">{t.parent.timelineTitle}</h2>
+                  <Clock className="h-5 w-5 text-[var(--role-primary)]" />
+                  <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.timelineTitle}</h2>
                 </div>
-                <p className="mt-0.5 text-xs text-[#7A685C]">{t.parent.timelineSubtitle}</p>
+                <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">{t.parent.timelineSubtitle}</p>
               </div>
 
-              <div className="flex flex-wrap gap-1 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] p-1">
+              <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
                 {(
                   [
                     { id: "all", label: t.parent.timelineFilterAll },
@@ -227,8 +221,8 @@ export function ParentOverviewTimelinePanel({
                     onClick={() => setTimelineFilter(item.id)}
                     className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                       timelineFilter === item.id
-                        ? "bg-[#4A2E1B] text-white shadow-2xs"
-                        : "text-[#6E5C50] hover:bg-white hover:text-[#2D221C]"
+                        ? "bg-[var(--parent-accent-bg)] text-white shadow-2xs"
+                        : "text-[var(--ink-secondary)] hover:bg-white hover:text-[var(--ink-primary)]"
                     }`}
                   >
                     {item.label}
@@ -238,7 +232,7 @@ export function ParentOverviewTimelinePanel({
             </div>
 
             {groupedTimeline.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] py-8 text-center text-sm text-[#7A685C]">
+              <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] py-8 text-center text-sm text-[var(--ink-secondary)]">
                 {t.parent.timelineEmpty}
               </p>
             ) : (
@@ -246,10 +240,10 @@ export function ParentOverviewTimelinePanel({
                 {groupedTimeline.map((group) => (
                   <div key={group.key}>
                     <div className="mb-2.5 flex items-center gap-2">
-                      <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[11px] font-bold text-[#5C3822]">
+                      <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-[11px] font-bold text-[var(--parent-soft-pill-ink)]">
                         {group.label}
                       </span>
-                      <div className="h-px flex-1 bg-[#EAE2D6]/80" />
+                      <div className="h-px flex-1 bg-[var(--surface-border)]" />
                     </div>
                     <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-amber-200/80">
                       {group.items.map((event) => {
@@ -263,7 +257,7 @@ export function ParentOverviewTimelinePanel({
                                 ? "border-rose-200/90 bg-rose-50/40"
                                 : event.tone === "amber"
                                   ? "border-amber-200/80 bg-amber-50/35"
-                                  : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60"
+                                  : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
                             }`}
                           >
                             {/* Timeline Rail Dot */}
@@ -275,7 +269,7 @@ export function ParentOverviewTimelinePanel({
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex min-w-0 items-center gap-1.5">
                                 {timelineIcon(event.type, event.tone)}
-                                <h3 className="truncate text-sm font-semibold text-[#2D221C]">
+                                <h3 className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                                   {pick(event.titleZh, event.titleEn)}
                                 </h3>
                               </div>
@@ -287,20 +281,20 @@ export function ParentOverviewTimelinePanel({
                                 {pick(event.badgeZh, event.badgeEn)}
                               </span>
                             </div>
-                            <p className="mt-1.5 text-xs leading-relaxed text-[#5C4C42]">
+                            <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                               {pick(event.detailZh, event.detailEn)}
                             </p>
                             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                              <p className="text-[11px] text-[#8E7D70] tabular-nums">
+                              <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                                 {formatLocalDate(event.timestamp, locale)}
                               </p>
                               {isAbnormal && onContactTeacher && (
                                 <button
                                   type="button"
                                   onClick={() => handleTimelineContactTeacher(event)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#8A4B1E] transition hover:bg-amber-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-amber-50"
                                 >
-                                  <MessageSquareHeart className="h-3 w-3 text-[#C86D2D]" />
+                                  <MessageSquareHeart className="h-3 w-3 text-[var(--role-primary)]" />
                                   <span>{t.parent.contactTeacherBtn}</span>
                                 </button>
                               )}
@@ -316,20 +310,20 @@ export function ParentOverviewTimelinePanel({
           </section>
 
           {/* Right Column (5/12): Weekly Report Promo + Mistake Mastery Drill-Down + Homework & Grades */}
-          <div className="space-y-5 xl:col-span-5">
+          <div className="min-w-0 space-y-5 xl:col-span-5">
             {/* Editorial Weekly AI Report Promo Card */}
             {onOpenWeeklyReports && (
-              <section className="rounded-2xl border border-[#E5D3BC] bg-gradient-to-br from-[#FFF9F0] via-[#FDF3E3] to-[#F8E7CE] p-5 shadow-2xs">
+              <section className="parent-report-card rounded-2xl p-5 shadow-2xs">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#4A2E1B] px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-[#F5E6D3]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-accent-bg)] px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-[var(--parent-accent-ink)]">
                       <Sparkles className="h-3 w-3 text-amber-300" />
                       {t.parent.weeklyPromoTag}
                     </span>
-                    <h2 className="mt-2 text-base font-bold text-[#3F2717]">
+                    <h2 className="mt-2 text-base font-bold text-[var(--ink-primary)]">
                       {t.parent.weeklyPromoTitle}
                     </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-[#6E5340]">
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
                       {t.parent.weeklyPromoDesc}
                     </p>
                   </div>
@@ -337,7 +331,7 @@ export function ParentOverviewTimelinePanel({
                 <button
                   type="button"
                   onClick={onOpenWeeklyReports}
-                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[#C86D2D] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#AE5B21]"
+                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
                 >
                   <span>{t.parent.weeklyPromoCta}</span>
                   <ArrowRight className="h-3.5 w-3.5" />
@@ -349,23 +343,23 @@ export function ParentOverviewTimelinePanel({
             <section className="parent-editorial-card rounded-2xl p-5">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <BookOpen className="h-5 w-5 text-[#C86D2D]" />
+                  <BookOpen className="h-5 w-5 text-[var(--role-primary)]" />
                   <div>
-                    <h2 className="text-base font-bold text-[#2D221C]">
+                    <h2 className="text-base font-bold text-[var(--ink-primary)]">
                       {t.parent.mistakesSummaryTitle}
                     </h2>
                     {hub.mistakesSummary.bySubject.length > 0 && (
-                      <p className="text-[11px] text-[#8E7D70]">{t.parent.mistakesExpandHint}</p>
+                      <p className="text-[11px] text-[var(--ink-muted)]">{t.parent.mistakesExpandHint}</p>
                     )}
                   </div>
                 </div>
-                <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-xs font-bold text-[#8A4B1E] tabular-nums">
+                <span className="rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-xs font-bold text-[var(--parent-soft-pill-ink)] tabular-nums">
                   {hub.mistakesSummary.masteryRate}%
                 </span>
               </div>
 
               {hub.mistakesSummary.total === 0 ? (
-                <p className="text-xs text-[#7A685C]">{t.parent.mistakesEmpty}</p>
+                <p className="text-xs text-[var(--ink-secondary)]">{t.parent.mistakesEmpty}</p>
               ) : (
                 <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -404,7 +398,7 @@ export function ParentOverviewTimelinePanel({
                       return (
                         <div
                           key={sub.subject}
-                          className="rounded-xl border border-[#EAE2D6]/80 bg-[#FAF7F2]/70 text-xs transition"
+                          className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-xs transition"
                         >
                           <button
                             type="button"
@@ -417,20 +411,20 @@ export function ParentOverviewTimelinePanel({
                             }
                             className="w-full p-2.5 text-left"
                           >
-                            <div className="flex items-center justify-between font-semibold text-[#3F2E24]">
+                            <div className="flex items-center justify-between font-semibold text-[var(--ink-primary)]">
                               <span className="inline-flex items-center gap-1.5">
                                 <span>{localizedSubject}</span>
                                 {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5 text-[#8E7D70]" />
+                                  <ChevronUp className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                                 ) : (
-                                  <ChevronDown className="h-3.5 w-3.5 text-[#8E7D70]" />
+                                  <ChevronDown className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                                 )}
                               </span>
                               <span className="tabular-nums">
                                 {sub.mastered}/{sub.total} ({pct}%)
                               </span>
                             </div>
-                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#EAE2D6]">
+                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
                               <div
                                 className="h-full rounded-full bg-emerald-500 transition-all"
                                 style={{ width: `${pct}%` }}
@@ -439,7 +433,7 @@ export function ParentOverviewTimelinePanel({
                           </button>
 
                           {isExpanded && (
-                            <div className="space-y-2 border-t border-[#EAE2D6]/80 bg-white/80 px-3 py-2.5">
+                            <div className="space-y-2 border-t border-[var(--surface-border)] bg-white/80 px-3 py-2.5">
                               {weakItems.length === 0 ? (
                                 <p className="text-[11px] font-medium text-emerald-700">
                                   {t.parent.mistakesAllMasteredInSubject}
@@ -449,10 +443,10 @@ export function ParentOverviewTimelinePanel({
                                   {weakItems.map((item) => (
                                     <div
                                       key={item.id}
-                                      className="rounded-lg border border-[#EAE2D6]/80 bg-[#FAF7F2] p-2"
+                                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-2"
                                     >
                                       <div className="flex items-center justify-between gap-2">
-                                        <span className="font-semibold text-[#3F2717]">
+                                        <span className="font-semibold text-[var(--ink-primary)]">
                                           {item.knowledgePoint}
                                         </span>
                                         <span
@@ -468,7 +462,7 @@ export function ParentOverviewTimelinePanel({
                                         </span>
                                       </div>
                                       {item.errorReason && (
-                                        <p className="mt-1 line-clamp-2 text-[11px] text-[#6E5C50]">
+                                        <p className="mt-1 line-clamp-2 text-[11px] text-[var(--ink-secondary)]">
                                           {item.errorReason}
                                         </p>
                                       )}
@@ -483,9 +477,9 @@ export function ParentOverviewTimelinePanel({
                                           weakItems.map((w) => w.knowledgePoint),
                                         )
                                       }
-                                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50/70 px-2.5 py-1 text-[11px] font-semibold text-[#8A4B1E] transition hover:bg-amber-100/70"
+                                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50/70 px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-amber-100/70"
                                     >
-                                      <MessageSquareHeart className="h-3 w-3 text-[#C86D2D]" />
+                                      <MessageSquareHeart className="h-3 w-3 text-[var(--role-primary)]" />
                                       <span>{t.parent.askSubjectTeacherBtn}</span>
                                     </button>
                                   )}
@@ -504,14 +498,14 @@ export function ParentOverviewTimelinePanel({
             {/* Homework & Quiz Grades + Feedback */}
             <section className="parent-editorial-card rounded-2xl p-5">
               <div className="mb-3 flex items-center gap-2">
-                <ClipboardCheck className="h-5 w-5 text-[#C86D2D]" />
-                <h2 className="text-base font-bold text-[#2D221C]">
+                <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
+                <h2 className="text-base font-bold text-[var(--ink-primary)]">
                   {t.parent.gradesFeedbackTitle}
                 </h2>
               </div>
 
               {hub.assignments.length === 0 ? (
-                <p className="text-xs text-[#7A685C]">{t.parent.gradesNoAssignments}</p>
+                <p className="text-xs text-[var(--ink-secondary)]">{t.parent.gradesNoAssignments}</p>
               ) : (
                 <div className="space-y-3">
                   {hub.assignments.map((asg) => {
@@ -525,15 +519,15 @@ export function ParentOverviewTimelinePanel({
                         className={`rounded-xl border p-3.5 text-xs ${
                           isOverduePending
                             ? "border-rose-200 bg-rose-50/40"
-                            : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60"
+                            : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <p className="text-sm font-semibold text-[#2D221C]">
+                            <p className="text-sm font-semibold text-[var(--ink-primary)]">
                               {pick(asg.titleZh, asg.titleEn)}
                             </p>
-                            <p className="mt-0.5 text-[#7A685C] tabular-nums">
+                            <p className="mt-0.5 text-[var(--ink-secondary)] tabular-nums">
                               {pick(asg.courseNameZh, asg.courseNameEn)} · {t.common.dueDate}:{" "}
                               {formatLocalDate(asg.dueAt, locale)}
                             </p>
@@ -548,15 +542,15 @@ export function ParentOverviewTimelinePanel({
                               {t.parent.overdueWarningBadge}
                             </span>
                           ) : (
-                            <span className="shrink-0 rounded-full bg-[#EFE8DC] px-2.5 py-0.5 font-medium text-[#5C4C42]">
+                            <span className="shrink-0 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 font-medium text-[var(--ink-secondary)]">
                               {submissionStatusLabel(asg.submissionStatus)}
                             </span>
                           )}
                         </div>
 
                         {asg.feedback && (
-                          <div className="mt-2 rounded-lg bg-white p-2.5 text-[#4A3B32]">
-                            <span className="font-semibold text-[#2D221C]">
+                          <div className="mt-2 rounded-lg bg-white p-2.5 text-[var(--ink-primary)]">
+                            <span className="font-semibold text-[var(--ink-primary)]">
                               {t.parent.gradesTeacherFeedback}:{" "}
                             </span>
                             {asg.feedback}
@@ -564,9 +558,9 @@ export function ParentOverviewTimelinePanel({
                         )}
 
                         {asg.aiFeedback?.feedback && (
-                          <div className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2.5 text-[#5C3822]">
-                            <span className="inline-flex items-center gap-1 font-semibold text-[#8A4B1E]">
-                              <Sparkles className="h-3 w-3 text-[#C86D2D]" />
+                          <div className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2.5 text-[var(--parent-soft-pill-ink)]">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[var(--parent-soft-pill-ink)]">
+                              <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
                               {t.parent.gradesAiFeedback}:
                             </span>{" "}
                             {asg.aiFeedback.feedback}

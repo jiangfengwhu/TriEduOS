@@ -1,3 +1,4 @@
+import type { ApiErrorCode } from "../../shared/error-codes";
 import type {
   AuthUser,
   ClassInviteCodeInfo,
@@ -69,9 +70,9 @@ export const DEMO_USER_IDS = new Set([
 
 export class AuthServiceError extends Error {
   readonly status: number;
-  readonly code: string;
+  readonly code: ApiErrorCode;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: ApiErrorCode, message: string) {
     super(message);
     this.status = status;
     this.code = code;

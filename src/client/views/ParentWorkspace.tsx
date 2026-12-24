@@ -117,11 +117,11 @@ export function ParentWorkspace({
     <div className="space-y-5">
       {/* Warm High-Contrast Editorial Hero Banner */}
       {isOverview ? (
-        <section className="parent-warm-hero print-hidden rounded-2xl border border-[#5C3822]/30 p-5 text-white shadow-sm sm:p-6">
+        <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-5 text-white shadow-sm sm:p-6">
           <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
             {t.parent.welcomeTitle}
           </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-[#EFE6DA]">{t.parent.welcomeSubtitle}</p>
+          <p className="mt-1.5 max-w-2xl text-sm text-[var(--parent-accent-ink)]">{t.parent.welcomeSubtitle}</p>
           <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
             <ParentStat label={t.parent.statAvgScore} value={avgScoreDisplay} />
             <ParentStat label={t.parent.statCompletedTasks} value={completedDisplay} />
@@ -130,15 +130,15 @@ export function ParentWorkspace({
           </div>
         </section>
       ) : (
-        <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#5C3822]/30 px-5 py-3.5 text-white shadow-xs">
+        <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--parent-accent-bg)] px-5 py-3.5 text-white shadow-xs">
           <h1 className="text-base font-bold tracking-tight text-white sm:text-lg">
             {t.parent.welcomeTitle}
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
-            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[#EFE6DA]">
+            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
               {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
             </span>
-            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[#EFE6DA]">
+            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
               {t.parent.statAttendanceRate}:{" "}
               <strong className="text-white">{attendanceDisplay}</strong>
             </span>
@@ -151,8 +151,8 @@ export function ParentWorkspace({
         <section className="parent-editorial-card print-hidden rounded-2xl p-3.5 sm:px-4 sm:py-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#6E5C50]">
-                <Users className="h-3.5 w-3.5 text-[#C86D2D]" />
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                 <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
               </span>
               <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
@@ -165,15 +165,15 @@ export function ParentWorkspace({
                       onClick={() => onSelectChild(child.studentId)}
                       className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         isActive
-                          ? "border-[#4A2E1B] bg-[#4A2E1B] text-white shadow-2xs"
-                          : "border-[#EAE2D6] bg-[#F4EFE6] text-[#4A3B32] hover:bg-[#ECE3D4]"
+                          ? "border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] text-white shadow-2xs"
+                          : "border-[var(--surface-border)] bg-[var(--parent-soft-pill)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       }`}
                     >
                       <UserCheck className="h-3.5 w-3.5" />
                       <span>{pick(child.displayName, child.displayNameEn)}</span>
                       <span
                         className={`text-[11px] font-normal ${
-                          isActive ? "text-[#E5D7C6]" : "text-[#7A685C]"
+                          isActive ? "text-[var(--parent-accent-ink)]" : "text-[var(--ink-secondary)]"
                         }`}
                       >
                         ({pick(child.className, child.classNameEn)})
@@ -184,7 +184,7 @@ export function ParentWorkspace({
                 <button
                   type="button"
                   onClick={() => setShowBindDrawer((prev) => !prev)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-[#D6B89A] bg-[#FAF7F2] px-2.5 py-1.5 text-xs font-semibold text-[#8A4B1E] transition hover:border-[#C86D2D] hover:bg-amber-50"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-amber-50"
                 >
                   {showBindDrawer ? (
                     <>
@@ -213,7 +213,7 @@ export function ParentWorkspace({
                 <span className="rounded-lg bg-rose-50 px-2 py-1 font-semibold text-rose-700">
                   {t.parent.attendanceCountsAbsent} {hub.attendanceSummary.absent}
                 </span>
-                <span className="rounded-lg bg-[#F4EFE6] px-2 py-1 font-semibold text-[#5C4C42]">
+                <span className="rounded-lg bg-[var(--parent-soft-pill)] px-2 py-1 font-semibold text-[var(--ink-secondary)]">
                   {t.parent.attendanceCountsExcused} {hub.attendanceSummary.excused}
                 </span>
               </div>
@@ -221,7 +221,7 @@ export function ParentWorkspace({
           </div>
 
           {showBindDrawer && (
-            <div className="mt-3 border-t border-[#EAE2D6] pt-3">
+            <div className="mt-3 border-t border-[var(--surface-border)] pt-3">
               <ParentLinkChildCard
                 compact
                 onChildLinked={handleChildLinked}
@@ -299,7 +299,7 @@ export function ParentWorkspace({
 function ParentStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl border border-white/15 bg-white/10 px-4 py-3 backdrop-blur-xs">
-      <p className="text-xs font-medium text-[#E5D7C6]">{label}</p>
+      <p className="text-xs font-medium text-[var(--parent-accent-ink)]">{label}</p>
       <p className="mt-1 text-2xl font-bold text-white tabular-nums">{value}</p>
     </div>
   );

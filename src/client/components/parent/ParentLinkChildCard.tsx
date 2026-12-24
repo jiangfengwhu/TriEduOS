@@ -48,7 +48,7 @@ export function ParentLinkChildCard({
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="flex items-center gap-2">
-            <Link2 className="h-4 w-4 text-[#C86D2D]" />
+            <Link2 className="h-4 w-4 text-[var(--role-primary)]" />
             <h2 className="text-sm font-semibold text-slate-900">{t.parent.linkChildTitle}</h2>
           </div>
           <p className="mt-1 text-xs text-slate-600">
@@ -59,7 +59,7 @@ export function ParentLinkChildCard({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-[#F4EFE6] hover:text-slate-800"
+            className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 transition hover:bg-[var(--surface-hover)] hover:text-slate-800"
           >
             {t.parent.closeBindDrawerBtn}
           </button>
@@ -72,13 +72,13 @@ export function ParentLinkChildCard({
           value={linkCode}
           onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
           placeholder={t.parent.linkCodePlaceholder}
-          className="min-w-[200px] flex-1 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3.5 py-2 font-mono text-xs uppercase text-slate-900 focus:border-[#C86D2D] focus:bg-white focus:outline-none"
+          className="min-w-[200px] flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3.5 py-2 font-mono text-xs uppercase text-slate-900 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
         />
         <select
           value={relationship}
           onChange={(e) => setRelationship(e.target.value as "mother" | "father" | "guardian")}
           aria-label={t.parent.relationshipLabel}
-          className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-2 text-xs font-medium text-slate-700"
+          className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-xs font-medium text-slate-700"
         >
           <option value="mother">{t.parent.relMother}</option>
           <option value="father">{t.parent.relFather}</option>
@@ -87,7 +87,7 @@ export function ParentLinkChildCard({
         <button
           type="submit"
           disabled={redeeming || !linkCode.trim()}
-          className="rounded-xl bg-[#C86D2D] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#6E4226] disabled:opacity-50"
+          className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[var(--parent-accent-hover)] disabled:opacity-50"
         >
           {redeeming ? t.parent.redeemingLink : t.parent.redeemLinkButton}
         </button>

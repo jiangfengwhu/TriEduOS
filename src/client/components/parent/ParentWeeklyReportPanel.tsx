@@ -25,6 +25,7 @@ import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AIChatPanel } from "../AIChatPanel";
+import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 interface ParentWeeklyReportPanelProps {
@@ -286,15 +287,15 @@ export function ParentWeeklyReportPanel({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-[#C86D2D]" />
-              <h2 className="text-base font-bold text-[#2D221C]">{t.parent.weeklyReportTitle}</h2>
+              <Sparkles className="h-5 w-5 text-[var(--role-primary)]" />
+              <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.parent.weeklyReportTitle}</h2>
             </div>
-            <p className="mt-1 text-xs text-[#7A685C]">{t.parent.weeklyReportSubtitle}</p>
+            <p className="mt-1 text-xs text-[var(--ink-secondary)]">{t.parent.weeklyReportSubtitle}</p>
           </div>
 
           <div className="flex flex-wrap items-end gap-2.5">
             {/* Quick Period Presets */}
-            <div className="flex items-center gap-1 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] p-1">
+            <div className="flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
               <button
                 type="button"
                 onClick={() => {
@@ -302,7 +303,7 @@ export function ParentWeeklyReportPanel({
                   setWeekStart(range.start);
                   setWeekEnd(range.end);
                 }}
-                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#5C3822] transition hover:bg-white"
+                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-white"
               >
                 {t.parent.weeklyPresetThisWeek}
               </button>
@@ -313,14 +314,14 @@ export function ParentWeeklyReportPanel({
                   setWeekStart(range.start);
                   setWeekEnd(range.end);
                 }}
-                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#5C3822] transition hover:bg-white"
+                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-white"
               >
                 {t.parent.weeklyPresetLastWeek}
               </button>
             </div>
 
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-[#7A685C]">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                 {t.parent.weeklyReportWeekStartLabel}
               </label>
               <input
@@ -328,11 +329,11 @@ export function ParentWeeklyReportPanel({
                 value={weekStart}
                 max={weekEnd || undefined}
                 onChange={(e) => setWeekStart(e.target.value)}
-                className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 text-xs text-[#2D221C] focus:border-[#C86D2D] focus:bg-white focus:outline-none"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-[#7A685C]">
+              <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
                 {t.parent.weeklyReportWeekEndLabel}
               </label>
               <input
@@ -340,14 +341,14 @@ export function ParentWeeklyReportPanel({
                 value={weekEnd}
                 min={weekStart || undefined}
                 onChange={(e) => setWeekEnd(e.target.value)}
-                className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 text-xs text-[#2D221C] focus:border-[#C86D2D] focus:bg-white focus:outline-none"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <button
               type="button"
               disabled={generating || isDateRangeInvalid}
               onClick={() => void handleGenerateReport()}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#C86D2D] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#AE5B21] disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -378,14 +379,14 @@ export function ParentWeeklyReportPanel({
         {/* Past Reports List */}
         <aside className="parent-editorial-card print-hidden rounded-2xl p-4 xl:col-span-4">
           <div className="mb-3 flex items-center gap-2">
-            <FileText className="h-4 w-4 text-[#C86D2D]" />
-            <h3 className="text-sm font-bold text-[#2D221C]">{t.parent.weeklyReportHistoryTitle}</h3>
+            <FileText className="h-4 w-4 text-[var(--role-primary)]" />
+            <h3 className="text-sm font-bold text-[var(--ink-primary)]">{t.parent.weeklyReportHistoryTitle}</h3>
           </div>
 
           {loading ? (
-            <p className="py-6 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
+            <CardListSkeleton count={3} />
           ) : reports.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] p-4 text-center text-xs text-[#7A685C]">
+            <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 text-center text-xs text-[var(--ink-secondary)]">
               {t.parent.weeklyReportEmpty}
             </p>
           ) : (
@@ -399,12 +400,12 @@ export function ParentWeeklyReportPanel({
                     onClick={() => setSelectedReportId(rep.id)}
                     className={`w-full rounded-xl border p-3 text-left transition ${
                       active
-                        ? "border-[#C86D2D] bg-[#FFF8EE] ring-1 ring-[#C86D2D]/25"
-                        : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60 hover:bg-[#F4EFE6]"
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-border)]"
+                        : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
-                    <p className="line-clamp-1 text-xs font-semibold text-[#2D221C]">{rep.title}</p>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-[#7A685C] tabular-nums">
+                    <p className="line-clamp-1 text-xs font-semibold text-[var(--ink-primary)]">{rep.title}</p>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-secondary)] tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
                         {rep.weekStart} ~ {rep.weekEnd}
@@ -421,22 +422,22 @@ export function ParentWeeklyReportPanel({
         {/* Active Report Detail (Magazine Editorial Print Surface) */}
         <div className="xl:col-span-8">
           {!activeReport || !m ? (
-            <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[#7A685C]">
+            <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[var(--ink-secondary)]">
               {t.parent.weeklyReportEmpty}
             </section>
           ) : (
             <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-6 sm:p-7">
               {/* Magazine Header & Copy/Print Actions */}
-              <div className="border-b border-[#EAE2D6] pb-5">
+              <div className="border-b border-[var(--surface-border)] pb-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A4B1E] uppercase">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
                       {t.parent.weeklyPromoTag}
                     </span>
-                    <h3 className="mt-2 text-xl font-bold tracking-tight text-[#2D221C]">
+                    <h3 className="mt-2 text-xl font-bold tracking-tight text-[var(--ink-primary)]">
                       {activeReport.title}
                     </h3>
-                    <p className="mt-1 text-xs text-[#7A685C] tabular-nums">
+                    <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">
                       {t.parent.weeklyReportPeriodLabel}: {activeReport.weekStart} ~{" "}
                       {activeReport.weekEnd} · {formatLocalDate(activeReport.createdAt, locale)}
                     </p>
@@ -447,12 +448,12 @@ export function ParentWeeklyReportPanel({
                     <button
                       type="button"
                       onClick={() => void handleCopySummary()}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#4A2E1B] transition hover:bg-[#F4EFE6]"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
                     >
                       {copied ? (
                         <Check className="h-3.5 w-3.5 text-emerald-600" />
                       ) : (
-                        <Copy className="h-3.5 w-3.5 text-[#C86D2D]" />
+                        <Copy className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                       )}
                       <span>
                         {copied
@@ -465,7 +466,7 @@ export function ParentWeeklyReportPanel({
                     <button
                       type="button"
                       onClick={handlePrintReport}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#4A2E1B] bg-[#4A2E1B] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5C3822]"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--parent-accent-hover)]"
                     >
                       <Printer className="h-3.5 w-3.5" />
                       <span>{t.parent.weeklyPrintBtn}</span>
@@ -524,11 +525,11 @@ export function ParentWeeklyReportPanel({
               </div>
 
               {/* Editorial Summary Pullquote */}
-              <div className="rounded-xl border border-[#EAD9C3] bg-[#FFF9F0] p-4 sm:p-5">
-                <h4 className="text-xs font-bold tracking-wider text-[#8A4B1E] uppercase">
+              <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] p-4 sm:p-5">
+                <h4 className="text-xs font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
                   {t.parent.weeklyReportSummaryTitle}
                 </h4>
-                <p className="mt-2 text-sm leading-7 text-[#3F2E24]">{activeReport.summary}</p>
+                <p className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">{activeReport.summary}</p>
               </div>
 
               {/* 4 Structured Insight Cards (Zero Indigo Bleed) */}
@@ -553,7 +554,7 @@ export function ParentWeeklyReportPanel({
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportTipsTitle}
-                  icon={<Lightbulb className="h-4 w-4 text-[#C86D2D]" />}
+                  icon={<Lightbulb className="h-4 w-4 text-[var(--role-primary)]" />}
                   items={activeReport.parentTips}
                   accent="border-amber-200/80 bg-amber-50/45"
                 />
@@ -609,22 +610,22 @@ function MetricBadge({
         ? "text-emerald-700"
         : delta < 0
           ? "text-rose-700"
-          : "text-[#7A685C]";
+          : "text-[var(--ink-secondary)]";
 
   return (
-    <div className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2]/80 px-3 py-2.5">
-      <p className="text-[11px] font-medium text-[#7A685C]">{label}</p>
-      <p className="mt-0.5 text-base font-bold text-[#2D221C] tabular-nums">{value}</p>
-      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#EAE2D6]">
+    <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5">
+      <p className="text-[11px] font-medium text-[var(--ink-secondary)]">{label}</p>
+      <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
         <div
-          className="h-full rounded-full bg-[#C86D2D] transition-all"
+          className="h-full rounded-full bg-[var(--role-primary)] transition-all"
           style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
         />
       </div>
       {deltaText && (
         <p className={`mt-1 text-[10px] font-semibold tabular-nums ${deltaTone}`}>{deltaText}</p>
       )}
-      {subtext && <p className="mt-1 text-[10px] text-[#7A685C] tabular-nums">{subtext}</p>}
+      {subtext && <p className="mt-1 text-[10px] text-[var(--ink-secondary)] tabular-nums">{subtext}</p>}
     </div>
   );
 }
@@ -644,12 +645,12 @@ function InsightListCard({
     <div className={`rounded-xl border p-4 ${accent}`}>
       <div className="mb-2 flex items-center gap-2">
         {icon}
-        <h4 className="text-xs font-bold text-[#2D221C]">{title}</h4>
+        <h4 className="text-xs font-bold text-[var(--ink-primary)]">{title}</h4>
       </div>
-      <ul className="space-y-1.5 text-xs leading-relaxed text-[#4A3B32]">
+      <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--ink-primary)]">
         {items.map((item, idx) => (
           <li key={idx} className="flex items-start gap-2">
-            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#9E8B7B]" />
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ink-muted)]" />
             <span>{item}</span>
           </li>
         ))}

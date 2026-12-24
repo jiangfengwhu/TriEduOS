@@ -160,12 +160,12 @@ export function AIChatPanel({
   return (
     <section
       className={`flex flex-col rounded-2xl border bg-white shadow-xs ${
-        isParent ? "border-[#EAE2D6]" : "border-slate-200"
+        isParent ? "border-[var(--surface-border)]" : "border-slate-200"
       }`}
     >
       <div
         className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4 ${
-          isParent ? "border-[#EAE2D6]/80" : "border-slate-100"
+          isParent ? "border-[var(--surface-border)]" : "border-slate-100"
         }`}
       >
         <div className="flex items-center gap-2.5">
@@ -174,7 +174,7 @@ export function AIChatPanel({
               isStudent
                 ? "bg-emerald-50 text-emerald-600"
                 : isParent
-                  ? "bg-[#F4EFE6] text-[#C86D2D]"
+                  ? "bg-[var(--parent-soft-pill)] text-[var(--role-primary)]"
                   : "bg-indigo-50 text-indigo-600"
             }`}
           >
@@ -200,13 +200,13 @@ export function AIChatPanel({
           <span
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
               isParent
-                ? "bg-[#F4EFE6] text-[#6E4226]"
+                ? "bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)]"
                 : "bg-emerald-50 text-emerald-700"
             }`}
           >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                isParent ? "bg-[#C86D2D]" : "bg-emerald-500"
+                isParent ? "bg-[var(--role-primary)]" : "bg-emerald-500"
               }`}
             />
             <span>{t.ai.friendlyEngineName}</span>
@@ -226,7 +226,7 @@ export function AIChatPanel({
                 isStudent
                   ? "bg-emerald-50 text-emerald-600"
                   : isParent
-                    ? "bg-[#F4EFE6] text-[#C86D2D]"
+                    ? "bg-[var(--parent-soft-pill)] text-[var(--role-primary)]"
                     : "bg-indigo-50 text-indigo-600"
               }`}
             >
@@ -243,7 +243,7 @@ export function AIChatPanel({
                     isStudent
                       ? "border-emerald-200 bg-emerald-50/50 text-emerald-700 hover:bg-emerald-100"
                       : isParent
-                        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226] hover:bg-[#F4EFE6]"
+                        ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
                         : "border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:bg-indigo-100"
                   }`}
                 >
@@ -265,7 +265,7 @@ export function AIChatPanel({
                       isStudent
                         ? "bg-emerald-600"
                         : isParent
-                          ? "bg-[#C86D2D]"
+                          ? "bg-[var(--role-primary)]"
                           : "bg-indigo-600"
                     }`}
                   >
@@ -279,10 +279,10 @@ export function AIChatPanel({
                         ? turn.failed
                           ? "border border-rose-300 bg-slate-800 text-white"
                           : isParent
-                            ? "bg-[#4A2E1B] text-white"
+                            ? "bg-[var(--parent-accent-bg)] text-white"
                             : "bg-slate-900 text-white"
                         : isParent
-                          ? "border border-[#EAE2D6] bg-[#FAF7F2] text-slate-800"
+                          ? "border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-slate-800"
                           : "border border-slate-200 bg-slate-50 text-slate-800"
                     }`}
                   >

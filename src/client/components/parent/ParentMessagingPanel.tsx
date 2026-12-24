@@ -21,6 +21,7 @@ import {
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 const LEGACY_PLACEHOLDER_SUBJECTS = new Set([
@@ -303,20 +304,20 @@ export function ParentMessagingPanel({
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Eligible Teachers List */}
       <aside
-        className={`parent-editorial-card rounded-2xl p-4 lg:col-span-4 ${
+        className={`parent-editorial-card min-w-0 rounded-2xl p-4 lg:col-span-4 ${
           mobileThreadOpen ? "hidden lg:block" : "block"
         }`}
       >
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <MessageSquareHeart className="h-5 w-5 text-[#C86D2D]" />
-            <h2 className="text-sm font-bold text-[#2D221C]">{t.parent.chatTeachersTitle}</h2>
+            <MessageSquareHeart className="h-5 w-5 text-[var(--role-primary)]" />
+            <h2 className="text-sm font-bold text-[var(--ink-primary)]">{t.parent.chatTeachersTitle}</h2>
           </div>
           <button
             type="button"
             onClick={() => void handleManualRefresh()}
             disabled={refreshing}
-            className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-1 text-[11px] font-medium text-[#5C3822] transition hover:bg-[#F4EFE6] disabled:opacity-60"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-1 text-[11px] font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
             title={t.parent.chatAutoSyncHint}
           >
             <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
@@ -325,9 +326,9 @@ export function ParentMessagingPanel({
         </div>
 
         {loadingThreads ? (
-          <p className="py-6 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
+          <CardListSkeleton count={3} />
         ) : teachers.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] p-4 text-center text-xs text-[#7A685C]">
+          <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 text-center text-xs text-[var(--ink-secondary)]">
             {t.parent.chatNoTeachers}
           </p>
         ) : (
@@ -345,20 +346,20 @@ export function ParentMessagingPanel({
                   }}
                   className={`w-full rounded-xl border p-3 text-left transition ${
                     active
-                      ? "border-[#C86D2D] bg-[#FFF8EE] ring-1 ring-[#C86D2D]/25"
-                      : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60 hover:bg-[#F4EFE6]"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-border)]"
+                      : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] hover:bg-[var(--surface-hover)]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F4EFE6] text-[#8A4B1E]">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--parent-soft-pill)] text-[var(--parent-soft-pill-ink)]">
                         <UserRound className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#2D221C]">
+                        <p className="truncate text-sm font-semibold text-[var(--ink-primary)]">
                           {pick(teacher.displayName, teacher.displayNameEn)}
                         </p>
-                        <p className="truncate text-[11px] text-[#7A685C]">
+                        <p className="truncate text-[11px] text-[var(--ink-secondary)]">
                           {pick(teacher.className, teacher.classNameEn)}
                         </p>
                       </div>
@@ -370,12 +371,12 @@ export function ParentMessagingPanel({
                     )}
                   </div>
                   {subjectsList.length > 0 && (
-                    <p className="mt-1.5 truncate text-[11px] font-medium text-[#9A5523]">
+                    <p className="mt-1.5 truncate text-[11px] font-medium text-[var(--parent-soft-pill-ink)]">
                       {subjectsList.join(" · ")}
                     </p>
                   )}
                   {teacher.lastMessagePreview && (
-                    <p className="mt-1 line-clamp-1 text-xs text-[#7A685C]">
+                    <p className="mt-1 line-clamp-1 text-xs text-[var(--ink-secondary)]">
                       {teacher.lastMessagePreview}
                     </p>
                   )}
@@ -388,32 +389,32 @@ export function ParentMessagingPanel({
 
       {/* Right: Conversation Thread */}
       <section
-        className={`parent-editorial-card flex min-h-[480px] max-h-[680px] flex-col rounded-2xl lg:col-span-8 ${
+        className={`parent-editorial-card flex min-h-[480px] max-h-[680px] min-w-0 flex-col rounded-2xl lg:col-span-8 ${
           mobileThreadOpen ? "flex" : "hidden lg:flex"
         }`}
       >
         {!activeTeacher ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-[#7A685C]">
+          <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-[var(--ink-secondary)]">
             {t.parent.chatSelectTeacher}
           </div>
         ) : (
           <>
             {/* Thread Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE2D6] px-4 py-3.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => setMobileThreadOpen(false)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] px-2 py-1 text-xs font-medium text-[#5C4C42] hover:bg-[#FAF7F2] lg:hidden"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>{t.common.backToList}</span>
                 </button>
                 <div className="min-w-0">
-                  <h3 className="truncate text-sm font-bold text-[#2D221C]">
+                  <h3 className="truncate text-sm font-bold text-[var(--ink-primary)]">
                     {pick(activeTeacher.displayName, activeTeacher.displayNameEn)}
                   </h3>
-                  <p className="truncate text-xs text-[#7A685C]">
+                  <p className="truncate text-xs text-[var(--ink-secondary)]">
                     {pick(activeTeacher.className, activeTeacher.classNameEn)}
                     {getTeacherSubjects(activeTeacher).length > 0
                       ? ` · ${getTeacherSubjects(activeTeacher).join(", ")}`
@@ -422,14 +423,14 @@ export function ParentMessagingPanel({
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <span className="hidden text-[11px] text-[#8E7D70] sm:inline">
+                <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
                   {activeTeacher.email}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleManualRefresh()}
                   disabled={refreshing}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-semibold text-[#5C3822] transition hover:bg-[#F4EFE6] disabled:opacity-60"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2.5 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
                   <span>{refreshing ? t.parent.chatRefreshingBtn : t.parent.chatRefreshBtn}</span>
@@ -440,12 +441,12 @@ export function ParentMessagingPanel({
             {/* Messages Area */}
             <div
               ref={messagesContainerRef}
-              className="flex-1 space-y-3 overflow-y-auto bg-[#FAF7F2]/60 p-4 sm:p-5"
+              className="flex-1 space-y-3 overflow-y-auto bg-[var(--parent-card-sub)] p-4 sm:p-5"
             >
               {loadingMessages ? (
-                <p className="py-8 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
+                <TimelineSkeleton count={4} />
               ) : messages.length === 0 ? (
-                <p className="py-12 text-center text-xs text-[#7A685C]">
+                <p className="py-12 text-center text-xs text-[var(--ink-secondary)]">
                   {t.parent.chatEmptyThread}
                 </p>
               ) : (
@@ -463,14 +464,14 @@ export function ParentMessagingPanel({
                       <div
                         className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
                           isMine
-                            ? "bg-[#C86D2D] text-white"
-                            : "border border-[#EAE2D6] bg-white text-[#2D221C]"
+                            ? "bg-[var(--role-primary)] text-white"
+                            : "border border-[var(--surface-border)] bg-white text-[var(--ink-primary)]"
                         }`}
                       >
                         {cleanSubject && (
                           <p
                             className={`mb-1 text-xs font-semibold ${
-                              isMine ? "text-amber-100" : "text-[#2D221C]"
+                              isMine ? "text-amber-100" : "text-[var(--ink-primary)]"
                             }`}
                           >
                             {cleanSubject}
@@ -478,7 +479,7 @@ export function ParentMessagingPanel({
                         )}
                         <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.body}</p>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[#8E7D70] tabular-nums">
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums">
                         <span>{pick(msg.senderName, msg.senderNameEn)}</span>
                         <span>·</span>
                         <span>{formatLocalDateTime(msg.createdAt, locale)}</span>
@@ -505,14 +506,14 @@ export function ParentMessagingPanel({
             </div>
 
             {/* Composer */}
-            <form onSubmit={handleSend} className="space-y-2.5 border-t border-[#EAE2D6] p-4">
+            <form onSubmit={handleSend} className="space-y-2.5 border-t border-[var(--surface-border)] p-4">
               {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
               <input
                 type="text"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.parent.chatSubjectOptional}
-                className="w-full rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1.5 text-xs focus:border-[#C86D2D] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
               <div className="flex items-end gap-2">
                 <textarea
@@ -520,12 +521,12 @@ export function ParentMessagingPanel({
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   placeholder={t.parent.chatReplyPlaceholder}
-                  className="flex-1 resize-none rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#C86D2D] focus:bg-white focus:outline-none"
+                  className="flex-1 resize-none rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <button
                   type="submit"
                   disabled={sending || !body.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#C86D2D] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#AE5B21] disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>{sending ? t.common.saving : t.parent.sendMessage}</span>

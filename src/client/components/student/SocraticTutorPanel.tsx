@@ -33,12 +33,14 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { localizeSubjectName } from "../../lib/subject";
 import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { useChatScroll } from "../chat/useChatScroll";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 export interface TutorLaunchContext {
   title?: string;
@@ -378,7 +380,7 @@ export function SocraticTutorPanel({
   return (
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left Sidebar: Persistent Tutor Sessions */}
-      <aside className="rounded-2xl border border-[#EBE6DF] bg-white p-4 shadow-2xs lg:col-span-4">
+      <aside className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs lg:col-span-4">
         <div className="flex items-center justify-between gap-2 pb-3">
           <h2 className="text-sm font-bold text-slate-900">{t.student.tutorSessionsTitle}</h2>
           <button
@@ -428,7 +430,7 @@ export function SocraticTutorPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.student.mistakeSubjectPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
               <datalist id="student-course-subjects">
                 {courses.map((c) => (
@@ -444,7 +446,7 @@ export function SocraticTutorPanel({
               <select
                 value={assignmentId}
                 onChange={(e) => setAssignmentId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               >
                 <option value="">{t.student.tutorNoneOption}</option>
                 {assignments.map((a) => (
@@ -462,7 +464,7 @@ export function SocraticTutorPanel({
               <select
                 value={mistakeId}
                 onChange={(e) => setMistakeId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               >
                 <option value="">{t.student.tutorNoneOption}</option>
                 {mistakes.map((m) => (
@@ -485,7 +487,7 @@ export function SocraticTutorPanel({
 
         {/* Session List */}
         {loading && sessions.length === 0 ? (
-          <p className="text-xs text-slate-500">{t.common.loading}</p>
+          <CardListSkeleton count={3} />
         ) : sessions.length === 0 ? (
           <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-500">
             {t.student.tutorEmptySession}
@@ -510,7 +512,9 @@ export function SocraticTutorPanel({
                   >
                     <p className="truncate text-xs font-semibold text-slate-900">{s.title}</p>
                     {s.subject && (
-                      <p className="mt-0.5 truncate text-[11px] text-emerald-700">{s.subject}</p>
+                      <p className="mt-0.5 truncate text-[11px] text-emerald-700">
+                        {localizeSubjectName(s.subject, locale)}
+                      </p>
                     )}
                     <p className="mt-1 text-[10px] text-slate-400 tabular-nums">
                       {formatLocalDateTime(s.updatedAt, locale)} · {s.messageCount}{" "}
@@ -533,7 +537,7 @@ export function SocraticTutorPanel({
       </aside>
 
       {/* Right Main Panel: Socratic Chat */}
-      <section className="flex min-h-[560px] flex-col rounded-2xl border border-[#EBE6DF] bg-white shadow-2xs lg:col-span-8">
+      <section className="flex min-h-[560px] flex-col rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs lg:col-span-8">
         <div className="border-b border-slate-100 p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-start gap-2.5">
@@ -563,7 +567,20 @@ export function SocraticTutorPanel({
                   )}
                   {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
-                      {[activeDetail.session.textbookTitle, activeDetail.session.chapterTitle]
+                      {[
+                        activeDetail.session.textbookTitle
+                          ? pick(
+                              activeDetail.session.textbookTitle,
+                              activeDetail.session.textbookTitleEn,
+                            )
+                          : null,
+                        activeDetail.session.chapterTitle
+                          ? pick(
+                              activeDetail.session.chapterTitle,
+                              activeDetail.session.chapterTitleEn,
+                            )
+                          : null,
+                      ]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>
@@ -584,7 +601,7 @@ export function SocraticTutorPanel({
           className="max-h-[480px] flex-1 space-y-4 overflow-y-auto p-4"
         >
           {!activeDetail || activeDetail.messages.length === 0 ? (
-            <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl bg-[#FAF8F5] p-6 text-center">
+            <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl bg-[var(--student-soft-card)] p-6 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
                 <Sparkles className="h-6 w-6" />
               </div>

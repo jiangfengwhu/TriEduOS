@@ -35,7 +35,7 @@ export function StudentWorkspace({
   onRefresh,
   onChangeTab,
 }: StudentWorkspaceProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState<boolean>(true);
   const [hubError, setHubError] = useState<string | null>(null);
@@ -156,11 +156,13 @@ export function StudentWorkspace({
     <div className="space-y-5">
       {/* Compact Motivational Header (Overview only) vs Lightweight Sub-Page Header */}
       {isOverview ? (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#EBE6DF] bg-white px-5 py-4 shadow-2xs sm:px-6">
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--student-soft-border)] bg-white px-5 py-4 shadow-2xs sm:px-6">
           {/* Left: Personalized Warm Greeting + Streak & Mastery Badges */}
           <div className="space-y-2.5">
             <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-              {greetingPrefix}，{studentDisplayName} · {t.student.greetingEncourage}
+              {greetingPrefix}
+              {locale === "en" ? ", " : "，"}
+              {studentDisplayName} · {t.student.greetingEncourage}
             </h1>
             <div className="flex flex-wrap items-center gap-2">
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 tabular-nums">
@@ -192,7 +194,7 @@ export function StudentWorkspace({
                     cy="24"
                     r="20"
                     fill="none"
-                    stroke="#E2E8F0"
+                    stroke="var(--chart-grid)"
                     strokeWidth="4.5"
                   />
                   <circle
@@ -200,7 +202,7 @@ export function StudentWorkspace({
                     cy="24"
                     r="20"
                     fill="none"
-                    stroke="#059669"
+                    stroke="var(--role-primary)"
                     strokeWidth="4.5"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
@@ -222,7 +224,7 @@ export function StudentWorkspace({
               </div>
             </div>
 
-            <div className="hidden h-8 w-px bg-[#EBE6DF] sm:block" />
+            <div className="hidden h-8 w-px bg-[var(--student-soft-border)] sm:block" />
 
             <div className="flex items-center gap-5">
               <div>
@@ -241,7 +243,7 @@ export function StudentWorkspace({
           </div>
         </section>
       ) : (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EBE6DF] bg-white px-5 py-3 shadow-2xs">
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-white px-5 py-3 shadow-2xs">
           <div className="flex items-center gap-2.5">
             <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
               <Sparkles className="h-4 w-4" />
@@ -284,16 +286,22 @@ export function StudentWorkspace({
       {activeTab === "textbooks" && (
         <TextbookLibraryPanel
           role="student"
-          onStartTutor={({ textbook, chapter, knowledgePoint }) =>
+          onStartTutor={({ textbook, chapter, knowledgePoint }) => {
+            const tbTitle = pick(textbook.titleZh, textbook.titleEn);
+            const chTitle = pick(chapter.titleZh, chapter.titleEn);
+            const chLabel = chapter.code ? `${chapter.code} ${chTitle}` : chTitle;
             handleStartTutor({
-              subject: textbook.subjectZh,
-              title: `${textbook.titleZh} · ${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}`,
+              subject: pick(textbook.subjectZh, textbook.subjectEn),
+              title: `${tbTitle} · ${chLabel}`,
               textbookId: textbook.id,
               chapterId: chapter.id,
-              knowledgePoint: knowledgePoint ?? chapter.keyPoints[0] ?? chapter.titleZh,
-              initialPrompt: `我想学习《${textbook.titleZh}》中的「${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}」，请用苏格拉底启发式提问带我理解这一章的核心知识点。`,
-            })
-          }
+              knowledgePoint: knowledgePoint ?? chapter.keyPoints[0] ?? chTitle,
+              initialPrompt:
+                locale === "en"
+                  ? `I want to study "${chLabel}" from "${tbTitle}". Please guide me through its core concepts using Socratic questions.`
+                  : `我想学习《${textbook.titleZh}》中的「${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}」，请用苏格拉底启发式提问带我理解这一章的核心知识点。`,
+            });
+          }}
         />
       )}
 

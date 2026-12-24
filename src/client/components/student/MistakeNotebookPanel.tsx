@@ -32,9 +32,11 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { localizeSubjectName } from "../../lib/subject";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { CardListSkeleton } from "../ui/Skeleton";
 
 interface MistakeNotebookPanelProps {
   assignments: StudentAssignmentDetail[];
@@ -419,7 +421,7 @@ export function MistakeNotebookPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.student.mistakeSubjectPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -432,7 +434,7 @@ export function MistakeNotebookPanel({
                 value={knowledgePoint}
                 onChange={(e) => setKnowledgePoint(e.target.value)}
                 placeholder={t.student.mistakeKnowledgePointPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div className="sm:col-span-2">
@@ -445,7 +447,7 @@ export function MistakeNotebookPanel({
                 value={questionText}
                 onChange={(e) => setQuestionText(e.target.value)}
                 placeholder={t.student.mistakeQuestionPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -456,7 +458,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={studentAnswer}
                 onChange={(e) => setStudentAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -467,7 +469,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={correctAnswer}
                 onChange={(e) => setCorrectAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -478,7 +480,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={errorReason}
                 onChange={(e) => setErrorReason(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -488,7 +490,7 @@ export function MistakeNotebookPanel({
               <select
                 value={difficulty}
                 onChange={(e) => setDifficulty(e.target.value as MistakeDifficulty)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               >
                 <option value="easy">{t.student.diffEasy}</option>
                 <option value="medium">{t.student.diffMedium}</option>
@@ -503,7 +505,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div className="flex justify-end gap-2 sm:col-span-2">
@@ -601,7 +603,7 @@ export function MistakeNotebookPanel({
                         setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                       }
                       placeholder={t.student.quizAnswerPlaceholder}
-                      className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus:outline-none disabled:bg-slate-100"
+                      className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
                     />
                   )}
 
@@ -676,8 +678,8 @@ export function MistakeNotebookPanel({
 
       {/* Mistake Active-Recall Flip Cards */}
       {loading ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
-          {t.common.loading}
+        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6">
+          <CardListSkeleton count={4} />
         </div>
       ) : mistakes.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
@@ -703,14 +705,23 @@ export function MistakeNotebookPanel({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-                        {mst.subject}
+                        {localizeSubjectName(mst.subject, locale)}
                       </span>
                       <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
                         {mst.knowledgePoint}
                       </span>
                       {(mst.textbookTitle || mst.chapterTitle) && (
                         <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
-                          {[mst.textbookTitle, mst.chapterTitle].filter(Boolean).join(" · ")}
+                          {[
+                            mst.textbookTitle
+                              ? pick(mst.textbookTitle, mst.textbookTitleEn)
+                              : null,
+                            mst.chapterTitle
+                              ? pick(mst.chapterTitle, mst.chapterTitleEn)
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
                         </span>
                       )}
                     </div>
@@ -719,7 +730,7 @@ export function MistakeNotebookPanel({
                       onChange={(e) =>
                         void handleUpdateMastery(mst.id, e.target.value as MistakeMasteryStatus)
                       }
-                      className={`rounded-full px-2.5 py-1 text-xs font-semibold focus:outline-none ${masteryStyle[mst.masteryStatus]}`}
+                      className={`rounded-full px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${masteryStyle[mst.masteryStatus]}`}
                     >
                       <option value="unmastered">{t.student.masteryUnmastered}</option>
                       <option value="reviewing">{t.student.masteryReviewing}</option>

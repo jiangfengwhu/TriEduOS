@@ -388,7 +388,7 @@ export class StudentLearningHubService {
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
                 a.due_at, a.max_score, a.status,
                 a.textbook_id, a.chapter_id, a.knowledge_points_json,
-                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
+                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                 gc.class_name, gc.class_name_en,
                 s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
@@ -469,7 +469,9 @@ export class StudentLearningHubService {
         textbookId: row.textbook_id ?? null,
         chapterId: row.chapter_id ?? null,
         textbookTitle: row.textbook_title ?? null,
+        textbookTitleEn: row.textbook_title_en ?? null,
         chapterTitle: row.chapter_title ?? null,
+        chapterTitleEn: row.chapter_title_en ?? null,
         knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
       };
     });
@@ -791,7 +793,7 @@ export class StudentLearningHubService {
 
     const rows = await db
       .prepare(
-        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+        `SELECT m.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
          FROM student_mistakes m
          LEFT JOIN textbooks tb ON tb.id = m.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
@@ -809,7 +811,7 @@ export class StudentLearningHubService {
     const db = this.requireDb();
     const row = await db
       .prepare(
-        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+        `SELECT m.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
          FROM student_mistakes m
          LEFT JOIN textbooks tb ON tb.id = m.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
@@ -965,7 +967,7 @@ export class StudentLearningHubService {
 
     const existingRows = await db
       .prepare(
-        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+        `SELECT m.*, tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en
          FROM student_mistakes m
          LEFT JOIN textbooks tb ON tb.id = m.textbook_id
          LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
@@ -1461,7 +1463,7 @@ export class StudentLearningHubService {
     const rows = await db
       .prepare(
         `SELECT s.*,
-                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
+                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
                 (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
          FROM student_tutor_sessions s
@@ -1597,7 +1599,7 @@ export class StudentLearningHubService {
     const sessionRow = await db
       .prepare(
         `SELECT s.*,
-                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
+                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
                 (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
          FROM student_tutor_sessions s
@@ -2049,7 +2051,9 @@ interface StudentAssignmentRow {
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
+  textbook_title_en?: string | null;
   chapter_title?: string | null;
+  chapter_title_en?: string | null;
   knowledge_points_json?: string;
 }
 
@@ -2148,7 +2152,9 @@ interface MistakeRow {
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
+  textbook_title_en?: string | null;
   chapter_title?: string | null;
+  chapter_title_en?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -2182,7 +2188,9 @@ interface TutorSessionRow {
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
+  textbook_title_en?: string | null;
   chapter_title?: string | null;
+  chapter_title_en?: string | null;
   knowledge_point?: string;
   locale: Locale;
   ai_provider: string | null;
@@ -2239,7 +2247,9 @@ function mapMistakeRow(row: MistakeRow): MistakeNotebookItem {
     textbookId: row.textbook_id ?? null,
     chapterId: row.chapter_id ?? null,
     textbookTitle: row.textbook_title ?? null,
+    textbookTitleEn: row.textbook_title_en ?? null,
     chapterTitle: row.chapter_title ?? null,
+    chapterTitleEn: row.chapter_title_en ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -2277,7 +2287,9 @@ function mapTutorSessionRow(row: TutorSessionRow): TutorSessionItem {
     textbookId: row.textbook_id ?? null,
     chapterId: row.chapter_id ?? null,
     textbookTitle: row.textbook_title ?? null,
+    textbookTitleEn: row.textbook_title_en ?? null,
     chapterTitle: row.chapter_title ?? null,
+    chapterTitleEn: row.chapter_title_en ?? null,
     knowledgePoint: row.knowledge_point ?? "",
     locale: row.locale,
     aiProvider: row.ai_provider,
