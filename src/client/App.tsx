@@ -19,6 +19,8 @@ import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
 import {
   fetchAIProviders,
   fetchCurrentUser,
+  fetchParentThreads,
+  fetchTeacherMessageThreads,
   fetchWorkspace,
   loginDemoAccount,
   logoutAccount,
@@ -51,9 +53,11 @@ function TriEduOSAppInner() {
   const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
   const [aiModalOpen, setAIModalOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const workspaceSeqRef = useRef(0);
+  const unreadSeqRef = useRef(0);
 
   const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
 
@@ -75,6 +79,7 @@ function TriEduOSAppInner() {
       setError(null);
       setAIModalOpen(false);
       setChangePasswordOpen(false);
+      setUnreadMessageCount(0);
       setSessionExpired(true);
     });
     return () => {
@@ -138,6 +143,73 @@ function TriEduOSAppInner() {
     };
   }, [authUser, selectedChildId, loadWorkspace]);
 
+  // Load & sync unread home-school message badge count for parent & teacher roles
+  const refreshUnreadCount = useCallback(
+    async (targetRole: WorkspaceRole, childId?: string, signal?: AbortSignal) => {
+      const seq = ++unreadSeqRef.current;
+      try {
+        if (targetRole === "parent") {
+          if (!childId) {
+            if (seq === unreadSeqRef.current) setUnreadMessageCount(0);
+            return;
+          }
+          const res = await fetchParentThreads(childId, signal);
+          if (signal?.aborted || seq !== unreadSeqRef.current) return;
+          setUnreadMessageCount(res.totalUnread);
+        } else if (targetRole === "teacher") {
+          const res = await fetchTeacherMessageThreads();
+          if (signal?.aborted || seq !== unreadSeqRef.current) return;
+          setUnreadMessageCount(res.totalUnread);
+        } else {
+          setUnreadMessageCount(0);
+        }
+      } catch {
+        // Ignore transient unread polling errors
+      }
+    },
+    [],
+  );
+
+  const activeParentChildId =
+    role === "parent"
+      ? selectedChildId || dashboard?.childSummary?.studentId || dashboard?.linkedChildren?.[0]?.studentId
+      : undefined;
+
+  useEffect(() => {
+    if (!authUser || (role !== "parent" && role !== "teacher")) {
+      setUnreadMessageCount(0);
+      return;
+    }
+    if (role === "parent" && !activeParentChildId) {
+      setUnreadMessageCount(0);
+      return;
+    }
+
+    const controller = new AbortController();
+    void refreshUnreadCount(role, activeParentChildId, controller.signal);
+
+    const intervalId = window.setInterval(() => {
+      if (document.hidden) return;
+      void refreshUnreadCount(role, activeParentChildId);
+    }, 30000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === "visible") {
+        void refreshUnreadCount(role, activeParentChildId);
+      }
+    };
+
+    window.addEventListener("focus", handleVisibilityOrFocus);
+    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalId);
+      window.removeEventListener("focus", handleVisibilityOrFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+    };
+  }, [authUser, role, activeParentChildId, refreshUnreadCount]);
+
   // Load server-side AI provider health
   useEffect(() => {
     void fetchAIProviders()
@@ -185,6 +257,7 @@ function TriEduOSAppInner() {
       setSelectedChildId(undefined);
       setActiveTab("overview");
       setSessionExpired(false);
+      setUnreadMessageCount(0);
       setError(null);
     }
   }
@@ -220,6 +293,7 @@ function TriEduOSAppInner() {
       aiSettings={aiSettings}
       onOpenAIModal={() => setAIModalOpen(true)}
       onOpenChangePassword={() => setChangePasswordOpen(true)}
+      unreadMessageCount={unreadMessageCount}
     >
       {error && dashboard && (
         <InlineErrorAlert
@@ -254,6 +328,7 @@ function TriEduOSAppInner() {
               aiSettings={aiSettings}
               onRefresh={() => loadWorkspace("teacher")}
               onChangeTab={setActiveTab}
+              onUnreadChange={setUnreadMessageCount}
             />
           )}
           {role === "student" && (
@@ -273,6 +348,8 @@ function TriEduOSAppInner() {
               selectedChildId={selectedChildId}
               onSelectChild={(studentId) => setSelectedChildId(studentId)}
               onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
+              onChangeTab={setActiveTab}
+              onUnreadChange={setUnreadMessageCount}
             />
           )}
         </ErrorBoundary>

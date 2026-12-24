@@ -959,13 +959,28 @@ export interface ParentChildAssignmentItem {
   gradedAt: string | null;
 }
 
+export interface ParentMistakeWeakItem {
+  id: string;
+  knowledgePoint: string;
+  masteryStatus: "unmastered" | "reviewing";
+  errorReason: string;
+}
+
 export interface ParentMistakeSubjectBreakdown {
   subject: string;
   total: number;
   mastered: number;
   reviewing: number;
   unmastered: number;
+  weakItems?: ParentMistakeWeakItem[];
 }
+
+export type ParentTimelineActionHint =
+  | "overdue"
+  | "pending"
+  | "absent"
+  | "late"
+  | "low_score";
 
 export interface ParentTimelineEvent {
   id: string;
@@ -978,6 +993,9 @@ export interface ParentTimelineEvent {
   badgeZh: string;
   badgeEn: string;
   tone: "emerald" | "amber" | "rose" | "indigo" | "slate";
+  actionHint?: ParentTimelineActionHint;
+  classId?: string;
+  subject?: string;
 }
 
 export interface ParentChildHubResponse {
@@ -1020,8 +1038,21 @@ export interface ParentChildHubResponse {
   timeline: ParentTimelineEvent[];
 }
 
+export interface ParentWeeklyReportPreviousMetrics {
+  weekStart: string;
+  weekEnd: string;
+  attendanceRate: number | null;
+  attendanceRecordsCount: number;
+  averageScore: number | null;
+  completedAssignments: number;
+  totalAssignments: number;
+  totalMistakes: number;
+  masteredMistakes: number;
+}
+
 export interface ParentWeeklyReportMetrics {
   attendanceRate: number;
+  attendanceRecordsCount?: number;
   presentCount: number;
   lateCount: number;
   absentCount: number;
@@ -1034,6 +1065,9 @@ export interface ParentWeeklyReportMetrics {
   masteredMistakes: number;
   reviewingMistakes: number;
   unmasteredMistakes: number;
+  cumulativeTotalMistakes?: number;
+  cumulativeMasteredMistakes?: number;
+  previousPeriod?: ParentWeeklyReportPreviousMetrics;
 }
 
 export interface ParentWeeklyReportItem {

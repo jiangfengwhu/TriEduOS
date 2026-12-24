@@ -37,6 +37,7 @@ export interface NavItem {
   id: string;
   label: string;
   icon: ReactNode;
+  badgeCount?: number;
 }
 
 interface AppShellProps {
@@ -51,6 +52,7 @@ interface AppShellProps {
   aiSettings: ClientAISettings;
   onOpenAIModal: () => void;
   onOpenChangePassword?: () => void;
+  unreadMessageCount?: number;
   children: ReactNode;
 }
 
@@ -66,6 +68,7 @@ export function AppShell({
   aiSettings,
   onOpenAIModal,
   onOpenChangePassword,
+  unreadMessageCount = 0,
   children,
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
@@ -111,7 +114,12 @@ export function AppShell({
           { id: "classes", label: t.nav.teacher.classes, icon: <Users className="h-4 w-4 shrink-0" /> },
           { id: "grading", label: t.nav.teacher.grading, icon: <ClipboardCheck className="h-4 w-4 shrink-0" /> },
           { id: "admin", label: t.nav.teacher.admin, icon: <Megaphone className="h-4 w-4 shrink-0" /> },
-          { id: "messages", label: t.nav.teacher.messages, icon: <MessageSquareHeart className="h-4 w-4 shrink-0" /> },
+          {
+            id: "messages",
+            label: t.nav.teacher.messages,
+            icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
+            badgeCount: unreadMessageCount > 0 ? unreadMessageCount : undefined,
+          },
         ]
       : role === "student"
         ? [
@@ -127,25 +135,36 @@ export function AppShell({
             { id: "textbooks", label: t.nav.parent.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
             { id: "weekly-reports", label: t.nav.parent.weeklyReports, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
             { id: "attendance", label: t.nav.parent.attendanceNotices, icon: <Calendar className="h-4 w-4 shrink-0" /> },
-            { id: "communication", label: t.nav.parent.communication, icon: <MessageSquareHeart className="h-4 w-4 shrink-0" /> },
+            {
+              id: "communication",
+              label: t.nav.parent.communication,
+              icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
+              badgeCount: unreadMessageCount > 0 ? unreadMessageCount : undefined,
+            },
           ];
 
   const roleAccent: Record<WorkspaceRole, string> = {
     teacher: "bg-indigo-600 text-white",
     student: "bg-emerald-600 text-white",
-    parent: "bg-amber-600 text-white",
+    parent: "bg-[#C86D2D] text-white",
+  };
+
+  const navActiveAccent: Record<WorkspaceRole, string> = {
+    teacher: "bg-indigo-600 text-white",
+    student: "bg-emerald-600 text-white",
+    parent: "bg-[#4A2E1B] text-white",
   };
 
   const roleBrandGradient: Record<WorkspaceRole, string> = {
     teacher: "from-indigo-600 to-sky-500",
     student: "from-emerald-600 to-teal-500",
-    parent: "from-amber-500 to-orange-500",
+    parent: "from-[#C86D2D] to-[#6E4226]",
   };
 
   const roleSoftBadge: Record<WorkspaceRole, string> = {
     teacher: "bg-indigo-50 text-indigo-700",
     student: "bg-emerald-50 text-emerald-700",
-    parent: "bg-amber-50 text-amber-800",
+    parent: "bg-[#F4EFE6] text-[#6E4226]",
   };
 
   const activeProviderObj = providersData?.providers.find((p) => p.id === selectedProvider);
@@ -210,14 +229,26 @@ export function AppShell({
                     onChangeTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition ${
                     active
-                      ? `${roleAccent[role]} shadow-xs`
-                      : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                      ? `${navActiveAccent[role]} shadow-xs`
+                      : role === "parent"
+                        ? "text-[#6E655C] hover:bg-[#F4EFE6] hover:text-[#2D2620]"
+                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                   }`}
                 >
-                  {item.icon}
-                  <span className="truncate">{item.label}</span>
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
+                    <span
+                      data-testid={`nav-badge-${item.id}`}
+                      className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums"
+                    >
+                      {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                    </span>
+                  )}
                 </button>
               </li>
             );
@@ -285,7 +316,11 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div
+      className={`min-h-screen text-slate-900 ${
+        role === "parent" ? "bg-[var(--surface-canvas)]" : "bg-slate-50"
+      }`}
+    >
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">

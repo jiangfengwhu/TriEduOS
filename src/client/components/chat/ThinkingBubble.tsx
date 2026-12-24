@@ -2,19 +2,28 @@ import { Bot } from "lucide-react";
 
 interface ThinkingBubbleProps {
   label: string;
-  accent?: "emerald" | "indigo";
+  accent?: "emerald" | "indigo" | "amber";
 }
 
 export function ThinkingBubble({ label, accent = "emerald" }: ThinkingBubbleProps) {
   const avatarCls =
     accent === "emerald"
       ? "bg-emerald-100 text-emerald-700"
-      : "bg-indigo-600 text-white";
+      : accent === "amber"
+        ? "bg-[#C86D2D] text-white"
+        : "bg-indigo-600 text-white";
   const bubbleCls =
     accent === "emerald"
       ? "border-emerald-100 bg-emerald-50/50 text-emerald-800"
-      : "border-slate-200 bg-slate-50 text-slate-600";
-  const dotCls = accent === "emerald" ? "bg-emerald-500" : "bg-indigo-500";
+      : accent === "amber"
+        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226]"
+        : "border-slate-200 bg-slate-50 text-slate-600";
+  const dotCls =
+    accent === "emerald"
+      ? "bg-emerald-500"
+      : accent === "amber"
+        ? "bg-[#C86D2D]"
+        : "bg-indigo-500";
 
   return (
     <div className="flex items-start gap-3" role="status" aria-live="polite">

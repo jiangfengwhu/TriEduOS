@@ -112,11 +112,33 @@
 }
 
 [data-role="parent"] {
-  --role-primary: #d97706;
-  --role-primary-hover: #b45309;
-  --role-soft: #fffbeb;
-  --role-soft-ink: #92400e;
-  --role-border: #fde68a;
+  --role-primary: #c86d2d;
+  --role-primary-hover: #6e4226;
+  --role-soft: #f4efe6;
+  --role-soft-ink: #6e4226;
+  --role-border: #eae2d6;
+}
+
+[data-role="parent"]:not([data-theme="dark"]):not([data-theme="eyecare"]) {
+  --surface-canvas: #faf7f2;
+  --surface-card: #ffffff;
+  --surface-elevated: #ffffff;
+  --surface-muted: #f4efe6;
+  --surface-border: #eae2d6;
+  --ink-primary: #2d2620;
+  --ink-secondary: #6e655c;
+  --ink-muted: #8a7f74;
+  --focus-ring: rgba(200, 109, 45, 0.24);
+}
+
+.parent-warm-hero {
+  background: linear-gradient(135deg, #3f2717 0%, #5c3822 55%, #73462a 100%);
+}
+
+.parent-editorial-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  box-shadow: 0 1px 3px rgba(74, 46, 27, 0.05);
 }
 
 @layer base {
@@ -510,5 +532,33 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+@media print {
+  header,
+  aside,
+  nav,
+  .print-hidden {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #1f2937 !important;
+  }
+
+  main {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-report-surface {
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
   }
 }

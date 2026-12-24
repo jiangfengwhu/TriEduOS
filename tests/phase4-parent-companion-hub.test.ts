@@ -311,7 +311,7 @@ describe("Phase 4: Parent Companion & Home-School Communication Hub (D1-backed)"
     expect(enReport.studyHabits.length).toBeGreaterThan(0);
     expect(enReport.parentTips.length).toBeGreaterThan(0);
     expect(enReport.metricsSnapshot.averageScore).toBe(94);
-    expect(enReport.metricsSnapshot.totalMistakes).toBe(2);
+    expect(enReport.metricsSnapshot.cumulativeTotalMistakes).toBe(2);
 
     // 3. Generate a zh-CN report
     const genZhRes = await app.request(
@@ -634,5 +634,211 @@ describe("Phase 4: Parent Companion & Home-School Communication Hub (D1-backed)"
         )
       ).status,
     ).toBe(403);
+  });
+
+  it("enforces INVALID_DATE_RANGE (400) and strictly filters weekly report metrics by selected period", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+    const parent = await loginDemo(app, env, "parent");
+
+    // 1. Invalid date range (weekStart > weekEnd) -> 400 INVALID_DATE_RANGE
+    const invalidRes = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "zh-CN",
+          weekStart: "2026-12-25",
+          weekEnd: "2026-12-10",
+        }),
+      },
+      env,
+    );
+    expect(invalidRes.status).toBe(400);
+    const invalidPayload = (await invalidRes.json()) as { error?: { code?: string } };
+    expect(invalidPayload.error?.code).toBe("INVALID_DATE_RANGE");
+
+    // 2. Empty period with zero records -> averageScore null, attendanceRecordsCount 0
+    const emptyRes = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "zh-CN",
+          weekStart: "2025-01-01",
+          weekEnd: "2025-01-07",
+        }),
+      },
+      env,
+    );
+    expect(emptyRes.status).toBe(201);
+    const { report: emptyReport } = (await emptyRes.json()) as { report: ParentWeeklyReportItem };
+    expect(emptyReport.metricsSnapshot.averageScore).toBeNull();
+    expect(emptyReport.metricsSnapshot.attendanceRecordsCount).toBe(0);
+    expect(emptyReport.metricsSnapshot.totalAssignments).toBe(0);
+    expect(emptyReport.metricsSnapshot.completedAssignments).toBe(0);
+    expect(emptyReport.metricsSnapshot.totalMistakes).toBe(0);
+
+    // 3. Seed two distinct weeks with different scores & attendance to verify no cross-week bleed
+    await env.DB!.prepare(
+      `INSERT INTO attendance_records (id, class_id, student_user_id, record_date, status, note_zh, note_en, recorded_by)
+       VALUES
+         ('att_w1_01', 'cls_mid_8a', 'usr_student_01', '2026-11-03', 'present', '准时到校', 'On time', 'usr_teacher_01'),
+         ('att_w1_02', 'cls_mid_8a', 'usr_student_01', '2026-11-04', 'absent', '病假缺勤', 'Sick absent', 'usr_teacher_01'),
+         ('att_w2_01', 'cls_mid_8a', 'usr_student_01', '2026-11-10', 'present', '准时到校', 'On time', 'usr_teacher_01'),
+         ('att_w2_02', 'cls_mid_8a', 'usr_student_01', '2026-11-11', 'present', '准时到校', 'On time', 'usr_teacher_01')`,
+    ).run();
+
+    await env.DB!.prepare(
+      `INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status)
+       VALUES
+         ('asg_w1_01', 'crs_phys_8a', 'cls_mid_8a', 'usr_teacher_01', '第一周力学测验', 'Week 1 Mechanics Quiz', 'quiz', '2026-11-05T12:00:00Z', 100, 'published'),
+         ('asg_w2_01', 'crs_phys_8a', 'cls_mid_8a', 'usr_teacher_01', '第二周电学测验', 'Week 2 Electricity Quiz', 'quiz', '2026-11-12T12:00:00Z', 100, 'published')`,
+    ).run();
+
+    await env.DB!.prepare(
+      `INSERT INTO submissions (id, assignment_id, student_user_id, status, score, submitted_at, graded_at)
+       VALUES
+         ('sub_w1_01', 'asg_w1_01', 'usr_student_01', 'graded', 70, '2026-11-05T10:00:00Z', '2026-11-05T15:00:00Z'),
+         ('sub_w2_01', 'asg_w2_01', 'usr_student_01', 'graded', 96, '2026-11-12T10:00:00Z', '2026-11-12T15:00:00Z')`,
+    ).run();
+
+    const w1Res = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "zh-CN",
+          weekStart: "2026-11-02",
+          weekEnd: "2026-11-08",
+        }),
+      },
+      env,
+    );
+    expect(w1Res.status).toBe(201);
+    const { report: w1Report } = (await w1Res.json()) as { report: ParentWeeklyReportItem };
+    expect(w1Report.metricsSnapshot.attendanceRecordsCount).toBe(2);
+    expect(w1Report.metricsSnapshot.attendanceRate).toBe(50);
+    expect(w1Report.metricsSnapshot.averageScore).toBe(70);
+    expect(w1Report.metricsSnapshot.completedAssignments).toBe(1);
+
+    const w2Res = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "zh-CN",
+          weekStart: "2026-11-09",
+          weekEnd: "2026-11-15",
+        }),
+      },
+      env,
+    );
+    expect(w2Res.status).toBe(201);
+    const { report: w2Report } = (await w2Res.json()) as { report: ParentWeeklyReportItem };
+    expect(w2Report.metricsSnapshot.attendanceRecordsCount).toBe(2);
+    expect(w2Report.metricsSnapshot.attendanceRate).toBe(100);
+    expect(w2Report.metricsSnapshot.averageScore).toBe(96);
+    expect(w2Report.metricsSnapshot.previousPeriod).toBeDefined();
+    expect(w2Report.metricsSnapshot.previousPeriod?.attendanceRate).toBe(50);
+    expect(w2Report.metricsSnapshot.previousPeriod?.averageScore).toBe(70);
+  });
+
+  it("exposes overdue assignment alerts with actionHint in timeline and weakItems in mistake drill-down", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+    const parent = await loginDemo(app, env, "parent");
+
+    // Seed an overdue unsubmitted assignment
+    await env.DB!.prepare(
+      `INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, assignment_type, due_at, max_score, status)
+       VALUES ('asg_overdue_test', 'crs_phys_8a', 'cls_mid_8a', 'usr_teacher_01', '已逾期压强练习', 'Overdue Pressure Drill', 'homework', '2026-01-10T12:00:00Z', 100, 'published')`,
+    ).run();
+
+    const hubRes = await app.request(
+      "/api/parent/children/usr_student_01/hub",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(hubRes.status).toBe(200);
+    const hub = (await hubRes.json()) as ParentChildHubResponse;
+
+    const overdueEvent = hub.timeline.find((ev) => ev.actionHint === "overdue");
+    expect(overdueEvent).toBeDefined();
+    expect(overdueEvent?.tone).toBe("rose");
+    expect(overdueEvent?.classId).toBe("cls_mid_8a");
+
+    // Verify mistake subject drill-down includes weakItems for unmastered/reviewing mistakes
+    const subjectWithWeak = hub.mistakesSummary.bySubject.find(
+      (s) => (s.weakItems?.length ?? 0) > 0,
+    );
+    expect(subjectWithWeak).toBeDefined();
+    expect(subjectWithWeak!.weakItems![0].knowledgePoint.length).toBeGreaterThan(0);
+  });
+
+  it("tracks multi-message unread counts and deducts markedReadCount accurately", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+    const parent = await loginDemo(app, env, "parent");
+    const teacher = await loginDemo(app, env, "teacher");
+
+    // Clear initial unread by opening thread once
+    await app.request(
+      "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+
+    // Teacher sends 2 new messages
+    for (let i = 1; i <= 2; i++) {
+      const sendRes = await app.request(
+        "/api/teacher/messages/threads/usr_student_01/usr_parent_01",
+        {
+          method: "POST",
+          headers: authHeaders(teacher.token),
+          body: JSON.stringify({
+            subject: `跟进通知 ${i}`,
+            body: `第 ${i} 条家校跟进消息`,
+          }),
+        },
+        env,
+      );
+      expect(sendRes.status).toBe(201);
+    }
+
+    const beforeRead = (await (
+      await app.request(
+        "/api/parent/children/usr_student_01/threads",
+        { headers: authHeaders(parent.token) },
+        env,
+      )
+    ).json()) as ParentThreadsResponse;
+    expect(beforeRead.totalUnread).toBe(2);
+
+    const openRes = await app.request(
+      "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(openRes.status).toBe(200);
+    const opened = (await openRes.json()) as ThreadMessagesResponse;
+    expect(opened.markedReadCount).toBe(2);
+
+    const afterRead = (await (
+      await app.request(
+        "/api/parent/children/usr_student_01/threads",
+        { headers: authHeaders(parent.token) },
+        env,
+      )
+    ).json()) as ParentThreadsResponse;
+    expect(afterRead.totalUnread).toBe(0);
   });
 });

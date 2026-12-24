@@ -16,7 +16,7 @@ interface ChatComposerProps {
   hintText?: string;
   disabled?: boolean;
   sending?: boolean;
-  accent?: "emerald" | "indigo";
+  accent?: "emerald" | "indigo" | "amber";
   scaffoldChips?: ChatScaffoldChip[];
   onSelectScaffold?: (prompt: string) => void;
   extraActions?: ReactNode;
@@ -67,15 +67,23 @@ export function ChatComposer({
   }
 
   const focusBorder =
-    accent === "emerald" ? "focus:border-emerald-500" : "focus:border-indigo-500";
+    accent === "emerald"
+      ? "focus:border-emerald-500"
+      : accent === "amber"
+        ? "focus:border-[#C86D2D]"
+        : "focus:border-indigo-500";
   const submitBtnClass =
     accent === "emerald"
       ? "bg-emerald-600 hover:bg-emerald-700"
-      : "bg-indigo-600 hover:bg-indigo-700";
+      : accent === "amber"
+        ? "bg-[#C86D2D] hover:bg-[#6E4226]"
+        : "bg-indigo-600 hover:bg-indigo-700";
   const chipClass =
     accent === "emerald"
       ? "border-emerald-200 bg-emerald-50/60 text-emerald-800 hover:bg-emerald-100/80"
-      : "border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:bg-indigo-100/80";
+      : accent === "amber"
+        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226] hover:bg-[#F4EFE6]"
+        : "border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:bg-indigo-100/80";
 
   return (
     <form onSubmit={handleFormSubmit} className="border-t border-slate-100 p-4">
