@@ -1,6 +1,8 @@
 import type {
   AIGradeSuggestion,
   AnnouncementItem,
+  AnnouncementReceiptItem,
+  AnnouncementReceiptsResponse,
   AssignmentItem,
   AssignmentQuestion,
   AssignmentRubricItem,
@@ -21,6 +23,8 @@ import type {
   LessonPlanExercise,
   LessonPlanFlowStep,
   LessonPlanItem,
+  QuizAnswerItem,
+  RubricScoreItem,
   SubmissionItem,
   TimetableSlot,
   UpdateAssignmentRequest,
@@ -650,8 +654,8 @@ export class TeacherWorkbenchService {
     const students = await this.listClassStudents(user, asgRow.class_id);
     const subRows = await db
       .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.attachment_key,
-                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.rubric_scores_json,
+                s.attachment_key, s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
                 s.ai_suggested_score, s.ai_feedback_json,
                 u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
          FROM submissions s
@@ -678,6 +682,8 @@ export class TeacherWorkbenchService {
           studentNameEn: st.displayNameEn,
           studentEmail: st.email,
           content: "",
+          quizAnswers: [],
+          rubricScores: [],
           attachmentKey: null,
           score: null,
           feedback: null,
@@ -801,8 +807,8 @@ export class TeacherWorkbenchService {
     const db = this.requireDb();
     const row = await db
       .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.attachment_key,
-                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.rubric_scores_json,
+                s.attachment_key, s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
                 s.ai_suggested_score, s.ai_feedback_json,
                 u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email,
                 a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en, a.max_score, a.rubric_json
@@ -860,7 +866,7 @@ export class TeacherWorkbenchService {
   async gradeSubmission(
     user: AuthUser,
     submissionId: string,
-    input: { score: number; feedback?: string },
+    input: { score: number; feedback?: string; rubricScores?: RubricScoreItem[] },
   ): Promise<SubmissionItem> {
     const ctx = await this.getSubmissionContextForTeacher(user, submissionId);
     const score = Number(input.score);
@@ -872,16 +878,58 @@ export class TeacherWorkbenchService {
       );
     }
 
+    let normalizedRubricScores: RubricScoreItem[] | null = null;
+    if (Array.isArray(input.rubricScores)) {
+      normalizedRubricScores = [];
+      for (const item of input.rubricScores) {
+        const criterion = String(item?.criterion ?? "").trim();
+        const maxPoints = Number(item?.maxPoints);
+        const itemScore = Number(item?.score);
+        if (
+          !criterion ||
+          !Number.isFinite(maxPoints) ||
+          maxPoints < 0 ||
+          !Number.isFinite(itemScore) ||
+          itemScore < 0 ||
+          itemScore > maxPoints
+        ) {
+          throw new WorkbenchError(
+            400,
+            "INVALID_RUBRIC_SCORE",
+            `Rubric score for "${criterion || "criterion"}" must be between 0 and ${maxPoints}`,
+          );
+        }
+        normalizedRubricScores.push({ criterion, score: itemScore, maxPoints });
+      }
+    }
+
     const db = this.requireDb();
     const now = new Date().toISOString();
-    await db
-      .prepare(
-        `UPDATE submissions
-         SET score = ?, feedback = ?, status = 'graded', graded_at = ?
-         WHERE id = ?`,
-      )
-      .bind(score, input.feedback?.trim() ?? "", now, submissionId)
-      .run();
+    if (normalizedRubricScores !== null) {
+      await db
+        .prepare(
+          `UPDATE submissions
+           SET score = ?, feedback = ?, rubric_scores_json = ?, status = 'graded', graded_at = ?
+           WHERE id = ?`,
+        )
+        .bind(
+          score,
+          input.feedback?.trim() ?? "",
+          JSON.stringify(normalizedRubricScores),
+          now,
+          submissionId,
+        )
+        .run();
+    } else {
+      await db
+        .prepare(
+          `UPDATE submissions
+           SET score = ?, feedback = ?, status = 'graded', graded_at = ?
+           WHERE id = ?`,
+        )
+        .bind(score, input.feedback?.trim() ?? "", now, submissionId)
+        .run();
+    }
 
     const updated = await this.getSubmissionContextForTeacher(user, submissionId);
     return updated.submission;
@@ -907,7 +955,7 @@ export class TeacherWorkbenchService {
       .prepare(
         `SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status
          FROM assignments
-         WHERE class_id = ?
+         WHERE class_id = ? AND status != 'draft'
          ORDER BY due_at ASC`,
       )
       .bind(classId)
@@ -928,7 +976,7 @@ export class TeacherWorkbenchService {
         `SELECT s.id, s.assignment_id, s.student_user_id, s.score, s.status, s.ai_feedback_json
          FROM submissions s
          JOIN assignments a ON a.id = s.assignment_id
-         WHERE a.class_id = ?`,
+         WHERE a.class_id = ? AND a.status != 'draft'`,
       )
       .bind(classId)
       .all<{
@@ -1145,45 +1193,62 @@ export class TeacherWorkbenchService {
     user: AuthUser,
     classId: string,
     date?: string,
+    options?: { fromDate?: string; toDate?: string; limit?: number; offset?: number },
   ): Promise<ClassAttendanceResponse> {
     await this.ensureTeacherOwnsClass(user, classId);
     const db = this.requireDb();
     const students = await this.listClassStudents(user, classId);
 
-    const query = date
-      ? db
-          .prepare(
-            `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
-                    u.display_name AS student_name, u.display_name_en AS student_name_en
-             FROM attendance_records ar
-             JOIN users u ON u.id = ar.student_user_id
-             WHERE ar.class_id = ? AND ar.record_date = ?
-             ORDER BY u.display_name ASC`,
-          )
-          .bind(classId, date)
-      : db
-          .prepare(
-            `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
-                    u.display_name AS student_name, u.display_name_en AS student_name_en
-             FROM attendance_records ar
-             JOIN users u ON u.id = ar.student_user_id
-             WHERE ar.class_id = ?
-             ORDER BY ar.record_date DESC, u.display_name ASC
-             LIMIT 100`,
-          )
-          .bind(classId);
+    const conditions = ["ar.class_id = ?"];
+    const params: Array<string | number> = [classId];
 
-    const rows = await query.all<{
-      id: string;
-      class_id: string;
-      student_user_id: string;
-      record_date: string;
-      status: "present" | "late" | "absent" | "excused";
-      note_zh: string;
-      note_en: string;
-      student_name: string;
-      student_name_en: string;
-    }>();
+    if (date) {
+      conditions.push("ar.record_date = ?");
+      params.push(date);
+    } else {
+      if (options?.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate)) {
+        conditions.push("ar.record_date >= ?");
+        params.push(options.fromDate);
+      }
+      if (options?.toDate && /^\d{4}-\d{2}-\d{2}$/.test(options.toDate)) {
+        conditions.push("ar.record_date <= ?");
+        params.push(options.toDate);
+      }
+    }
+
+    const limitVal =
+      options?.limit && Number.isFinite(options.limit)
+        ? Math.min(500, Math.max(1, Math.floor(options.limit)))
+        : date
+          ? 500
+          : 200;
+    const offsetVal =
+      options?.offset && Number.isFinite(options.offset) && options.offset >= 0
+        ? Math.floor(options.offset)
+        : 0;
+
+    const sql = `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+                    u.display_name AS student_name, u.display_name_en AS student_name_en
+             FROM attendance_records ar
+             JOIN users u ON u.id = ar.student_user_id
+             WHERE ${conditions.join(" AND ")}
+             ORDER BY ar.record_date DESC, u.display_name ASC
+             LIMIT ? OFFSET ?`;
+
+    const rows = await db
+      .prepare(sql)
+      .bind(...params, limitVal, offsetVal)
+      .all<{
+        id: string;
+        class_id: string;
+        student_user_id: string;
+        record_date: string;
+        status: "present" | "late" | "absent" | "excused";
+        note_zh: string;
+        note_en: string;
+        student_name: string;
+        student_name_en: string;
+      }>();
 
     const records: AttendanceItem[] = (rows.results ?? []).map((row) => ({
       id: row.id,
@@ -1289,6 +1354,13 @@ export class TeacherWorkbenchService {
     if (!startTime || !endTime || !subject) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "startTime, endTime, and subject are required");
     }
+    if (startTime >= endTime) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_TIME_RANGE",
+        "endTime must be later than startTime",
+      );
+    }
 
     const db = this.requireDb();
     const id = `tt_${crypto.randomUUID().slice(0, 10)}`;
@@ -1350,6 +1422,13 @@ export class TeacherWorkbenchService {
     const endTime = input.endTime !== undefined ? input.endTime.trim() : existing.end_time;
     if (!subject || !startTime || !endTime) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "subject, startTime, and endTime cannot be empty");
+    }
+    if (startTime >= endTime) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_TIME_RANGE",
+        "endTime must be later than startTime",
+      );
     }
 
     const now = new Date().toISOString();
@@ -1452,16 +1531,103 @@ export class TeacherWorkbenchService {
       }
     }
 
-    return (rows.results ?? [])
-      .filter((row) => {
-        if (classId) {
-          return row.class_id === classId;
+    const filteredRows = (rows.results ?? []).filter((row) => {
+      if (classId) {
+        return row.class_id === classId;
+      }
+      if (!row.class_id) return true;
+      if (!allowedClassIds) return true;
+      return allowedClassIds.has(row.class_id);
+    });
+
+    // Aggregate receipt stats for teachers/admins, and my-acknowledgement status for parents
+    const ackCountMap = new Map<string, number>();
+    const targetParentCountByClass = new Map<string, number>();
+    let schoolTargetParentCount = 0;
+    const myAckMap = new Map<string, string>();
+
+    if (filteredRows.length > 0) {
+      const annIds = filteredRows.map((r) => r.id);
+      const annPlaceholders = annIds.map(() => "?").join(", ");
+
+      if (user.role === "teacher" || user.role === "admin") {
+        const ackRows = await db
+          .prepare(
+            `SELECT ar.announcement_id, COUNT(DISTINCT ar.user_id) AS cnt
+             FROM announcement_receipts ar
+             JOIN users u ON u.id = ar.user_id AND u.role = 'parent'
+             WHERE ar.announcement_id IN (${annPlaceholders})
+             GROUP BY ar.announcement_id`,
+          )
+          .bind(...annIds)
+          .all<{ announcement_id: string; cnt: number }>();
+        for (const a of ackRows.results ?? []) {
+          ackCountMap.set(a.announcement_id, a.cnt);
         }
-        if (!row.class_id) return true;
-        if (!allowedClassIds) return true;
-        return allowedClassIds.has(row.class_id);
-      })
-      .map((row) => ({
+
+        const classIdsToCount = [
+          ...new Set(filteredRows.map((r) => r.class_id).filter((id): id is string => Boolean(id))),
+        ];
+        if (classIdsToCount.length > 0) {
+          const clsPlaceholders = classIdsToCount.map(() => "?").join(", ");
+          const clsParentRows = await db
+            .prepare(
+              `SELECT ce.class_id, COUNT(DISTINCT psl.parent_user_id) AS cnt
+               FROM class_enrollments ce
+               JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+               WHERE ce.class_id IN (${clsPlaceholders})
+               GROUP BY ce.class_id`,
+            )
+            .bind(...classIdsToCount)
+            .all<{ class_id: string; cnt: number }>();
+          for (const cp of clsParentRows.results ?? []) {
+            targetParentCountByClass.set(cp.class_id, cp.cnt);
+          }
+        }
+
+        if (filteredRows.some((r) => !r.class_id)) {
+          const schRow = await db
+            .prepare(
+              `SELECT COUNT(DISTINCT psl.parent_user_id) AS cnt
+               FROM parent_student_links psl
+               JOIN users u ON u.id = psl.parent_user_id
+               WHERE u.school_id = ?`,
+            )
+            .bind(user.schoolId)
+            .first<{ cnt: number }>();
+          schoolTargetParentCount = schRow?.cnt ?? 0;
+        }
+      } else {
+        const myRows = await db
+          .prepare(
+            `SELECT announcement_id, acknowledged_at
+             FROM announcement_receipts
+             WHERE user_id = ? AND announcement_id IN (${annPlaceholders})`,
+          )
+          .bind(user.id, ...annIds)
+          .all<{ announcement_id: string; acknowledged_at: string }>();
+        for (const m of myRows.results ?? []) {
+          myAckMap.set(m.announcement_id, m.acknowledged_at);
+        }
+      }
+    }
+
+    return filteredRows.map((row) => {
+      const targetParentCount =
+        user.role === "teacher" || user.role === "admin"
+          ? row.audience === "teachers" || row.audience === "students"
+            ? 0
+            : row.class_id
+              ? (targetParentCountByClass.get(row.class_id) ?? 0)
+              : schoolTargetParentCount
+          : undefined;
+      const acknowledgedCount =
+        user.role === "teacher" || user.role === "admin"
+          ? (ackCountMap.get(row.id) ?? 0)
+          : undefined;
+      const myAckAt = myAckMap.get(row.id) ?? null;
+
+      return {
         id: row.id,
         classId: row.class_id,
         audience: row.audience,
@@ -1475,7 +1641,12 @@ export class TeacherWorkbenchService {
         authorName: row.author_name,
         authorNameEn: row.author_name_en,
         publishedAt: row.published_at,
-      }));
+        acknowledgedCount,
+        targetParentCount,
+        acknowledgedByMe: user.role === "teacher" || user.role === "admin" ? undefined : Boolean(myAckAt),
+        acknowledgedAt: user.role === "teacher" || user.role === "admin" ? undefined : myAckAt,
+      };
+    });
   }
 
   private async ensureCanManageAnnouncement(
@@ -1528,7 +1699,176 @@ export class TeacherWorkbenchService {
   async deleteAnnouncement(user: AuthUser, announcementId: string): Promise<void> {
     await this.ensureCanManageAnnouncement(user, announcementId);
     const db = this.requireDb();
+    await db
+      .prepare("DELETE FROM announcement_receipts WHERE announcement_id = ?")
+      .bind(announcementId)
+      .run();
     await db.prepare("DELETE FROM announcements WHERE id = ?").bind(announcementId).run();
+  }
+
+  async acknowledgeAnnouncement(
+    user: AuthUser,
+    announcementId: string,
+  ): Promise<{ announcementId: string; acknowledged: boolean; acknowledgedAt: string }> {
+    const db = this.requireDb();
+    const ann = await db
+      .prepare("SELECT id, school_id, class_id, audience FROM announcements WHERE id = ? LIMIT 1")
+      .bind(announcementId)
+      .first<{
+        id: string;
+        school_id: string;
+        class_id: string | null;
+        audience: "all" | "teachers" | "students" | "parents";
+      }>();
+
+    if (!ann) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Announcement not found");
+    }
+    if (ann.school_id !== user.schoolId) {
+      throw new WorkbenchError(403, "FORBIDDEN", "Not authorized to access this announcement");
+    }
+
+    if (ann.class_id) {
+      const canRead = await this.canReadClass(user, ann.class_id);
+      if (!canRead) {
+        throw new WorkbenchError(403, "FORBIDDEN", "You do not have access to this class announcement");
+      }
+    } else {
+      if (user.role === "parent" && ann.audience !== "all" && ann.audience !== "parents") {
+        throw new WorkbenchError(403, "FORBIDDEN", "Not authorized to acknowledge this announcement");
+      }
+      if (user.role === "student" && ann.audience !== "all" && ann.audience !== "students") {
+        throw new WorkbenchError(403, "FORBIDDEN", "Not authorized to acknowledge this announcement");
+      }
+    }
+
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO announcement_receipts (announcement_id, user_id, acknowledged_at)
+         VALUES (?, ?, ?)`,
+      )
+      .bind(announcementId, user.id, now)
+      .run();
+
+    const receipt = await db
+      .prepare(
+        `SELECT acknowledged_at FROM announcement_receipts
+         WHERE announcement_id = ? AND user_id = ? LIMIT 1`,
+      )
+      .bind(announcementId, user.id)
+      .first<{ acknowledged_at: string }>();
+
+    return {
+      announcementId,
+      acknowledged: true,
+      acknowledgedAt: receipt?.acknowledged_at ?? now,
+    };
+  }
+
+  async getAnnouncementReceipts(
+    user: AuthUser,
+    announcementId: string,
+  ): Promise<AnnouncementReceiptsResponse> {
+    const ann = await this.ensureCanManageAnnouncement(user, announcementId);
+    const db = this.requireDb();
+
+    const targetRows = ann.class_id
+      ? await db
+          .prepare(
+            `SELECT DISTINCT p.id AS parent_id, p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                    s.display_name AS student_name, s.display_name_en AS student_name_en
+             FROM class_enrollments ce
+             JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+             JOIN users p ON p.id = psl.parent_user_id
+             JOIN users s ON s.id = psl.student_user_id
+             WHERE ce.class_id = ?
+             ORDER BY p.display_name ASC`,
+          )
+          .bind(ann.class_id)
+          .all<{
+            parent_id: string;
+            parent_name: string;
+            parent_name_en: string;
+            student_name: string;
+            student_name_en: string;
+          }>()
+      : await db
+          .prepare(
+            `SELECT DISTINCT p.id AS parent_id, p.display_name AS parent_name, p.display_name_en AS parent_name_en,
+                    s.display_name AS student_name, s.display_name_en AS student_name_en
+             FROM parent_student_links psl
+             JOIN users p ON p.id = psl.parent_user_id
+             JOIN users s ON s.id = psl.student_user_id
+             WHERE p.school_id = ?
+             ORDER BY p.display_name ASC`,
+          )
+          .bind(user.schoolId)
+          .all<{
+            parent_id: string;
+            parent_name: string;
+            parent_name_en: string;
+            student_name: string;
+            student_name_en: string;
+          }>();
+
+    const receiptRows = await db
+      .prepare(
+        `SELECT user_id, acknowledged_at
+         FROM announcement_receipts
+         WHERE announcement_id = ?`,
+      )
+      .bind(announcementId)
+      .all<{ user_id: string; acknowledged_at: string }>();
+
+    const receiptMap = new Map<string, string>();
+    for (const r of receiptRows.results ?? []) {
+      receiptMap.set(r.user_id, r.acknowledged_at);
+    }
+
+    const parentMap = new Map<string, AnnouncementReceiptItem>();
+    for (const row of targetRows.results ?? []) {
+      const existing = parentMap.get(row.parent_id);
+      if (existing) {
+        if (!existing.studentNames.includes(row.student_name)) {
+          existing.studentNames.push(row.student_name);
+        }
+        if (!existing.studentNamesEn.includes(row.student_name_en)) {
+          existing.studentNamesEn.push(row.student_name_en);
+        }
+      } else {
+        const ackAt = receiptMap.get(row.parent_id) ?? null;
+        parentMap.set(row.parent_id, {
+          parentId: row.parent_id,
+          parentName: row.parent_name,
+          parentNameEn: row.parent_name_en,
+          studentNames: [row.student_name],
+          studentNamesEn: [row.student_name_en],
+          acknowledged: Boolean(ackAt),
+          acknowledgedAt: ackAt,
+        });
+      }
+    }
+
+    const acknowledged: AnnouncementReceiptItem[] = [];
+    const unacknowledged: AnnouncementReceiptItem[] = [];
+    for (const item of parentMap.values()) {
+      if (item.acknowledged) {
+        acknowledged.push(item);
+      } else {
+        unacknowledged.push(item);
+      }
+    }
+
+    acknowledged.sort((a, b) => (b.acknowledgedAt ?? "").localeCompare(a.acknowledgedAt ?? ""));
+
+    return {
+      announcementId,
+      acknowledgedCount: acknowledged.length,
+      targetParentCount: parentMap.size,
+      acknowledged,
+      unacknowledged,
+    };
   }
 }
 
@@ -1625,6 +1965,8 @@ interface SubmissionRow {
   student_name_en: string;
   student_email: string;
   content: string;
+  answers_json?: string | null;
+  rubric_scores_json?: string | null;
   attachment_key: string | null;
   score: number | null;
   feedback: string | null;
@@ -1644,6 +1986,8 @@ function mapSubmissionRow(row: SubmissionRow): SubmissionItem {
     studentNameEn: row.student_name_en,
     studentEmail: row.student_email,
     content: row.content,
+    quizAnswers: safeParseJson<QuizAnswerItem[]>(row.answers_json, []),
+    rubricScores: safeParseJson<RubricScoreItem[]>(row.rubric_scores_json, []),
     attachmentKey: row.attachment_key ?? null,
     score: row.score,
     feedback: row.feedback,

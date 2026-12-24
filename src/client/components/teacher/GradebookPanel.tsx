@@ -1,22 +1,83 @@
-import { AlertTriangle, BarChart3, CheckCircle2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
-import type { GradebookResponse, GradebookStudentRow, SchoolClassSummary } from "../../../shared/types";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  BarChart3,
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Search,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import type {
+  GradebookAssignmentSummary,
+  GradebookResponse,
+  GradebookStudentRow,
+  SchoolClassSummary,
+} from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { fetchClassGradebook } from "../../lib/api";
+import { fetchClassGradebook, gradeSubmission } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
+  selectedClassId?: string;
+  onSelectClassId?: (classId: string) => void;
+  onOpenAssignmentGrading?: (assignmentId: string, studentId?: string) => void;
+  onCreateRemediationLesson?: (topic: string, classId: string) => void;
 }
 
-export function GradebookPanel({ classes }: GradebookPanelProps) {
+type SortKey = "name" | "avgDesc" | "avgAsc" | "completionDesc";
+
+function sanitizeCsvCell(value: string | number | null | undefined): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const escaped = formulaSafe.replace(/"/g, '""');
+  return `"${escaped}"`;
+}
+
+export function GradebookPanel({
+  classes,
+  selectedClassId: controlledClassId,
+  onSelectClassId,
+  onOpenAssignmentGrading,
+  onCreateRemediationLesson,
+}: GradebookPanelProps) {
   const { t, pick } = useI18n();
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id ?? "");
+  const [localClassId, setLocalClassId] = useState<string>(
+    controlledClassId || classes[0]?.id || "",
+  );
+  const selectedClassId =
+    controlledClassId && classes.some((c) => c.id === controlledClassId)
+      ? controlledClassId
+      : localClassId;
+
+  const setSelectedClassId = (nextId: string) => {
+    setLocalClassId(nextId);
+    onSelectClassId?.(nextId);
+  };
+
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Filter / sort state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<SortKey>("name");
+  const [masteryFilter, setMasteryFilter] = useState<string>("all");
+
+  // Inline grading popover state
+  const [inlineCell, setInlineCell] = useState<{
+    student: GradebookStudentRow;
+    assignment: GradebookAssignmentSummary;
+    submissionId: string;
+    score: string;
+    feedback: string;
+  } | null>(null);
+  const [savingInline, setSavingInline] = useState(false);
+  const [inlineError, setInlineError] = useState<string | null>(null);
 
   const loadGradebook = useCallback(
     async (clsId: string, signal?: AbortSignal) => {
@@ -41,71 +102,183 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
 
   useEffect(() => {
     if (!selectedClassId && classes[0]?.id) {
-      setSelectedClassId(classes[0].id);
+      setLocalClassId(classes[0].id);
     }
   }, [classes, selectedClassId]);
 
   useEffect(() => {
     if (!selectedClassId) return;
+    setInlineCell(null);
     const controller = new AbortController();
     void loadGradebook(selectedClassId, controller.signal);
     return () => controller.abort();
   }, [selectedClassId, loadGradebook]);
 
-  const masteryBadge = (level: GradebookStudentRow["masteryLevel"]) => {
+  const filteredStudents = useMemo(() => {
+    if (!gradebook) return [];
+    const q = searchQuery.trim().toLowerCase();
+    const list = gradebook.students.filter((st) => {
+      if (masteryFilter !== "all" && st.masteryLevel !== masteryFilter) return false;
+      if (!q) return true;
+      return (
+        st.displayName.toLowerCase().includes(q) ||
+        st.displayNameEn.toLowerCase().includes(q)
+      );
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === "avgDesc") return (b.averageScore ?? -1) - (a.averageScore ?? -1);
+      if (sortBy === "avgAsc") return (a.averageScore ?? 999) - (b.averageScore ?? 999);
+      if (sortBy === "completionDesc") return b.completionRate - a.completionRate;
+      return a.displayName.localeCompare(b.displayName);
+    });
+  }, [gradebook, masteryFilter, searchQuery, sortBy]);
+
+  const distribution = useMemo(() => {
+    const counts = { excellent: 0, proficient: 0, developing: 0, needsSupport: 0 };
+    if (!gradebook) return counts;
+    for (const st of gradebook.students) {
+      if (st.masteryLevel === "excellent") counts.excellent += 1;
+      else if (st.masteryLevel === "proficient") counts.proficient += 1;
+      else if (st.masteryLevel === "developing") counts.developing += 1;
+      else if (st.masteryLevel === "needs-support") counts.needsSupport += 1;
+    }
+    return counts;
+  }, [gradebook]);
+
+  function handleExportCsv() {
+    if (!gradebook) return;
+    const activeCls = classes.find((c) => c.id === selectedClassId);
+    const headers = [
+      t.teacher.gbStudentCol,
+      ...gradebook.assignments.map((a) => `${pick(a.titleZh, a.titleEn)} (/${a.maxScore})`),
+      `${t.teacher.gbAverageCol} (%)`,
+      `${t.teacher.gbCompletionCol} (%)`,
+      t.teacher.gbMasteryCol,
+    ];
+    const rows = filteredStudents.map((st) => [
+      pick(st.displayName, st.displayNameEn),
+      ...gradebook.assignments.map((a) => {
+        const cell = st.scores[a.id];
+        if (cell?.score !== null && cell?.score !== undefined) return cell.score;
+        if (cell?.status === "late") return t.common.submissionLate;
+        if (cell?.status === "submitted") return t.common.submissionSubmitted;
+        return "";
+      }),
+      st.averageScore !== null ? st.averageScore : "",
+      st.completionRate,
+      masteryText(st.masteryLevel),
+    ]);
+    const csvLines = [headers, ...rows].map((row) => row.map(sanitizeCsvCell).join(","));
+    const blob = new Blob(["\uFEFF" + csvLines.join("\r\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const safeName = (activeCls ? pick(activeCls.className, activeCls.classNameEn) : "gradebook")
+      .replace(/[^\w\u4e00-\u9fa5-]+/g, "_");
+    link.href = url;
+    link.download = `${safeName}_gradebook.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleSaveInlineGrade(e: FormEvent) {
+    e.preventDefault();
+    if (!inlineCell) return;
+    const numeric = Number(inlineCell.score);
+    if (Number.isNaN(numeric) || numeric < 0 || numeric > inlineCell.assignment.maxScore) {
+      setInlineError(t.errors.INVALID_SCORE);
+      return;
+    }
+    setSavingInline(true);
+    setInlineError(null);
+    try {
+      await gradeSubmission(inlineCell.submissionId, {
+        score: numeric,
+        feedback: inlineCell.feedback.trim(),
+      });
+      setInlineCell(null);
+      await loadGradebook(selectedClassId);
+    } catch (err) {
+      setInlineError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSavingInline(false);
+    }
+  }
+
+  const masteryText = (level: GradebookStudentRow["masteryLevel"]) => {
     switch (level) {
       case "excellent":
-        return (
-          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-            {t.teacher.gbMasteryExcellent}
-          </span>
-        );
+        return t.teacher.gbMasteryExcellent;
       case "proficient":
-        return (
-          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-semibold text-sky-700">
-            {t.teacher.gbMasteryProficient}
-          </span>
-        );
+        return t.teacher.gbMasteryProficient;
       case "developing":
-        return (
-          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-            {t.teacher.gbMasteryDeveloping}
-          </span>
-        );
+        return t.teacher.gbMasteryDeveloping;
       case "needs-support":
-        return (
-          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
-            {t.teacher.gbMasteryNeedsSupport}
-          </span>
-        );
+        return t.teacher.gbMasteryNeedsSupport;
       default:
-        return (
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-500">
-            {t.teacher.gbMasteryNoData}
-          </span>
-        );
+        return t.teacher.gbMasteryNoData;
     }
   };
 
+  const masteryBadge = (level: GradebookStudentRow["masteryLevel"]) => {
+    const cls =
+      level === "excellent"
+        ? "bg-emerald-100 text-emerald-700"
+        : level === "proficient"
+          ? "bg-sky-100 text-sky-700"
+          : level === "developing"
+            ? "bg-amber-100 text-amber-800"
+            : level === "needs-support"
+              ? "bg-rose-100 text-rose-700"
+              : "bg-slate-100 text-slate-500";
+    return (
+      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
+        {masteryText(level)}
+      </span>
+    );
+  };
+
+  const heatmapPillClass = (score: number, maxScore: number) => {
+    const pct = maxScore > 0 ? (score / maxScore) * 100 : 0;
+    if (pct >= 90) return "border-emerald-200 bg-emerald-50 text-emerald-700";
+    if (pct >= 80) return "border-sky-200 bg-sky-50 text-sky-700";
+    if (pct >= 60) return "border-amber-200 bg-amber-50 text-amber-800";
+    return "border-rose-200 bg-rose-50 text-rose-700";
+  };
+
   return (
-    <div className="space-y-6">
-      {/* Header & Class Selector */}
+    <div className="space-y-5">
+      {/* Header & Class Selector + Export CSV */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-5 py-3.5 shadow-2xs">
         <div className="flex items-center gap-2">
           <BarChart3 className="h-5 w-5 text-indigo-600" />
           <h2 className="text-base font-semibold text-slate-900">{t.teacher.gbTitle}</h2>
         </div>
-        <select
-          value={selectedClassId}
-          onChange={(e) => setSelectedClassId(e.target.value)}
-          className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm font-medium text-slate-800"
-        >
-          {classes.map((cls) => (
-            <option key={cls.id} value={cls.id}>
-              {pick(cls.className, cls.classNameEn)}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={selectedClassId}
+            onChange={(e) => setSelectedClassId(e.target.value)}
+            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-800"
+          >
+            {classes.map((cls) => (
+              <option key={cls.id} value={cls.id}>
+                {pick(cls.className, cls.classNameEn)}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            disabled={!gradebook || filteredStudents.length === 0}
+            onClick={handleExportCsv}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+          >
+            <Download className="h-3.5 w-3.5 text-indigo-600" />
+            <span>{t.teacher.gbExportCsvBtn}</span>
+          </button>
+        </div>
       </div>
 
       {loadError && (
@@ -128,8 +301,8 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
         ) : null
       ) : (
         <>
-          {/* Summary KPIs */}
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          {/* Summary KPIs & Score Distribution */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <p className="text-xs text-slate-500">{t.teacher.gbClassAvg}</p>
               <p className="mt-1 text-2xl font-bold text-indigo-700 tabular-nums">
@@ -154,68 +327,189 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                 {gradebook.totalAssignments}
               </p>
             </div>
+            <div className="col-span-2 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-1">
+              <p className="text-xs text-slate-500">{t.teacher.gbScoreDistributionTitle}</p>
+              <div className="mt-2 flex flex-wrap gap-1 text-[10px] font-semibold tabular-nums">
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                  ≥90: {distribution.excellent}
+                </span>
+                <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
+                  80+: {distribution.proficient}
+                </span>
+                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                  60+: {distribution.developing}
+                </span>
+                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">
+                  &lt;60: {distribution.needsSupport}
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* Score Matrix */}
-          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse text-left text-xs">
-                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3 font-semibold">{t.teacher.gbStudentCol}</th>
-                    {gradebook.assignments.map((asg) => (
-                      <th key={asg.id} className="px-3 py-3 font-semibold">
-                        <div className="max-w-[140px] truncate" title={pick(asg.titleZh, asg.titleEn)}>
-                          {pick(asg.titleZh, asg.titleEn)}
-                        </div>
-                        <div className="text-[10px] font-normal text-slate-400 tabular-nums">
-                          /{asg.maxScore} ·{" "}
-                          {asg.averageScore !== null
-                            ? `${t.common.avgPrefix} ${asg.averageScore}`
-                            : "—"}
-                        </div>
-                      </th>
-                    ))}
-                    <th className="px-3 py-3 font-semibold">{t.teacher.gbAverageCol}</th>
-                    <th className="px-3 py-3 font-semibold">{t.teacher.gbCompletionCol}</th>
-                    <th className="px-4 py-3 font-semibold">{t.teacher.gbMasteryCol}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {gradebook.students.map((st) => (
-                    <tr key={st.studentId} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-medium text-slate-900">
-                        {pick(st.displayName, st.displayNameEn)}
-                      </td>
-                      {gradebook.assignments.map((asg) => {
-                        const cell = st.scores[asg.id];
-                        return (
-                          <td key={asg.id} className="px-3 py-3 tabular-nums">
-                            {cell?.score !== null && cell?.score !== undefined ? (
-                              <span className="font-semibold text-slate-900">{cell.score}</span>
-                            ) : cell?.status === "submitted" || cell?.status === "late" ? (
-                              <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700">
-                                {t.common.submissionSubmitted}
-                              </span>
-                            ) : (
-                              <span className="text-slate-400">—</span>
-                            )}
-                          </td>
-                        );
-                      })}
-                      <td className="px-3 py-3 font-semibold text-indigo-700 tabular-nums">
-                        {st.averageScore !== null ? `${st.averageScore}%` : "—"}
-                      </td>
-                      <td className="px-3 py-3 text-slate-600 tabular-nums">
-                        {st.completionRate}%
-                      </td>
-                      <td className="px-4 py-3">{masteryBadge(st.masteryLevel)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+          {/* Search, Sort & Mastery Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+            <div className="relative min-w-[180px] flex-1 max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.teacher.gbSearchPlaceholder}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
             </div>
-          </section>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={masteryFilter}
+                onChange={(e) => setMasteryFilter(e.target.value)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              >
+                <option value="all">{t.teacher.gbFilterMasteryAll}</option>
+                <option value="excellent">{t.teacher.gbMasteryExcellent}</option>
+                <option value="proficient">{t.teacher.gbMasteryProficient}</option>
+                <option value="developing">{t.teacher.gbMasteryDeveloping}</option>
+                <option value="needs-support">{t.teacher.gbMasteryNeedsSupport}</option>
+              </select>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as SortKey)}
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              >
+                <option value="name">{t.teacher.gbSortName}</option>
+                <option value="avgDesc">{t.teacher.gbSortAvgDesc}</option>
+                <option value="avgAsc">{t.teacher.gbSortAvgAsc}</option>
+                <option value="completionDesc">{t.teacher.gbSortCompletionDesc}</option>
+              </select>
+            </div>
+          </div>
+
+          {gradebook.assignments.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/40 p-6 text-center text-xs font-medium text-amber-800">
+              {t.teacher.gbDraftOnlyHint}
+            </div>
+          ) : (
+            /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
+            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+              <div className="max-h-[540px] overflow-auto">
+                <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                  <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-slate-600 shadow-2xs">
+                    <tr>
+                      <th className="sticky left-0 z-30 bg-slate-50 px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
+                        {t.teacher.gbStudentCol}
+                      </th>
+                      {gradebook.assignments.map((asg) => (
+                        <th key={asg.id} className="px-3 py-3 font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => onOpenAssignmentGrading?.(asg.id)}
+                            className="group max-w-[140px] truncate text-left hover:text-indigo-700"
+                            title={pick(asg.titleZh, asg.titleEn)}
+                          >
+                            {pick(asg.titleZh, asg.titleEn)}
+                          </button>
+                          <div className="text-[10px] font-normal text-slate-400 tabular-nums">
+                            /{asg.maxScore} ·{" "}
+                            {asg.averageScore !== null
+                              ? `${t.common.avgPrefix} ${asg.averageScore}`
+                              : "—"}
+                          </div>
+                        </th>
+                      ))}
+                      <th className="px-3 py-3 font-semibold">{t.teacher.gbAverageCol}</th>
+                      <th className="px-3 py-3 font-semibold">{t.teacher.gbCompletionCol}</th>
+                      <th className="px-4 py-3 font-semibold">{t.teacher.gbMasteryCol}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredStudents.map((st) => (
+                      <tr key={st.studentId} className="group hover:bg-slate-50/70">
+                        <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-slate-50">
+                          {pick(st.displayName, st.displayNameEn)}
+                        </td>
+                        {gradebook.assignments.map((asg) => {
+                          const cell = st.scores[asg.id];
+                          const clickable = Boolean(cell?.submissionId);
+                          return (
+                            <td key={asg.id} className="px-3 py-2.5 tabular-nums">
+                              {cell?.score !== null && cell?.score !== undefined ? (
+                                <button
+                                  type="button"
+                                  disabled={!clickable}
+                                  onClick={() => {
+                                    if (!cell.submissionId) return;
+                                    setInlineError(null);
+                                    setInlineCell({
+                                      student: st,
+                                      assignment: asg,
+                                      submissionId: cell.submissionId,
+                                      score: String(cell.score),
+                                      feedback: "",
+                                    });
+                                  }}
+                                  className={`inline-flex min-w-[42px] items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition ${heatmapPillClass(cell.score, asg.maxScore)} ${
+                                    clickable ? "cursor-pointer hover:ring-2 hover:ring-indigo-300" : ""
+                                  }`}
+                                >
+                                  {cell.score}
+                                </button>
+                              ) : cell?.status === "late" ? (
+                                <button
+                                  type="button"
+                                  disabled={!clickable}
+                                  onClick={() => {
+                                    if (!cell.submissionId) return;
+                                    setInlineError(null);
+                                    setInlineCell({
+                                      student: st,
+                                      assignment: asg,
+                                      submissionId: cell.submissionId,
+                                      score: "",
+                                      feedback: "",
+                                    });
+                                  }}
+                                  className="rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                                >
+                                  {t.common.submissionLate}
+                                </button>
+                              ) : cell?.status === "submitted" ? (
+                                <button
+                                  type="button"
+                                  disabled={!clickable}
+                                  onClick={() => {
+                                    if (!cell.submissionId) return;
+                                    setInlineError(null);
+                                    setInlineCell({
+                                      student: st,
+                                      assignment: asg,
+                                      submissionId: cell.submissionId,
+                                      score: "",
+                                      feedback: "",
+                                    });
+                                  }}
+                                  className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
+                                >
+                                  {t.common.submissionSubmitted}
+                                </button>
+                              ) : (
+                                <span className="text-slate-300">—</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="px-3 py-3 font-semibold text-indigo-700 tabular-nums">
+                          {st.averageScore !== null ? `${st.averageScore}%` : "—"}
+                        </td>
+                        <td className="px-3 py-3 text-slate-600 tabular-nums">
+                          {st.completionRate}%
+                        </td>
+                        <td className="px-4 py-3">{masteryBadge(st.masteryLevel)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
 
           {/* Weak-Point & Mastery Insights */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
@@ -258,12 +552,128 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                         ))}
                       </div>
                     )}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                      {onOpenAssignmentGrading && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenAssignmentGrading(wp.assignmentId)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+                        >
+                          <span>{t.teacher.gbGoToGradingBtn}</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      )}
+                      {onCreateRemediationLesson && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onCreateRemediationLesson(
+                              wp.knowledgeGaps[0] || pick(wp.titleZh, wp.titleEn),
+                              selectedClassId,
+                            )
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                        >
+                          <BookOpen className="h-3 w-3" />
+                          <span>{t.teacher.gbCreateRemediationBtn}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
             )}
           </section>
         </>
+      )}
+
+      {/* Inline Quick Grading Popover Modal */}
+      {inlineCell && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">{t.teacher.gbInlineGradeTitle}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {pick(inlineCell.student.displayName, inlineCell.student.displayNameEn)} ·{" "}
+                  {pick(inlineCell.assignment.titleZh, inlineCell.assignment.titleEn)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInlineCell(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveInlineGrade} className="mt-3.5 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.subScoreLabel} (0 - {inlineCell.assignment.maxScore})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={inlineCell.assignment.maxScore}
+                  step="0.5"
+                  required
+                  value={inlineCell.score}
+                  onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.subFeedbackLabel}
+                </label>
+                <textarea
+                  rows={3}
+                  value={inlineCell.feedback}
+                  onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
+                  placeholder={t.teacher.subFeedbackPlaceholder}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+                />
+              </div>
+              {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                {onOpenAssignmentGrading ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const asgId = inlineCell.assignment.id;
+                      const stuId = inlineCell.student.studentId;
+                      setInlineCell(null);
+                      onOpenAssignmentGrading(asgId, stuId);
+                    }}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                  >
+                    <span>{t.teacher.gbGoToGradingBtn}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInlineCell(null)}
+                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    {t.confirm.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingInline || !inlineCell.score.trim()}
+                    className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {savingInline ? t.common.saving : t.teacher.subConfirmGradeBtn}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

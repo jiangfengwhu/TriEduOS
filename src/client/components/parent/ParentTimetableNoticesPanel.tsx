@@ -1,8 +1,10 @@
-import { Calendar, CalendarCheck, Megaphone, Pin } from "lucide-react";
+import { Calendar, CalendarCheck, CheckCircle2, Megaphone, Pin } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DayOfWeek, ParentChildHubResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface ParentTimetableNoticesPanelProps {
@@ -11,6 +13,7 @@ interface ParentTimetableNoticesPanelProps {
   hubError?: string | null;
   hasLinkedChild?: boolean;
   onRetry?: () => void;
+  onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
 }
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -26,10 +29,36 @@ export function ParentTimetableNoticesPanel({
   hubError,
   hasLinkedChild,
   onRetry,
+  onAnnouncementAcknowledged,
 }: ParentTimetableNoticesPanelProps) {
   const { locale, t, pick } = useI18n();
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
+  const [ackingId, setAckingId] = useState<string | null>(null);
+  const [ackError, setAckError] = useState<string | null>(null);
+  const [localAckMap, setLocalAckMap] = useState<Record<string, string>>({});
+
+  async function handleConfirmReceipt(announcementId: string) {
+    setAckingId(announcementId);
+    setAckError(null);
+    const optimisticTs = new Date().toISOString();
+    setLocalAckMap((prev) => ({ ...prev, [announcementId]: optimisticTs }));
+    try {
+      const res = await acknowledgeAnnouncement(announcementId);
+      setLocalAckMap((prev) => ({ ...prev, [announcementId]: res.acknowledgedAt }));
+      onAnnouncementAcknowledged?.(announcementId, res.acknowledgedAt);
+    } catch (err) {
+      // Rollback optimistic update
+      setLocalAckMap((prev) => {
+        const next = { ...prev };
+        delete next[announcementId];
+        return next;
+      });
+      setAckError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setAckingId(null);
+    }
+  }
 
   const dayLabel = (day: DayOfWeek): string => {
     const map: Record<DayOfWeek, string> = {
@@ -257,35 +286,71 @@ export function ParentTimetableNoticesPanel({
             <Megaphone className="h-5 w-5 text-amber-600" />
             <h2 className="text-base font-semibold text-slate-900">{t.parent.noticesTitle}</h2>
           </div>
+          {ackError && (
+            <p className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {ackError}
+            </p>
+          )}
           <div className="space-y-3">
             {hub.announcements.length === 0 ? (
               <p className="text-sm text-slate-500">{t.common.noData}</p>
             ) : (
-              hub.announcements.map((ann) => (
-                <article
-                  key={ann.id}
-                  className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      {pick(ann.titleZh, ann.titleEn)}
-                    </h3>
-                    {ann.isPinned && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                        <Pin className="h-3 w-3" />
-                        {t.teacher.annPinnedBadge}
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                    {pick(ann.bodyZh, ann.bodyEn)}
-                  </p>
-                  <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
-                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
-                    {formatLocalDate(ann.publishedAt, locale)}
-                  </p>
-                </article>
-              ))
+              hub.announcements.map((ann) => {
+                const isAcked = Boolean(ann.acknowledgedByMe || localAckMap[ann.id]);
+                const ackTime = ann.acknowledgedAt ?? localAckMap[ann.id] ?? null;
+                return (
+                  <article
+                    key={ann.id}
+                    className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        {pick(ann.titleZh, ann.titleEn)}
+                      </h3>
+                      {ann.isPinned && (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          <Pin className="h-3 w-3" />
+                          {t.teacher.annPinnedBadge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                      {pick(ann.bodyZh, ann.bodyEn)}
+                    </p>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-slate-400 tabular-nums">
+                        {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                        {formatLocalDate(ann.publishedAt, locale)}
+                      </p>
+                      {isAcked ? (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>{t.parent.receiptConfirmedBadge}</span>
+                          {ackTime && (
+                            <span className="font-normal text-emerald-600">
+                              · {formatLocalDate(ackTime, locale)}
+                            </span>
+                          )}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={ackingId === ann.id}
+                          onClick={() => void handleConfirmReceipt(ann.id)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3 w-3" />
+                          <span>
+                            {ackingId === ann.id
+                              ? t.parent.confirmingReceiptBtn
+                              : t.parent.confirmReceiptBtn}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
             )}
           </div>
         </section>

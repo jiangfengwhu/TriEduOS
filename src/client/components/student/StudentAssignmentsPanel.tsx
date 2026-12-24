@@ -6,17 +6,20 @@ import {
   Paperclip,
   Send,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
   submitStudentAssignment,
-  uploadStorageMaterial,
+  uploadStorageFile,
 } from "../../lib/api";
+
+const MAX_STUDENT_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 interface StudentAssignmentsPanelProps {
   assignments: StudentAssignmentDetail[];
@@ -40,9 +43,10 @@ export function StudentAssignmentsPanel({
   const [answerText, setAnswerText] = useState("");
   const [quizAnswers, setQuizAnswers] = useState<Record<string, string>>({});
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
+  const [attachmentTouched, setAttachmentTouched] = useState(false);
 
-  const [attachFilename, setAttachFilename] = useState("");
-  const [attachContent, setAttachContent] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -73,35 +77,61 @@ export function StudentAssignmentsPanel({
     }
     setQuizAnswers(qMap);
     setAttachmentKey(asg.submissionAttachmentKey ?? null);
-    setAttachFilename("");
-    setAttachContent("");
+    setAttachmentTouched(false);
     setNotice(null);
     setError(null);
   }
 
   // Sync initial editor state when first assignment is shown
   const effectiveSelected = activeAsg;
+  const currentAttachmentKey =
+    selectedId === effectiveSelected?.id || attachmentTouched
+      ? attachmentKey
+      : (effectiveSelected?.submissionAttachmentKey ?? null);
 
-  async function handleUploadAttachment() {
-    if (!effectiveSelected || !attachFilename.trim() || !attachContent.trim()) return;
-    setUploading(true);
+  async function handleUploadFile(file: File | null | undefined) {
+    if (!effectiveSelected || !file) return;
     setError(null);
+    setNotice(null);
+    if (file.size > MAX_STUDENT_UPLOAD_BYTES) {
+      setError(t.student.uploadFileTooLarge);
+      return;
+    }
+    if (selectedId !== effectiveSelected.id) {
+      selectAssignment(effectiveSelected);
+    }
+    setUploading(true);
     try {
-      const res = await uploadStorageMaterial({
+      const res = await uploadStorageFile({
+        file,
         category: "homework",
         scopeId: effectiveSelected.id,
-        filename: attachFilename.trim(),
-        contentType: "text/plain; charset=utf-8",
-        content: attachContent,
       });
       setAttachmentKey(res.object.key);
-      setAttachFilename("");
-      setAttachContent("");
+      setAttachmentTouched(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  }
+
+  function handleDropFile(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    void handleUploadFile(file);
+  }
+
+  function handleRemoveAttachment() {
+    if (!effectiveSelected) return;
+    if (selectedId !== effectiveSelected.id) {
+      selectAssignment(effectiveSelected);
+    }
+    setAttachmentKey(null);
+    setAttachmentTouched(true);
+    setNotice(t.student.attachmentRemovedNotice);
   }
 
   async function handleSubmit() {
@@ -115,10 +145,16 @@ export function StudentAssignmentsPanel({
         .filter((item) => item.answer.length > 0);
 
       await submitStudentAssignment(effectiveSelected.id, {
-        content: answerText.trim(),
+        content:
+          selectedId === effectiveSelected.id
+            ? answerText.trim()
+            : effectiveSelected.submissionContent,
         quizAnswers: structured,
-        attachmentKey,
+        attachmentKey: attachmentTouched
+          ? attachmentKey
+          : (effectiveSelected.submissionAttachmentKey ?? undefined),
       });
+      setAttachmentTouched(false);
       setNotice(t.student.submitSuccess);
       await onRefresh();
     } catch (err) {
@@ -375,6 +411,42 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
+              {/* Grading Rubric & Per-Criterion Scores */}
+              {effectiveSelected.rubric.length > 0 && (
+                <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <h4 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-700">
+                    {t.student.rubricTitle}
+                  </h4>
+                  <div className="space-y-1.5">
+                    {effectiveSelected.rubric.map((item, idx) => {
+                      const earned = effectiveSelected.rubricScores?.find(
+                        (rs) => rs.criterion === item.criterion,
+                      );
+                      return (
+                        <div
+                          key={`${item.criterion}-${idx}`}
+                          className="flex items-start justify-between gap-3 rounded-lg bg-white px-3 py-2 text-xs shadow-2xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900">{item.criterion}</p>
+                            {item.description && (
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                {item.description}
+                              </p>
+                            )}
+                          </div>
+                          <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
+                            {earned
+                              ? `${t.student.rubricEarnedLabel} ${earned.score}/${item.maxPoints}`
+                              : `${item.maxPoints} ${t.teacher.asgPointsUnit}`}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* Structured Quiz Questions */}
               {effectiveSelected.questions.length > 0 && (
                 <div className="mt-4 space-y-3">
@@ -438,63 +510,67 @@ export function StudentAssignmentsPanel({
                 />
               </div>
 
-              {/* Optional R2 File Attachment */}
+              {/* Optional Real File Attachment Dropzone */}
               {effectiveSelected.submissionStatus !== "graded" && (
-                <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5">
-                  <p className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+                <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-700">
                     <Paperclip className="h-3.5 w-3.5 text-emerald-600" />
                     {t.student.attachFileTitle}
                   </p>
-                  <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={handleDropFile}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-4 text-center transition ${
+                      isDragging
+                        ? "border-emerald-500 bg-emerald-50/70"
+                        : "border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/30"
+                    }`}
+                  >
+                    <Upload className="h-5 w-5 text-emerald-600" />
+                    <p className="mt-1.5 text-xs font-medium text-slate-700">
+                      {uploading ? t.student.uploadingAttach : t.student.uploadFileDropHint}
+                    </p>
                     <input
-                      type="text"
-                      value={attachFilename}
-                      onChange={(e) => setAttachFilename(e.target.value)}
-                      placeholder={t.student.attachFilenamePlaceholder}
-                      className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-emerald-500 focus:outline-none sm:col-span-2"
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.doc,.docx,.ppt,.pptx,.csv,.json"
+                      disabled={uploading}
+                      onChange={(e) => void handleUploadFile(e.target.files?.[0])}
+                      className="hidden"
                     />
-                    <button
-                      type="button"
-                      disabled={uploading || !attachFilename.trim() || !attachContent.trim()}
-                      onClick={() => void handleUploadAttachment()}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50"
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      {uploading ? t.student.uploadingAttach : t.student.uploadAttachBtn}
-                    </button>
                   </div>
-                  <textarea
-                    rows={2}
-                    value={attachContent}
-                    onChange={(e) => setAttachContent(e.target.value)}
-                    placeholder={t.student.attachContentPlaceholder}
-                    className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-emerald-500 focus:outline-none"
-                  />
                 </div>
               )}
 
-              {(selectedId === effectiveSelected.id
-                ? attachmentKey
-                : effectiveSelected.submissionAttachmentKey) && (
-                <div className="mt-3 flex items-center gap-2 text-xs text-emerald-700">
-                  <Paperclip className="h-3.5 w-3.5" />
-                  <span className="font-semibold">{t.student.attachedFileLabel}:</span>
-                  <a
-                    href={buildStorageDownloadUrl(
-                      (selectedId === effectiveSelected.id
-                        ? attachmentKey
-                        : effectiveSelected.submissionAttachmentKey)!,
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline"
-                  >
-                    {(selectedId === effectiveSelected.id
-                      ? attachmentKey
-                      : effectiveSelected.submissionAttachmentKey)!
-                      .split("/")
-                      .pop()}
-                  </a>
+              {currentAttachmentKey && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-100 bg-emerald-50/50 px-3 py-2 text-xs text-emerald-800">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                    <span className="shrink-0 font-semibold">{t.student.attachedFileLabel}:</span>
+                    <a
+                      href={buildStorageDownloadUrl(currentAttachmentKey, "inline")}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="truncate underline"
+                    >
+                      {currentAttachmentKey.split("/").pop()}
+                    </a>
+                  </div>
+                  {effectiveSelected.submissionStatus !== "graded" && (
+                    <button
+                      type="button"
+                      onClick={handleRemoveAttachment}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-600 hover:bg-rose-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>{t.student.removeAttachmentBtn}</span>
+                    </button>
+                  )}
                 </div>
               )}
 

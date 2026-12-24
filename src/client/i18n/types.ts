@@ -478,6 +478,96 @@ export interface TranslationDictionary {
     messagesSendBtn: string;
     messagesSendingBtn: string;
     messagesStudentLabel: string;
+    // Batch 2: Compact Header, Roster & Link Codes
+    expandStatsBtn: string;
+    collapseStatsBtn: string;
+    quickNewAssignmentBtn: string;
+    rosterToggleBtn: string;
+    rosterSearchPlaceholder: string;
+    rosterEmpty: string;
+    rosterParentCodeBtn: string;
+    rosterGenerateCodeBtn: string;
+    rosterCopyInviteBtn: string;
+    rosterInviteTemplate: string;
+    rosterNoActiveCode: string;
+    // Batch 2: Lesson Prep Editor & File Upload
+    lpAddPhaseBtn: string;
+    lpPhaseLabel: string;
+    lpDurationShortLabel: string;
+    lpActivityLabel: string;
+    lpAddExerciseBtn: string;
+    lpExercisePromptLabel: string;
+    lpExerciseHintLabel: string;
+    uploadDropzoneHint: string;
+    uploadFileTooLarge: string;
+    uploadQuickTextToggle: string;
+    uploadFileModeToggle: string;
+    // Batch 2: Grading Split-Pane, Batch AI, Quiz Inspection & Rubric Editor
+    asgNewDrawerBtn: string;
+    asgQuestionCountLabel: string;
+    asgAddQuestionBtn: string;
+    asgQuestionPromptPlaceholder: string;
+    asgQuestionAnswerKeyPlaceholder: string;
+    asgQuestionPointsLabel: string;
+    asgAddRubricBtn: string;
+    asgRubricCriterionPlaceholder: string;
+    asgRubricDescPlaceholder: string;
+    asgRubricPointsLabel: string;
+    asgRubricSumLabel: string;
+    asgRubricMismatchWarn: string;
+    subFilterAll: string;
+    subFilterPending: string;
+    subFilterGraded: string;
+    subFilterLate: string;
+    subSearchPlaceholder: string;
+    subBatchAiBtn: string;
+    subBatchAiCancelBtn: string;
+    subBatchAiProgress: string;
+    subBatchConfirmBtn: string;
+    subSaveAndNextBtn: string;
+    subShortcutHint: string;
+    subUnsavedDraftBadge: string;
+    subQuizAnswersTitle: string;
+    subReferenceAnswerLabel: string;
+    subStudentAttachmentLabel: string;
+    subPreviewInlineBtn: string;
+    subDownloadAttachmentBtn: string;
+    subRubricGradingTitle: string;
+    subRubricAutoSumHint: string;
+    // Batch 2: Gradebook Heatmap, CSV, Inline Grading
+    gbExportCsvBtn: string;
+    gbSearchPlaceholder: string;
+    gbSortLabel: string;
+    gbSortName: string;
+    gbSortAvgDesc: string;
+    gbSortAvgAsc: string;
+    gbSortCompletionDesc: string;
+    gbFilterMasteryAll: string;
+    gbDraftOnlyHint: string;
+    gbInlineGradeTitle: string;
+    gbGoToGradingBtn: string;
+    gbCreateRemediationBtn: string;
+    gbScoreDistributionTitle: string;
+    // Batch 2: Attendance Range & Timetable 2D Grid
+    attRangeFromLabel: string;
+    attRangeToLabel: string;
+    attApplyRangeBtn: string;
+    attClearRangeBtn: string;
+    attRecordsCount: string;
+    ttShowWeekendToggle: string;
+    ttClickEmptyHint: string;
+    ttInvalidTimeRange: string;
+    // Batch 2: Messages Search
+    messagesSearchPlaceholder: string;
+    // Batch 2: Announcement Receipts
+    annReceiptsProgress: string;
+    annViewReceiptsBtn: string;
+    annReceiptsModalTitle: string;
+    annReceiptsUnreadTab: string;
+    annReceiptsReadTab: string;
+    annReceiptsAllRead: string;
+    annReceiptsNoTargetParents: string;
+    annReceiptsAcknowledgedAt: string;
   };
   student: {
     welcomeTitle: string;
@@ -617,6 +707,13 @@ export interface TranslationDictionary {
     progressPracticeCompleted: string;
     progressAttendanceTitle: string;
     progressAttendanceEmpty: string;
+    // Batch 2: Student Rubric & File Upload
+    rubricTitle: string;
+    rubricEarnedLabel: string;
+    removeAttachmentBtn: string;
+    attachmentRemovedNotice: string;
+    uploadFileDropHint: string;
+    uploadFileTooLarge: string;
   };
   parent: {
     welcomeTitle: string;
@@ -705,6 +802,10 @@ export interface TranslationDictionary {
     hubLoadError: string;
     studentOnboardingTitle: string;
     studentOnboardingSubtitle: string;
+    // Batch 2: Announcement Receipt
+    confirmReceiptBtn: string;
+    confirmingReceiptBtn: string;
+    receiptConfirmedBadge: string;
   };
   textbooks: {
     title: string;

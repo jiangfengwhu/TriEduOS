@@ -1,10 +1,15 @@
-import { CheckCircle2, Megaphone, Pin, PinOff, Trash2 } from "lucide-react";
+import { CheckCircle2, Eye, Megaphone, Pin, PinOff, Trash2, Users, X } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { AnnouncementItem, SchoolClassSummary } from "../../../shared/types";
+import type {
+  AnnouncementItem,
+  AnnouncementReceiptsResponse,
+  SchoolClassSummary,
+} from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
   createAnnouncement,
   deleteAnnouncement,
+  fetchAnnouncementReceipts,
   listAnnouncements,
   toggleAnnouncementPin,
 } from "../../lib/api";
@@ -42,6 +47,10 @@ export function AnnouncementsPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [receiptModalAnn, setReceiptModalAnn] = useState<AnnouncementItem | null>(null);
+  const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
+  const [loadingReceipts, setLoadingReceipts] = useState(false);
+  const [receiptTab, setReceiptTab] = useState<"unread" | "read">("unread");
 
   const loadAnnouncements = useCallback(async () => {
     setLoading(true);
@@ -121,6 +130,22 @@ export function AnnouncementsPanel({
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleOpenReceipts(ann: AnnouncementItem) {
+    setReceiptModalAnn(ann);
+    setReceiptTab("unread");
+    setLoadingReceipts(true);
+    setReceiptsData(null);
+    setError(null);
+    try {
+      const data = await fetchAnnouncementReceipts(ann.id);
+      setReceiptsData(data);
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setLoadingReceipts(false);
     }
   }
 
@@ -350,15 +375,175 @@ export function AnnouncementsPanel({
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
                   {pick(ann.bodyZh, ann.bodyEn)}
                 </p>
-                <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
-                  {pick(ann.authorName, ann.authorNameEn)} ·{" "}
-                  {formatLocalDate(ann.publishedAt, locale)}
-                </p>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-400 tabular-nums">
+                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                    {formatLocalDate(ann.publishedAt, locale)}
+                  </p>
+                  {typeof ann.targetParentCount === "number" && (
+                    <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+                          {t.teacher.annReceiptsProgress
+                            .replace("{acked}", String(ann.acknowledgedCount ?? 0))
+                            .replace("{total}", String(ann.targetParentCount))}
+                        </span>
+                        {ann.targetParentCount > 0 && (
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
+                            <div
+                              className="h-full rounded-full bg-emerald-500 transition-all"
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  Math.round(
+                                    ((ann.acknowledgedCount ?? 0) / ann.targetParentCount) * 100,
+                                  ),
+                                )}%`,
+                              }}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenReceipts(ann)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                      >
+                        <Eye className="h-3 w-3" />
+                        <span>{t.teacher.annViewReceiptsBtn}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </article>
             ))}
           </div>
         )}
       </section>
+
+      {/* Announcement Receipts Drawer / Modal */}
+      {receiptModalAnn && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]">
+          <div className="flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-indigo-600" />
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {t.teacher.annReceiptsModalTitle}
+                  </h3>
+                </div>
+                <p className="mt-0.5 truncate text-xs text-slate-500">
+                  {pick(receiptModalAnn.titleZh, receiptModalAnn.titleEn)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReceiptModalAnn(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {loadingReceipts ? (
+              <p className="py-12 text-center text-sm text-slate-400">{t.common.loading}</p>
+            ) : !receiptsData || receiptsData.targetParentCount === 0 ? (
+              <p className="py-12 text-center text-sm text-slate-500">
+                {t.teacher.annReceiptsNoTargetParents}
+              </p>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setReceiptTab("unread")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      receiptTab === "unread"
+                        ? "bg-amber-600 text-white"
+                        : "text-slate-600 hover:bg-slate-200/70"
+                    }`}
+                  >
+                    {t.teacher.annReceiptsUnreadTab} ({receiptsData.unacknowledged.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptTab("read")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      receiptTab === "read"
+                        ? "bg-emerald-600 text-white"
+                        : "text-slate-600 hover:bg-slate-200/70"
+                    }`}
+                  >
+                    {t.teacher.annReceiptsReadTab} ({receiptsData.acknowledged.length})
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-5">
+                  {receiptTab === "unread" ? (
+                    receiptsData.unacknowledged.length === 0 ? (
+                      <p className="py-8 text-center text-sm font-medium text-emerald-700">
+                        {t.teacher.annReceiptsAllRead}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2">
+                        {receiptsData.unacknowledged.map((item) => (
+                          <li
+                            key={item.parentId}
+                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-amber-50/40 px-3.5 py-2.5 text-xs"
+                          >
+                            <div>
+                              <p className="font-semibold text-slate-900">
+                                {pick(item.parentName, item.parentNameEn)}
+                              </p>
+                              {item.studentNames.length > 0 && (
+                                <p className="mt-0.5 text-[11px] text-slate-500">
+                                  {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
+                                </p>
+                              )}
+                            </div>
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {t.teacher.annReceiptsUnreadTab}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : receiptsData.acknowledged.length === 0 ? (
+                    <p className="py-8 text-center text-sm text-slate-400">{t.common.noData}</p>
+                  ) : (
+                    <ul className="space-y-2">
+                      {receiptsData.acknowledged.map((item) => (
+                        <li
+                          key={item.parentId}
+                          className="flex items-center justify-between rounded-xl border border-emerald-100 bg-emerald-50/40 px-3.5 py-2.5 text-xs"
+                        >
+                          <div>
+                            <p className="font-semibold text-slate-900">
+                              {pick(item.parentName, item.parentNameEn)}
+                            </p>
+                            {item.studentNames.length > 0 && (
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
+                              </p>
+                            )}
+                          </div>
+                          {item.acknowledgedAt && (
+                            <span className="text-[11px] text-emerald-700 tabular-nums">
+                              {t.teacher.annReceiptsAcknowledgedAt}{" "}
+                              {formatLocalDate(item.acknowledgedAt, locale)}
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -183,6 +183,12 @@ export interface AssignmentRubricItem {
   description: string;
 }
 
+export interface RubricScoreItem {
+  criterion: string;
+  score: number;
+  maxPoints: number;
+}
+
 export interface AssignmentItem {
   id: string;
   courseId: string;
@@ -238,6 +244,28 @@ export interface AnnouncementItem {
   authorName: string;
   authorNameEn: string;
   publishedAt: string;
+  acknowledgedByMe?: boolean;
+  acknowledgedAt?: string | null;
+  acknowledgedCount?: number;
+  targetParentCount?: number;
+}
+
+export interface AnnouncementReceiptItem {
+  parentId: string;
+  parentName: string;
+  parentNameEn: string;
+  studentNames: string[];
+  studentNamesEn: string[];
+  acknowledged: boolean;
+  acknowledgedAt: string | null;
+}
+
+export interface AnnouncementReceiptsResponse {
+  announcementId: string;
+  acknowledgedCount: number;
+  targetParentCount: number;
+  acknowledged: AnnouncementReceiptItem[];
+  unacknowledged: AnnouncementReceiptItem[];
 }
 
 export interface HomeSchoolMessageItem {
@@ -417,6 +445,8 @@ export interface SubmissionItem {
   studentNameEn: string;
   studentEmail?: string;
   content: string;
+  quizAnswers?: QuizAnswerItem[];
+  rubricScores?: RubricScoreItem[];
   attachmentKey?: string | null;
   score: number | null;
   feedback: string | null;
@@ -600,6 +630,7 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   submissionId: string | null;
   submissionContent: string;
   quizAnswers: QuizAnswerItem[];
+  rubricScores?: RubricScoreItem[];
   submissionAttachmentKey: string | null;
   submissionStatus: "pending" | "submitted" | "graded" | "late";
   score: number | null;

@@ -17,6 +17,7 @@ import type {
   PracticeAnswerResult,
   PracticeQuestionItem,
   QuizAnswerItem,
+  RubricScoreItem,
   SchoolClassSummary,
   ScoreTrendPoint,
   StorageObjectSummary,
@@ -177,6 +178,7 @@ export class StudentLearningHubService {
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                 gc.class_name, gc.class_name_en,
                 s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
+                s.rubric_scores_json AS submission_rubric_scores_json,
                 s.attachment_key AS submission_attachment_key, s.status AS submission_status,
                 s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
                 s.submitted_at, s.graded_at
@@ -224,6 +226,7 @@ export class StudentLearningHubService {
         submissionId: row.submission_id ?? null,
         submissionContent: row.submission_content ?? "",
         quizAnswers: safeParseJson<QuizAnswerItem[]>(row.submission_answers_json, []),
+        rubricScores: safeParseJson<RubricScoreItem[]>(row.submission_rubric_scores_json, []),
         submissionAttachmentKey: row.submission_attachment_key ?? null,
         submissionStatus: subStatus,
         score: row.score ?? null,
@@ -291,10 +294,10 @@ export class StudentLearningHubService {
 
     const existing = await db
       .prepare(
-        "SELECT id, status FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+        "SELECT id, status, attachment_key FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
       )
       .bind(assignmentId, student.id)
-      .first<{ id: string; status: string }>();
+      .first<{ id: string; status: string; attachment_key: string | null }>();
 
     if (existing && existing.status === "graded") {
       throw new WorkbenchError(
@@ -308,6 +311,8 @@ export class StudentLearningHubService {
     const isLate = Boolean(asg.due_at && now > asg.due_at);
     const status = isLate ? "late" : "submitted";
     const id = existing?.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
+    const nextAttachmentKey =
+      input.attachmentKey === undefined ? (existing?.attachment_key ?? null) : input.attachmentKey;
 
     await db
       .prepare(
@@ -316,7 +321,7 @@ export class StudentLearningHubService {
          ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
            content = excluded.content,
            answers_json = excluded.answers_json,
-           attachment_key = COALESCE(excluded.attachment_key, submissions.attachment_key),
+           attachment_key = excluded.attachment_key,
            status = excluded.status,
            submitted_at = excluded.submitted_at`,
       )
@@ -326,7 +331,7 @@ export class StudentLearningHubService {
         student.id,
         content,
         JSON.stringify(quizAnswers),
-        input.attachmentKey ?? null,
+        nextAttachmentKey,
         status,
         now,
       )
@@ -1638,6 +1643,7 @@ interface StudentAssignmentRow {
   submission_id: string | null;
   submission_content: string | null;
   submission_answers_json: string | null;
+  submission_rubric_scores_json?: string | null;
   submission_attachment_key: string | null;
   submission_status: "pending" | "submitted" | "graded" | "late" | null;
   score: number | null;

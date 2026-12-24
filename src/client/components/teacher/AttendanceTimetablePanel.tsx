@@ -3,8 +3,11 @@ import {
   CalendarClock,
   CheckCircle2,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Edit3,
+  Plus,
   PlusCircle,
   Save,
   Trash2,
@@ -34,9 +37,12 @@ interface AttendanceTimetablePanelProps {
   mode: "attendance" | "timetable";
   classes: SchoolClassSummary[];
   onRefreshDashboard: () => Promise<void>;
+  selectedClassId?: string;
+  onSelectClassId?: (classId: string) => void;
 }
 
 const DAYS_ORDER: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const WEEKDAYS_ORDER: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri"];
 
 const ATTENDANCE_STATUSES: Array<"present" | "late" | "absent" | "excused"> = [
   "present",
@@ -46,23 +52,40 @@ const ATTENDANCE_STATUSES: Array<"present" | "late" | "absent" | "excused"> = [
 ];
 
 function todayDateString(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 export function AttendanceTimetablePanel({
   mode,
   classes,
   onRefreshDashboard,
+  selectedClassId: controlledClassId,
+  onSelectClassId,
 }: AttendanceTimetablePanelProps) {
   const { t, pick } = useI18n();
   const confirm = useConfirm();
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id ?? "");
+  const [localClassId, setLocalClassId] = useState<string>(
+    controlledClassId || classes[0]?.id || "",
+  );
+  const selectedClassId =
+    controlledClassId && classes.some((c) => c.id === controlledClassId)
+      ? controlledClassId
+      : localClassId;
+
+  const setSelectedClassId = (nextId: string) => {
+    setLocalClassId(nextId);
+    onSelectClassId?.(nextId);
+  };
 
   useEffect(() => {
     if (!selectedClassId && classes[0]?.id) {
-      setSelectedClassId(classes[0].id);
+      setLocalClassId(classes[0].id);
     } else if (selectedClassId && !classes.some((c) => c.id === selectedClassId)) {
-      setSelectedClassId(classes[0]?.id ?? "");
+      setLocalClassId(classes[0]?.id ?? "");
     }
   }, [classes, selectedClassId]);
 
@@ -73,6 +96,9 @@ export function AttendanceTimetablePanel({
 
   // ---------------- Attendance State ----------------
   const [recordDate, setRecordDate] = useState<string>(todayDateString());
+  const [historyFromDate, setHistoryFromDate] = useState<string>("");
+  const [historyToDate, setHistoryToDate] = useState<string>("");
+  const [expandedHistoryDates, setExpandedHistoryDates] = useState<Record<string, boolean>>({});
   const [students, setStudents] = useState<ClassStudentSummary[]>([]);
   const [historyRecords, setHistoryRecords] = useState<AttendanceItem[]>([]);
   const [draftStatuses, setDraftStatuses] = useState<
@@ -90,7 +116,11 @@ export function AttendanceTimetablePanel({
     try {
       const [dayRes, historyRes] = await Promise.all([
         fetchClassAttendance(selectedClassId, recordDate),
-        fetchClassAttendance(selectedClassId),
+        fetchClassAttendance(selectedClassId, {
+          fromDate: historyFromDate || undefined,
+          toDate: historyToDate || undefined,
+          limit: 150,
+        }),
       ]);
       setStudents(dayRes.students);
       setHistoryRecords(historyRes.records);
@@ -114,7 +144,7 @@ export function AttendanceTimetablePanel({
     } finally {
       setLoadingAttendance(false);
     }
-  }, [pick, recordDate, selectedClassId, t]);
+  }, [historyFromDate, historyToDate, pick, recordDate, selectedClassId, t]);
 
   useEffect(() => {
     if (mode === "attendance" && selectedClassId) {
@@ -169,6 +199,7 @@ export function AttendanceTimetablePanel({
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [savingSlot, setSavingSlot] = useState(false);
   const [ttError, setTtError] = useState<string | null>(null);
+  const [showWeekend, setShowWeekend] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [dayOfWeek, setDayOfWeek] = useState<DayOfWeek>("Mon");
   const [periodLabel, setPeriodLabel] = useState("");
@@ -177,6 +208,12 @@ export function AttendanceTimetablePanel({
   const [subject, setSubject] = useState("");
   const [room, setRoom] = useState("");
   const [note, setNote] = useState("");
+
+  useEffect(() => {
+    // Reset editing state when switching classes to avoid editing a slot from another class
+    setEditingSlotId(null);
+    setTtError(null);
+  }, [selectedClassId]);
 
   useEffect(() => {
     if (activeClass?.subject && !editingSlotId && !subject) {
@@ -229,6 +266,10 @@ export function AttendanceTimetablePanel({
   async function handleSubmitSlot(e: FormEvent) {
     e.preventDefault();
     if (!selectedClassId || !subject.trim()) return;
+    if (startTime >= endTime) {
+      setTtError(t.teacher.ttInvalidTimeRange);
+      return;
+    }
     setSavingSlot(true);
     setTtError(null);
     try {
@@ -307,20 +348,42 @@ export function AttendanceTimetablePanel({
     }
   };
 
-  const slotsByDay = useMemo(() => {
-    const grouped: Record<DayOfWeek, TimetableSlot[]> = {
-      Mon: [],
-      Tue: [],
-      Wed: [],
-      Thu: [],
-      Fri: [],
-      Sat: [],
-      Sun: [],
-    };
-    for (const slot of slots) {
-      grouped[slot.dayOfWeek].push(slot);
+  const historyGroupedByDate = useMemo(() => {
+    const groups = new Map<string, AttendanceItem[]>();
+    for (const rec of historyRecords) {
+      const list = groups.get(rec.recordDate) ?? [];
+      list.push(rec);
+      groups.set(rec.recordDate, list);
     }
-    return grouped;
+    return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [historyRecords]);
+
+  const visibleDays = useMemo(() => {
+    const hasWeekendSlots = slots.some((s) => s.dayOfWeek === "Sat" || s.dayOfWeek === "Sun");
+    return showWeekend || hasWeekendSlots ? DAYS_ORDER : WEEKDAYS_ORDER;
+  }, [showWeekend, slots]);
+
+  const timeRows = useMemo(() => {
+    const rowMap = new Map<string, { startTime: string; endTime: string; periodLabel: string }>();
+    for (const slot of slots) {
+      const key = `${slot.startTime}-${slot.endTime}`;
+      if (!rowMap.has(key)) {
+        rowMap.set(key, {
+          startTime: slot.startTime,
+          endTime: slot.endTime,
+          periodLabel: slot.periodLabel,
+        });
+      }
+    }
+    if (rowMap.size === 0) {
+      return [
+        { startTime: "08:00", endTime: "08:45", periodLabel: "1" },
+        { startTime: "08:55", endTime: "09:40", periodLabel: "2" },
+        { startTime: "10:00", endTime: "10:45", periodLabel: "3" },
+        { startTime: "14:00", endTime: "14:45", periodLabel: "4" },
+      ];
+    }
+    return Array.from(rowMap.values()).sort((a, b) => a.startTime.localeCompare(b.startTime));
   }, [slots]);
 
   if (classes.length === 0) {
@@ -493,40 +556,136 @@ export function AttendanceTimetablePanel({
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
-            <h3 className="mb-4 text-sm font-semibold text-slate-900">
-              {t.teacher.attHistoryTitle}
-            </h3>
-            {historyRecords.length === 0 ? (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900">
+                {t.teacher.attHistoryTitle}
+              </h3>
+              <span className="text-[11px] text-slate-400 tabular-nums">
+                {t.teacher.attRecordsCount.replace("{count}", String(historyRecords.length))}
+              </span>
+            </div>
+
+            {/* Date Range Filter */}
+            <div className="mb-3 flex flex-wrap items-end gap-2 rounded-xl border border-slate-100 bg-slate-50/80 p-2.5">
+              <div className="flex-1 min-w-[110px]">
+                <label className="mb-0.5 block text-[10px] font-medium text-slate-500">
+                  {t.teacher.attRangeFromLabel}
+                </label>
+                <input
+                  type="date"
+                  value={historyFromDate}
+                  onChange={(e) => setHistoryFromDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
+                />
+              </div>
+              <div className="flex-1 min-w-[110px]">
+                <label className="mb-0.5 block text-[10px] font-medium text-slate-500">
+                  {t.teacher.attRangeToLabel}
+                </label>
+                <input
+                  type="date"
+                  value={historyToDate}
+                  onChange={(e) => setHistoryToDate(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
+                />
+              </div>
+              {(historyFromDate || historyToDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryFromDate("");
+                    setHistoryToDate("");
+                  }}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-100"
+                >
+                  {t.teacher.attClearRangeBtn}
+                </button>
+              )}
+            </div>
+
+            {historyGroupedByDate.length === 0 ? (
               <p className="py-6 text-center text-xs text-slate-400">{t.common.noData}</p>
             ) : (
-              <div className="max-h-[480px] space-y-2.5 overflow-y-auto pr-1">
-                {historyRecords.map((rec) => (
-                  <div
-                    key={rec.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-semibold text-slate-900">
-                        {pick(rec.studentName, rec.studentNameEn)}
-                      </p>
-                      <p className="mt-0.5 text-slate-500">
-                        {rec.recordDate}
-                        {pick(rec.noteZh, rec.noteEn) ? ` · ${pick(rec.noteZh, rec.noteEn)}` : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                        rec.status === "present"
-                          ? "bg-emerald-100 text-emerald-700"
-                          : rec.status === "absent"
-                            ? "bg-rose-100 text-rose-700"
-                            : "bg-amber-100 text-amber-800"
-                      }`}
+              <div className="max-h-[460px] space-y-2.5 overflow-y-auto pr-1">
+                {historyGroupedByDate.map(([dateKey, recs], idx) => {
+                  const isOpen = expandedHistoryDates[dateKey] ?? idx === 0;
+                  const presentCnt = recs.filter((r) => r.status === "present").length;
+                  const absentCnt = recs.filter((r) => r.status === "absent").length;
+                  const lateCnt = recs.filter((r) => r.status === "late").length;
+                  return (
+                    <div
+                      key={dateKey}
+                      className="overflow-hidden rounded-xl border border-slate-200/80 bg-slate-50/50"
                     >
-                      {attendanceLabel(rec.status)}
-                    </span>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedHistoryDates((prev) => ({
+                            ...prev,
+                            [dateKey]: !isOpen,
+                          }))
+                        }
+                        className="flex w-full items-center justify-between gap-2 bg-white px-3 py-2 text-left text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                      >
+                        <span className="inline-flex items-center gap-1.5 tabular-nums">
+                          {isOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+                          )}
+                          <span>{dateKey}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 text-[10px] font-medium tabular-nums">
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                            {t.common.statusPresent} {presentCnt}
+                          </span>
+                          {lateCnt > 0 && (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                              {t.common.statusLate} {lateCnt}
+                            </span>
+                          )}
+                          {absentCnt > 0 && (
+                            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">
+                              {t.common.statusAbsent} {absentCnt}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                      {isOpen && (
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {recs.map((rec) => (
+                            <div
+                              key={rec.id}
+                              className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-slate-900">
+                                  {pick(rec.studentName, rec.studentNameEn)}
+                                </p>
+                                {pick(rec.noteZh, rec.noteEn) && (
+                                  <p className="mt-0.5 truncate text-[11px] text-slate-500">
+                                    {pick(rec.noteZh, rec.noteEn)}
+                                  </p>
+                                )}
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  rec.status === "present"
+                                    ? "bg-emerald-100 text-emerald-700"
+                                    : rec.status === "absent"
+                                      ? "bg-rose-100 text-rose-700"
+                                      : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {attendanceLabel(rec.status)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -671,69 +830,135 @@ export function AttendanceTimetablePanel({
             </form>
           </section>
 
-          {/* Weekly Timetable Grid */}
+          {/* 2D Weekly Timetable Matrix Grid */}
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-2">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">{t.teacher.ttClickEmptyHint}</p>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={showWeekend}
+                  onChange={(e) => setShowWeekend(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>{t.teacher.ttShowWeekendToggle}</span>
+              </label>
+            </div>
+
             {loadingSlots ? (
               <p className="py-10 text-center text-sm text-slate-400">{t.common.loading}</p>
-            ) : slots.length === 0 ? (
-              <p className="py-10 text-center text-sm text-slate-500">{t.teacher.ttEmpty}</p>
             ) : (
-              <div className="space-y-4">
-                {DAYS_ORDER.filter((d) => slotsByDay[d].length > 0).map((day) => (
-                  <div key={day} className="space-y-2">
-                    <h4 className="text-xs font-semibold uppercase tracking-wide text-indigo-600">
-                      {dayLabel(day)}
-                    </h4>
-                    <div className="grid gap-2.5 sm:grid-cols-2">
-                      {slotsByDay[day].map((slot) => (
-                        <div
-                          key={slot.id}
-                          className="flex items-start justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3"
-                        >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 text-xs font-medium text-indigo-700">
-                              <Clock className="h-3.5 w-3.5 shrink-0" />
-                              <span>
-                                {slot.startTime} - {slot.endTime}
-                              </span>
-                              {slot.periodLabel && (
-                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px]">
-                                  {slot.periodLabel}
-                                </span>
-                              )}
-                            </div>
-                            <p className="mt-1 text-sm font-semibold text-slate-900">
-                              {slot.subject}
-                            </p>
-                            {(slot.room || slot.note) && (
-                              <p className="mt-0.5 text-xs text-slate-500">
-                                {[slot.room, slot.note].filter(Boolean).join(" · ")}
-                              </p>
-                            )}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => startEditSlot(slot)}
-                              title={t.teacher.lpEditBtn}
-                              className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-indigo-600"
-                            >
-                              <Edit3 className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteSlot(slot.id)}
-                              title={t.teacher.lpDeleteBtn}
-                              className="rounded-lg p-1.5 text-slate-500 hover:bg-white hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[580px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
+                      <th className="w-24 px-2.5 py-2 font-semibold">
+                        <Clock className="inline h-3.5 w-3.5 text-indigo-600" />
+                      </th>
+                      {visibleDays.map((day) => (
+                        <th key={day} className="px-2 py-2 text-center font-semibold text-indigo-700">
+                          {dayLabel(day)}
+                        </th>
                       ))}
-                    </div>
-                  </div>
-                ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {timeRows.map((row) => (
+                      <tr key={`${row.startTime}-${row.endTime}`} className="align-top">
+                        <td className="border-r border-slate-100 bg-slate-50/50 px-2.5 py-2.5 tabular-nums">
+                          {row.periodLabel && (
+                            <p className="text-[11px] font-semibold text-slate-800">
+                              {row.periodLabel}
+                            </p>
+                          )}
+                          <p className="text-[10px] text-slate-500">
+                            {row.startTime}-{row.endTime}
+                          </p>
+                        </td>
+                        {visibleDays.map((day) => {
+                          const cellSlots = slots.filter(
+                            (s) =>
+                              s.dayOfWeek === day &&
+                              s.startTime === row.startTime &&
+                              s.endTime === row.endTime,
+                          );
+                          return (
+                            <td key={day} className="border-r border-slate-100 p-1.5 last:border-r-0">
+                              {cellSlots.length === 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingSlotId(null);
+                                    setDayOfWeek(day);
+                                    setStartTime(row.startTime);
+                                    setEndTime(row.endTime);
+                                    setPeriodLabel(row.periodLabel);
+                                    setSubject(activeClass?.subject ?? "");
+                                    setRoom("");
+                                    setNote("");
+                                  }}
+                                  className="group flex h-16 w-full items-center justify-center rounded-lg border border-dashed border-transparent text-slate-300 transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-500"
+                                  title={t.teacher.ttAddSlotBtn}
+                                >
+                                  <Plus className="h-4 w-4 opacity-0 transition group-hover:opacity-100" />
+                                </button>
+                              ) : (
+                                <div className="space-y-1.5">
+                                  {cellSlots.map((slot) => {
+                                    const isEditing = editingSlotId === slot.id;
+                                    return (
+                                      <div
+                                        key={slot.id}
+                                        className={`group relative rounded-lg border p-2 transition ${
+                                          isEditing
+                                            ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-400"
+                                            : "border-indigo-100 bg-indigo-50/50 hover:border-indigo-300"
+                                        }`}
+                                      >
+                                        <button
+                                          type="button"
+                                          onClick={() => startEditSlot(slot)}
+                                          className="block w-full text-left"
+                                        >
+                                          <p className="truncate text-xs font-semibold text-slate-900">
+                                            {slot.subject}
+                                          </p>
+                                          {slot.room && (
+                                            <p className="mt-0.5 truncate text-[10px] text-slate-500">
+                                              {slot.room}
+                                            </p>
+                                          )}
+                                        </button>
+                                        <div className="mt-1 flex items-center justify-end gap-0.5 opacity-80 group-hover:opacity-100">
+                                          <button
+                                            type="button"
+                                            onClick={() => startEditSlot(slot)}
+                                            title={t.teacher.lpEditBtn}
+                                            className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-indigo-600"
+                                          >
+                                            <Edit3 className="h-3 w-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleDeleteSlot(slot.id)}
+                                            title={t.teacher.lpDeleteBtn}
+                                            className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-rose-600"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </section>
