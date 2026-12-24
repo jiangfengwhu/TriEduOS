@@ -505,4 +505,44 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0024_performance_composite_indexes.sql cleanly and idempotently", () => {
+    const db = new DatabaseSync(":memory:");
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    expect(files).toContain("0024_performance_composite_indexes.sql");
+    for (const file of files) {
+      db.exec(readFileSync(path.join(migrationsDir, file), "utf-8"));
+    }
+    // Re-running 0024 must be idempotent
+    db.exec(
+      readFileSync(path.join(migrationsDir, "0024_performance_composite_indexes.sql"), "utf-8"),
+    );
+
+    const indexes = (
+      db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all() as Array<{
+        name: string;
+      }>
+    ).map((i) => i.name);
+
+    for (const idx of [
+      "idx_assignments_class_status_due",
+      "idx_assignments_teacher_due",
+      "idx_submissions_assignment_status",
+      "idx_attendance_student_date_desc",
+      "idx_attendance_class_date_desc",
+      "idx_messages_school_sender_created",
+      "idx_messages_school_recipient_created",
+      "idx_messages_recipient_unread_thread",
+      "idx_messages_student_created_desc",
+      "idx_student_mistakes_student_status_updated",
+      "idx_lesson_plans_school_class_updated",
+    ]) {
+      expect(indexes).toContain(idx);
+    }
+
+    db.close();
+  });
 });
