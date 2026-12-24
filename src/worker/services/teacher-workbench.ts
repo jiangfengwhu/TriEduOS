@@ -1,4 +1,8 @@
 import type { ApiErrorCode } from "../../shared/error-codes";
+import {
+  detectBatchTimetableConflicts,
+  detectTimetableSlotConflicts,
+} from "../../shared/timetable-engine";
 import type {
   AIGradeSuggestion,
   AnnouncementItem,
@@ -9,9 +13,11 @@ import type {
   AssignmentRubricItem,
   AttendanceItem,
   AuthUser,
+  BatchImportClassStudentsResponse,
   BulkAttendanceEntry,
   ClassAttendanceResponse,
   ClassStudentSummary,
+  CloneAssignmentRequest,
   CreateAssignmentRequest,
   CreateLessonPlanRequest,
   CreateTimetableSlotRequest,
@@ -25,9 +31,15 @@ import type {
   LessonPlanFlowStep,
   LessonPlanItem,
   QuizAnswerItem,
+  RemindAnnouncementUnreadResponse,
+  RemindMissingSubmissionsResponse,
   RubricScoreItem,
   SubmissionItem,
+  SubmissionStatus,
+  TimetableBulkSaveRequest,
+  TimetableBulkSaveResponse,
   TimetableSlot,
+  UpdateAnnouncementRequest,
   UpdateAssignmentRequest,
   UpdateLessonPlanRequest,
   UpdateTimetableSlotRequest,
@@ -37,11 +49,18 @@ import { AuthService, inferStageFromGrade } from "../auth/service";
 export class WorkbenchError extends Error {
   readonly status: number;
   readonly code: ApiErrorCode;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, code: ApiErrorCode, message: string) {
+  constructor(
+    status: number,
+    code: ApiErrorCode,
+    message: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -397,7 +416,10 @@ export class TeacherWorkbenchService {
 
     const db = this.requireDb();
     const isTeacherOrAdmin = user.role === "teacher" || user.role === "admin";
-    const statusFilter = isTeacherOrAdmin ? "" : "AND a.status != 'draft'";
+    const nowIso = new Date().toISOString();
+    const statusFilter = isTeacherOrAdmin
+      ? ""
+      : "AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= ?)";
 
     const enrolledCountRow = await db
       .prepare("SELECT COUNT(DISTINCT student_user_id) AS cnt FROM class_enrollments WHERE class_id = ?")
@@ -405,24 +427,24 @@ export class TeacherWorkbenchService {
       .first<{ cnt: number }>();
     const totalStudents = enrolledCountRow?.cnt ?? 0;
 
-    const rows = await db
-      .prepare(
-        `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
-                a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
-                a.due_at, a.max_score, a.status,
-                a.textbook_id, a.chapter_id, a.knowledge_points_json,
-                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
-                sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
-                (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count
-         FROM assignments a
-         JOIN subjects_courses sc ON sc.id = a.course_id
-         LEFT JOIN textbooks tb ON tb.id = a.textbook_id
-         LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
-         WHERE a.class_id = ? ${statusFilter}
-         ORDER BY a.created_at DESC`,
-      )
-      .bind(classId)
-      .all<AssignmentRow>();
+    const stmt = db.prepare(
+      `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+              a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
+              a.due_at, a.publish_at, a.max_score, a.status,
+              a.textbook_id, a.chapter_id, a.knowledge_points_json,
+              tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
+              sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+              (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count
+       FROM assignments a
+       JOIN subjects_courses sc ON sc.id = a.course_id
+       LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+       LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
+       WHERE a.class_id = ? ${statusFilter}
+       ORDER BY a.created_at DESC`,
+    );
+    const rows = isTeacherOrAdmin
+      ? await stmt.bind(classId).all<AssignmentRow>()
+      : await stmt.bind(classId, nowIso).all<AssignmentRow>();
 
     return (rows.results ?? []).map((row) => ({
       id: row.id,
@@ -439,6 +461,8 @@ export class TeacherWorkbenchService {
       questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
       rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
       dueAt: row.due_at,
+      publishAt: row.publish_at ?? null,
+      isScheduled: Boolean(row.status === "published" && row.publish_at && row.publish_at > nowIso),
       maxScore: row.max_score,
       status: row.status,
       submittedCount: row.submitted_count,
@@ -453,12 +477,52 @@ export class TeacherWorkbenchService {
     }));
   }
 
+  private normalizePublishAt(
+    publishAt: string | null | undefined,
+    dueAt: string,
+  ): string | null {
+    if (publishAt === undefined || publishAt === null || publishAt === "") {
+      return null;
+    }
+    const parsedPub = Date.parse(publishAt);
+    if (Number.isNaN(parsedPub)) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "publishAt must be a valid ISO-8601 timestamp");
+    }
+    const parsedDue = Date.parse(dueAt);
+    if (!Number.isNaN(parsedDue) && parsedPub > parsedDue) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "publishAt cannot be later than dueAt",
+      );
+    }
+    return new Date(parsedPub).toISOString();
+  }
+
   async createAssignment(
     user: AuthUser,
     classId: string,
     input: CreateAssignmentRequest,
   ): Promise<AssignmentItem> {
-    await this.ensureTeacherOwnsClass(user, classId);
+    const createdList = await this.createAssignmentForClasses(user, classId, input);
+    return createdList[0];
+  }
+
+  async createAssignmentForClasses(
+    user: AuthUser,
+    primaryClassId: string,
+    input: CreateAssignmentRequest,
+  ): Promise<AssignmentItem[]> {
+    const allClassIds = [
+      primaryClassId,
+      ...(Array.isArray(input.targetClassIds)
+        ? input.targetClassIds.filter((cid) => cid && cid !== primaryClassId)
+        : []),
+    ];
+    const uniqueClassIds = [...new Set(allClassIds)];
+    for (const cid of uniqueClassIds) {
+      await this.ensureTeacherOwnsClass(user, cid);
+    }
 
     const rawTitleZh = input.titleZh?.trim() ?? "";
     const rawTitleEn = input.titleEn?.trim() ?? "";
@@ -476,6 +540,7 @@ export class TeacherWorkbenchService {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "dueAt is required");
     }
 
+    const publishAt = this.normalizePublishAt(input.publishAt, dueAt);
     const assignmentType = VALID_ASSIGNMENT_TYPES.includes(
       input.assignmentType as (typeof VALID_ASSIGNMENT_TYPES)[number],
     )
@@ -489,49 +554,279 @@ export class TeacherWorkbenchService {
     const maxScore = Math.min(1000, Math.max(1, Number(input.maxScore) || 100));
 
     const db = this.requireDb();
-    const courseId = await this.resolveOrCreateCourseForClass(user, classId, input.courseId);
-    const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
-
     const knowledgePoints = Array.isArray(input.knowledgePoints)
       ? input.knowledgePoints.map((k) => String(k).trim()).filter(Boolean)
       : [];
 
-    await db
-      .prepare(
-        `INSERT INTO assignments (
-          id, course_id, class_id, teacher_user_id, title_zh, title_en,
-          description_zh, description_en, attachment_key, due_at, max_score, status,
-          assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        id,
-        courseId,
-        classId,
-        user.id,
-        titleZh,
-        titleEn,
-        descriptionZh,
-        descriptionEn,
-        input.attachmentKey ?? null,
-        dueAt,
-        maxScore,
-        status,
-        assignmentType,
-        JSON.stringify(input.questions ?? []),
-        JSON.stringify(input.rubric ?? []),
-        input.textbookId ?? null,
-        input.chapterId ?? null,
-        JSON.stringify(knowledgePoints),
-      )
-      .run();
+    const results: AssignmentItem[] = [];
+    for (const targetClassId of uniqueClassIds) {
+      const courseId = await this.resolveOrCreateCourseForClass(
+        user,
+        targetClassId,
+        targetClassId === primaryClassId ? input.courseId : undefined,
+      );
+      const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
 
-    const all = await this.listClassAssignments(user, classId);
-    const created = all.find((a) => a.id === id);
-    if (!created) {
-      throw new WorkbenchError(500, "INTERNAL_ERROR", "Failed to load created assignment");
+      await db
+        .prepare(
+          `INSERT INTO assignments (
+            id, course_id, class_id, teacher_user_id, title_zh, title_en,
+            description_zh, description_en, attachment_key, due_at, publish_at, max_score, status,
+            assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          courseId,
+          targetClassId,
+          user.id,
+          titleZh,
+          titleEn,
+          descriptionZh,
+          descriptionEn,
+          input.attachmentKey ?? null,
+          dueAt,
+          publishAt,
+          maxScore,
+          status,
+          assignmentType,
+          JSON.stringify(input.questions ?? []),
+          JSON.stringify(input.rubric ?? []),
+          input.textbookId ?? null,
+          input.chapterId ?? null,
+          JSON.stringify(knowledgePoints),
+        )
+        .run();
+
+      const all = await this.listClassAssignments(user, targetClassId);
+      const created = all.find((a) => a.id === id);
+      if (!created) {
+        throw new WorkbenchError(500, "INTERNAL_ERROR", "Failed to load created assignment");
+      }
+      results.push(created);
     }
-    return created;
+
+    return results;
+  }
+
+  async cloneAssignment(
+    user: AuthUser,
+    assignmentId: string,
+    input: CloneAssignmentRequest,
+  ): Promise<AssignmentItem[]> {
+    const db = this.requireDb();
+    const source = await db
+      .prepare("SELECT * FROM assignments WHERE id = ? LIMIT 1")
+      .bind(assignmentId)
+      .first<{
+        id: string;
+        class_id: string;
+        title_zh: string;
+        title_en: string;
+        description_zh: string;
+        description_en: string;
+        attachment_key: string | null;
+        due_at: string;
+        publish_at: string | null;
+        max_score: number;
+        status: "draft" | "published" | "closed";
+        assignment_type: "homework" | "quiz";
+        questions_json: string;
+        rubric_json: string;
+        textbook_id: string | null;
+        chapter_id: string | null;
+        knowledge_points_json: string;
+      }>();
+
+    if (!source) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
+    }
+    await this.ensureTeacherOwnsClass(user, source.class_id);
+
+    const targetClassIds = Array.isArray(input.targetClassIds)
+      ? [...new Set(input.targetClassIds.map((c) => String(c).trim()).filter(Boolean))]
+      : [];
+    if (targetClassIds.length === 0) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "targetClassIds must be a non-empty array");
+    }
+    for (const cid of targetClassIds) {
+      await this.ensureTeacherOwnsClass(user, cid);
+    }
+
+    const nextDueAt = input.dueAt?.trim() || source.due_at;
+    const nextPublishAt =
+      input.publishAt !== undefined
+        ? this.normalizePublishAt(input.publishAt, nextDueAt)
+        : source.publish_at;
+    const nextStatus =
+      input.status && VALID_ASSIGNMENT_STATUSES.includes(input.status)
+        ? input.status
+        : "draft";
+
+    const cloned: AssignmentItem[] = [];
+    for (const cid of targetClassIds) {
+      const courseId = await this.resolveOrCreateCourseForClass(user, cid);
+      const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
+      await db
+        .prepare(
+          `INSERT INTO assignments (
+            id, course_id, class_id, teacher_user_id, title_zh, title_en,
+            description_zh, description_en, attachment_key, due_at, publish_at, max_score, status,
+            assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          id,
+          courseId,
+          cid,
+          user.id,
+          source.title_zh,
+          source.title_en,
+          source.description_zh,
+          source.description_en,
+          source.attachment_key,
+          nextDueAt,
+          nextPublishAt ?? null,
+          source.max_score,
+          nextStatus,
+          source.assignment_type || "homework",
+          source.questions_json || "[]",
+          source.rubric_json || "[]",
+          source.textbook_id ?? null,
+          source.chapter_id ?? null,
+          source.knowledge_points_json || "[]",
+        )
+        .run();
+
+      const all = await this.listClassAssignments(user, cid);
+      const created = all.find((a) => a.id === id);
+      if (created) cloned.push(created);
+    }
+    return cloned;
+  }
+
+  async remindMissingSubmissions(
+    user: AuthUser,
+    assignmentId: string,
+    studentIds?: string[],
+  ): Promise<RemindMissingSubmissionsResponse> {
+    const { assignment, submissions } = await this.listSubmissionsForAssignment(user, assignmentId);
+    const filterSet =
+      Array.isArray(studentIds) && studentIds.length > 0 ? new Set(studentIds) : null;
+
+    const missingSubs = submissions.filter(
+      (s) => s.status === "pending" && (!filterSet || filterSet.has(s.studentUserId)),
+    );
+
+    if (missingSubs.length === 0) {
+      return {
+        assignmentId,
+        remindedStudents: 0,
+        notifiedParents: 0,
+        skippedWithoutParent: 0,
+        alreadyRemindedCount: 0,
+      };
+    }
+
+    const db = this.requireDb();
+    const missingIds = missingSubs.map((s) => s.studentUserId);
+    const placeholders = missingIds.map(() => "?").join(", ");
+
+    const linkRows = await db
+      .prepare(
+        `SELECT student_user_id, parent_user_id
+         FROM parent_student_links
+         WHERE student_user_id IN (${placeholders})`,
+      )
+      .bind(...missingIds)
+      .all<{ student_user_id: string; parent_user_id: string }>();
+
+    const parentsByStudent = new Map<string, string[]>();
+    for (const row of linkRows.results ?? []) {
+      const list = parentsByStudent.get(row.student_user_id) ?? [];
+      if (!list.includes(row.parent_user_id)) list.push(row.parent_user_id);
+      parentsByStudent.set(row.student_user_id, list);
+    }
+
+    const twelveHoursAgo = new Date(Date.now() - 12 * 60 * 60 * 1000).toISOString();
+    const subjectTag = `[作业催交] ${assignment.titleZh}`;
+    const recentRows = await db
+      .prepare(
+        `SELECT student_user_id, recipient_user_id
+         FROM home_school_messages
+         WHERE school_id = ? AND subject = ? AND created_at >= ?`,
+      )
+      .bind(user.schoolId, subjectTag, twelveHoursAgo)
+      .all<{ student_user_id: string | null; recipient_user_id: string }>();
+
+    const alreadyNotifiedPairs = new Set<string>();
+    for (const r of recentRows.results ?? []) {
+      if (r.student_user_id) {
+        alreadyNotifiedPairs.add(`${r.student_user_id}:${r.recipient_user_id}`);
+      }
+    }
+
+    let remindedStudents = 0;
+    let notifiedParents = 0;
+    let skippedWithoutParent = 0;
+    let alreadyRemindedCount = 0;
+    const now = new Date().toISOString();
+    const batchStmts: D1PreparedStatement[] = [];
+
+    for (const sub of missingSubs) {
+      const parentIds = parentsByStudent.get(sub.studentUserId) ?? [];
+      if (parentIds.length === 0) {
+        skippedWithoutParent += 1;
+        continue;
+      }
+      let sentForStudent = false;
+      for (const parentId of parentIds) {
+        const pairKey = `${sub.studentUserId}:${parentId}`;
+        if (alreadyNotifiedPairs.has(pairKey)) {
+          alreadyRemindedCount += 1;
+          continue;
+        }
+        alreadyNotifiedPairs.add(pairKey);
+        const msgId = `msg_${crypto.randomUUID().slice(0, 10)}`;
+        const body = `您好，${sub.studentName} 同学尚未提交作业《${assignment.titleZh}》（截止时间：${assignment.dueAt.slice(0, 16).replace("T", " ")}），请协助提醒孩子尽快完成并提交。 / Friendly reminder: ${sub.studentNameEn} has not yet submitted "${assignment.titleEn}".`;
+        batchStmts.push(
+          db
+            .prepare(
+              `INSERT INTO home_school_messages
+                 (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            )
+            .bind(
+              msgId,
+              user.schoolId,
+              assignment.classId ?? null,
+              user.id,
+              parentId,
+              sub.studentUserId,
+              subjectTag,
+              body,
+              now,
+            ),
+        );
+        notifiedParents += 1;
+        sentForStudent = true;
+      }
+      if (sentForStudent) {
+        remindedStudents += 1;
+      }
+    }
+
+    if (batchStmts.length > 0) {
+      await db.batch(batchStmts);
+    }
+
+    return {
+      assignmentId,
+      remindedStudents,
+      notifiedParents,
+      skippedWithoutParent,
+      alreadyRemindedCount,
+    };
   }
 
   async updateAssignment(
@@ -554,6 +849,7 @@ export class TeacherWorkbenchService {
         description_en: string;
         attachment_key: string | null;
         due_at: string;
+        publish_at: string | null;
         max_score: number;
         status: "draft" | "published" | "closed";
         assignment_type: "homework" | "quiz";
@@ -578,6 +874,11 @@ export class TeacherWorkbenchService {
     }
     const finalTitleZh = nextTitleZh || nextTitleEn;
     const finalTitleEn = nextTitleEn || nextTitleZh;
+    const nextDueAt = input.dueAt !== undefined ? input.dueAt.trim() : existing.due_at;
+    const nextPublishAt =
+      input.publishAt !== undefined
+        ? this.normalizePublishAt(input.publishAt, nextDueAt)
+        : existing.publish_at;
     const status =
       input.status && VALID_ASSIGNMENT_STATUSES.includes(input.status)
         ? input.status
@@ -595,7 +896,7 @@ export class TeacherWorkbenchService {
       .prepare(
         `UPDATE assignments SET
           title_zh = ?, title_en = ?, description_zh = ?, description_en = ?,
-          attachment_key = ?, due_at = ?, max_score = ?, status = ?,
+          attachment_key = ?, due_at = ?, publish_at = ?, max_score = ?, status = ?,
           assignment_type = ?, questions_json = ?, rubric_json = ?,
           textbook_id = ?, chapter_id = ?, knowledge_points_json = ?
          WHERE id = ?`,
@@ -606,7 +907,8 @@ export class TeacherWorkbenchService {
         input.descriptionZh !== undefined ? input.descriptionZh.trim() : existing.description_zh,
         input.descriptionEn !== undefined ? input.descriptionEn.trim() : existing.description_en,
         input.attachmentKey !== undefined ? input.attachmentKey : existing.attachment_key,
-        input.dueAt !== undefined ? input.dueAt.trim() : existing.due_at,
+        nextDueAt,
+        nextPublishAt ?? null,
         maxScore,
         status,
         assignmentType,
@@ -671,6 +973,7 @@ export class TeacherWorkbenchService {
       .prepare(
         `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.rubric_scores_json,
                 s.attachment_key, s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+                s.returned_at, s.return_reason, s.revision_count,
                 s.ai_suggested_score, s.ai_feedback_json,
                 u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
          FROM submissions s
@@ -751,9 +1054,9 @@ export class TeacherWorkbenchService {
 
     const db = this.requireDb();
     const asg = await db
-      .prepare("SELECT id, class_id, status, due_at FROM assignments WHERE id = ? LIMIT 1")
+      .prepare("SELECT id, class_id, status, due_at, publish_at FROM assignments WHERE id = ? LIMIT 1")
       .bind(assignmentId)
-      .first<{ id: string; class_id: string; status: string; due_at: string }>();
+      .first<{ id: string; class_id: string; status: string; due_at: string; publish_at: string | null }>();
 
     if (!asg) {
       throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
@@ -767,11 +1070,11 @@ export class TeacherWorkbenchService {
       throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
     }
 
-    if (asg.status !== "published") {
+    const now = new Date().toISOString();
+    if (asg.status !== "published" || (asg.publish_at && asg.publish_at > now)) {
       throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open for submission");
     }
 
-    const now = new Date().toISOString();
     const isLate = asg.due_at && now > asg.due_at;
     const status = isLate ? "late" : "submitted";
     const id = `sub_${crypto.randomUUID().slice(0, 10)}`;
@@ -876,6 +1179,47 @@ export class TeacherWorkbenchService {
       )
       .bind(suggestion.suggestedScore, JSON.stringify(suggestion), submissionId)
       .run();
+  }
+
+  async returnSubmission(
+    user: AuthUser,
+    submissionId: string,
+    input: { reason?: string; feedback?: string },
+  ): Promise<SubmissionItem> {
+    await this.getSubmissionContextForTeacher(user, submissionId);
+    const reason = (input.reason ?? input.feedback ?? "").trim();
+    if (!reason) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Return reason is required");
+    }
+
+    const db = this.requireDb();
+    const now = new Date().toISOString();
+    const nextFeedback = input.feedback !== undefined ? input.feedback.trim() : reason;
+
+    await db
+      .prepare(
+        `UPDATE submissions
+         SET status = 'returned', returned_at = ?, return_reason = ?, feedback = COALESCE(?, feedback)
+         WHERE id = ?`,
+      )
+      .bind(now, reason, nextFeedback || null, submissionId)
+      .run();
+
+    const row = await db
+      .prepare(
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.rubric_scores_json,
+                s.attachment_key, s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+                s.returned_at, s.return_reason, s.revision_count,
+                s.ai_suggested_score, s.ai_feedback_json,
+                u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
+         FROM submissions s
+         JOIN users u ON u.id = s.student_user_id
+         WHERE s.id = ? LIMIT 1`,
+      )
+      .bind(submissionId)
+      .first<SubmissionRow>();
+
+    return mapSubmissionRow(row!);
   }
 
   async gradeSubmission(
@@ -1232,6 +1576,193 @@ export class TeacherWorkbenchService {
     }));
   }
 
+  async removeStudentFromClass(
+    user: AuthUser,
+    classId: string,
+    studentId: string,
+  ): Promise<{ removed: true; classId: string; studentId: string }> {
+    await this.ensureTeacherOwnsClass(user, classId);
+    const db = this.requireDb();
+
+    const existing = await db
+      .prepare(
+        "SELECT id FROM class_enrollments WHERE class_id = ? AND student_user_id = ? LIMIT 1",
+      )
+      .bind(classId, studentId)
+      .first<{ id: string }>();
+
+    if (!existing) {
+      throw new WorkbenchError(404, "STUDENT_NOT_IN_CLASS", "Student is not enrolled in this class");
+    }
+
+    // Delete only class_enrollments; historical submissions and attendance_records remain intact
+    await db
+      .prepare("DELETE FROM class_enrollments WHERE class_id = ? AND student_user_id = ?")
+      .bind(classId, studentId)
+      .run();
+
+    // Update role_profiles.class_id if it pointed to this class
+    const remaining = await db
+      .prepare(
+        "SELECT class_id FROM class_enrollments WHERE student_user_id = ? ORDER BY created_at DESC LIMIT 1",
+      )
+      .bind(studentId)
+      .first<{ class_id: string }>();
+
+    await db
+      .prepare(
+        "UPDATE role_profiles SET class_id = ? WHERE user_id = ? AND class_id = ?",
+      )
+      .bind(remaining?.class_id ?? null, studentId, classId)
+      .run();
+
+    try {
+      await db
+        .prepare(
+          `INSERT INTO class_roster_audit_logs
+             (id, school_id, class_id, actor_user_id, target_student_id, action, metadata_json)
+           VALUES (?, ?, ?, ?, ?, 'student_removed', ?)`,
+        )
+        .bind(
+          `cra_${crypto.randomUUID().slice(0, 10)}`,
+          user.schoolId,
+          classId,
+          user.id,
+          studentId,
+          JSON.stringify({ fallbackClassId: remaining?.class_id ?? null }),
+        )
+        .run();
+    } catch {
+      // Ignore if audit table unavailable
+    }
+
+    return { removed: true, classId, studentId };
+  }
+
+  async batchImportClassStudents(
+    user: AuthUser,
+    classId: string,
+    rawEmails: string[],
+  ): Promise<BatchImportClassStudentsResponse> {
+    await this.ensureTeacherOwnsClass(user, classId);
+
+    if (!Array.isArray(rawEmails) || rawEmails.length === 0) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "emails must be a non-empty array");
+    }
+    if (rawEmails.length > 100) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Batch import supports at most 100 emails per request",
+      );
+    }
+
+    const normalizedEmails = [
+      ...new Set(
+        rawEmails
+          .map((e) => String(e ?? "").trim().toLowerCase())
+          .filter((e) => e.length > 0),
+      ),
+    ];
+    if (normalizedEmails.length === 0) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "No valid emails provided");
+    }
+
+    const db = this.requireDb();
+    const placeholders = normalizedEmails.map(() => "?").join(", ");
+    const matchedRows = await db
+      .prepare(
+        `SELECT id, email, display_name, display_name_en
+         FROM users
+         WHERE school_id = ? AND role = 'student' AND LOWER(email) IN (${placeholders})`,
+      )
+      .bind(user.schoolId, ...normalizedEmails)
+      .all<{ id: string; email: string; display_name: string; display_name_en: string }>();
+
+    const userByEmail = new Map<
+      string,
+      { id: string; email: string; display_name: string; display_name_en: string }
+    >();
+    for (const row of matchedRows.results ?? []) {
+      userByEmail.set(row.email.toLowerCase(), row);
+    }
+
+    const existingRows = await db
+      .prepare("SELECT student_user_id FROM class_enrollments WHERE class_id = ?")
+      .bind(classId)
+      .all<{ student_user_id: string }>();
+    const enrolledSet = new Set((existingRows.results ?? []).map((r) => r.student_user_id));
+
+    const added: ClassStudentSummary[] = [];
+    const alreadyEnrolled: string[] = [];
+    const notFound: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const email of normalizedEmails) {
+      const matched = userByEmail.get(email);
+      if (!matched) {
+        notFound.push(email);
+        continue;
+      }
+      if (enrolledSet.has(matched.id)) {
+        alreadyEnrolled.push(email);
+        continue;
+      }
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+           VALUES (?, ?, ?, 'CSV_IMPORT')`,
+        )
+        .bind(`enr_${crypto.randomUUID().slice(0, 10)}`, classId, matched.id)
+        .run();
+
+      await db
+        .prepare("UPDATE role_profiles SET class_id = COALESCE(class_id, ?) WHERE user_id = ?")
+        .bind(classId, matched.id)
+        .run();
+
+      enrolledSet.add(matched.id);
+      added.push({
+        studentId: matched.id,
+        displayName: matched.display_name,
+        displayNameEn: matched.display_name_en,
+        email: matched.email,
+        enrolledAt: now,
+      });
+    }
+
+    try {
+      await db
+        .prepare(
+          `INSERT INTO class_roster_audit_logs
+             (id, school_id, class_id, actor_user_id, target_student_id, action, metadata_json)
+           VALUES (?, ?, ?, ?, NULL, 'batch_imported', ?)`,
+        )
+        .bind(
+          `cra_${crypto.randomUUID().slice(0, 10)}`,
+          user.schoolId,
+          classId,
+          user.id,
+          JSON.stringify({
+            totalProcessed: normalizedEmails.length,
+            addedCount: added.length,
+            alreadyEnrolledCount: alreadyEnrolled.length,
+            notFoundCount: notFound.length,
+          }),
+        )
+        .run();
+    } catch {
+      // Ignore if audit table unavailable
+    }
+
+    return {
+      added,
+      alreadyEnrolled,
+      notFound,
+      totalProcessed: normalizedEmails.length,
+    };
+  }
+
   async getClassAttendance(
     user: AuthUser,
     classId: string,
@@ -1381,6 +1912,70 @@ export class TeacherWorkbenchService {
       });
   }
 
+  async listSchoolTimetable(
+    user: AuthUser,
+    filters?: { classId?: string; teacherUserId?: string; room?: string },
+  ): Promise<TimetableSlot[]> {
+    if (user.role !== "teacher" && user.role !== "admin") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only teachers and admins can view school timetable");
+    }
+    const db = this.requireDb();
+    const conditions = ["ts.school_id = ?"];
+    const params: string[] = [user.schoolId];
+
+    if (filters?.classId?.trim()) {
+      conditions.push("ts.class_id = ?");
+      params.push(filters.classId.trim());
+    }
+    if (filters?.teacherUserId?.trim()) {
+      conditions.push("ts.teacher_user_id = ?");
+      params.push(filters.teacherUserId.trim());
+    }
+    if (filters?.room?.trim()) {
+      conditions.push("LOWER(ts.room) = LOWER(?)");
+      params.push(filters.room.trim());
+    }
+
+    const rows = await db
+      .prepare(
+        `SELECT ts.*, gc.class_name, gc.class_name_en,
+                u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
+         FROM class_timetable_slots ts
+         LEFT JOIN grades_classes gc ON gc.id = ts.class_id
+         LEFT JOIN users u ON u.id = ts.teacher_user_id
+         WHERE ${conditions.join(" AND ")}
+         ORDER BY ts.start_time ASC`,
+      )
+      .bind(...params)
+      .all<TimetableSlotRow>();
+
+    return (rows.results ?? [])
+      .map(mapTimetableRow)
+      .sort((a, b) => {
+        const d = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
+        return d !== 0 ? d : a.startTime.localeCompare(b.startTime);
+      });
+  }
+
+  private async getSchoolDayTimetableSlots(
+    schoolId: string,
+    dayOfWeek: DayOfWeek,
+  ): Promise<TimetableSlot[]> {
+    const db = this.requireDb();
+    const rows = await db
+      .prepare(
+        `SELECT ts.*, gc.class_name, gc.class_name_en,
+                u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
+         FROM class_timetable_slots ts
+         LEFT JOIN grades_classes gc ON gc.id = ts.class_id
+         LEFT JOIN users u ON u.id = ts.teacher_user_id
+         WHERE ts.school_id = ? AND ts.day_of_week = ?`,
+      )
+      .bind(schoolId, dayOfWeek)
+      .all<TimetableSlotRow>();
+    return (rows.results ?? []).map(mapTimetableRow);
+  }
+
   async createTimetableSlot(
     user: AuthUser,
     classId: string,
@@ -1406,6 +2001,32 @@ export class TeacherWorkbenchService {
     }
 
     const db = this.requireDb();
+    const teacherUserId = input.teacherUserId?.trim() || user.id;
+    const room = input.room?.trim() ?? "";
+
+    // 3D Conflict check (class, teacher, room) within same school & day
+    const sameDaySlots = await this.getSchoolDayTimetableSlots(user.schoolId, input.dayOfWeek);
+    const conflicts = detectTimetableSlotConflicts(
+      {
+        classId,
+        teacherUserId,
+        dayOfWeek: input.dayOfWeek,
+        startTime,
+        endTime,
+        subject,
+        room,
+      },
+      sameDaySlots,
+    );
+    if (conflicts.length > 0) {
+      throw new WorkbenchError(
+        409,
+        "TIMETABLE_CONFLICT",
+        conflicts[0].message,
+        { conflicts },
+      );
+    }
+
     const id = `tt_${crypto.randomUUID().slice(0, 10)}`;
     const now = new Date().toISOString();
 
@@ -1420,13 +2041,13 @@ export class TeacherWorkbenchService {
         id,
         user.schoolId,
         classId,
-        user.id,
+        teacherUserId,
         input.dayOfWeek,
         input.periodLabel?.trim() ?? "",
         startTime,
         endTime,
         subject,
-        input.room?.trim() ?? "",
+        room,
         input.note?.trim() ?? "",
         now,
         now,
@@ -1463,6 +2084,8 @@ export class TeacherWorkbenchService {
     const subject = input.subject !== undefined ? input.subject.trim() : existing.subject;
     const startTime = input.startTime !== undefined ? input.startTime.trim() : existing.start_time;
     const endTime = input.endTime !== undefined ? input.endTime.trim() : existing.end_time;
+    const room = input.room !== undefined ? input.room.trim() : existing.room;
+    const teacherUserId = input.teacherUserId?.trim() || existing.teacher_user_id;
     if (!subject || !startTime || !endTime) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "subject, startTime, and endTime cannot be empty");
     }
@@ -1474,21 +2097,46 @@ export class TeacherWorkbenchService {
       );
     }
 
+    const sameDaySlots = await this.getSchoolDayTimetableSlots(user.schoolId, dayOfWeek);
+    const conflicts = detectTimetableSlotConflicts(
+      {
+        id: slotId,
+        classId: existing.class_id,
+        teacherUserId,
+        dayOfWeek,
+        startTime,
+        endTime,
+        subject,
+        room,
+      },
+      sameDaySlots,
+      { ignoreSlotId: slotId },
+    );
+    if (conflicts.length > 0) {
+      throw new WorkbenchError(
+        409,
+        "TIMETABLE_CONFLICT",
+        conflicts[0].message,
+        { conflicts },
+      );
+    }
+
     const now = new Date().toISOString();
     await db
       .prepare(
         `UPDATE class_timetable_slots SET
-          day_of_week = ?, period_label = ?, start_time = ?, end_time = ?,
+          teacher_user_id = ?, day_of_week = ?, period_label = ?, start_time = ?, end_time = ?,
           subject = ?, room = ?, note = ?, updated_at = ?
          WHERE id = ?`,
       )
       .bind(
+        teacherUserId,
         dayOfWeek,
         input.periodLabel !== undefined ? input.periodLabel.trim() : existing.period_label,
         startTime,
         endTime,
         subject,
-        input.room !== undefined ? input.room.trim() : existing.room,
+        room,
         input.note !== undefined ? input.note.trim() : existing.note,
         now,
         slotId,
@@ -1500,6 +2148,127 @@ export class TeacherWorkbenchService {
       .bind(slotId)
       .first<TimetableSlotRow>();
     return mapTimetableRow(updated!);
+  }
+
+  async bulkSaveTimetableSlots(
+    user: AuthUser,
+    input: TimetableBulkSaveRequest,
+  ): Promise<TimetableBulkSaveResponse> {
+    if (!Array.isArray(input.slots) || input.slots.length === 0) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "slots must be a non-empty array");
+    }
+    if (input.slots.length > 600) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Too many timetable slots in a single batch");
+    }
+
+    const replaceSet = new Set(
+      Array.isArray(input.replaceClassIds)
+        ? input.replaceClassIds.map((c) => String(c).trim()).filter(Boolean)
+        : [],
+    );
+
+    const affectedClassIds = new Set<string>(replaceSet);
+    const normalizedIncoming = input.slots.map((s) => {
+      const classId = String(s.classId ?? "").trim();
+      const subject = String(s.subject ?? "").trim();
+      const startTime = String(s.startTime ?? "").trim();
+      const endTime = String(s.endTime ?? "").trim();
+      if (!classId || !subject || !startTime || !endTime) {
+        throw new WorkbenchError(
+          400,
+          "VALIDATION_ERROR",
+          "Each slot requires classId, subject, startTime, and endTime",
+        );
+      }
+      if (!VALID_DAYS.includes(s.dayOfWeek)) {
+        throw new WorkbenchError(400, "INVALID_DAY", `Invalid dayOfWeek: ${s.dayOfWeek}`);
+      }
+      if (startTime >= endTime) {
+        throw new WorkbenchError(400, "INVALID_TIME_RANGE", "endTime must be later than startTime");
+      }
+      affectedClassIds.add(classId);
+      return {
+        id: s.id,
+        classId,
+        teacherUserId: s.teacherUserId?.trim() || user.id,
+        dayOfWeek: s.dayOfWeek,
+        periodLabel: s.periodLabel?.trim() ?? "",
+        startTime,
+        endTime,
+        subject,
+        room: s.room?.trim() ?? "",
+        note: s.note?.trim() ?? "",
+      };
+    });
+
+    for (const cid of affectedClassIds) {
+      await this.ensureTeacherOwnsClass(user, cid);
+    }
+
+    const db = this.requireDb();
+    const allExistingSchoolSlots = await this.listSchoolTimetable(user);
+    const untouchedExisting = allExistingSchoolSlots.filter((s) => !replaceSet.has(s.classId));
+
+    const conflicts = detectBatchTimetableConflicts(normalizedIncoming, untouchedExisting);
+    if (conflicts.length > 0) {
+      throw new WorkbenchError(
+        409,
+        "TIMETABLE_CONFLICT",
+        conflicts[0].message,
+        { conflicts },
+      );
+    }
+
+    const batchStmts: D1PreparedStatement[] = [];
+    for (const cid of replaceSet) {
+      batchStmts.push(
+        db
+          .prepare("DELETE FROM class_timetable_slots WHERE school_id = ? AND class_id = ?")
+          .bind(user.schoolId, cid),
+      );
+    }
+
+    const now = new Date().toISOString();
+    const insertedIds: string[] = [];
+    for (const slot of normalizedIncoming) {
+      const id = `tt_${crypto.randomUUID().slice(0, 10)}`;
+      insertedIds.push(id);
+      batchStmts.push(
+        db
+          .prepare(
+            `INSERT INTO class_timetable_slots (
+              id, school_id, class_id, teacher_user_id, day_of_week, period_label,
+              start_time, end_time, subject, room, note, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            id,
+            user.schoolId,
+            slot.classId,
+            slot.teacherUserId,
+            slot.dayOfWeek,
+            slot.periodLabel,
+            slot.startTime,
+            slot.endTime,
+            slot.subject,
+            slot.room,
+            slot.note,
+            now,
+            now,
+          ),
+      );
+    }
+
+    if (batchStmts.length > 0) {
+      await db.batch(batchStmts);
+    }
+
+    const refreshed = await this.listSchoolTimetable(user);
+    const idSet = new Set(insertedIds);
+    return {
+      savedCount: insertedIds.length,
+      slots: refreshed.filter((s) => idSet.has(s.id)),
+    };
   }
 
   async deleteTimetableSlot(user: AuthUser, slotId: string): Promise<void> {
@@ -1531,6 +2300,7 @@ export class TeacherWorkbenchService {
       .prepare(
         `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
                 an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
+                an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
                 u.display_name AS author_name, u.display_name_en AS author_name_en
          FROM announcements an
          JOIN users u ON u.id = an.author_user_id
@@ -1551,6 +2321,11 @@ export class TeacherWorkbenchService {
         priority: "normal" | "important" | "urgent";
         is_pinned: number;
         published_at: string;
+        attachment_key?: string | null;
+        attachment_name?: string | null;
+        attachment_mime?: string | null;
+        updated_at?: string | null;
+        last_reminded_at?: string | null;
         author_name: string;
         author_name_en: string;
       }>();
@@ -1684,6 +2459,11 @@ export class TeacherWorkbenchService {
         authorName: row.author_name,
         authorNameEn: row.author_name_en,
         publishedAt: row.published_at,
+        updatedAt: row.updated_at ?? null,
+        lastRemindedAt: row.last_reminded_at ?? null,
+        attachmentKey: row.attachment_key ?? null,
+        attachmentName: row.attachment_name ?? null,
+        attachmentMime: row.attachment_mime ?? null,
         acknowledgedCount,
         targetParentCount,
         acknowledgedByMe: user.role === "teacher" || user.role === "admin" ? undefined : Boolean(myAckAt),
@@ -1747,6 +2527,237 @@ export class TeacherWorkbenchService {
       .bind(announcementId)
       .run();
     await db.prepare("DELETE FROM announcements WHERE id = ?").bind(announcementId).run();
+  }
+
+  async updateAnnouncement(
+    user: AuthUser,
+    announcementId: string,
+    input: UpdateAnnouncementRequest,
+  ): Promise<AnnouncementItem> {
+    await this.ensureCanManageAnnouncement(user, announcementId);
+    const db = this.requireDb();
+
+    const existing = await db
+      .prepare(
+        `SELECT an.id, an.school_id, an.class_id, an.author_user_id, an.audience,
+                an.title_zh, an.title_en, an.body_zh, an.body_en, an.priority,
+                an.is_pinned, an.published_at, an.attachment_key, an.attachment_name,
+                an.attachment_mime, an.updated_at, an.last_reminded_at,
+                u.display_name AS author_name, u.display_name_en AS author_name_en
+         FROM announcements an
+         JOIN users u ON u.id = an.author_user_id
+         WHERE an.id = ? LIMIT 1`,
+      )
+      .bind(announcementId)
+      .first<{
+        id: string;
+        school_id: string;
+        class_id: string | null;
+        author_user_id: string;
+        audience: "all" | "teachers" | "students" | "parents";
+        title_zh: string;
+        title_en: string;
+        body_zh: string;
+        body_en: string;
+        priority: "normal" | "important" | "urgent";
+        is_pinned: number;
+        published_at: string;
+        attachment_key: string | null;
+        attachment_name: string | null;
+        attachment_mime: string | null;
+        updated_at: string | null;
+        last_reminded_at: string | null;
+        author_name: string;
+        author_name_en: string;
+      }>();
+
+    if (!existing) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Announcement not found");
+    }
+
+    const nextTitleZh = input.titleZh !== undefined ? input.titleZh.trim() : existing.title_zh;
+    const nextTitleEn = input.titleEn !== undefined ? input.titleEn.trim() : existing.title_en;
+    const nextBodyZh = input.bodyZh !== undefined ? input.bodyZh.trim() : existing.body_zh;
+    const nextBodyEn = input.bodyEn !== undefined ? input.bodyEn.trim() : existing.body_en;
+
+    if (!nextTitleZh || !nextBodyZh) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "Title and body cannot be empty");
+    }
+
+    const nextPriority =
+      input.priority && ["normal", "important", "urgent"].includes(input.priority)
+        ? input.priority
+        : existing.priority;
+    const nextAudience =
+      input.audience && ["all", "teachers", "students", "parents"].includes(input.audience)
+        ? input.audience
+        : existing.audience;
+    const nextAttachmentKey =
+      input.attachmentKey !== undefined ? input.attachmentKey : existing.attachment_key;
+    const nextAttachmentName =
+      input.attachmentName !== undefined
+        ? input.attachmentName
+        : nextAttachmentKey === null
+          ? null
+          : existing.attachment_name;
+    const nextAttachmentMime =
+      input.attachmentMime !== undefined
+        ? input.attachmentMime
+        : nextAttachmentKey === null
+          ? null
+          : existing.attachment_mime;
+
+    const now = new Date().toISOString();
+
+    // Non-destructive update: NEVER deletes announcement_receipts
+    await db
+      .prepare(
+        `UPDATE announcements
+         SET title_zh = ?, title_en = ?, body_zh = ?, body_en = ?,
+             priority = ?, audience = ?,
+             attachment_key = ?, attachment_name = ?, attachment_mime = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        nextTitleZh,
+        nextTitleEn || nextTitleZh,
+        nextBodyZh,
+        nextBodyEn || nextBodyZh,
+        nextPriority,
+        nextAudience,
+        nextAttachmentKey ?? null,
+        nextAttachmentName ?? null,
+        nextAttachmentMime ?? null,
+        now,
+        announcementId,
+      )
+      .run();
+
+    return {
+      id: existing.id,
+      classId: existing.class_id,
+      audience: nextAudience,
+      titleZh: nextTitleZh,
+      titleEn: nextTitleEn || nextTitleZh,
+      bodyZh: nextBodyZh,
+      bodyEn: nextBodyEn || nextBodyZh,
+      priority: nextPriority,
+      isPinned: existing.is_pinned === 1,
+      authorId: existing.author_user_id,
+      authorName: existing.author_name,
+      authorNameEn: existing.author_name_en,
+      publishedAt: existing.published_at,
+      updatedAt: now,
+      lastRemindedAt: existing.last_reminded_at ?? null,
+      attachmentKey: nextAttachmentKey ?? null,
+      attachmentName: nextAttachmentName ?? null,
+      attachmentMime: nextAttachmentMime ?? null,
+    };
+  }
+
+  async remindUnreadParents(
+    user: AuthUser,
+    announcementId: string,
+    parentIds?: string[],
+  ): Promise<RemindAnnouncementUnreadResponse> {
+    await this.ensureCanManageAnnouncement(user, announcementId);
+    const db = this.requireDb();
+
+    const ann = await db
+      .prepare(
+        `SELECT id, school_id, class_id, title_zh, title_en, body_zh, last_reminded_at
+         FROM announcements WHERE id = ? LIMIT 1`,
+      )
+      .bind(announcementId)
+      .first<{
+        id: string;
+        school_id: string;
+        class_id: string | null;
+        title_zh: string;
+        title_en: string;
+        body_zh: string;
+        last_reminded_at: string | null;
+      }>();
+
+    if (!ann) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Announcement not found");
+    }
+
+    const COOLDOWN_MS = 5 * 60 * 1000;
+    const isBulkAll = !Array.isArray(parentIds) || parentIds.length === 0;
+    if (isBulkAll && ann.last_reminded_at) {
+      const elapsed = Date.now() - Date.parse(ann.last_reminded_at);
+      if (elapsed >= 0 && elapsed < COOLDOWN_MS) {
+        const retryAfterSeconds = Math.ceil((COOLDOWN_MS - elapsed) / 1000);
+        throw new WorkbenchError(
+          429,
+          "REMIND_COOLDOWN",
+          `Please wait ${retryAfterSeconds}s before reminding unread parents again`,
+          { retryAfterSeconds },
+        );
+      }
+    }
+
+    const receipts = await this.getAnnouncementReceipts(user, announcementId);
+    const unreadSet = new Map(receipts.unacknowledged.map((u) => [u.parentId, u]));
+
+    const targetParents =
+      Array.isArray(parentIds) && parentIds.length > 0
+        ? parentIds
+            .map((pid) => unreadSet.get(pid))
+            .filter((item): item is AnnouncementReceiptItem => Boolean(item))
+        : receipts.unacknowledged;
+
+    const now = new Date().toISOString();
+    if (targetParents.length === 0) {
+      return {
+        announcementId,
+        remindedCount: 0,
+        remindedParentIds: [],
+        lastRemindedAt: ann.last_reminded_at ?? now,
+      };
+    }
+
+    const snippet = ann.body_zh.slice(0, 80);
+    const subject = `[公告催读] ${ann.title_zh}`;
+    const body = `您好，请查收并确认已读班级/校园公告《${ann.title_zh}》：${snippet}${ann.body_zh.length > 80 ? "..." : ""} / Reminder to read announcement: "${ann.title_en}".`;
+
+    const batchStmts: D1PreparedStatement[] = targetParents.map((p) =>
+      db
+        .prepare(
+          `INSERT INTO home_school_messages
+             (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
+           VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+        )
+        .bind(
+          `msg_${crypto.randomUUID().slice(0, 10)}`,
+          user.schoolId,
+          ann.class_id ?? null,
+          user.id,
+          p.parentId,
+          subject,
+          body,
+          now,
+        ),
+    );
+
+    if (isBulkAll) {
+      batchStmts.push(
+        db
+          .prepare("UPDATE announcements SET last_reminded_at = ? WHERE id = ?")
+          .bind(now, announcementId),
+      );
+    }
+
+    await db.batch(batchStmts);
+
+    return {
+      announcementId,
+      remindedCount: targetParents.length,
+      remindedParentIds: targetParents.map((p) => p.parentId),
+      lastRemindedAt: now,
+    };
   }
 
   async acknowledgeAnnouncement(
@@ -1992,6 +3003,7 @@ interface AssignmentRow {
   questions_json: string;
   rubric_json: string;
   due_at: string;
+  publish_at?: string | null;
   max_score: number;
   status: "draft" | "published" | "closed";
   course_name_zh: string;
@@ -2019,9 +3031,12 @@ interface SubmissionRow {
   attachment_key: string | null;
   score: number | null;
   feedback: string | null;
-  status: "pending" | "submitted" | "graded" | "late";
+  status: SubmissionStatus;
   submitted_at: string | null;
   graded_at: string | null;
+  returned_at?: string | null;
+  return_reason?: string | null;
+  revision_count?: number | null;
   ai_suggested_score: number | null;
   ai_feedback_json: string | null;
 }
@@ -2043,6 +3058,9 @@ function mapSubmissionRow(row: SubmissionRow): SubmissionItem {
     status: row.status,
     submittedAt: row.submitted_at,
     gradedAt: row.graded_at,
+    returnedAt: row.returned_at ?? null,
+    returnReason: row.return_reason ?? null,
+    revisionCount: row.revision_count ?? 0,
     aiSuggestedScore: row.ai_suggested_score ?? null,
     aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
   };
@@ -2052,7 +3070,11 @@ interface TimetableSlotRow {
   id: string;
   school_id: string;
   class_id: string;
+  class_name?: string | null;
+  class_name_en?: string | null;
   teacher_user_id: string;
+  teacher_name?: string | null;
+  teacher_name_en?: string | null;
   day_of_week: DayOfWeek;
   period_label: string;
   start_time: string;
@@ -2068,7 +3090,11 @@ function mapTimetableRow(row: TimetableSlotRow): TimetableSlot {
   return {
     id: row.id,
     classId: row.class_id,
+    className: row.class_name ?? undefined,
+    classNameEn: row.class_name_en ?? undefined,
     teacherUserId: row.teacher_user_id,
+    teacherName: row.teacher_name ?? undefined,
+    teacherNameEn: row.teacher_name_en ?? undefined,
     dayOfWeek: row.day_of_week,
     periodLabel: row.period_label,
     startTime: row.start_time,

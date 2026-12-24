@@ -57,6 +57,20 @@ function TriEduOSAppInner() {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
+  const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromUrl = params.get("joinCode")?.trim();
+      if (fromUrl) {
+        window.sessionStorage.setItem("triedu:pendingJoinCode", fromUrl);
+        return fromUrl;
+      }
+      return window.sessionStorage.getItem("triedu:pendingJoinCode");
+    } catch {
+      return null;
+    }
+  });
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const unreadAbortRef = useRef<AbortController | null>(null);
@@ -368,6 +382,20 @@ function TriEduOSAppInner() {
               aiSettings={aiSettings}
               onRefresh={() => loadWorkspace("student")}
               onChangeTab={setActiveTab}
+              pendingJoinCode={pendingJoinCode}
+              onConsumeJoinCode={() => {
+                setPendingJoinCode(null);
+                try {
+                  window.sessionStorage.removeItem("triedu:pendingJoinCode");
+                  const url = new URL(window.location.href);
+                  if (url.searchParams.has("joinCode")) {
+                    url.searchParams.delete("joinCode");
+                    window.history.replaceState({}, "", url.toString());
+                  }
+                } catch {
+                  // ignore
+                }
+              }}
             />
           )}
           {role === "parent" && (

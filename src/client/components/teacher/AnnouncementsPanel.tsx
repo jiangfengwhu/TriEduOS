@@ -1,5 +1,19 @@
-import { CheckCircle2, Eye, Megaphone, Pin, PinOff, Trash2, Users, X } from "lucide-react";
-import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
+import {
+  BellRing,
+  CheckCircle2,
+  Download,
+  Eye,
+  Megaphone,
+  Paperclip,
+  Pencil,
+  Pin,
+  PinOff,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
@@ -7,11 +21,15 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
+  buildStorageDownloadUrl,
   createAnnouncement,
   deleteAnnouncement,
   fetchAnnouncementReceipts,
   listAnnouncements,
+  remindAnnouncementUnread,
   toggleAnnouncementPin,
+  updateAnnouncement,
+  uploadStorageFile,
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
@@ -46,6 +64,13 @@ export function AnnouncementsPanel({
     "all",
   );
   const [annPriority, setAnnPriority] = useState<"normal" | "important" | "urgent">("normal");
+  const [annAttach, setAnnAttach] = useState<{
+    key: string;
+    name: string;
+    mime: string;
+  } | null>(null);
+  const [uploadingAttach, setUploadingAttach] = useState(false);
+  const attachInputRef = useRef<HTMLInputElement | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -54,6 +79,26 @@ export function AnnouncementsPanel({
   const [receiptsData, setReceiptsData] = useState<AnnouncementReceiptsResponse | null>(null);
   const [loadingReceipts, setLoadingReceipts] = useState(false);
   const [receiptTab, setReceiptTab] = useState<"unread" | "read">("unread");
+  const [remindingUnread, setRemindingUnread] = useState(false);
+  const [remindNotice, setRemindNotice] = useState<string | null>(null);
+  const [remindError, setRemindError] = useState<string | null>(null);
+
+  // Edit Announcement Modal State (non-destructive, preserves receipts)
+  const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editBody, setEditBody] = useState("");
+  const [editAudience, setEditAudience] = useState<"all" | "teachers" | "students" | "parents">(
+    "all",
+  );
+  const [editPriority, setEditPriority] = useState<"normal" | "important" | "urgent">("normal");
+  const [editAttach, setEditAttach] = useState<{
+    key: string;
+    name: string;
+    mime: string;
+  } | null>(null);
+  const [uploadingEditAttach, setUploadingEditAttach] = useState(false);
+  const editAttachInputRef = useRef<HTMLInputElement | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadAnnouncements = useCallback(async () => {
     setLoading(true);
@@ -72,6 +117,37 @@ export function AnnouncementsPanel({
     void loadAnnouncements();
   }, [loadAnnouncements]);
 
+  async function handleUploadAttachment(file: File | null | undefined, target: "create" | "edit") {
+    if (!file) return;
+    setError(null);
+    if (target === "create") setUploadingAttach(true);
+    else setUploadingEditAttach(true);
+    try {
+      const res = await uploadStorageFile({
+        file,
+        category: "announcements",
+        scopeId: (target === "create" ? composeClassId : editingAnn?.classId) || "school",
+      });
+      const meta = {
+        key: res.object.key,
+        name: file.name,
+        mime: file.type || "application/octet-stream",
+      };
+      if (target === "create") setAnnAttach(meta);
+      else setEditAttach(meta);
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      if (target === "create") {
+        setUploadingAttach(false);
+        if (attachInputRef.current) attachInputRef.current.value = "";
+      } else {
+        setUploadingEditAttach(false);
+        if (editAttachInputRef.current) editAttachInputRef.current.value = "";
+      }
+    }
+  }
+
   async function handlePublish(e: FormEvent) {
     e.preventDefault();
     if (!annTitle.trim() || !annBody.trim()) return;
@@ -87,9 +163,13 @@ export function AnnouncementsPanel({
         bodyEn: annBody.trim(),
         audience: annAudience,
         priority: annPriority,
+        attachmentKey: annAttach?.key ?? null,
+        attachmentName: annAttach?.name ?? null,
+        attachmentMime: annAttach?.mime ?? null,
       });
       setAnnTitle("");
       setAnnBody("");
+      setAnnAttach(null);
       setNotice(t.common.success);
       await loadAnnouncements();
       await onRefreshDashboard();
@@ -97,6 +177,69 @@ export function AnnouncementsPanel({
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       setPublishing(false);
+    }
+  }
+
+  function startEditAnnouncement(ann: AnnouncementItem) {
+    setEditingAnn(ann);
+    setEditTitle(pick(ann.titleZh, ann.titleEn));
+    setEditBody(pick(ann.bodyZh, ann.bodyEn));
+    setEditAudience(ann.audience);
+    setEditPriority(ann.priority);
+    setEditAttach(
+      ann.attachmentKey
+        ? {
+            key: ann.attachmentKey,
+            name: ann.attachmentName || ann.attachmentKey.split("/").pop() || "attachment",
+            mime: ann.attachmentMime || "application/octet-stream",
+          }
+        : null,
+    );
+  }
+
+  async function handleSaveEditAnnouncement(e: FormEvent) {
+    e.preventDefault();
+    if (!editingAnn || !editTitle.trim() || !editBody.trim()) return;
+    setSavingEdit(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await updateAnnouncement(editingAnn.id, {
+        titleZh: editTitle.trim(),
+        titleEn: editTitle.trim(),
+        bodyZh: editBody.trim(),
+        bodyEn: editBody.trim(),
+        audience: editAudience,
+        priority: editPriority,
+        attachmentKey: editAttach?.key ?? null,
+        attachmentName: editAttach?.name ?? null,
+        attachmentMime: editAttach?.mime ?? null,
+      });
+      setEditingAnn(null);
+      setNotice(t.loop7.announcementUpdatedSuccess);
+      await loadAnnouncements();
+      await onRefreshDashboard();
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleRemindUnread(parentIds?: string[]) {
+    if (!receiptModalAnn || remindingUnread) return;
+    setRemindingUnread(true);
+    setRemindNotice(null);
+    setRemindError(null);
+    try {
+      const res = await remindAnnouncementUnread(receiptModalAnn.id, parentIds);
+      setRemindNotice(
+        t.loop7.remindUnreadSuccess.replace("{count}", String(res.remindedCount)),
+      );
+    } catch (err) {
+      setRemindError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setRemindingUnread(false);
     }
   }
 
@@ -141,6 +284,8 @@ export function AnnouncementsPanel({
     setReceiptTab("unread");
     setLoadingReceipts(true);
     setReceiptsData(null);
+    setRemindNotice(null);
+    setRemindError(null);
     setError(null);
     try {
       const data = await fetchAnnouncementReceipts(ann.id);
@@ -258,6 +403,53 @@ export function AnnouncementsPanel({
             </div>
           </div>
 
+          {/* Single Attachment Upload (PNG/JPEG/WebP/PDF <= 10MB) */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-medium text-slate-700">
+                  {t.loop7.announcementAttachmentLabel}
+                </p>
+                <p className="text-[11px] text-slate-500">{t.loop7.announcementAttachmentHint}</p>
+              </div>
+              <button
+                type="button"
+                disabled={uploadingAttach}
+                onClick={() => attachInputRef.current?.click()}
+                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>
+                  {uploadingAttach
+                    ? t.loop7.announcementUploading
+                    : t.loop7.announcementUploadBtn}
+                </span>
+              </button>
+              <input
+                ref={attachInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,application/pdf"
+                onChange={(e) => void handleUploadAttachment(e.target.files?.[0], "create")}
+                className="hidden"
+              />
+            </div>
+            {annAttach && (
+              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5 text-xs">
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-indigo-700">
+                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{annAttach.name}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAnnAttach(null)}
+                  className="shrink-0 text-[11px] font-medium text-rose-600 hover:underline"
+                >
+                  {t.loop7.announcementRemoveAttachment}
+                </button>
+              </div>
+            )}
+          </div>
+
           {notice && (
             <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
               <CheckCircle2 className="h-4 w-4" />
@@ -337,6 +529,11 @@ export function AnnouncementsPanel({
                       >
                         {priorityLabel(ann.priority)}
                       </span>
+                      {ann.updatedAt && (
+                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                          {t.loop7.announcementUpdatedBadge}
+                        </span>
+                      )}
                     </div>
                     <h3 className="mt-1.5 text-sm font-semibold text-slate-900">
                       {pick(ann.titleZh, ann.titleEn)}
@@ -344,6 +541,16 @@ export function AnnouncementsPanel({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busyId === ann.id}
+                      onClick={() => startEditAnnouncement(ann)}
+                      title={t.loop7.editAnnouncementBtn}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-indigo-700 disabled:opacity-50"
+                    >
+                      <Pencil className="h-3 w-3" />
+                      <span>{t.loop7.editAnnouncementBtn}</span>
+                    </button>
                     <button
                       type="button"
                       disabled={busyId === ann.id}
@@ -378,6 +585,17 @@ export function AnnouncementsPanel({
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
                   {pick(ann.bodyZh, ann.bodyEn)}
                 </p>
+                {ann.attachmentKey && (
+                  <a
+                    href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
+                  </a>
+                )}
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[11px] text-slate-400 tabular-nums">
                     {pick(ann.authorName, ann.authorNameEn)} ·{" "}
@@ -497,28 +715,55 @@ export function AnnouncementsPanel({
                         {t.teacher.annReceiptsAllRead}
                       </p>
                     ) : (
-                      <ul className="space-y-2">
-                        {receiptsData.unacknowledged.map((item) => (
-                          <li
-                            key={item.parentId}
-                            className="flex items-center justify-between rounded-xl border border-amber-100 bg-amber-50/40 px-3.5 py-2.5 text-xs"
+                      <div className="space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            disabled={remindingUnread}
+                            onClick={() => void handleRemindUnread()}
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                           >
-                            <div>
-                              <p className="font-semibold text-slate-900">
-                                {pick(item.parentName, item.parentNameEn)}
-                              </p>
-                              {item.studentNames.length > 0 && (
-                                <p className="mt-0.5 text-[11px] text-slate-500">
-                                  {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
-                                </p>
-                              )}
-                            </div>
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                              {t.teacher.annReceiptsUnreadTab}
+                            <BellRing className="h-3.5 w-3.5" />
+                            <span>{t.loop7.remindAllUnreadBtn}</span>
+                          </button>
+                          {remindNotice && (
+                            <span className="text-xs font-medium text-emerald-700">
+                              {remindNotice}
                             </span>
-                          </li>
-                        ))}
-                      </ul>
+                          )}
+                          {remindError && (
+                            <span className="text-xs font-medium text-rose-600">{remindError}</span>
+                          )}
+                        </div>
+                        <ul className="space-y-2">
+                          {receiptsData.unacknowledged.map((item) => (
+                            <li
+                              key={item.parentId}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/40 px-3.5 py-2.5 text-xs"
+                            >
+                              <div>
+                                <p className="font-semibold text-slate-900">
+                                  {pick(item.parentName, item.parentNameEn)}
+                                </p>
+                                {item.studentNames.length > 0 && (
+                                  <p className="mt-0.5 text-[11px] text-slate-500">
+                                    {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={remindingUnread}
+                                onClick={() => void handleRemindUnread([item.parentId])}
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                              >
+                                <BellRing className="h-3 w-3" />
+                                <span>{t.loop7.remindSingleUnreadBtn}</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     )
                   ) : receiptsData.acknowledged.length === 0 ? (
                     <p className="py-8 text-center text-sm text-slate-400">{t.common.noData}</p>
@@ -555,6 +800,137 @@ export function AnnouncementsPanel({
           </div>
         )}
       </Dialog>
+
+      {/* Non-Destructive Edit Announcement Modal */}
+      {editingAnn && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">
+                {t.loop7.editAnnouncementTitle}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingAnn(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                aria-label={t.common.closeDialog}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditAnnouncement} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.announcementTitleLabel}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-600">
+                  {t.teacher.announcementBodyLabel}
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  value={editBody}
+                  onChange={(e) => setEditBody(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <select
+                  value={editAudience}
+                  onChange={(e) =>
+                    setEditAudience(e.target.value as "all" | "teachers" | "students" | "parents")
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                >
+                  <option value="all">{t.common.audienceAll}</option>
+                  <option value="teachers">{t.common.audienceTeachers}</option>
+                  <option value="students">{t.common.audienceStudents}</option>
+                  <option value="parents">{t.common.audienceParents}</option>
+                </select>
+                <select
+                  value={editPriority}
+                  onChange={(e) =>
+                    setEditPriority(e.target.value as "normal" | "important" | "urgent")
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                >
+                  <option value="normal">{t.common.priorityNormal}</option>
+                  <option value="important">{t.common.priorityImportant}</option>
+                  <option value="urgent">{t.common.priorityUrgent}</option>
+                </select>
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    {t.loop7.announcementAttachmentLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={uploadingEditAttach}
+                    onClick={() => editAttachInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>
+                      {uploadingEditAttach
+                        ? t.loop7.announcementUploading
+                        : t.loop7.announcementUploadBtn}
+                    </span>
+                  </button>
+                  <input
+                    ref={editAttachInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,application/pdf"
+                    onChange={(e) => void handleUploadAttachment(e.target.files?.[0], "edit")}
+                    className="hidden"
+                  />
+                </div>
+                {editAttach && (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 text-xs">
+                    <span className="truncate text-indigo-700">{editAttach.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditAttach(null)}
+                      className="text-[11px] text-rose-600 hover:underline"
+                    >
+                      {t.loop7.announcementRemoveAttachment}
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingAnn(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                >
+                  {t.confirm.cancel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {savingEdit ? t.common.saving : t.loop7.saveAnnouncementBtn}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

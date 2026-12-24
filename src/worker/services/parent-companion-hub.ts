@@ -486,6 +486,7 @@ export class ParentCompanionHubService {
     const attRate = attTotal > 0 ? Math.round((present / attTotal) * 100) : 100;
 
     // 2. Homework & Quizzes + Submissions (including teacher & AI feedback)
+    const nowIsoForAsg = new Date().toISOString();
     let assignments: ParentChildAssignmentItem[] = [];
     if (classIds.length > 0) {
       const placeholders = classIds.map(() => "?").join(", ");
@@ -501,10 +502,12 @@ export class ParentCompanionHubService {
            JOIN grades_classes gc ON gc.id = a.class_id
            LEFT JOIN subjects_courses sc ON sc.id = a.course_id
            LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
-           WHERE a.class_id IN (${placeholders}) AND a.status != 'draft'
+           WHERE a.class_id IN (${placeholders})
+             AND a.status != 'draft'
+             AND (a.publish_at IS NULL OR a.publish_at <= ?)
            ORDER BY a.due_at DESC`,
         )
-        .bind(studentId, ...classIds)
+        .bind(studentId, ...classIds, nowIsoForAsg)
         .all<{
           id: string;
           class_id: string;
@@ -519,7 +522,7 @@ export class ParentCompanionHubService {
           class_name_en: string;
           course_name_zh: string | null;
           course_name_en: string | null;
-          sub_status: "pending" | "submitted" | "graded" | "late" | null;
+          sub_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
           score: number | null;
           feedback: string | null;
           ai_suggested_score: number | null;
@@ -688,6 +691,7 @@ export class ParentCompanionHubService {
         .prepare(
           `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
                   a.priority, a.is_pinned, a.author_user_id, a.published_at,
+                  a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
                   u.display_name AS author_name, u.display_name_en AS author_name_en,
                   ar.acknowledged_at AS acknowledged_at
            FROM announcements a
@@ -714,6 +718,11 @@ export class ParentCompanionHubService {
           is_pinned: number;
           author_user_id: string;
           published_at: string;
+          attachment_key?: string | null;
+          attachment_name?: string | null;
+          attachment_mime?: string | null;
+          updated_at?: string | null;
+          last_reminded_at?: string | null;
           author_name: string;
           author_name_en: string;
           acknowledged_at: string | null;
@@ -733,6 +742,11 @@ export class ParentCompanionHubService {
         authorName: r.author_name,
         authorNameEn: r.author_name_en,
         publishedAt: r.published_at,
+        updatedAt: r.updated_at ?? null,
+        lastRemindedAt: r.last_reminded_at ?? null,
+        attachmentKey: r.attachment_key ?? null,
+        attachmentName: r.attachment_name ?? null,
+        attachmentMime: r.attachment_mime ?? null,
         acknowledgedByMe: Boolean(r.acknowledged_at),
         acknowledgedAt: r.acknowledged_at ?? null,
       }));
@@ -741,6 +755,7 @@ export class ParentCompanionHubService {
         .prepare(
           `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
                   a.priority, a.is_pinned, a.author_user_id, a.published_at,
+                  a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
                   u.display_name AS author_name, u.display_name_en AS author_name_en,
                   ar.acknowledged_at AS acknowledged_at
            FROM announcements a
@@ -763,6 +778,11 @@ export class ParentCompanionHubService {
           is_pinned: number;
           author_user_id: string;
           published_at: string;
+          attachment_key?: string | null;
+          attachment_name?: string | null;
+          attachment_mime?: string | null;
+          updated_at?: string | null;
+          last_reminded_at?: string | null;
           author_name: string;
           author_name_en: string;
           acknowledged_at: string | null;
@@ -782,6 +802,11 @@ export class ParentCompanionHubService {
         authorName: r.author_name,
         authorNameEn: r.author_name_en,
         publishedAt: r.published_at,
+        updatedAt: r.updated_at ?? null,
+        lastRemindedAt: r.last_reminded_at ?? null,
+        attachmentKey: r.attachment_key ?? null,
+        attachmentName: r.attachment_name ?? null,
+        attachmentMime: r.attachment_mime ?? null,
         acknowledgedByMe: Boolean(r.acknowledged_at),
         acknowledgedAt: r.acknowledged_at ?? null,
       }));
@@ -1149,6 +1174,7 @@ export class ParentCompanionHubService {
 
     if (classIds.length > 0) {
       const placeholders = classIds.map(() => "?").join(", ");
+      const nowIsoWeekly = new Date().toISOString();
       const asgRows = await db
         .prepare(
           `SELECT a.id, a.title_zh, a.max_score, a.due_at,
@@ -1158,6 +1184,7 @@ export class ParentCompanionHubService {
            LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
            WHERE a.class_id IN (${placeholders})
              AND a.status != 'draft'
+             AND (a.publish_at IS NULL OR a.publish_at <= ?)
              AND (
                substr(a.due_at, 1, 10) BETWEEN ? AND ?
                OR (s.submitted_at IS NOT NULL AND substr(s.submitted_at, 1, 10) BETWEEN ? AND ?)
@@ -1168,6 +1195,7 @@ export class ParentCompanionHubService {
         .bind(
           studentId,
           ...classIds,
+          nowIsoWeekly,
           startDate,
           endDate,
           startDate,

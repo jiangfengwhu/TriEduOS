@@ -36,10 +36,16 @@ import { ParentCompanionHubService } from "./services/parent-companion-hub";
 import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
 import { TextbookCurriculumService } from "./services/textbook-curriculum";
+import { allocateTeacherQuotasWithYALPS } from "../shared/timetable-engine";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
 
 const VALID_WORKSPACE_ROLES: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
-const VALID_CATEGORIES: readonly StorageCategory[] = ["homework", "lesson-materials", "avatars"];
+const VALID_CATEGORIES: readonly StorageCategory[] = [
+  "homework",
+  "lesson-materials",
+  "avatars",
+  "announcements",
+];
 
 function formatSSEEvent(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -167,8 +173,23 @@ function buildParentAdvisorSystemPrompt(
 function handleAuthError(
   error: unknown,
   isProduction = false,
-): { status: ContentfulStatusCode; body: { error: { code: string; message: string } } } {
-  if (error instanceof AuthServiceError || error instanceof WorkbenchError) {
+): {
+  status: ContentfulStatusCode;
+  body: { error: { code: string; message: string } & Record<string, unknown> };
+} {
+  if (error instanceof WorkbenchError) {
+    return {
+      status: error.status as ContentfulStatusCode,
+      body: {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details ?? {}),
+        },
+      },
+    };
+  }
+  if (error instanceof AuthServiceError) {
     return {
       status: error.status as ContentfulStatusCode,
       body: { error: { code: error.code, message: error.message } },
@@ -793,6 +814,34 @@ export function createApp() {
     }
   });
 
+  app.patch("/api/classes/:classId/invite-code", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { isActive?: boolean; maxUses?: number | null; expiresAt?: string | null };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const authService = new AuthService(c.env.DB);
+    try {
+      const inviteCode = await authService.updateClassInviteCode(
+        auth.user,
+        c.req.param("classId"),
+        body,
+      );
+      return c.json({ inviteCode });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.post("/api/classes/join", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
@@ -1003,9 +1052,71 @@ export function createApp() {
       bodyEn: body.bodyEn?.trim() || body.bodyZh.trim(),
       audience: body.audience || "all",
       priority: body.priority || "normal",
+      attachmentKey: (body as { attachmentKey?: string | null }).attachmentKey ?? null,
+      attachmentName: (body as { attachmentName?: string | null }).attachmentName ?? null,
+      attachmentMime: (body as { attachmentMime?: string | null }).attachmentMime ?? null,
     });
 
     return c.json({ announcement: created }, 201);
+  });
+
+  app.patch("/api/announcements/:id", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["updateAnnouncement"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const announcement = await workbench.updateAnnouncement(
+        auth.user,
+        c.req.param("id"),
+        body,
+      );
+      return c.json({ announcement });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/announcements/:id/remind", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { parentIds?: string[] } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as { parentIds?: string[] };
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.remindUnreadParents(
+        auth.user,
+        c.req.param("id"),
+        body.parentIds,
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
   });
 
   app.patch("/api/announcements/:id/pin", async (c) => {
@@ -1306,8 +1417,77 @@ export function createApp() {
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
     try {
-      const assignment = await workbench.createAssignment(auth.user, c.req.param("classId"), body);
-      return c.json({ assignment }, 201);
+      const createdList = await workbench.createAssignmentForClasses(
+        auth.user,
+        c.req.param("classId"),
+        body,
+      );
+      return c.json(
+        {
+          assignment: createdList[0],
+          createdAssignments: createdList,
+        },
+        201,
+      );
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/assignments/:assignmentId/clone", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["cloneAssignment"]>[2];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const assignments = await workbench.cloneAssignment(
+        auth.user,
+        c.req.param("assignmentId"),
+        body,
+      );
+      return c.json({ assignments }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/assignments/:assignmentId/remind-missing", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { studentIds?: string[] } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as { studentIds?: string[] };
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.remindMissingSubmissions(
+        auth.user,
+        c.req.param("assignmentId"),
+        body.studentIds,
+      );
+      return c.json(result);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
@@ -1409,6 +1589,23 @@ export function createApp() {
     }
   });
 
+  app.post("/api/student/assignments/:assignmentId/unsubmit", async (c) => {
+    const auth = await requireAuthUser(c, ["student"]);
+    if ("response" in auth) return auth.response;
+
+    const studentHub = new StudentLearningHubService(c.env.DB);
+    try {
+      const submission = await studentHub.unsubmitAssignment(
+        auth.user,
+        c.req.param("assignmentId"),
+      );
+      return c.json({ submission });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.post("/api/submissions/:submissionId/ai-grade", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
@@ -1504,6 +1701,34 @@ export function createApp() {
     }
   });
 
+  app.post("/api/submissions/:submissionId/return", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { reason?: string; feedback?: string };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const submission = await workbench.returnSubmission(
+        auth.user,
+        c.req.param("submissionId"),
+        body,
+      );
+      return c.json({ submission });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   app.get("/api/classes/:classId/gradebook", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
@@ -1528,6 +1753,52 @@ export function createApp() {
     try {
       const students = await workbench.listClassStudents(auth.user, c.req.param("classId"));
       return c.json({ students });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.delete("/api/classes/:classId/students/:studentId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.removeStudentFromClass(
+        auth.user,
+        c.req.param("classId"),
+        c.req.param("studentId"),
+      );
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/classes/:classId/students/import", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { emails?: string[] };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.batchImportClassStudents(
+        auth.user,
+        c.req.param("classId"),
+        body.emails ?? [],
+      );
+      return c.json(result);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
@@ -1605,6 +1876,73 @@ export function createApp() {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);
     }
+  });
+
+  app.get("/api/school/timetable", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const slots = await workbench.listSchoolTimetable(auth.user, {
+        classId: c.req.query("classId") || undefined,
+        teacherUserId: c.req.query("teacherUserId") || undefined,
+        room: c.req.query("room") || undefined,
+      });
+      return c.json({ slots });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/school/timetable/bulk", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<TeacherWorkbenchService["bulkSaveTimetableSlots"]>[1];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const result = await workbench.bulkSaveTimetableSlots(auth.user, body);
+      return c.json(result, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/school/timetable/allocate-quotas", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: Parameters<typeof allocateTeacherQuotasWithYALPS>[0];
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (!Array.isArray(body.teachers) || !Array.isArray(body.requirements)) {
+      return c.json(
+        { error: { code: "VALIDATION_ERROR", message: "teachers and requirements arrays are required" } },
+        400,
+      );
+    }
+
+    const result = allocateTeacherQuotasWithYALPS(body);
+    return c.json(result);
   });
 
   app.post("/api/classes/:classId/timetable", async (c) => {

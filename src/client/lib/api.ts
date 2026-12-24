@@ -10,11 +10,14 @@ import type {
   AnnouncementReceiptsResponse,
   AssignmentItem,
   AuthSessionResponse,
+  BatchImportClassStudentsRequest,
+  BatchImportClassStudentsResponse,
   BulkAttendanceRequest,
   ClassAttendanceResponse,
   ClassInviteCodeInfo,
   ClassStudentSummary,
   ClassTextbookBindingItem,
+  CloneAssignmentRequest,
   CreateAssignmentRequest,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
@@ -43,6 +46,8 @@ import type {
   ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
   QuizAnswerItem,
+  RemindAnnouncementUnreadResponse,
+  RemindMissingSubmissionsResponse,
   RubricScoreItem,
   SchoolClassSummary,
   SchoolSystem,
@@ -56,15 +61,21 @@ import type {
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
   SubmissionItem,
+  TeacherQuotaAllocationInput,
+  TeacherQuotaAllocationResult,
   TeacherThreadsResponse,
   TextbookCatalogFacets,
   TextbookDetailResponse,
   TextbookSummary,
   ThreadMessagesResponse,
+  TimetableBulkSaveRequest,
+  TimetableBulkSaveResponse,
   TimetableSlot,
   TutorSessionDetail,
   TutorSessionItem,
+  UpdateAnnouncementRequest,
   UpdateAssignmentRequest,
+  UpdateClassInviteCodeRequest,
   UpdateLessonPlanRequest,
   UpdateMistakeRequest,
   UpdateTimetableSlotRequest,
@@ -94,11 +105,18 @@ export function setUnauthorizedHandler(handler: (() => void) | null): void {
 export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly details?: Record<string, unknown>;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -116,11 +134,15 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     const text = await response.text();
     let message = text || `Request failed with status ${response.status}`;
     let code: string | undefined;
+    let details: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      const parsed = JSON.parse(text) as {
+        error?: { code?: string; message?: string; [key: string]: unknown };
+      };
       if (parsed.error?.message) {
         message = parsed.error.message;
         code = parsed.error.code;
+        details = parsed.error;
       }
     } catch {
       // keep raw text
@@ -134,7 +156,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       unauthorizedHandler();
     }
 
-    throw new ApiError(response.status, message, code);
+    throw new ApiError(response.status, message, code, details);
   }
   return (await response.json()) as T;
 }
@@ -398,6 +420,42 @@ export function rotateClassInviteCode(
   );
 }
 
+export function updateClassInviteCode(
+  classId: string,
+  payload: UpdateClassInviteCodeRequest,
+): Promise<{ inviteCode: ClassInviteCodeInfo }> {
+  return requestJson<{ inviteCode: ClassInviteCodeInfo }>(
+    `/classes/${encodeURIComponent(classId)}/invite-code`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function removeClassStudent(
+  classId: string,
+  studentId: string,
+): Promise<{ removed: boolean; classId: string; studentId: string }> {
+  return requestJson<{ removed: boolean; classId: string; studentId: string }>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function importClassStudents(
+  classId: string,
+  payload: BatchImportClassStudentsRequest,
+): Promise<BatchImportClassStudentsResponse> {
+  return requestJson<BatchImportClassStudentsResponse>(
+    `/classes/${encodeURIComponent(classId)}/students/import`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
 export function joinClassByCode(
   code: string,
 ): Promise<{ class: SchoolClassSummary; enrolled: boolean; alreadyEnrolled: boolean }> {
@@ -448,11 +506,40 @@ export function createAnnouncement(payload: {
   bodyEn?: string;
   audience: "all" | "teachers" | "students" | "parents";
   priority: "normal" | "important" | "urgent";
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
 }): Promise<{ announcement: AnnouncementItem }> {
   return requestJson<{ announcement: AnnouncementItem }>("/announcements", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export function updateAnnouncement(
+  id: string,
+  payload: UpdateAnnouncementRequest,
+): Promise<{ announcement: AnnouncementItem }> {
+  return requestJson<{ announcement: AnnouncementItem }>(
+    `/announcements/${encodeURIComponent(id)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function remindAnnouncementUnread(
+  id: string,
+  parentUserIds?: string[],
+): Promise<RemindAnnouncementUnreadResponse> {
+  return requestJson<RemindAnnouncementUnreadResponse>(
+    `/announcements/${encodeURIComponent(id)}/remind`,
+    {
+      method: "POST",
+      body: JSON.stringify(parentUserIds ? { parentUserIds } : {}),
+    },
+  );
 }
 
 export function createHomeSchoolMessage(payload: {
@@ -468,7 +555,7 @@ export function createHomeSchoolMessage(payload: {
 }
 
 export function uploadStorageMaterial(payload: {
-  category: "homework" | "lesson-materials" | "avatars";
+  category: "homework" | "lesson-materials" | "avatars" | "announcements";
   scopeId: string;
   filename: string;
   contentType: string;
@@ -482,7 +569,7 @@ export function uploadStorageMaterial(payload: {
 
 export async function uploadStorageFile(payload: {
   file: File;
-  category: "homework" | "lesson-materials" | "avatars";
+  category: "homework" | "lesson-materials" | "avatars" | "announcements";
   scopeId: string;
 }): Promise<{ object: StorageObjectSummary }> {
   const formData = new FormData();
@@ -587,13 +674,57 @@ export function listClassAssignments(
 export function createClassAssignment(
   classId: string,
   payload: CreateAssignmentRequest,
-): Promise<{ assignment: AssignmentItem }> {
-  return requestJson<{ assignment: AssignmentItem }>(
+): Promise<{ assignment: AssignmentItem; assignments?: AssignmentItem[] }> {
+  return requestJson<{ assignment: AssignmentItem; assignments?: AssignmentItem[] }>(
     `/classes/${encodeURIComponent(classId)}/assignments`,
     {
       method: "POST",
       body: JSON.stringify(payload),
     },
+  );
+}
+
+export function cloneAssignment(
+  assignmentId: string,
+  payload: CloneAssignmentRequest,
+): Promise<{ assignments: AssignmentItem[] }> {
+  return requestJson<{ assignments: AssignmentItem[] }>(
+    `/assignments/${encodeURIComponent(assignmentId)}/clone`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function remindMissingSubmissions(
+  assignmentId: string,
+): Promise<RemindMissingSubmissionsResponse> {
+  return requestJson<RemindMissingSubmissionsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/remind-missing`,
+    { method: "POST" },
+  );
+}
+
+export function returnSubmissionForRevision(
+  submissionId: string,
+  reason: string,
+): Promise<{ submission: SubmissionItem }> {
+  return requestJson<{ submission: SubmissionItem }>(
+    `/submissions/${encodeURIComponent(submissionId)}/return`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    },
+  );
+}
+
+export function unsubmitStudentAssignment(
+  assignmentId: string,
+): Promise<{ submission: SubmissionItem }> {
+  return requestJson<{ submission: SubmissionItem }>(
+    `/student/assignments/${encodeURIComponent(assignmentId)}/unsubmit`,
+    { method: "POST" },
   );
 }
 
@@ -745,6 +876,42 @@ export function deleteTimetableSlot(slotId: string): Promise<{ deleted: boolean 
   return requestJson<{ deleted: boolean }>(`/timetable/${encodeURIComponent(slotId)}`, {
     method: "DELETE",
   });
+}
+
+export function listSchoolTimetable(params?: {
+  classId?: string;
+  teacherName?: string;
+  room?: string;
+}): Promise<{ slots: TimetableSlot[]; teachers: string[]; rooms: string[] }> {
+  const qs = new URLSearchParams();
+  if (params?.classId) qs.set("classId", params.classId);
+  if (params?.teacherName) qs.set("teacherName", params.teacherName);
+  if (params?.room) qs.set("room", params.room);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ slots: TimetableSlot[]; teachers: string[]; rooms: string[] }>(
+    `/school/timetable${suffix}`,
+  );
+}
+
+export function bulkSaveSchoolTimetable(
+  payload: TimetableBulkSaveRequest,
+): Promise<TimetableBulkSaveResponse> {
+  return requestJson<TimetableBulkSaveResponse>("/school/timetable/bulk", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function allocateTeacherQuotas(
+  payload: TeacherQuotaAllocationInput,
+): Promise<TeacherQuotaAllocationResult> {
+  return requestJson<TeacherQuotaAllocationResult>(
+    "/school/timetable/allocate-quotas",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function listAnnouncements(classId?: string): Promise<{ announcements: AnnouncementItem[] }> {

@@ -299,4 +299,88 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies Loop 7 migrations 0011 through 0016 cleanly and preserves all submissions columns", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+      "migrations/0005_student_learning_hub.sql",
+      "migrations/0006_parent_companion_hub.sql",
+      "migrations/0007_textbook_curriculum.sql",
+      "migrations/0008_password_reset_tokens.sql",
+      "migrations/0009_announcement_receipts.sql",
+      "migrations/0010_submission_rubric_scores.sql",
+      "migrations/0011_clean_region_stage_notes.sql",
+      "migrations/0012_class_roster_audit.sql",
+      "migrations/0013_submission_revision_state.sql",
+      "migrations/0014_assignment_publish_at.sql",
+      "migrations/0015_announcement_attachments_and_edits.sql",
+      "migrations/0016_timetable_conflict_indexes.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    // Verify submissions table rebuild preserved all 14 original columns + 3 new revision columns
+    const submissionCols = (
+      db.prepare("PRAGMA table_info(submissions)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    for (const col of [
+      "id",
+      "assignment_id",
+      "student_user_id",
+      "content",
+      "attachment_key",
+      "score",
+      "feedback",
+      "status",
+      "submitted_at",
+      "graded_at",
+      "ai_suggested_score",
+      "ai_feedback_json",
+      "answers_json",
+      "rubric_scores_json",
+      "returned_at",
+      "return_reason",
+      "revision_count",
+    ]) {
+      expect(submissionCols).toContain(col);
+    }
+
+    // Verify assignments.publish_at
+    const assignmentCols = (
+      db.prepare("PRAGMA table_info(assignments)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    expect(assignmentCols).toContain("publish_at");
+
+    // Verify announcements attachment + updated_at + last_reminded_at
+    const announcementCols = (
+      db.prepare("PRAGMA table_info(announcements)").all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    for (const col of [
+      "attachment_key",
+      "attachment_name",
+      "attachment_mime",
+      "updated_at",
+      "last_reminded_at",
+    ]) {
+      expect(announcementCols).toContain(col);
+    }
+
+    // Verify 3D timetable composite indexes
+    const ttIndexes = (
+      db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'class_timetable_slots'",
+        )
+        .all() as Array<{ name: string }>
+    ).map((i) => i.name);
+    expect(ttIndexes).toContain("idx_timetable_school_day_teacher");
+    expect(ttIndexes).toContain("idx_timetable_school_day_room");
+    expect(ttIndexes).toContain("idx_timetable_school_day_class");
+
+    db.close();
+  });
 });

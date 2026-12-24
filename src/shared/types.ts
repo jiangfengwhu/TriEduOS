@@ -138,13 +138,34 @@ export interface AuthSessionResponse {
   token?: string;
 }
 
+export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned";
+
 export interface ClassInviteCodeInfo {
   id: string;
   classId: string;
   code: string;
   isActive: boolean;
   useCount: number;
+  maxUses?: number | null;
+  expiresAt?: string | null;
   createdAt: string;
+}
+
+export interface UpdateClassInviteCodeRequest {
+  isActive?: boolean;
+  maxUses?: number | null;
+  expiresAt?: string | null;
+}
+
+export interface BatchImportClassStudentsRequest {
+  emails: string[];
+}
+
+export interface BatchImportClassStudentsResponse {
+  added: ClassStudentSummary[];
+  alreadyEnrolled: string[];
+  notFound: string[];
+  totalProcessed: number;
 }
 
 export interface ParentLinkCodeInfo {
@@ -216,9 +237,11 @@ export interface AssignmentItem {
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
   dueAt: string;
+  publishAt?: string | null;
+  isScheduled?: boolean;
   maxScore: number;
   status: "draft" | "published" | "closed";
-  submissionStatus?: "pending" | "submitted" | "graded" | "late";
+  submissionStatus?: SubmissionStatus;
   score?: number | null;
   feedback?: string | null;
   submittedCount?: number;
@@ -258,10 +281,34 @@ export interface AnnouncementItem {
   authorName: string;
   authorNameEn: string;
   publishedAt: string;
+  updatedAt?: string | null;
+  lastRemindedAt?: string | null;
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
   acknowledgedByMe?: boolean;
   acknowledgedAt?: string | null;
   acknowledgedCount?: number;
   targetParentCount?: number;
+}
+
+export interface UpdateAnnouncementRequest {
+  titleZh?: string;
+  titleEn?: string;
+  bodyZh?: string;
+  bodyEn?: string;
+  priority?: "normal" | "important" | "urgent";
+  audience?: "all" | "teachers" | "students" | "parents";
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
+}
+
+export interface RemindAnnouncementUnreadResponse {
+  announcementId: string;
+  remindedCount: number;
+  remindedParentIds: string[];
+  lastRemindedAt: string;
 }
 
 export interface AnnouncementReceiptItem {
@@ -298,7 +345,7 @@ export interface HomeSchoolMessageItem {
 
 export interface StorageObjectSummary {
   key: string;
-  category: "homework" | "lesson-materials" | "avatars";
+  category: "homework" | "lesson-materials" | "avatars" | "announcements";
   filename: string;
   size: number;
   contentType: string;
@@ -404,6 +451,8 @@ export interface CreateAssignmentRequest {
   descriptionEn?: string;
   assignmentType?: "homework" | "quiz";
   dueAt: string;
+  publishAt?: string | null;
+  targetClassIds?: string[];
   maxScore?: number;
   status?: "draft" | "published" | "closed";
   attachmentKey?: string | null;
@@ -415,6 +464,21 @@ export interface CreateAssignmentRequest {
 }
 
 export type UpdateAssignmentRequest = Partial<CreateAssignmentRequest>;
+
+export interface CloneAssignmentRequest {
+  targetClassIds: string[];
+  dueAt?: string;
+  publishAt?: string | null;
+  status?: "draft" | "published" | "closed";
+}
+
+export interface RemindMissingSubmissionsResponse {
+  assignmentId: string;
+  remindedStudents: number;
+  notifiedParents: number;
+  skippedWithoutParent: number;
+  alreadyRemindedCount: number;
+}
 
 export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
   subject: string;
@@ -466,9 +530,12 @@ export interface SubmissionItem {
   attachmentKey?: string | null;
   score: number | null;
   feedback: string | null;
-  status: "pending" | "submitted" | "graded" | "late";
+  status: SubmissionStatus;
   submittedAt: string | null;
   gradedAt: string | null;
+  returnedAt?: string | null;
+  returnReason?: string | null;
+  revisionCount?: number;
   aiSuggestedScore?: number | null;
   aiFeedback?: AIGradeSuggestion | null;
 }
@@ -504,7 +571,7 @@ export interface GradebookStudentRow {
     {
       submissionId?: string;
       score: number | null;
-      status: "pending" | "submitted" | "graded" | "late";
+      status: SubmissionStatus;
       feedback?: string | null;
       hasRubricScores?: boolean;
     }
@@ -543,7 +610,11 @@ export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
 export interface TimetableSlot {
   id: string;
   classId: string;
+  className?: string;
+  classNameEn?: string;
   teacherUserId: string;
+  teacherName?: string;
+  teacherNameEn?: string;
   dayOfWeek: DayOfWeek;
   periodLabel: string;
   startTime: string;
@@ -556,6 +627,8 @@ export interface TimetableSlot {
 }
 
 export interface CreateTimetableSlotRequest {
+  classId?: string;
+  teacherUserId?: string;
   dayOfWeek: DayOfWeek;
   periodLabel?: string;
   startTime: string;
@@ -566,6 +639,83 @@ export interface CreateTimetableSlotRequest {
 }
 
 export type UpdateTimetableSlotRequest = Partial<CreateTimetableSlotRequest>;
+
+export type TimetableConflictType = "class" | "teacher" | "room" | "blocked" | "double_period";
+
+export interface TimetableConflict {
+  type: TimetableConflictType;
+  dayOfWeek: DayOfWeek;
+  startTime: string;
+  endTime: string;
+  entityId: string;
+  entityLabel: string;
+  conflictingSlotId?: string;
+  conflictingSubject?: string;
+  conflictingClassId?: string;
+  message: string;
+}
+
+export interface TimetableRecommendedSlot {
+  dayOfWeek: DayOfWeek;
+  periodLabel: string;
+  startTime: string;
+  endTime: string;
+}
+
+export interface HardSoftScore {
+  hardScore: number;
+  softScore: number;
+}
+
+export interface TimetableBulkSaveRequest {
+  slots: Array<{
+    id?: string;
+    classId: string;
+    teacherUserId?: string;
+    dayOfWeek: DayOfWeek;
+    periodLabel?: string;
+    startTime: string;
+    endTime: string;
+    subject: string;
+    room?: string;
+    note?: string;
+  }>;
+  replaceClassIds?: string[];
+}
+
+export interface TimetableBulkSaveResponse {
+  savedCount: number;
+  slots: TimetableSlot[];
+}
+
+export interface TeacherQuotaAllocationRequirement {
+  classId: string;
+  subject: string;
+  weeklyPeriods: number;
+  eligibleTeacherIds: string[];
+}
+
+export interface TeacherQuotaAllocationInput {
+  teachers: Array<{
+    teacherId: string;
+    teacherName: string;
+    maxWeeklyPeriods: number;
+    preferredSubjects?: string[];
+  }>;
+  requirements: TeacherQuotaAllocationRequirement[];
+}
+
+export interface TeacherQuotaAllocationResult {
+  feasible: boolean;
+  status: string;
+  assignments: Array<{
+    classId: string;
+    subject: string;
+    teacherId: string;
+    periods: number;
+  }>;
+  teacherLoads: Record<string, number>;
+}
 
 export interface BulkAttendanceEntry {
   studentUserId: string;
@@ -650,9 +800,12 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   quizAnswers: QuizAnswerItem[];
   rubricScores?: RubricScoreItem[];
   submissionAttachmentKey: string | null;
-  submissionStatus: "pending" | "submitted" | "graded" | "late";
+  submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
+  returnedAt?: string | null;
+  returnReason?: string | null;
+  revisionCount?: number;
   aiSuggestedScore: number | null;
   aiFeedback: AIGradeSuggestion | null;
   submittedAt: string | null;
@@ -973,7 +1126,7 @@ export interface ParentChildAssignmentItem {
   dueAt: string;
   maxScore: number;
   status: "draft" | "published" | "closed";
-  submissionStatus: "pending" | "submitted" | "graded" | "late";
+  submissionStatus: SubmissionStatus;
   score: number | null;
   feedback: string | null;
   aiSuggestedScore: number | null;

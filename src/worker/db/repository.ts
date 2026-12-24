@@ -28,6 +28,9 @@ export interface CreateAnnouncementInput {
   bodyEn?: string;
   audience: "all" | "teachers" | "students" | "parents";
   priority: "normal" | "important" | "urgent";
+  attachmentKey?: string | null;
+  attachmentName?: string | null;
+  attachmentMime?: string | null;
 }
 
 export interface CreateMessageInput {
@@ -313,10 +316,11 @@ export class TriEduRepository {
           schedule: safeParseSchedule(row.schedule_json),
         }));
 
+      const nowIso = new Date().toISOString();
       const assignmentRows = await this.db
         .prepare(
           `SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
-                  a.attachment_key, a.due_at, a.max_score, a.status,
+                  a.attachment_key, a.due_at, a.publish_at, a.max_score, a.status,
                   sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                   s.status AS submission_status, s.score, s.feedback,
                   (SELECT COUNT(*) FROM submissions sub WHERE sub.assignment_id = a.id AND sub.status IN ('submitted', 'graded', 'late')) AS submitted_count,
@@ -338,11 +342,12 @@ export class TriEduRepository {
           description_en: string;
           attachment_key: string | null;
           due_at: string;
+          publish_at?: string | null;
           max_score: number;
           status: "draft" | "published" | "closed";
           course_name_zh: string;
           course_name_en: string;
-          submission_status: "pending" | "submitted" | "graded" | "late" | null;
+          submission_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
           score: number | null;
           feedback: string | null;
           submitted_count: number;
@@ -356,6 +361,7 @@ export class TriEduRepository {
             return row.teacher_user_id === authUser.id || scopedClassIds.has(row.class_id);
           }
           if (row.status === "draft") return false;
+          if (row.publish_at && row.publish_at > nowIso) return false;
           return scopedClassIds.has(row.class_id);
         })
         .map((row) => ({
@@ -370,6 +376,8 @@ export class TriEduRepository {
           descriptionEn: row.description_en,
           attachmentKey: row.attachment_key ?? null,
           dueAt: row.due_at,
+          publishAt: row.publish_at ?? null,
+          isScheduled: Boolean(row.status === "published" && row.publish_at && row.publish_at > nowIso),
           maxScore: row.max_score,
           status: row.status,
           submissionStatus: row.submission_status ?? "pending",
@@ -421,6 +429,7 @@ export class TriEduRepository {
         .prepare(
           `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en, an.body_zh, an.body_en,
                   an.priority, an.is_pinned, an.published_at,
+                  an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
                   u.display_name AS author_name, u.display_name_en AS author_name_en
            FROM announcements an
            JOIN users u ON u.id = an.author_user_id
@@ -441,6 +450,11 @@ export class TriEduRepository {
           priority: "normal" | "important" | "urgent";
           is_pinned?: number;
           published_at: string;
+          attachment_key?: string | null;
+          attachment_name?: string | null;
+          attachment_mime?: string | null;
+          updated_at?: string | null;
+          last_reminded_at?: string | null;
           author_name: string;
           author_name_en: string;
         }>();
@@ -468,6 +482,11 @@ export class TriEduRepository {
           authorName: row.author_name,
           authorNameEn: row.author_name_en,
           publishedAt: row.published_at,
+          updatedAt: row.updated_at ?? null,
+          lastRemindedAt: row.last_reminded_at ?? null,
+          attachmentKey: row.attachment_key ?? null,
+          attachmentName: row.attachment_name ?? null,
+          attachmentMime: row.attachment_mime ?? null,
         }));
 
       const messageRows = await this.db
@@ -617,15 +636,22 @@ export class TriEduRepository {
     const schoolId = input.authorUser?.schoolId ?? "sch_triedu_01";
     const item: AnnouncementItem = {
       id,
+      classId: input.classId ?? null,
       audience: input.audience,
       titleZh: input.titleZh,
       titleEn: input.titleEn || input.titleZh,
       bodyZh: input.bodyZh,
       bodyEn: input.bodyEn || input.bodyZh,
       priority: input.priority,
+      authorId,
       authorName: input.authorUser?.displayName ?? "林梅老师",
       authorNameEn: input.authorUser?.displayNameEn ?? "Ms. Mei Lin",
       publishedAt,
+      updatedAt: null,
+      lastRemindedAt: null,
+      attachmentKey: input.attachmentKey ?? null,
+      attachmentName: input.attachmentName ?? null,
+      attachmentMime: input.attachmentMime ?? null,
     };
 
     if (!this.db) {
@@ -637,8 +663,9 @@ export class TriEduRepository {
       await this.db
         .prepare(
           `INSERT INTO announcements
-            (id, school_id, class_id, author_user_id, audience, title_zh, title_en, body_zh, body_en, priority, published_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            (id, school_id, class_id, author_user_id, audience, title_zh, title_en, body_zh, body_en, priority, published_at,
+             attachment_key, attachment_name, attachment_mime)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           id,
@@ -652,6 +679,9 @@ export class TriEduRepository {
           item.bodyEn,
           item.priority,
           publishedAt,
+          item.attachmentKey ?? null,
+          item.attachmentName ?? null,
+          item.attachmentMime ?? null,
         )
         .run();
       return item;
