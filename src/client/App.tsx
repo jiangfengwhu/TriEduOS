@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AIProvidersResponse,
   AuthUser,
@@ -9,6 +9,11 @@ import type {
 import { AIProviderModal } from "./components/AIProviderModal";
 import { AppShell } from "./components/AppShell";
 import { AuthScreen } from "./components/AuthScreen";
+import { ChangePasswordModal } from "./components/ChangePasswordModal";
+import { ConfirmProvider } from "./components/ui/ConfirmDialog";
+import { ErrorBoundary } from "./components/ui/ErrorBoundary";
+import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
+import { WorkspaceSkeleton } from "./components/ui/Skeleton";
 import { I18nProvider, useI18n } from "./i18n/context";
 import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
 import {
@@ -17,7 +22,11 @@ import {
   fetchWorkspace,
   loginDemoAccount,
   logoutAccount,
+  setUnauthorizedHandler,
 } from "./lib/api";
+import { getLocalizedErrorMessage } from "./lib/errors";
+import { isAbortError } from "./lib/useAsyncResource";
+import { ThemeProvider } from "./theme/context";
 import { ParentWorkspace } from "./views/ParentWorkspace";
 import { StudentWorkspace } from "./views/StudentWorkspace";
 import { TeacherWorkspace } from "./views/TeacherWorkspace";
@@ -31,6 +40,7 @@ function TriEduOSAppInner() {
   const { t } = useI18n();
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
@@ -40,26 +50,64 @@ function TriEduOSAppInner() {
   const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
   const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
   const [aiModalOpen, setAIModalOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+
+  const workspaceAbortRef = useRef<AbortController | null>(null);
+  const workspaceSeqRef = useRef(0);
 
   const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
 
+  // Sync semantic role theme on document root
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.role = role;
+    }
+  }, [role]);
+
+  // Global 401 handler -> clear expired session and return to AuthScreen with banner
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      workspaceAbortRef.current?.abort();
+      setAuthUser(null);
+      setDashboard(null);
+      setSelectedChildId(undefined);
+      setActiveTab("overview");
+      setError(null);
+      setAIModalOpen(false);
+      setChangePasswordOpen(false);
+      setSessionExpired(true);
+    });
+    return () => {
+      setUnauthorizedHandler(null);
+    };
+  }, []);
+
   const loadWorkspace = useCallback(
     async (targetRole: WorkspaceRole, studentId?: string) => {
+      workspaceAbortRef.current?.abort();
+      const controller = new AbortController();
+      workspaceAbortRef.current = controller;
+      const seq = ++workspaceSeqRef.current;
+
       setLoading(true);
       setError(null);
       try {
-        const data = await fetchWorkspace(targetRole, studentId);
+        const data = await fetchWorkspace(targetRole, studentId, controller.signal);
+        if (seq !== workspaceSeqRef.current || controller.signal.aborted) return;
         setDashboard(data);
         if (targetRole === "parent" && data.childSummary && !studentId) {
           setSelectedChildId(data.childSummary.studentId);
         }
       } catch (err) {
-        setError(err instanceof Error ? err.message : "Failed to load workspace");
+        if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
+        setError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
       } finally {
-        setLoading(false);
+        if (seq === workspaceSeqRef.current && !controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     },
-    [],
+    [t],
   );
 
   // Bootstrap session on initial load
@@ -79,11 +127,15 @@ function TriEduOSAppInner() {
   // Load workspace whenever authenticated user or selected child changes
   useEffect(() => {
     if (!authUser) {
+      workspaceAbortRef.current?.abort();
       setDashboard(null);
       return;
     }
     const targetRole = toWorkspaceRole(authUser.role);
     void loadWorkspace(targetRole, targetRole === "parent" ? selectedChildId : undefined);
+    return () => {
+      workspaceAbortRef.current?.abort();
+    };
   }, [authUser, selectedChildId, loadWorkspace]);
 
   // Load server-side AI provider health
@@ -103,6 +155,8 @@ function TriEduOSAppInner() {
   }
 
   function handleAuthenticated(user: AuthUser) {
+    setSessionExpired(false);
+    setError(null);
     setAuthUser(user);
     setActiveTab("overview");
     setSelectedChildId(undefined);
@@ -110,15 +164,17 @@ function TriEduOSAppInner() {
   }
 
   async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
+    setError(null);
     try {
       const res = await loginDemoAccount(nextRole);
       handleAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to switch demo account");
+      setError(getLocalizedErrorMessage(err, t, t.common.actionFailed));
     }
   }
 
   async function handleSignOut() {
+    workspaceAbortRef.current?.abort();
     try {
       await logoutAccount();
     } catch {
@@ -128,6 +184,8 @@ function TriEduOSAppInner() {
       setDashboard(null);
       setSelectedChildId(undefined);
       setActiveTab("overview");
+      setSessionExpired(false);
+      setError(null);
     }
   }
 
@@ -141,20 +199,11 @@ function TriEduOSAppInner() {
 
   if (!authUser) {
     return (
-      <>
-        <AuthScreen
-          onAuthenticated={handleAuthenticated}
-          selectedProvider={aiSettings.activeProvider}
-          onOpenAIModal={() => setAIModalOpen(true)}
-        />
-        <AIProviderModal
-          open={aiModalOpen}
-          onClose={() => setAIModalOpen(false)}
-          providersData={providersData}
-          aiSettings={aiSettings}
-          onSaveSettings={handleSaveAISettings}
-        />
-      </>
+      <AuthScreen
+        onAuthenticated={handleAuthenticated}
+        sessionExpired={sessionExpired}
+        onDismissSessionExpired={() => setSessionExpired(false)}
+      />
     );
   }
 
@@ -170,30 +219,41 @@ function TriEduOSAppInner() {
       providersData={providersData}
       aiSettings={aiSettings}
       onOpenAIModal={() => setAIModalOpen(true)}
+      onOpenChangePassword={() => setChangePasswordOpen(true)}
     >
+      {error && dashboard && (
+        <InlineErrorAlert
+          message={error}
+          retryLabel={t.common.retry}
+          onRetry={() => void loadWorkspace(role, selectedChildId)}
+          dismissLabel={t.common.dismiss}
+          onDismiss={() => setError(null)}
+          className="mb-4"
+        />
+      )}
+
       {loading && !dashboard ? (
-        <div className="flex min-h-[320px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-sm text-slate-500">
-          {t.common.loading}
-        </div>
+        <WorkspaceSkeleton />
       ) : error && !dashboard ? (
         <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-rose-200 bg-rose-50/50 p-6 text-center">
           <p className="text-sm text-rose-700">{error}</p>
           <button
             type="button"
             onClick={() => void loadWorkspace(role, selectedChildId)}
-            className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+            className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800"
           >
             {t.common.retry}
           </button>
         </div>
       ) : dashboard ? (
-        <>
+        <ErrorBoundary key={`${role}-${activeTab}`}>
           {role === "teacher" && (
             <TeacherWorkspace
               activeTab={activeTab}
               dashboard={dashboard}
               aiSettings={aiSettings}
               onRefresh={() => loadWorkspace("teacher")}
+              onChangeTab={setActiveTab}
             />
           )}
           {role === "student" && (
@@ -215,25 +275,40 @@ function TriEduOSAppInner() {
               onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
             />
           )}
-        </>
+        </ErrorBoundary>
       ) : null}
 
-      <AIProviderModal
-        open={aiModalOpen}
-        onClose={() => setAIModalOpen(false)}
-        providersData={providersData}
-        aiSettings={aiSettings}
-        onSaveSettings={handleSaveAISettings}
-      />
+      {role === "teacher" && (
+        <AIProviderModal
+          open={aiModalOpen}
+          onClose={() => setAIModalOpen(false)}
+          providersData={providersData}
+          aiSettings={aiSettings}
+          onSaveSettings={handleSaveAISettings}
+        />
+      )}
+
+      {!authUser.isDemo && (
+        <ChangePasswordModal
+          open={changePasswordOpen}
+          onClose={() => setChangePasswordOpen(false)}
+        />
+      )}
     </AppShell>
   );
 }
 
 export function App() {
   return (
-    <I18nProvider>
-      <TriEduOSAppInner />
-    </I18nProvider>
+    <ThemeProvider>
+      <I18nProvider>
+        <ConfirmProvider>
+          <ErrorBoundary>
+            <TriEduOSAppInner />
+          </ErrorBoundary>
+        </ConfirmProvider>
+      </I18nProvider>
+    </ThemeProvider>
   );
 }
 

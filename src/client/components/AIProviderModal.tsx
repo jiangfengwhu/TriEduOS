@@ -13,7 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type {
   AIProviderId,
   AIProvidersResponse,
@@ -27,6 +27,8 @@ import {
   isBrowserConfigured,
 } from "../lib/ai-settings";
 import { testAIConnection } from "../lib/api";
+import { useConfirm } from "./ui/ConfirmDialog";
+import { Dialog } from "./ui/Dialog";
 
 interface AIProviderModalProps {
   open: boolean;
@@ -51,11 +53,18 @@ export function AIProviderModal({
   onSaveSettings,
 }: AIProviderModalProps) {
   const { t } = useI18n();
+  const confirm = useConfirm();
+  const titleId = useId();
+  const modelInputId = useId();
+  const apiKeyInputId = useId();
+  const baseUrlInputId = useId();
+
   const [draft, setDraft] = useState<ClientAISettings>(aiSettings);
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AITestConnectionResponse | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [baseUrlError, setBaseUrlError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -63,6 +72,7 @@ export function AIProviderModal({
       setShowKey(false);
       setTestResult(null);
       setSavedNotice(false);
+      setBaseUrlError(null);
     }
   }, [open, aiSettings]);
 
@@ -150,6 +160,7 @@ export function AIProviderModal({
     if (selectedId === "mock") return;
     setSavedNotice(false);
     setTestResult(null);
+    if (field === "baseUrl") setBaseUrlError(null);
     setDraft((prev) => ({
       ...prev,
       providers: {
@@ -162,7 +173,32 @@ export function AIProviderModal({
     }));
   }
 
+  function validateCustomBaseUrl(): boolean {
+    if (selectedId !== "custom") {
+      setBaseUrlError(null);
+      return true;
+    }
+    const raw = draft.providers.custom.baseUrl.trim();
+    if (!raw) {
+      setBaseUrlError(t.ai.customBaseUrlRequired);
+      return false;
+    }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        setBaseUrlError(t.ai.customBaseUrlInvalid);
+        return false;
+      }
+    } catch {
+      setBaseUrlError(t.ai.customBaseUrlInvalid);
+      return false;
+    }
+    setBaseUrlError(null);
+    return true;
+  }
+
   async function handleTestConnection() {
+    if (!validateCustomBaseUrl()) return;
     setTesting(true);
     setTestResult(null);
     try {
@@ -188,46 +224,55 @@ export function AIProviderModal({
   }
 
   function handleSave() {
+    if (!validateCustomBaseUrl()) return;
     onSaveSettings(draft);
     setSavedNotice(true);
   }
 
-  function handleReset() {
+  async function handleReset() {
+    const ok = await confirm({
+      title: t.confirm.resetAISettingsTitle,
+      description: t.confirm.resetAISettingsDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     const fresh = createDefaultAISettings();
     setDraft(fresh);
     setTestResult(null);
     setSavedNotice(false);
+    setBaseUrlError(null);
     onSaveSettings(fresh);
   }
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.ai.modalTitle}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      labelledBy={titleId}
+      maxWidthClassName="max-w-3xl"
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold text-slate-900">{t.ai.modalTitle}</h2>
-              <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">{t.ai.modalSubtitle}</p>
-            </div>
+      {/* Header */}
+      <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+            <Sparkles className="h-5 w-5" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
-            aria-label={t.ai.close}
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div>
+            <h2 id={titleId} className="text-lg font-semibold text-slate-900">
+              {t.ai.modalTitle}
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">{t.ai.modalSubtitle}</p>
+          </div>
         </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+          aria-label={t.ai.close}
+        >
+          <X className="h-5 w-5" />
+        </button>
+      </div>
 
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
@@ -254,6 +299,7 @@ export function AIProviderModal({
                       setShowKey(false);
                       setTestResult(null);
                       setSavedNotice(false);
+                      setBaseUrlError(null);
                     }}
                     className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
                       isSelected
@@ -310,10 +356,14 @@ export function AIProviderModal({
             <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor={modelInputId}
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     {t.ai.modelInputLabel}
                   </label>
                   <input
+                    id={modelInputId}
                     type="text"
                     value={currentConfig.model}
                     onChange={(e) => updateField("model", e.target.value)}
@@ -324,11 +374,15 @@ export function AIProviderModal({
 
                 {isExternal && (
                   <div>
-                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                    <label
+                      htmlFor={apiKeyInputId}
+                      className="mb-1 block text-xs font-medium text-slate-700"
+                    >
                       {t.ai.apiKeyLabel}
                     </label>
                     <div className="flex items-center gap-1.5">
                       <input
+                        id={apiKeyInputId}
                         type={showKey ? "text" : "password"}
                         autoComplete="off"
                         value={currentConfig.apiKey}
@@ -340,6 +394,7 @@ export function AIProviderModal({
                         type="button"
                         onClick={() => setShowKey((v) => !v)}
                         title={showKey ? t.ai.hideKey : t.ai.showKey}
+                        aria-label={showKey ? t.ai.hideKey : t.ai.showKey}
                         className="rounded-xl border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
                       >
                         {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -349,6 +404,7 @@ export function AIProviderModal({
                           type="button"
                           onClick={() => updateField("apiKey", "")}
                           title={t.ai.clearKey}
+                          aria-label={t.ai.clearKey}
                           className="rounded-xl border border-slate-200 bg-white p-2 text-rose-500 hover:bg-rose-50"
                         >
                           <Trash2 className="h-4 w-4" />
@@ -361,18 +417,33 @@ export function AIProviderModal({
 
               {isExternal && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-700">
+                  <label
+                    htmlFor={baseUrlInputId}
+                    className="mb-1 block text-xs font-medium text-slate-700"
+                  >
                     {t.ai.baseUrlLabel}
                     {selectedId === "custom" && <span className="ml-1 text-rose-600">*</span>}
                   </label>
                   <input
+                    id={baseUrlInputId}
                     type="url"
+                    aria-invalid={Boolean(baseUrlError)}
                     value={currentConfig.baseUrl}
                     onChange={(e) => updateField("baseUrl", e.target.value)}
                     placeholder={t.ai.baseUrlPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus:outline-none"
+                    className={`w-full rounded-xl border bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:outline-none ${
+                      baseUrlError
+                        ? "border-rose-400 focus:border-rose-500"
+                        : "border-slate-200 focus:border-indigo-500"
+                    }`}
                   />
-                  <p className="mt-1 text-[11px] text-slate-500">{t.ai.baseUrlOptionalHint}</p>
+                  {baseUrlError ? (
+                    <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                      {baseUrlError}
+                    </p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-slate-500">{t.ai.baseUrlOptionalHint}</p>
+                  )}
                 </div>
               )}
 
@@ -435,7 +506,7 @@ export function AIProviderModal({
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-6 py-4">
           <button
             type="button"
-            onClick={handleReset}
+            onClick={() => void handleReset()}
             className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -459,7 +530,6 @@ export function AIProviderModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      </Dialog>
   );
 }

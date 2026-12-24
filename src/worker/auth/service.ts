@@ -21,6 +21,9 @@ import {
 const DEFAULT_SCHOOL_ID = "sch_triedu_01";
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 const PARENT_LINK_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const PASSWORD_RESET_TTL_MS = 1000 * 60 * 30; // 30 minutes
+const PASSWORD_RESET_RATE_WINDOW_MS = 1000 * 60 * 15; // 15 minutes
+const PASSWORD_RESET_MAX_REQUESTS = 5;
 
 export const DEMO_USERS_BY_ROLE: Record<WorkspaceRole, AuthUser> = {
   teacher: {
@@ -113,6 +116,14 @@ interface MemorySessionRecord {
   revokedAt?: string;
 }
 
+interface MemoryPasswordResetRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt?: string;
+}
+
 interface MemoryClassRecord {
   id: string;
   schoolId: string;
@@ -140,7 +151,26 @@ interface MemoryParentLinkRecord {
 // In-memory store used only when D1 is unavailable (e.g. unit tests without DB or local preview)
 const memUsers = new Map<string, MemoryUserRecord>();
 const memSessions = new Map<string, MemorySessionRecord>();
+const memPasswordResetTokens = new Map<string, MemoryPasswordResetRecord>();
+const resetRateLimits = new Map<string, number[]>();
 const memClasses = new Map<string, MemoryClassRecord>();
+
+export function resetPasswordResetRateLimits(): void {
+  resetRateLimits.clear();
+}
+
+function checkAndRecordResetRateLimit(key: string): boolean {
+  const now = Date.now();
+  const cutoff = now - PASSWORD_RESET_RATE_WINDOW_MS;
+  const recent = (resetRateLimits.get(key) ?? []).filter((ts) => ts > cutoff);
+  if (recent.length >= PASSWORD_RESET_MAX_REQUESTS) {
+    resetRateLimits.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  resetRateLimits.set(key, recent);
+  return true;
+}
 const memInviteCodes = new Map<string, ClassInviteCodeInfo>();
 const memEnrollments: MemoryEnrollmentRecord[] = [];
 const memParentLinkCodes = new Map<string, ParentLinkCodeInfo>();
@@ -175,7 +205,7 @@ function ensureMemorySeeded(): void {
       gradeLevel: cls.gradeLevel,
       className: cls.className,
       classNameEn: cls.classNameEn,
-      subject: cls.id === "cls_mid_8a" ? "数学 / Mathematics" : "",
+      subject: cls.id === "cls_mid_8a" ? "数学" : "",
       academicYear: cls.academicYear,
       homeroomTeacherId: cls.id === "cls_elem_5a" ? "usr_teacher_02" : "usr_teacher_01",
     });
@@ -571,6 +601,301 @@ export class AuthService {
       .prepare("UPDATE user_sessions SET revoked_at = ? WHERE token_hash = ?")
       .bind(nowIso, tokenHash)
       .run();
+  }
+
+  private async revokeUserSessions(userId: string, exceptTokenHash?: string): Promise<void> {
+    const nowIso = new Date().toISOString();
+
+    if (!this.db) {
+      for (const session of memSessions.values()) {
+        if (session.userId === userId && !session.revokedAt) {
+          if (exceptTokenHash && session.tokenHash === exceptTokenHash) continue;
+          session.revokedAt = nowIso;
+        }
+      }
+      return;
+    }
+
+    if (exceptTokenHash) {
+      await this.db
+        .prepare(
+          "UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND token_hash != ?",
+        )
+        .bind(nowIso, userId, exceptTokenHash)
+        .run();
+    } else {
+      await this.db
+        .prepare("UPDATE user_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL")
+        .bind(nowIso, userId)
+        .run();
+    }
+  }
+
+  async requestPasswordReset(
+    rawEmail: string,
+    clientIp?: string,
+  ): Promise<{ issued: boolean; token?: string; email?: string; displayName?: string }> {
+    const email = rawEmail.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new AuthServiceError(400, "INVALID_EMAIL", "Please provide a valid email address");
+    }
+
+    const emailAllowed = checkAndRecordResetRateLimit(`email:${email}`);
+    const ipAllowed = clientIp ? checkAndRecordResetRateLimit(`ip:${clientIp}`) : true;
+    if (!emailAllowed || !ipAllowed) {
+      throw new AuthServiceError(
+        429,
+        "RATE_LIMITED",
+        "Too many password reset requests. Please try again later.",
+      );
+    }
+
+    let targetUser: { id: string; email: string; displayName: string } | null = null;
+
+    if (!this.db) {
+      const record = Array.from(memUsers.values()).find((r) => r.user.email === email);
+      if (record && !DEMO_USER_IDS.has(record.user.id)) {
+        targetUser = {
+          id: record.user.id,
+          email: record.user.email,
+          displayName: record.user.displayName,
+        };
+      }
+    } else {
+      const row = await this.db
+        .prepare(
+          `SELECT id, email, display_name
+           FROM users
+           WHERE LOWER(email) = ? AND status = 'active'
+           LIMIT 1`,
+        )
+        .bind(email)
+        .first<{ id: string; email: string; display_name: string }>();
+      if (row && !DEMO_USER_IDS.has(row.id)) {
+        targetUser = {
+          id: row.id,
+          email: row.email,
+          displayName: row.display_name,
+        };
+      }
+    }
+
+    // Anti-enumeration: silently succeed without issuing token for unknown or demo accounts
+    if (!targetUser) {
+      return { issued: false };
+    }
+
+    const token = generateSessionToken();
+    const tokenHash = await hashSessionToken(token);
+    const id = `rst_${crypto.randomUUID().slice(0, 12)}`;
+    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString();
+
+    if (!this.db) {
+      memPasswordResetTokens.set(tokenHash, {
+        id,
+        userId: targetUser.id,
+        tokenHash,
+        expiresAt,
+      });
+    } else {
+      await this.db
+        .prepare(
+          `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .bind(id, targetUser.id, tokenHash, expiresAt)
+        .run();
+    }
+
+    return {
+      issued: true,
+      token,
+      email: targetUser.email,
+      displayName: targetUser.displayName,
+    };
+  }
+
+  async resetPassword(rawToken: string, newPassword: string): Promise<{ ok: boolean }> {
+    const token = rawToken.trim();
+    if (!token) {
+      throw new AuthServiceError(400, "INVALID_RESET_TOKEN", "Reset token is required");
+    }
+    if (!newPassword || newPassword.length < 8) {
+      throw new AuthServiceError(
+        400,
+        "WEAK_PASSWORD",
+        "Password must be at least 8 characters long",
+      );
+    }
+
+    const tokenHash = await hashSessionToken(token);
+    const nowIso = new Date().toISOString();
+
+    if (!this.db) {
+      const record = memPasswordResetTokens.get(tokenHash);
+      if (!record || record.usedAt) {
+        throw new AuthServiceError(400, "INVALID_RESET_TOKEN", "Invalid or already used reset token");
+      }
+      if (record.expiresAt <= nowIso) {
+        throw new AuthServiceError(410, "EXPIRED_RESET_TOKEN", "Password reset token has expired");
+      }
+      if (DEMO_USER_IDS.has(record.userId)) {
+        throw new AuthServiceError(
+          403,
+          "DEMO_ACCOUNT_RESTRICTED",
+          "Demo accounts cannot reset passwords",
+        );
+      }
+      const userRec = memUsers.get(record.userId);
+      if (!userRec) {
+        throw new AuthServiceError(400, "INVALID_RESET_TOKEN", "Invalid reset token");
+      }
+
+      const { hash, salt, iterations } = await hashPassword(newPassword);
+      userRec.passwordHash = hash;
+      userRec.passwordSalt = salt;
+      userRec.iterations = iterations;
+      record.usedAt = nowIso;
+
+      await this.revokeUserSessions(record.userId);
+      return { ok: true };
+    }
+
+    const row = await this.db
+      .prepare(
+        `SELECT id, user_id, expires_at, used_at
+         FROM password_reset_tokens
+         WHERE token_hash = ?
+         LIMIT 1`,
+      )
+      .bind(tokenHash)
+      .first<{ id: string; user_id: string; expires_at: string; used_at: string | null }>();
+
+    if (!row || row.used_at) {
+      throw new AuthServiceError(400, "INVALID_RESET_TOKEN", "Invalid or already used reset token");
+    }
+    if (row.expires_at <= nowIso) {
+      throw new AuthServiceError(410, "EXPIRED_RESET_TOKEN", "Password reset token has expired");
+    }
+    if (DEMO_USER_IDS.has(row.user_id)) {
+      throw new AuthServiceError(
+        403,
+        "DEMO_ACCOUNT_RESTRICTED",
+        "Demo accounts cannot reset passwords",
+      );
+    }
+
+    const { hash, salt, iterations } = await hashPassword(newPassword);
+    await this.db
+      .prepare(
+        `INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           password_hash = excluded.password_hash,
+           password_salt = excluded.password_salt,
+           iterations = excluded.iterations,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(row.user_id, hash, salt, iterations, nowIso)
+      .run();
+
+    await this.db
+      .prepare("UPDATE password_reset_tokens SET used_at = ? WHERE id = ?")
+      .bind(nowIso, row.id)
+      .run();
+
+    await this.revokeUserSessions(row.user_id);
+    return { ok: true };
+  }
+
+  async changePassword(
+    user: AuthUser,
+    currentPassword: string,
+    newPassword: string,
+    currentSessionToken?: string | null,
+  ): Promise<{ ok: boolean }> {
+    if (user.isDemo || DEMO_USER_IDS.has(user.id)) {
+      throw new AuthServiceError(
+        403,
+        "DEMO_ACCOUNT_RESTRICTED",
+        "Demo accounts cannot change passwords",
+      );
+    }
+    if (!currentPassword) {
+      throw new AuthServiceError(400, "MISSING_CREDENTIALS", "Current password is required");
+    }
+    if (!newPassword || newPassword.length < 8) {
+      throw new AuthServiceError(
+        400,
+        "WEAK_PASSWORD",
+        "Password must be at least 8 characters long",
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const currentTokenHash = currentSessionToken
+      ? await hashSessionToken(currentSessionToken)
+      : undefined;
+
+    if (!this.db) {
+      const record = memUsers.get(user.id);
+      if (!record?.passwordHash || !record.passwordSalt) {
+        throw new AuthServiceError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
+      }
+      const valid = await verifyPassword(
+        currentPassword,
+        record.passwordHash,
+        record.passwordSalt,
+        record.iterations,
+      );
+      if (!valid) {
+        throw new AuthServiceError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
+      }
+
+      const { hash, salt, iterations } = await hashPassword(newPassword);
+      record.passwordHash = hash;
+      record.passwordSalt = salt;
+      record.iterations = iterations;
+      await this.revokeUserSessions(user.id, currentTokenHash);
+      return { ok: true };
+    }
+
+    const cred = await this.db
+      .prepare(
+        `SELECT password_hash, password_salt, iterations
+         FROM user_credentials
+         WHERE user_id = ?
+         LIMIT 1`,
+      )
+      .bind(user.id)
+      .first<{ password_hash: string; password_salt: string; iterations: number }>();
+
+    if (!cred) {
+      throw new AuthServiceError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
+    }
+
+    const valid = await verifyPassword(
+      currentPassword,
+      cred.password_hash,
+      cred.password_salt,
+      cred.iterations,
+    );
+    if (!valid) {
+      throw new AuthServiceError(400, "INVALID_CURRENT_PASSWORD", "Current password is incorrect");
+    }
+
+    const { hash, salt, iterations } = await hashPassword(newPassword);
+    await this.db
+      .prepare(
+        `UPDATE user_credentials
+         SET password_hash = ?, password_salt = ?, iterations = ?, updated_at = ?
+         WHERE user_id = ?`,
+      )
+      .bind(hash, salt, iterations, nowIso, user.id)
+      .run();
+
+    await this.revokeUserSessions(user.id, currentTokenHash);
+    return { ok: true };
   }
 
   // -------------------- Classes & Invite Codes --------------------

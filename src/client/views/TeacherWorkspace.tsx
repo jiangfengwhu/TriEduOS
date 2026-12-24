@@ -1,4 +1,5 @@
 import {
+  ArrowRight,
   BarChart3,
   Calendar,
   CalendarClock,
@@ -7,6 +8,7 @@ import {
   Copy,
   PlusCircle,
   RefreshCw,
+  Sparkles,
   Users,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
@@ -18,14 +20,18 @@ import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimeta
 import { GradebookPanel } from "../components/teacher/GradebookPanel";
 import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
 import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
+import { useConfirm } from "../components/ui/ConfirmDialog";
 import { useI18n } from "../i18n/context";
 import { createClass, rotateClassInviteCode } from "../lib/api";
+import { formatGradeLevel } from "../lib/datetime";
+import { getLocalizedErrorMessage } from "../lib/errors";
 
 interface TeacherWorkspaceProps {
   activeTab: string;
   dashboard: WorkspaceDashboardResponse;
   aiSettings: ClientAISettings;
   onRefresh: () => Promise<void>;
+  onChangeTab?: (tab: string) => void;
 }
 
 export function TeacherWorkspace({
@@ -33,8 +39,10 @@ export function TeacherWorkspace({
   dashboard,
   aiSettings,
   onRefresh,
+  onChangeTab,
 }: TeacherWorkspaceProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
+  const confirm = useConfirm();
 
   // Sub-tab state for Classes & Grading
   const [classesSubtab, setClassesSubtab] = useState<"roster" | "attendance" | "timetable">(
@@ -71,17 +79,26 @@ export function TeacherWorkspace({
       setClassNotice(t.teacher.classCreatedSuccess);
       await onRefresh();
     } catch (err) {
-      setClassError(err instanceof Error ? err.message : t.common.retry);
+      setClassError(getLocalizedErrorMessage(err, t));
     } finally {
       setCreatingClass(false);
     }
   }
 
   async function handleRotateInviteCode(classId: string) {
+    const ok = await confirm({
+      title: t.confirm.rotateInviteCodeTitle,
+      description: t.confirm.rotateInviteCodeDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
     setRotatingClassId(classId);
+    setClassError(null);
     try {
       await rotateClassInviteCode(classId);
       await onRefresh();
+    } catch (err) {
+      setClassError(getLocalizedErrorMessage(err, t));
     } finally {
       setRotatingClassId(null);
     }
@@ -97,96 +114,182 @@ export function TeacherWorkspace({
 
   const stageLabel = (stage: "elementary" | "middle" | "high") => t.stages[stage];
 
+  const isOverview = activeTab === "overview";
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <section className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-600 to-sky-600 p-6 text-white shadow-sm">
-        <h1 className="text-2xl font-bold tracking-tight">{t.teacher.welcomeTitle}</h1>
-        <p className="mt-1.5 max-w-2xl text-sm text-indigo-100">{t.teacher.welcomeSubtitle}</p>
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <StatCard label={t.teacher.statClasses} value={String(dashboard.stats.primaryCount)} />
-          <StatCard
-            label={t.teacher.statAssignments}
-            value={String(dashboard.stats.secondaryCount)}
-          />
-          <StatCard label={t.teacher.statAttendance} value={dashboard.stats.tertiaryValue} />
-          <StatCard
-            label={t.teacher.statAnnouncements}
-            value={String(dashboard.stats.quaternaryCount)}
-          />
-        </div>
-      </section>
+      {isOverview ? (
+        <section className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-600 to-sky-600 p-5 text-white shadow-sm sm:p-6">
+          <h1 className="text-xl font-bold tracking-tight sm:text-2xl">{t.teacher.welcomeTitle}</h1>
+          <p className="mt-1.5 max-w-2xl text-sm text-indigo-100">{t.teacher.welcomeSubtitle}</p>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <StatCard label={t.teacher.statClasses} value={String(dashboard.stats.primaryCount)} />
+            <StatCard
+              label={t.teacher.statAssignments}
+              value={String(dashboard.stats.secondaryCount)}
+            />
+            <StatCard label={t.teacher.statAttendance} value={dashboard.stats.tertiaryValue} />
+            <StatCard
+              label={t.teacher.statAnnouncements}
+              value={String(dashboard.stats.quaternaryCount)}
+            />
+          </div>
+        </section>
+      ) : (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-600 to-sky-600 px-5 py-3.5 text-white shadow-xs">
+          <div className="min-w-0">
+            <h1 className="text-base font-bold tracking-tight sm:text-lg">
+              {t.teacher.welcomeTitle}
+            </h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
+            <span className="rounded-full bg-white/15 px-2.5 py-1">
+              {t.teacher.statClasses}: {dashboard.stats.primaryCount}
+            </span>
+            <span className="rounded-full bg-white/15 px-2.5 py-1">
+              {t.teacher.statAssignments}: {dashboard.stats.secondaryCount}
+            </span>
+            <span className="rounded-full bg-white/15 px-2.5 py-1">
+              {t.teacher.statAttendance}: {dashboard.stats.tertiaryValue}
+            </span>
+          </div>
+        </section>
+      )}
 
       {/* Overview */}
       {activeTab === "overview" && (
-        <div className="grid gap-6 xl:grid-cols-2">
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center gap-2">
-              <Users className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-base font-semibold text-slate-900">{t.teacher.classesTitle}</h2>
-            </div>
-            <div className="space-y-3">
-              {dashboard.classes.map((cls) => (
-                <div
-                  key={cls.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                        {stageLabel(cls.stage)}
-                      </span>
-                      <span className="text-sm font-semibold text-slate-900">
-                        {pick(cls.className, cls.classNameEn)}
+        <div className="space-y-6">
+          {dashboard.classes.length === 0 && (
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-2xs">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                  <Sparkles className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-semibold text-slate-900">
+                    {t.teacher.onboardingTitle}
+                  </h2>
+                  <p className="mt-1 text-sm text-slate-600">{t.teacher.onboardingSubtitle}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setClassesSubtab("roster");
+                  onChangeTab?.("classes");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700"
+              >
+                <span>{t.teacher.onboardingCreateClassCta}</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </section>
+          )}
+
+          <div className="grid gap-6 xl:grid-cols-2">
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <div className="mb-4 flex items-center gap-2">
+                <Users className="h-5 w-5 text-indigo-600" />
+                <h2 className="text-base font-semibold text-slate-900">{t.teacher.classesTitle}</h2>
+              </div>
+              {dashboard.classes.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center">
+                  <p className="text-sm text-slate-500">{t.teacher.noClassesYet}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setClassesSubtab("roster");
+                      onChangeTab?.("classes");
+                    }}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>{t.teacher.onboardingCreateClassCta}</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {dashboard.classes.map((cls) => (
+                    <div
+                      key={cls.id}
+                      className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                    >
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            {stageLabel(cls.stage)}
+                          </span>
+                          <span className="text-sm font-semibold text-slate-900">
+                            {pick(cls.className, cls.classNameEn)}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs text-slate-500">{cls.academicYear}</p>
+                      </div>
+                      <span className="text-xs font-medium text-slate-600 tabular-nums">
+                        {cls.studentCount} {t.common.studentsUnit}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">{cls.academicYear}</p>
-                  </div>
-                  <span className="text-xs font-medium text-slate-600">
-                    {cls.studentCount} {t.common.studentsUnit}
-                  </span>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
+              )}
+            </section>
 
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-4 flex items-center gap-2">
-              <ClipboardCheck className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-base font-semibold text-slate-900">{t.teacher.gradingTitle}</h2>
-            </div>
-            <div className="space-y-3">
-              {dashboard.assignments.map((asg) => (
-                <div
-                  key={asg.id}
-                  className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900">
-                        {pick(asg.titleZh, asg.titleEn)}
-                      </p>
-                      <p className="mt-0.5 text-xs text-slate-500">
-                        {pick(asg.courseNameZh, asg.courseNameEn)}
-                      </p>
+            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <div className="mb-4 flex items-center gap-2">
+                <ClipboardCheck className="h-5 w-5 text-indigo-600" />
+                <h2 className="text-base font-semibold text-slate-900">{t.teacher.gradingTitle}</h2>
+              </div>
+              {dashboard.assignments.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center">
+                  <p className="text-sm text-slate-500">{t.teacher.noAssignmentsYet}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGradingSubtab("assignments");
+                      onChangeTab?.("grading");
+                    }}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                  >
+                    <span>{t.teacher.onboardingCreateAssignmentCta}</span>
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {dashboard.assignments.map((asg) => (
+                    <div
+                      key={asg.id}
+                      className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-slate-900">
+                            {pick(asg.titleZh, asg.titleEn)}
+                          </p>
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {pick(asg.courseNameZh, asg.courseNameEn)}
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 tabular-nums">
+                          {t.teacher.submittedProgress}: {asg.submittedCount ?? 0}/
+                          {asg.totalStudents ?? 40}
+                        </span>
+                      </div>
                     </div>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
-                      {t.teacher.submittedProgress}: {asg.submittedCount ?? 0}/
-                      {asg.totalStudents ?? 40}
-                    </span>
-                  </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          </section>
+              )}
+            </section>
 
-          <div className="xl:col-span-2">
-            <AIChatPanel
-              workspaceRole="teacher"
-              aiSettings={aiSettings}
-              title={t.teacher.lessonPrepTitle}
-              subtitle={t.teacher.lessonPrepSubtitle}
-            />
+            <div className="xl:col-span-2">
+              <AIChatPanel
+                workspaceRole="teacher"
+                aiSettings={aiSettings}
+                title={t.teacher.lessonPrepTitle}
+                subtitle={t.teacher.lessonPrepSubtitle}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -290,7 +393,7 @@ export function TeacherWorkspace({
                     >
                       {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                         <option key={g} value={g}>
-                          G{g}
+                          {formatGradeLevel(g, locale)}
                         </option>
                       ))}
                     </select>
@@ -359,7 +462,7 @@ export function TeacherWorkspace({
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
-                                {stageLabel(cls.stage)} · G{cls.gradeLevel}
+                                {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
                               </span>
                               {cls.subject && (
                                 <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700">
@@ -509,7 +612,7 @@ function StatCard({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl bg-white/15 px-4 py-3 backdrop-blur-xs">
       <p className="text-xs text-indigo-100">{label}</p>
-      <p className="mt-1 text-2xl font-bold">{value}</p>
+      <p className="mt-1 text-2xl font-bold tabular-nums">{value}</p>
     </div>
   );
 }

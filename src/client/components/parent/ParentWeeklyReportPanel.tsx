@@ -9,11 +9,14 @@ import {
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientAISettings, ParentWeeklyReportItem } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
+import { formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { AIChatPanel } from "../AIChatPanel";
 
 interface ParentWeeklyReportPanelProps {
@@ -40,52 +43,72 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
   const [weekEnd, setWeekEnd] = useState(defaults.end);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const activeStudentIdRef = useRef<string | undefined>(studentId);
+  activeStudentIdRef.current = studentId;
 
-  const loadReports = useCallback(async (targetStudentId: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await listParentWeeklyReports(targetStudentId);
-      setReports(res.reports);
-      setSelectedReportId((prev) =>
-        prev && res.reports.some((r) => r.id === prev) ? prev : (res.reports[0]?.id ?? null),
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t.common.retry);
-    } finally {
-      setLoading(false);
-    }
-  }, [t.common.retry]);
+  const loadReports = useCallback(
+    async (targetStudentId: string, signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const res = await listParentWeeklyReports(targetStudentId, signal);
+        if (signal?.aborted || activeStudentIdRef.current !== targetStudentId) return;
+        setReports(res.reports);
+        setSelectedReportId((prev) =>
+          prev && res.reports.some((r) => r.id === prev) ? prev : (res.reports[0]?.id ?? null),
+        );
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted || activeStudentIdRef.current !== targetStudentId) {
+          return;
+        }
+        setError(getLocalizedErrorMessage(err, t));
+      } finally {
+        if (!signal?.aborted && activeStudentIdRef.current === targetStudentId) {
+          setLoading(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
+    setNotice(null);
+    setError(null);
     if (!studentId) {
       setReports([]);
       setSelectedReportId(null);
       return;
     }
-    void loadReports(studentId);
+    const controller = new AbortController();
+    void loadReports(studentId, controller.signal);
+    return () => controller.abort();
   }, [studentId, loadReports]);
 
   async function handleGenerateReport() {
     if (!studentId) return;
+    const targetStudentId = studentId;
     setGenerating(true);
     setNotice(null);
     setError(null);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
-      const res = await generateParentWeeklyReportApi(studentId, {
+      const res = await generateParentWeeklyReportApi(targetStudentId, {
         ...providerCfg,
         locale,
         weekStart,
         weekEnd,
       });
+      if (activeStudentIdRef.current !== targetStudentId) return;
       setReports((prev) => [res.report, ...prev]);
       setSelectedReportId(res.report.id);
       setNotice(t.parent.weeklyReportGeneratedSuccess);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t.ai.errorMessage);
+      if (activeStudentIdRef.current !== targetStudentId) return;
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
-      setGenerating(false);
+      if (activeStudentIdRef.current === targetStudentId) {
+        setGenerating(false);
+      }
     }
   }
 
@@ -197,12 +220,12 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
                     }`}
                   >
                     <p className="line-clamp-1 text-xs font-semibold text-slate-900">{rep.title}</p>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500">
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
                         {rep.weekStart} ~ {rep.weekEnd}
                       </span>
-                      <span>{rep.createdAt.slice(0, 10)}</span>
+                      <span>{formatLocalDate(rep.createdAt, locale)}</span>
                     </div>
                   </button>
                 );
@@ -224,18 +247,18 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h3 className="text-lg font-bold text-slate-900">{activeReport.title}</h3>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-slate-500 tabular-nums">
                       {t.parent.weeklyReportPeriodLabel}: {activeReport.weekStart} ~{" "}
-                      {activeReport.weekEnd} · {activeReport.createdAt.slice(0, 10)}
+                      {activeReport.weekEnd} · {formatLocalDate(activeReport.createdAt, locale)}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    {activeReport.aiProvider && (
+                    {import.meta.env.DEV && activeReport.aiProvider && (
                       <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-mono font-medium text-indigo-700">
                         {activeReport.aiProvider}
                       </span>
                     )}
-                    {activeReport.usedFallback && (
+                    {import.meta.env.DEV && activeReport.usedFallback && (
                       <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-800">
                         {t.parent.weeklyReportFallbackBadge}
                       </span>
@@ -312,6 +335,7 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
 
       {/* AI Family Education Advisor Chat */}
       <AIChatPanel
+        key={studentId}
         workspaceRole="parent"
         aiSettings={aiSettings}
         title={t.parent.aiAdvisorTitle}
@@ -325,7 +349,7 @@ function MetricBadge({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
       <p className="text-[11px] text-slate-500">{label}</p>
-      <p className="mt-0.5 text-base font-bold text-slate-900">{value}</p>
+      <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">{value}</p>
     </div>
   );
 }

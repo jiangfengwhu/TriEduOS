@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 import type { GradebookResponse, GradebookStudentRow, SchoolClassSummary } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { fetchClassGradebook } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
@@ -13,19 +16,28 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
   const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id ?? "");
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadGradebook = useCallback(async (clsId: string) => {
-    if (!clsId) return;
-    setLoading(true);
-    try {
-      const data = await fetchClassGradebook(clsId);
-      setGradebook(data);
-    } catch {
-      setGradebook(null);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadGradebook = useCallback(
+    async (clsId: string, signal?: AbortSignal) => {
+      if (!clsId) return;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const data = await fetchClassGradebook(clsId, signal);
+        if (signal?.aborted) return;
+        setGradebook(data);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setLoadError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      } finally {
+        if (!signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (!selectedClassId && classes[0]?.id) {
@@ -34,9 +46,10 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
   }, [classes, selectedClassId]);
 
   useEffect(() => {
-    if (selectedClassId) {
-      void loadGradebook(selectedClassId);
-    }
+    if (!selectedClassId) return;
+    const controller = new AbortController();
+    void loadGradebook(selectedClassId, controller.signal);
+    return () => controller.abort();
   }, [selectedClassId, loadGradebook]);
 
   const masteryBadge = (level: GradebookStudentRow["masteryLevel"]) => {
@@ -95,37 +108,51 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
         </select>
       </div>
 
+      {loadError && (
+        <InlineErrorAlert
+          message={loadError}
+          retryLabel={t.common.retry}
+          onRetry={() => void loadGradebook(selectedClassId)}
+        />
+      )}
+
       {loading ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
           {t.common.loading}
         </div>
       ) : !gradebook || gradebook.students.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          {t.teacher.gbEmpty}
-        </div>
+        !loadError ? (
+          <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+            {t.teacher.gbEmpty}
+          </div>
+        ) : null
       ) : (
         <>
           {/* Summary KPIs */}
           <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <p className="text-xs text-slate-500">{t.teacher.gbClassAvg}</p>
-              <p className="mt-1 text-2xl font-bold text-indigo-700">
+              <p className="mt-1 text-2xl font-bold text-indigo-700 tabular-nums">
                 {gradebook.classAveragePercent !== null ? `${gradebook.classAveragePercent}%` : "—"}
               </p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <p className="text-xs text-slate-500">{t.teacher.gbCompletionRate}</p>
-              <p className="mt-1 text-2xl font-bold text-emerald-700">
+              <p className="mt-1 text-2xl font-bold text-emerald-700 tabular-nums">
                 {gradebook.overallCompletionRate}%
               </p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <p className="text-xs text-slate-500">{t.teacher.gbStudentsCount}</p>
-              <p className="mt-1 text-2xl font-bold text-slate-900">{gradebook.totalStudents}</p>
+              <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                {gradebook.totalStudents}
+              </p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
               <p className="text-xs text-slate-500">{t.teacher.gbAssignmentsCount}</p>
-              <p className="mt-1 text-2xl font-bold text-slate-900">{gradebook.totalAssignments}</p>
+              <p className="mt-1 text-2xl font-bold text-slate-900 tabular-nums">
+                {gradebook.totalAssignments}
+              </p>
             </div>
           </div>
 
@@ -141,9 +168,11 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                         <div className="max-w-[140px] truncate" title={pick(asg.titleZh, asg.titleEn)}>
                           {pick(asg.titleZh, asg.titleEn)}
                         </div>
-                        <div className="text-[10px] font-normal text-slate-400">
+                        <div className="text-[10px] font-normal text-slate-400 tabular-nums">
                           /{asg.maxScore} ·{" "}
-                          {asg.averageScore !== null ? `avg ${asg.averageScore}` : "—"}
+                          {asg.averageScore !== null
+                            ? `${t.common.avgPrefix} ${asg.averageScore}`
+                            : "—"}
                         </div>
                       </th>
                     ))}
@@ -161,7 +190,7 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                       {gradebook.assignments.map((asg) => {
                         const cell = st.scores[asg.id];
                         return (
-                          <td key={asg.id} className="px-3 py-3">
+                          <td key={asg.id} className="px-3 py-3 tabular-nums">
                             {cell?.score !== null && cell?.score !== undefined ? (
                               <span className="font-semibold text-slate-900">{cell.score}</span>
                             ) : cell?.status === "submitted" || cell?.status === "late" ? (
@@ -174,10 +203,12 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                           </td>
                         );
                       })}
-                      <td className="px-3 py-3 font-semibold text-indigo-700">
+                      <td className="px-3 py-3 font-semibold text-indigo-700 tabular-nums">
                         {st.averageScore !== null ? `${st.averageScore}%` : "—"}
                       </td>
-                      <td className="px-3 py-3 text-slate-600">{st.completionRate}%</td>
+                      <td className="px-3 py-3 text-slate-600 tabular-nums">
+                        {st.completionRate}%
+                      </td>
                       <td className="px-4 py-3">{masteryBadge(st.masteryLevel)}</td>
                     </tr>
                   ))}
@@ -208,7 +239,7 @@ export function GradebookPanel({ classes }: GradebookPanelProps) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <p className="font-semibold text-slate-900">{pick(wp.titleZh, wp.titleEn)}</p>
-                      <span className="rounded-full bg-amber-200/70 px-2 py-0.5 font-semibold text-amber-900">
+                      <span className="rounded-full bg-amber-200/70 px-2 py-0.5 font-semibold text-amber-900 tabular-nums">
                         {wp.averagePercent}%
                       </span>
                     </div>

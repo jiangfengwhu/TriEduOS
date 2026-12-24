@@ -22,6 +22,8 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { buildStorageDownloadUrl, createParentLinkCode, joinClassByCode } from "../../lib/api";
+import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
+import { getLocalizedErrorMessage } from "../../lib/errors";
 
 interface StudentOverviewPanelProps {
   dashboard: WorkspaceDashboardResponse;
@@ -42,7 +44,7 @@ export function StudentOverviewPanel({
   onOpenTab,
   onStartTutor,
 }: StudentOverviewPanelProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const [inviteCode, setInviteCode] = useState("");
   const [joining, setJoining] = useState(false);
   const [joinNotice, setJoinNotice] = useState<string | null>(null);
@@ -50,6 +52,7 @@ export function StudentOverviewPanel({
 
   const [generatingLink, setGeneratingLink] = useState(false);
   const [latestLinkCode, setLatestLinkCode] = useState<string | null>(null);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   const dayLabel: Record<DayOfWeek, string> = {
@@ -74,7 +77,7 @@ export function StudentOverviewPanel({
       setJoinNotice(t.student.joinClassSuccess);
       await onRefresh();
     } catch (err) {
-      setJoinError(err instanceof Error ? err.message : "Failed to join class");
+      setJoinError(getLocalizedErrorMessage(err, t));
     } finally {
       setJoining(false);
     }
@@ -82,10 +85,13 @@ export function StudentOverviewPanel({
 
   async function handleGenerateParentLinkCode() {
     setGeneratingLink(true);
+    setLinkError(null);
     try {
       const res = await createParentLinkCode();
       setLatestLinkCode(res.linkCode.code);
       await onRefresh();
+    } catch (err) {
+      setLinkError(getLocalizedErrorMessage(err, t));
     } finally {
       setGeneratingLink(false);
     }
@@ -114,8 +120,51 @@ export function StudentOverviewPanel({
     (day) => day !== "Sat" && day !== "Sun" || timetable.some((s) => s.dayOfWeek === day),
   );
 
+  const showColdStartJoinCard = !loadingHub && enrolledClasses.length === 0;
+
   return (
     <div className="space-y-6">
+      {/* Cold-Start Onboarding Card when student has no enrolled classes */}
+      {showColdStartJoinCard && (
+        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-2xs">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base font-semibold text-slate-900">
+                {t.parent.studentOnboardingTitle}
+              </h2>
+              <p className="mt-1 text-sm text-slate-600">{t.parent.studentOnboardingSubtitle}</p>
+              <form onSubmit={handleJoinClass} className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="text"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  placeholder={t.student.joinClassPlaceholder}
+                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase focus:border-emerald-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={joining || !inviteCode.trim()}
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
+                </button>
+              </form>
+              {joinNotice && (
+                <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                  {joinNotice}
+                </p>
+              )}
+              {joinError && <p className="mt-2.5 text-xs font-medium text-rose-600">{joinError}</p>}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Row 1: Today's Tasks + Class Announcements */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
@@ -184,13 +233,13 @@ export function StudentOverviewPanel({
                     </div>
 
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1">
+                      <span className="inline-flex items-center gap-1 tabular-nums">
                         <Clock className="h-3.5 w-3.5" />
-                        {t.common.dueDate}: {asg.dueAt.slice(0, 10)}
+                        {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
                       </span>
                       <div className="flex items-center gap-2">
                         {typeof asg.score === "number" && (
-                          <span className="font-semibold text-emerald-700">
+                          <span className="font-semibold text-emerald-700 tabular-nums">
                             {asg.score}/{asg.maxScore}
                           </span>
                         )}
@@ -266,8 +315,9 @@ export function StudentOverviewPanel({
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
                     {pick(ann.bodyZh, ann.bodyEn)}
                   </p>
-                  <p className="mt-2 text-[11px] text-slate-400">
-                    {pick(ann.authorName, ann.authorNameEn)} · {ann.publishedAt.slice(0, 10)}
+                  <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
+                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                    {formatLocalDate(ann.publishedAt, locale)}
                   </p>
                 </article>
               ))}
@@ -438,31 +488,35 @@ export function StudentOverviewPanel({
             <h2 className="text-base font-semibold text-slate-900">{t.student.myClassesTitle}</h2>
           </div>
 
-          <form onSubmit={handleJoinClass} className="mb-4 flex gap-2">
-            <input
-              type="text"
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-              placeholder={t.student.joinClassPlaceholder}
-              className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus:bg-white focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={joining || !inviteCode.trim()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
-            </button>
-          </form>
+          {!showColdStartJoinCard && (
+            <>
+              <form onSubmit={handleJoinClass} className="mb-4 flex gap-2">
+                <input
+                  type="text"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  placeholder={t.student.joinClassPlaceholder}
+                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus:bg-white focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={joining || !inviteCode.trim()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
+                  <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
+                </button>
+              </form>
 
-          {joinNotice && (
-            <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-              <CheckCircle2 className="h-4 w-4" />
-              {joinNotice}
-            </p>
+              {joinNotice && (
+                <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4" />
+                  {joinNotice}
+                </p>
+              )}
+              {joinError && <p className="mb-3 text-xs font-medium text-rose-600">{joinError}</p>}
+            </>
           )}
-          {joinError && <p className="mb-3 text-xs font-medium text-rose-600">{joinError}</p>}
 
           {enrolledClasses.length === 0 ? (
             <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
@@ -478,10 +532,11 @@ export function StudentOverviewPanel({
                       {pick(cls.className, cls.classNameEn)}
                     </p>
                     <p className="text-xs text-slate-500">
-                      {t.stages[cls.stage]} · G{cls.gradeLevel} · {cls.academicYear}
+                      {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
+                      {cls.academicYear}
                     </p>
                   </div>
-                  <span className="text-xs font-medium text-emerald-700">
+                  <span className="text-xs font-medium text-emerald-700 tabular-nums">
                     {cls.studentCount} {t.common.studentsUnit}
                   </span>
                 </div>
@@ -510,6 +565,8 @@ export function StudentOverviewPanel({
               </span>
             </button>
           </div>
+
+          {linkError && <p className="mt-3 text-xs font-medium text-rose-600">{linkError}</p>}
 
           {displayedLinkCode && (
             <div className="mt-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3">

@@ -37,7 +37,7 @@ export function AIChatPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
-  const selectedProvider = aiSettings.activeProvider;
+  const showDevMeta = import.meta.env.DEV;
 
   const placeholder =
     workspaceRole === "teacher"
@@ -131,8 +131,9 @@ export function AIChatPanel({
             <p className="text-xs text-slate-500">{subtitle}</p>
           </div>
         </div>
-        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-          {t.ai.activeLabel}: <code className="font-mono text-indigo-600">{selectedProvider}</code>
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span>{t.ai.friendlyEngineName}</span>
         </span>
       </div>
 
@@ -175,19 +176,23 @@ export function AIChatPanel({
                 }`}
               >
                 {turn.content}
-                {turn.meta && (
+                {turn.meta && (showDevMeta || turn.meta.usedFallback) && (
                   <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
-                    <span className="font-mono">{turn.meta.provider}</span>
-                    <span>·</span>
-                    <span className="font-mono">{turn.meta.model}</span>
-                    <span>·</span>
-                    <span>
-                      {t.ai.tokensMeta}: {turn.meta.totalTokens}
-                    </span>
-                    <span>·</span>
-                    <span>
-                      {t.ai.latencyMeta}: {turn.meta.latencyMs}ms
-                    </span>
+                    {showDevMeta && (
+                      <>
+                        <span className="font-mono">{turn.meta.provider}</span>
+                        <span>·</span>
+                        <span className="font-mono">{turn.meta.model}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">
+                          {t.ai.tokensMeta}: {turn.meta.totalTokens}
+                        </span>
+                        <span>·</span>
+                        <span className="tabular-nums">
+                          {t.ai.latencyMeta}: {turn.meta.latencyMs}ms
+                        </span>
+                      </>
+                    )}
                     {turn.meta.usedFallback && (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
                         {t.ai.fallbackBadge}
