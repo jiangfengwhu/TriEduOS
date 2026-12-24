@@ -519,6 +519,94 @@ export class TeacherWorkbenchService {
     return createdList[0];
   }
 
+  private async getAssignmentsByIds(
+    db: D1Database,
+    assignmentIds: string[],
+    nowIso: string,
+  ): Promise<AssignmentItem[]> {
+    if (assignmentIds.length === 0) return [];
+    const uniqueIds = [...new Set(assignmentIds)];
+    const idPlaceholders = uniqueIds.map(() => "?").join(", ");
+
+    const rowsRes = await db
+      .prepare(
+        `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+                a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
+                a.due_at, a.publish_at, a.time_limit_minutes, a.max_score, a.status,
+                a.textbook_id, a.chapter_id, a.knowledge_points_json,
+                tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
+                sc.name_zh AS course_name_zh, sc.name_en AS course_name_en
+         FROM assignments a
+         JOIN subjects_courses sc ON sc.id = a.course_id
+         LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
+         WHERE a.id IN (${idPlaceholders})`,
+      )
+      .bind(...uniqueIds)
+      .all<Omit<AssignmentRow, "submitted_count">>();
+
+    const rows = rowsRes.results ?? [];
+    const classIds = [...new Set(rows.map((r) => r.class_id))];
+    const enrolledByClass = new Map<string, number>();
+    if (classIds.length > 0) {
+      const classPlaceholders = classIds.map(() => "?").join(", ");
+      const enrRes = await db
+        .prepare(
+          `SELECT class_id, COUNT(DISTINCT student_user_id) AS cnt
+           FROM class_enrollments
+           WHERE class_id IN (${classPlaceholders})
+           GROUP BY class_id`,
+        )
+        .bind(...classIds)
+        .all<{ class_id: string; cnt: number }>();
+      for (const r of enrRes.results ?? []) {
+        enrolledByClass.set(r.class_id, Number(r.cnt) || 0);
+      }
+    }
+
+    const byId = new Map<string, AssignmentItem>();
+    for (const row of rows) {
+      const totalStudents = enrolledByClass.get(row.class_id) ?? 0;
+      byId.set(row.id, {
+        id: row.id,
+        courseId: row.course_id,
+        classId: row.class_id,
+        courseNameZh: row.course_name_zh,
+        courseNameEn: row.course_name_en,
+        titleZh: row.title_zh,
+        titleEn: row.title_en,
+        descriptionZh: row.description_zh,
+        descriptionEn: row.description_en,
+        assignmentType: row.assignment_type || "homework",
+        attachmentKey: row.attachment_key ?? null,
+        questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
+        rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
+        dueAt: row.due_at,
+        publishAt: row.publish_at ?? null,
+        isScheduled: Boolean(row.status === "published" && row.publish_at && row.publish_at > nowIso),
+        timeLimitMinutes: row.time_limit_minutes ?? null,
+        maxScore: row.max_score,
+        status: row.status,
+        submittedCount: 0,
+        totalStudents,
+        textbookId: row.textbook_id ?? null,
+        chapterId: row.chapter_id ?? null,
+        textbookTitle: row.textbook_title ?? null,
+        textbookTitleEn: row.textbook_title_en ?? null,
+        chapterTitle: row.chapter_title ?? null,
+        chapterTitleEn: row.chapter_title_en ?? null,
+        knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
+      });
+    }
+
+    const ordered: AssignmentItem[] = [];
+    for (const id of assignmentIds) {
+      const item = byId.get(id);
+      if (item) ordered.push(item);
+    }
+    return ordered;
+  }
+
   async createAssignmentForClasses(
     user: AuthUser,
     primaryClassId: string,
@@ -572,8 +660,13 @@ export class TeacherWorkbenchService {
     const knowledgePoints = Array.isArray(input.knowledgePoints)
       ? input.knowledgePoints.map((k) => String(k).trim()).filter(Boolean)
       : [];
+    const questionsJson = JSON.stringify(input.questions ?? []);
+    const rubricJson = JSON.stringify(input.rubric ?? []);
+    const knowledgePointsJson = JSON.stringify(knowledgePoints);
 
-    const results: AssignmentItem[] = [];
+    const insertStmts: D1PreparedStatement[] = [];
+    const insertedIds: string[] = [];
+
     for (const targetClassId of uniqueClassIds) {
       const courseId = await this.resolveOrCreateCourseForClass(
         user,
@@ -581,47 +674,48 @@ export class TeacherWorkbenchService {
         targetClassId === primaryClassId ? input.courseId : undefined,
       );
       const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
+      insertedIds.push(id);
 
-      await db
-        .prepare(
-          `INSERT INTO assignments (
-            id, course_id, class_id, teacher_user_id, title_zh, title_en,
-            description_zh, description_en, attachment_key, due_at, publish_at, time_limit_minutes, max_score, status,
-            assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          id,
-          courseId,
-          targetClassId,
-          user.id,
-          titleZh,
-          titleEn,
-          descriptionZh,
-          descriptionEn,
-          input.attachmentKey ?? null,
-          dueAt,
-          publishAt,
-          timeLimitMinutes,
-          maxScore,
-          status,
-          assignmentType,
-          JSON.stringify(input.questions ?? []),
-          JSON.stringify(input.rubric ?? []),
-          input.textbookId ?? null,
-          input.chapterId ?? null,
-          JSON.stringify(knowledgePoints),
-        )
-        .run();
-
-      const all = await this.listClassAssignments(user, targetClassId);
-      const created = all.find((a) => a.id === id);
-      if (!created) {
-        throw new WorkbenchError(500, "INTERNAL_ERROR", "Failed to load created assignment");
-      }
-      results.push(created);
+      insertStmts.push(
+        db
+          .prepare(
+            `INSERT INTO assignments (
+              id, course_id, class_id, teacher_user_id, title_zh, title_en,
+              description_zh, description_en, attachment_key, due_at, publish_at, time_limit_minutes, max_score, status,
+              assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            id,
+            courseId,
+            targetClassId,
+            user.id,
+            titleZh,
+            titleEn,
+            descriptionZh,
+            descriptionEn,
+            input.attachmentKey ?? null,
+            dueAt,
+            publishAt,
+            timeLimitMinutes,
+            maxScore,
+            status,
+            assignmentType,
+            questionsJson,
+            rubricJson,
+            input.textbookId ?? null,
+            input.chapterId ?? null,
+            knowledgePointsJson,
+          ),
+      );
     }
 
+    await runD1BatchChunked(db, insertStmts, 50);
+
+    const results = await this.getAssignmentsByIds(db, insertedIds, new Date().toISOString());
+    if (results.length !== insertedIds.length) {
+      throw new WorkbenchError(500, "INTERNAL_ERROR", "Failed to load created assignment");
+    }
     return results;
   }
 
@@ -679,46 +773,49 @@ export class TeacherWorkbenchService {
         ? input.status
         : "draft";
 
-    const cloned: AssignmentItem[] = [];
+    const insertStmts: D1PreparedStatement[] = [];
+    const insertedIds: string[] = [];
+
     for (const cid of targetClassIds) {
       const courseId = await this.resolveOrCreateCourseForClass(user, cid);
       const id = `asg_${crypto.randomUUID().slice(0, 10)}`;
-      await db
-        .prepare(
-          `INSERT INTO assignments (
-            id, course_id, class_id, teacher_user_id, title_zh, title_en,
-            description_zh, description_en, attachment_key, due_at, publish_at, max_score, status,
-            assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          id,
-          courseId,
-          cid,
-          user.id,
-          source.title_zh,
-          source.title_en,
-          source.description_zh,
-          source.description_en,
-          source.attachment_key,
-          nextDueAt,
-          nextPublishAt ?? null,
-          source.max_score,
-          nextStatus,
-          source.assignment_type || "homework",
-          source.questions_json || "[]",
-          source.rubric_json || "[]",
-          source.textbook_id ?? null,
-          source.chapter_id ?? null,
-          source.knowledge_points_json || "[]",
-        )
-        .run();
-
-      const all = await this.listClassAssignments(user, cid);
-      const created = all.find((a) => a.id === id);
-      if (created) cloned.push(created);
+      insertedIds.push(id);
+      insertStmts.push(
+        db
+          .prepare(
+            `INSERT INTO assignments (
+              id, course_id, class_id, teacher_user_id, title_zh, title_en,
+              description_zh, description_en, attachment_key, due_at, publish_at, max_score, status,
+              assignment_type, questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .bind(
+            id,
+            courseId,
+            cid,
+            user.id,
+            source.title_zh,
+            source.title_en,
+            source.description_zh,
+            source.description_en,
+            source.attachment_key,
+            nextDueAt,
+            nextPublishAt ?? null,
+            source.max_score,
+            nextStatus,
+            source.assignment_type || "homework",
+            source.questions_json || "[]",
+            source.rubric_json || "[]",
+            source.textbook_id ?? null,
+            source.chapter_id ?? null,
+            source.knowledge_points_json || "[]",
+          ),
+      );
     }
-    return cloned;
+
+    await runD1BatchChunked(db, insertStmts, 50);
+
+    return this.getAssignmentsByIds(db, insertedIds, new Date().toISOString());
   }
 
   async remindMissingSubmissions(
@@ -1343,54 +1440,68 @@ export class TeacherWorkbenchService {
     await this.ensureTeacherOwnsClass(user, classId);
     const db = this.requireDb();
 
-    const cls = await db
-      .prepare("SELECT id, class_name, class_name_en FROM grades_classes WHERE id = ? LIMIT 1")
-      .bind(classId)
-      .first<{ id: string; class_name: string; class_name_en: string }>();
+    // Parallelize independent read queries after ownership verification; project JSON fields in SQLite
+    const [cls, students, asgRows, subRows] = await Promise.all([
+      db
+        .prepare("SELECT id, class_name, class_name_en FROM grades_classes WHERE id = ? LIMIT 1")
+        .bind(classId)
+        .first<{ id: string; class_name: string; class_name_en: string }>(),
+      this.queryClassStudents(classId),
+      db
+        .prepare(
+          `SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status
+           FROM assignments
+           WHERE class_id = ? AND status != 'draft'
+           ORDER BY due_at ASC`,
+        )
+        .bind(classId)
+        .all<{
+          id: string;
+          title_zh: string;
+          title_en: string;
+          assignment_type: "homework" | "quiz";
+          max_score: number;
+          due_at: string;
+          status: "draft" | "published" | "closed";
+        }>(),
+      db
+        .prepare(
+          `SELECT s.id, s.assignment_id, s.student_user_id, s.score, s.status, s.feedback,
+                  CASE
+                    WHEN s.rubric_scores_json IS NOT NULL
+                      AND json_valid(s.rubric_scores_json)
+                      AND json_type(s.rubric_scores_json) = 'array'
+                      AND json_array_length(s.rubric_scores_json) > 0
+                    THEN 1 ELSE 0
+                  END AS has_rubric_scores,
+                  CASE
+                    WHEN s.ai_feedback_json IS NOT NULL
+                      AND json_valid(s.ai_feedback_json)
+                    THEN json_extract(s.ai_feedback_json, '$.knowledgeGaps')
+                    ELSE NULL
+                  END AS ai_knowledge_gaps_json
+           FROM submissions s
+           JOIN assignments a ON a.id = s.assignment_id
+           WHERE a.class_id = ? AND a.status != 'draft'`,
+        )
+        .bind(classId)
+        .all<{
+          id: string;
+          assignment_id: string;
+          student_user_id: string;
+          score: number | null;
+          status: "pending" | "submitted" | "graded" | "late";
+          feedback: string | null;
+          has_rubric_scores: number;
+          ai_knowledge_gaps_json: string | null;
+        }>(),
+    ]);
 
     if (!cls) {
       throw new WorkbenchError(404, "CLASS_NOT_FOUND", "Class not found");
     }
 
-    const students = await this.listClassStudents(user, classId);
-    const asgRows = await db
-      .prepare(
-        `SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status
-         FROM assignments
-         WHERE class_id = ? AND status != 'draft'
-         ORDER BY due_at ASC`,
-      )
-      .bind(classId)
-      .all<{
-        id: string;
-        title_zh: string;
-        title_en: string;
-        assignment_type: "homework" | "quiz";
-        max_score: number;
-        due_at: string;
-        status: "draft" | "published" | "closed";
-      }>();
-
     const assignmentsList = asgRows.results ?? [];
-
-    const subRows = await db
-      .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.score, s.status, s.feedback, s.rubric_scores_json, s.ai_feedback_json
-         FROM submissions s
-         JOIN assignments a ON a.id = s.assignment_id
-         WHERE a.class_id = ? AND a.status != 'draft'`,
-      )
-      .bind(classId)
-      .all<{
-        id: string;
-        assignment_id: string;
-        student_user_id: string;
-        score: number | null;
-        status: "pending" | "submitted" | "graded" | "late";
-        feedback: string | null;
-        rubric_scores_json: string | null;
-        ai_feedback_json: string | null;
-      }>();
 
     const subByKey = new Map<
       string,
@@ -1400,18 +1511,24 @@ export class TeacherWorkbenchService {
         status: "pending" | "submitted" | "graded" | "late";
         feedback: string | null;
         hasRubricScores: boolean;
-        aiFeedback: AIGradeSuggestion | null;
+        knowledgeGaps: string[];
       }
     >();
     for (const s of subRows.results ?? []) {
-      const parsedRubric = safeParseJson<RubricScoreItem[]>(s.rubric_scores_json, []);
+      let knowledgeGaps: string[] = [];
+      if (typeof s.ai_knowledge_gaps_json === "string" && s.ai_knowledge_gaps_json.length > 0) {
+        const parsed = safeParseJson<unknown>(s.ai_knowledge_gaps_json, null);
+        if (Array.isArray(parsed)) {
+          knowledgeGaps = parsed.filter((g): g is string => typeof g === "string");
+        }
+      }
       subByKey.set(`${s.student_user_id}:${s.assignment_id}`, {
         id: s.id,
         score: s.score,
         status: s.status,
         feedback: s.feedback ?? null,
-        hasRubricScores: Array.isArray(parsedRubric) && parsedRubric.length > 0,
-        aiFeedback: safeParseJson<AIGradeSuggestion | null>(s.ai_feedback_json, null),
+        hasRubricScores: Number(s.has_rubric_scores) === 1,
+        knowledgeGaps,
       });
     }
 
@@ -1440,8 +1557,8 @@ export class TeacherWorkbenchService {
               belowThresholdCount += 1;
             }
           }
-          if (sub.aiFeedback?.knowledgeGaps) {
-            for (const g of sub.aiFeedback.knowledgeGaps) {
+          if (sub.knowledgeGaps.length > 0) {
+            for (const g of sub.knowledgeGaps) {
               gapSet.add(g);
             }
           }
@@ -1587,10 +1704,8 @@ export class TeacherWorkbenchService {
 
   // ==================== Roster & Attendance ====================
 
-  async listClassStudents(user: AuthUser, classId: string): Promise<ClassStudentSummary[]> {
-    await this.ensureTeacherOwnsClass(user, classId);
+  private async queryClassStudents(classId: string): Promise<ClassStudentSummary[]> {
     const db = this.requireDb();
-
     const rows = await db
       .prepare(
         `SELECT u.id AS student_id, u.display_name, u.display_name_en, u.email, ce.created_at AS enrolled_at
@@ -1615,6 +1730,11 @@ export class TeacherWorkbenchService {
       email: row.email,
       enrolledAt: row.enrolled_at,
     }));
+  }
+
+  async listClassStudents(user: AuthUser, classId: string): Promise<ClassStudentSummary[]> {
+    await this.ensureTeacherOwnsClass(user, classId);
+    return this.queryClassStudents(classId);
   }
 
   async removeStudentFromClass(
@@ -1738,6 +1858,7 @@ export class TeacherWorkbenchService {
     const alreadyEnrolled: string[] = [];
     const notFound: string[] = [];
     const now = new Date().toISOString();
+    const batchStmts: D1PreparedStatement[] = [];
 
     for (const email of normalizedEmails) {
       const matched = userByEmail.get(email);
@@ -1749,18 +1870,19 @@ export class TeacherWorkbenchService {
         alreadyEnrolled.push(email);
         continue;
       }
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-           VALUES (?, ?, ?, 'CSV_IMPORT')`,
-        )
-        .bind(`enr_${crypto.randomUUID().slice(0, 10)}`, classId, matched.id)
-        .run();
-
-      await db
-        .prepare("UPDATE role_profiles SET class_id = COALESCE(class_id, ?) WHERE user_id = ?")
-        .bind(classId, matched.id)
-        .run();
+      batchStmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+             VALUES (?, ?, ?, 'CSV_IMPORT')`,
+          )
+          .bind(`enr_${crypto.randomUUID().slice(0, 10)}`, classId, matched.id),
+      );
+      batchStmts.push(
+        db
+          .prepare("UPDATE role_profiles SET class_id = COALESCE(class_id, ?) WHERE user_id = ?")
+          .bind(classId, matched.id),
+      );
 
       enrolledSet.add(matched.id);
       added.push({
@@ -1770,6 +1892,10 @@ export class TeacherWorkbenchService {
         email: matched.email,
         enrolledAt: now,
       });
+    }
+
+    if (batchStmts.length > 0) {
+      await runD1BatchChunked(db, batchStmts, 50);
     }
 
     try {
@@ -1812,7 +1938,7 @@ export class TeacherWorkbenchService {
   ): Promise<ClassAttendanceResponse> {
     await this.ensureTeacherOwnsClass(user, classId);
     const db = this.requireDb();
-    const students = await this.listClassStudents(user, classId);
+    const students = await this.queryClassStudents(classId);
 
     const conditions = ["ar.class_id = ?"];
     const params: Array<string | number> = [classId];
@@ -1896,9 +2022,10 @@ export class TeacherWorkbenchService {
     }
 
     const db = this.requireDb();
-    const enrolledStudents = await this.listClassStudents(user, classId);
+    const enrolledStudents = await this.queryClassStudents(classId);
     const enrolledById = new Map(enrolledStudents.map((s) => [s.studentId, s]));
 
+    // Pre-validate all entries before writing to preserve all-or-nothing validation semantics
     for (const entry of entries) {
       if (!entry.studentUserId || !enrolledById.has(entry.studentUserId)) {
         throw new WorkbenchError(
@@ -1910,12 +2037,13 @@ export class TeacherWorkbenchService {
       if (!VALID_ATTENDANCE_STATUSES.includes(entry.status)) {
         throw new WorkbenchError(400, "INVALID_STATUS", `Invalid attendance status: ${entry.status}`);
       }
+    }
 
+    const upsertStmts: D1PreparedStatement[] = entries.map((entry) => {
       const id = `att_${crypto.randomUUID().slice(0, 10)}`;
       const noteZh = entry.noteZh?.trim() ?? "";
       const noteEn = entry.noteEn?.trim() || noteZh;
-
-      await db
+      return db
         .prepare(
           `INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -1925,9 +2053,10 @@ export class TeacherWorkbenchService {
              note_zh = excluded.note_zh,
              note_en = excluded.note_en`,
         )
-        .bind(id, classId, entry.studentUserId, user.id, recordDate, entry.status, noteZh, noteEn)
-        .run();
-    }
+        .bind(id, classId, entry.studentUserId, user.id, recordDate, entry.status, noteZh, noteEn);
+    });
+
+    await runD1BatchChunked(db, upsertStmts, 50);
 
     let notifiedParentsCount = 0;
     if (notifyGuardiansOnAnomaly) {
@@ -3474,4 +3603,18 @@ function enumerateIsoDateRange(startDate: string, endDate: string): string[] {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return result;
+}
+
+async function runD1BatchChunked(
+  db: D1Database,
+  statements: D1PreparedStatement[],
+  chunkSize = 50,
+): Promise<void> {
+  if (statements.length === 0) {
+    return;
+  }
+  const size = Math.max(1, chunkSize);
+  for (let i = 0; i < statements.length; i += size) {
+    await db.batch(statements.slice(i, i + size));
+  }
 }

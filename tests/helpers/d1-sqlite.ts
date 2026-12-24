@@ -44,6 +44,7 @@ export function createTestD1Database(): { db: D1Database; close: () => void } {
     "migrations/0022_notifications_and_preferences.sql",
     "migrations/0023_textbook_documents_and_parsing.sql",
     "migrations/0024_performance_composite_indexes.sql",
+    "migrations/0025_announcements_composite_indexes.sql",
   ]) {
     const sql = readFileSync(path.resolve(process.cwd(), file), "utf-8");
     sqlite.exec(sql);
@@ -130,4 +131,105 @@ export function createTestD1Database(): { db: D1Database; close: () => void } {
     db,
     close: () => sqlite.close(),
   };
+}
+
+export interface D1Metrics {
+  preparedSqls: string[];
+  executedSqls: string[];
+  batchCalls: number;
+  batchStatementCounts: number[];
+  standaloneCalls: number;
+  reset: () => void;
+}
+
+export function instrumentD1Database(inner: D1Database): { db: D1Database; metrics: D1Metrics } {
+  const metrics: D1Metrics = {
+    preparedSqls: [],
+    executedSqls: [],
+    batchCalls: 0,
+    batchStatementCounts: [],
+    standaloneCalls: 0,
+    reset() {
+      this.preparedSqls.length = 0;
+      this.executedSqls.length = 0;
+      this.batchCalls = 0;
+      this.batchStatementCounts.length = 0;
+      this.standaloneCalls = 0;
+    },
+  };
+
+  let inBatch = false;
+  const stmtSqlMap = new WeakMap<object, string>();
+
+  const wrapStmt = (stmt: D1PreparedStatement, sql: string): D1PreparedStatement => {
+    const wrapped = {
+      bind(...params: unknown[]) {
+        return wrapStmt(stmt.bind(...params), sql);
+      },
+      async first<T = unknown>(colName?: string): Promise<T | null> {
+        if (!inBatch) {
+          metrics.standaloneCalls += 1;
+          metrics.executedSqls.push(sql);
+        }
+        return colName !== undefined ? stmt.first<T>(colName) : stmt.first<T>();
+      },
+      async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
+        if (!inBatch) {
+          metrics.standaloneCalls += 1;
+          metrics.executedSqls.push(sql);
+        }
+        return stmt.all<T>();
+      },
+      async run(): Promise<D1Result<unknown>> {
+        if (!inBatch) {
+          metrics.standaloneCalls += 1;
+          metrics.executedSqls.push(sql);
+        }
+        return stmt.run();
+      },
+      async raw<T = unknown[]>(): Promise<T[]> {
+        if (!inBatch) {
+          metrics.standaloneCalls += 1;
+          metrics.executedSqls.push(sql);
+        }
+        return stmt.raw<T>();
+      },
+    } as unknown as D1PreparedStatement;
+    stmtSqlMap.set(wrapped, sql);
+    return wrapped;
+  };
+
+  const db = {
+    prepare(sql: string) {
+      metrics.preparedSqls.push(sql);
+      return wrapStmt(inner.prepare(sql), sql);
+    },
+    async exec(sql: string) {
+      metrics.executedSqls.push(sql);
+      metrics.standaloneCalls += 1;
+      return inner.exec(sql);
+    },
+    async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<Array<D1Result<T>>> {
+      metrics.batchCalls += 1;
+      metrics.batchStatementCounts.push(statements.length);
+      for (const s of statements) {
+        const sql = stmtSqlMap.get(s);
+        if (sql) {
+          metrics.executedSqls.push(sql);
+        }
+      }
+      const prev = inBatch;
+      inBatch = true;
+      try {
+        return await inner.batch<T>(statements);
+      } finally {
+        inBatch = prev;
+      }
+    },
+    async dump() {
+      return inner.dump();
+    },
+  } as unknown as D1Database;
+
+  return { db, metrics };
 }

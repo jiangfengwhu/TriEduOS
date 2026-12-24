@@ -545,4 +545,64 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0025_announcements_composite_indexes.sql cleanly, idempotently, and uses indexes in EXPLAIN QUERY PLAN", () => {
+    const db = new DatabaseSync(":memory:");
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+    const files = readdirSync(migrationsDir)
+      .filter((f) => f.endsWith(".sql"))
+      .sort();
+    expect(files).toContain("0025_announcements_composite_indexes.sql");
+    for (const file of files) {
+      db.exec(readFileSync(path.join(migrationsDir, file), "utf-8"));
+    }
+    // Re-running 0025 must be idempotent
+    db.exec(
+      readFileSync(path.join(migrationsDir, "0025_announcements_composite_indexes.sql"), "utf-8"),
+    );
+
+    const indexes = (
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'announcements'")
+        .all() as Array<{ name: string }>
+    ).map((i) => i.name);
+
+    expect(indexes).toContain("idx_announcements_school_pinned_pub");
+    expect(indexes).toContain("idx_announcements_class_pinned_pub");
+
+    // Verify SQLite query planner leverages both composite indexes without TEMP B-TREE sorting
+    const schoolPlan = (
+      db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id FROM announcements
+           WHERE school_id = 'sch_triedu_01'
+           ORDER BY is_pinned DESC, published_at DESC
+           LIMIT 30`,
+        )
+        .all() as Array<{ detail: string }>
+    )
+      .map((r) => r.detail)
+      .join(" | ");
+    expect(schoolPlan).toContain("idx_announcements_school_pinned_pub");
+    expect(schoolPlan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    const classPlan = (
+      db
+        .prepare(
+          `EXPLAIN QUERY PLAN
+           SELECT id FROM announcements
+           WHERE class_id = 'cls_mid_8a'
+           ORDER BY is_pinned DESC, published_at DESC
+           LIMIT 30`,
+        )
+        .all() as Array<{ detail: string }>
+    )
+      .map((r) => r.detail)
+      .join(" | ");
+    expect(classPlan).toContain("idx_announcements_class_pinned_pub");
+    expect(classPlan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+
+    db.close();
+  });
 });
