@@ -14,6 +14,8 @@ import type {
   WorkspaceRole,
 } from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
+import { AgentRuntimeError } from "./agent/runtime";
+import { registerAgentRoutes, type AgentRoutesOptions } from "./agent/routes";
 import {
   generateParentWeeklyReport,
   generateSocraticTutorReply,
@@ -187,6 +189,18 @@ function handleAuthError(
   status: ContentfulStatusCode;
   body: { error: { code: string; message: string } & Record<string, unknown> };
 } {
+  if (error instanceof AgentRuntimeError) {
+    return {
+      status: error.status as ContentfulStatusCode,
+      body: {
+        error: {
+          code: error.code,
+          message: error.message,
+          ...(error.details ?? {}),
+        },
+      },
+    };
+  }
   if (error instanceof WorkbenchError) {
     return {
       status: error.status as ContentfulStatusCode,
@@ -251,12 +265,16 @@ function assertValidProvider(
   }
 }
 
-export function createApp() {
+export function createApp(options?: { agent?: AgentRoutesOptions }) {
   const app = new Hono<{ Bindings: Env }>();
 
   app.onError((error, c) => {
     const isProduction = (c.env?.APP_ENV || "").toLowerCase() === "production";
-    if (!(error instanceof WorkbenchError) && !(error instanceof AuthServiceError)) {
+    if (
+      !(error instanceof WorkbenchError) &&
+      !(error instanceof AuthServiceError) &&
+      !(error instanceof AgentRuntimeError)
+    ) {
       console.error("[TriEduOS Worker Error]", error);
     }
     const err = handleAuthError(error, isProduction);
@@ -3647,6 +3665,8 @@ export function createApp() {
     await docLib.deleteAnnotation(auth.user, c.req.param("id"), c.req.param("annotationId"));
     return c.json({ deleted: true });
   });
+
+  registerAgentRoutes(app, options?.agent);
 
   // Fallback to Cloudflare Workers Static Assets for frontend routes
   app.all("*", async (c) => {

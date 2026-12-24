@@ -17,6 +17,8 @@ export interface AIToolCallStreamDelta {
 export interface AIToolExecutionResult {
   output: string;
   isError?: boolean;
+  /** When true, chatWithTools stops the loop immediately after recording this tool result (e.g. HITL confirmation pause or run cancel). */
+  stopLoop?: boolean;
 }
 
 export type AIToolExecutor = (

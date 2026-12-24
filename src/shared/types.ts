@@ -1844,7 +1844,8 @@ export type NotificationCategory =
   | "assignment"
   | "announcement"
   | "attendance"
-  | "message";
+  | "message"
+  | "agent";
 
 export type NotificationSeverity = "info" | "warning" | "urgent";
 
@@ -1879,6 +1880,7 @@ export interface NotificationPreferences {
   enableAnnouncementAlerts: boolean;
   enableAttendanceAlerts: boolean;
   enableMessageAlerts: boolean;
+  enableAgentAlerts: boolean;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
   updatedAt: string;
@@ -1891,6 +1893,7 @@ export interface UpdateNotificationPreferencesRequest {
   enableAnnouncementAlerts?: boolean;
   enableAttendanceAlerts?: boolean;
   enableMessageAlerts?: boolean;
+  enableAgentAlerts?: boolean;
   quietHoursStart?: string | null;
   quietHoursEnd?: string | null;
 }
@@ -2016,6 +2019,183 @@ export interface SymbolicGradeResult {
   normalizedStudent: string;
   normalizedReference: string;
   engine: "compute-engine";
+}
+
+// -------------------- Wave 2: Persistent Agent Runtime & HITL Guardrails --------------------
+
+export type AgentSessionStatus = "active" | "archived";
+
+export type AgentRunStatus =
+  | "queued"
+  | "running"
+  | "awaiting_confirmation"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "timed_out";
+
+export type AgentRunStepType =
+  | "plan"
+  | "tool_call"
+  | "tool_result"
+  | "assistant_delta"
+  | "assistant_message"
+  | "result_card"
+  | "confirmation_required"
+  | "action_confirmed"
+  | "action_cancelled"
+  | "status_change"
+  | "error";
+
+export type AgentPendingActionStatus =
+  | "pending"
+  | "confirmed"
+  | "executing"
+  | "executed"
+  | "rejected"
+  | "expired"
+  | "failed";
+
+export type AgentAuditDecision =
+  | "auto_executed"
+  | "pending_created"
+  | "confirmed"
+  | "rejected"
+  | "expired"
+  | "validation_failed"
+  | "execution_failed";
+
+export type AgentAuditOutcomeStatus = "ok" | "pending" | "rejected" | "expired" | "error";
+
+export interface AgentEditableField {
+  name: string;
+  label: string;
+  type: "string" | "number" | "integer" | "boolean" | "array" | "object";
+  required?: boolean;
+  enum?: readonly (string | number | boolean)[];
+  description?: string;
+}
+
+export interface AgentSessionItem {
+  id: string;
+  schoolId: string;
+  userId: string;
+  role: UserRole;
+  studentId: string | null;
+  title: string;
+  status: AgentSessionStatus;
+  lastRunId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentRunItem {
+  id: string;
+  sessionId: string;
+  schoolId: string;
+  userId: string;
+  role: UserRole;
+  studentId: string | null;
+  status: AgentRunStatus;
+  provider: string | null;
+  model: string | null;
+  locale: Locale;
+  inputMessage: string;
+  finalOutput: string;
+  resultCards: Record<string, unknown>[];
+  errorCode: string | null;
+  errorMessage: string | null;
+  lastSeq: number;
+  heartbeatAt: string;
+  timeoutAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentRunStepItem {
+  id: string;
+  runId: string;
+  seq: number;
+  stepType: AgentRunStepType;
+  title: string;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface AgentPendingActionItem {
+  id: string;
+  runId: string;
+  sessionId: string;
+  stepSeq: number;
+  schoolId: string;
+  actorUserId: string;
+  actorRole: UserRole;
+  toolName: string;
+  toolCallId: string;
+  riskLevel: "read" | "write" | "high_risk";
+  title: string;
+  summary: string;
+  impactSummary: string;
+  paramsSnapshot: Record<string, unknown>;
+  editableFields: AgentEditableField[];
+  editedParams: Record<string, unknown> | null;
+  idempotencyKey: string;
+  status: AgentPendingActionStatus;
+  expiresAt: string;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  confirmedAt: string | null;
+  executedAt: string | null;
+  result: Record<string, unknown> | null;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AgentAuditLogItem {
+  id: string;
+  schoolId: string;
+  actorUserId: string;
+  actorRole: UserRole;
+  sessionId: string | null;
+  runId: string | null;
+  pendingActionId: string | null;
+  toolName: string;
+  riskLevel: "read" | "write" | "high_risk";
+  decision: AgentAuditDecision;
+  paramsBefore: Record<string, unknown>;
+  paramsAfter: Record<string, unknown> | null;
+  outcomeStatus: AgentAuditOutcomeStatus;
+  errorCode: string | null;
+  errorMessage: string | null;
+  idempotencyKey: string | null;
+  createdAt: string;
+}
+
+export interface CreateAgentSessionRequest {
+  title?: string;
+  studentId?: string | null;
+}
+
+export interface CreateAgentRunRequest extends AIRequestProviderConfig {
+  sessionId?: string;
+  studentId?: string | null;
+  message: string;
+  locale?: Locale;
+  allowFallback?: boolean;
+  maxSteps?: number;
+  timeoutSeconds?: number;
+}
+
+export interface ConfirmAgentActionRequest {
+  editedParams?: Record<string, unknown>;
+  idempotencyKey?: string;
+}
+
+export interface CancelAgentActionRequest {
+  reason?: string;
 }
 
 

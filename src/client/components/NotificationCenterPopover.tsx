@@ -43,6 +43,7 @@ const CATEGORY_FILTER_OPTIONS: Array<"all" | NotificationCategory> = [
   "announcement",
   "attendance",
   "message",
+  "agent",
 ];
 
 function formatRelativeTime(iso: string, locale: string): string {
@@ -79,6 +80,8 @@ function getCategoryIcon(category: NotificationCategory) {
       return <MessageSquareHeart className="h-4 w-4 text-rose-500" />;
     case "announcement":
       return <Megaphone className="h-4 w-4 text-emerald-500" />;
+    case "agent":
+      return <Sparkles className="h-4 w-4 text-violet-500" />;
     default:
       return <Sparkles className="h-4 w-4 text-slate-500" />;
   }
@@ -212,6 +215,7 @@ export function NotificationCenterPopover({
         enableAnnouncementAlerts: prefs.enableAnnouncementAlerts,
         enableAttendanceAlerts: prefs.enableAttendanceAlerts,
         enableMessageAlerts: prefs.enableMessageAlerts,
+        enableAgentAlerts: prefs.enableAgentAlerts,
         quietHoursStart: prefs.quietHoursStart,
         quietHoursEnd: prefs.quietHoursEnd,
       });
@@ -239,6 +243,8 @@ export function NotificationCenterPopover({
         return l9.notifCategoryAttendance;
       case "message":
         return l9.notifCategoryMessage;
+      case "agent":
+        return l9.notifCategoryAgent;
     }
   }
 
@@ -440,6 +446,7 @@ export function NotificationCenterPopover({
                         { key: "enableAnnouncementAlerts", label: l9.notifPrefAnnouncement },
                         { key: "enableAttendanceAlerts", label: l9.notifPrefAttendance },
                         { key: "enableMessageAlerts", label: l9.notifPrefMessage },
+                        { key: "enableAgentAlerts", label: l9.notifPrefAgent },
                       ] as const
                     ).map(({ key, label }) => (
                       <label

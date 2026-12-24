@@ -454,8 +454,12 @@ export class AIProviderRegistry {
           const durationMs = Math.max(0, Date.now() - callStartedAt);
           const normalizedOutput =
             typeof rawOutcome === "string"
-              ? { output: rawOutcome, isError: false }
-              : { output: rawOutcome.output, isError: Boolean(rawOutcome.isError) };
+              ? { output: rawOutcome, isError: false, stopLoop: false }
+              : {
+                  output: rawOutcome.output,
+                  isError: Boolean(rawOutcome.isError),
+                  stopLoop: Boolean(rawOutcome.stopLoop),
+                };
           const safeOutput = sanitizeSecret(normalizedOutput.output, request.apiKey);
 
           toolTrace.push({
@@ -473,6 +477,25 @@ export class AIProviderRegistry {
             toolName: tc.name,
             content: safeOutput,
           });
+
+          if (normalizedOutput.stopLoop) {
+            return {
+              ...stepResponse,
+              sessionId,
+              requestedProvider,
+              reply: sanitizeSecret(stepResponse.reply, request.apiKey),
+              finishReason: "tool_calls",
+              toolTrace,
+              usedFallback,
+              ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+              usage: {
+                promptTokens: totalPromptTokens,
+                completionTokens: totalCompletionTokens,
+                totalTokens,
+                latencyMs: Math.max(1, Date.now() - startedAt),
+              },
+            };
+          }
         } catch (error) {
           const durationMs = Math.max(0, Date.now() - callStartedAt);
           const rawMessage = error instanceof Error ? error.message : "Tool execution failed";

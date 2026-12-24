@@ -1158,6 +1158,7 @@ export interface TranslationDictionary {
     notifCategoryAnnouncement: string;
     notifCategoryAttendance: string;
     notifCategoryMessage: string;
+    notifCategoryAgent: string;
     notifPrefsBtn: string;
     notifPrefsTitle: string;
     notifPrefsBackBtn: string;
@@ -1168,6 +1169,7 @@ export interface TranslationDictionary {
     notifPrefAnnouncement: string;
     notifPrefAttendance: string;
     notifPrefMessage: string;
+    notifPrefAgent: string;
     notifPrefQuietHours: string;
     notifPrefQuietStart: string;
     notifPrefQuietEnd: string;
