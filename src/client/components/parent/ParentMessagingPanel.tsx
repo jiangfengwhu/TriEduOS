@@ -1,5 +1,13 @@
-import { ArrowLeft, Check, CheckCheck, MessageSquareHeart, Send, UserRound } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import {
+  ArrowLeft,
+  Check,
+  CheckCheck,
+  MessageSquareHeart,
+  RefreshCw,
+  Send,
+  UserRound,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import type {
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
@@ -13,18 +21,37 @@ import {
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 const LEGACY_PLACEHOLDER_SUBJECTS = new Set([
   "家校沟通 / Home-School Message",
   "教师家校沟通 / Teacher Update",
 ]);
 
+export interface ParentMessagingDraft {
+  teacherId?: string;
+  classId?: string;
+  subject: string;
+  body: string;
+}
+
 interface ParentMessagingPanelProps {
   studentId?: string;
   currentUserId: string;
+  onChildLinked?: (studentId: string) => Promise<void>;
+  draft?: ParentMessagingDraft | null;
+  onConsumeDraft?: () => void;
+  onUnreadChange?: (count: number) => void;
 }
 
-export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagingPanelProps) {
+export function ParentMessagingPanel({
+  studentId,
+  currentUserId,
+  onChildLinked,
+  draft,
+  onConsumeDraft,
+  onUnreadChange,
+}: ParentMessagingPanelProps) {
   const { locale, t, pick } = useI18n();
   const [teachers, setTeachers] = useState<HomeSchoolContactTeacher[]>([]);
   const [selectedTeacherId, setSelectedTeacherId] = useState<string | null>(null);
@@ -32,80 +59,189 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
   const [messages, setMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [loadingThreads, setLoadingThreads] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const threadsSeqRef = useRef(0);
+  const messagesSeqRef = useRef(0);
+  const forceScrollNextRef = useRef(true);
+  const prevMsgCountRef = useRef(0);
+
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
+  const isNearBottom = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+
   const loadThreads = useCallback(
-    async (targetStudentId: string, signal?: AbortSignal) => {
-      setLoadingThreads(true);
-      setError(null);
+    async (targetStudentId: string, options?: { signal?: AbortSignal; silent?: boolean }) => {
+      const seq = ++threadsSeqRef.current;
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoadingThreads(true);
+        setError(null);
+      }
       try {
-        const res = await fetchParentThreads(targetStudentId, signal);
-        if (signal?.aborted) return;
+        const res = await fetchParentThreads(targetStudentId, options?.signal);
+        if (options?.signal?.aborted || seq !== threadsSeqRef.current) return;
         setTeachers(res.teachers);
-        setSelectedTeacherId(res.teachers[0]?.teacherId ?? null);
+        onUnreadChange?.(res.totalUnread);
+        setSelectedTeacherId((prev) =>
+          prev && res.teachers.some((item) => item.teacherId === prev)
+            ? prev
+            : (res.teachers[0]?.teacherId ?? null),
+        );
       } catch (err) {
-        if (isAbortError(err) || signal?.aborted) return;
-        setError(getLocalizedErrorMessage(err, t));
+        if (isAbortError(err) || options?.signal?.aborted || seq !== threadsSeqRef.current) return;
+        if (!silent) {
+          setError(getLocalizedErrorMessage(err, t));
+        }
       } finally {
-        if (!signal?.aborted) {
+        if (!silent && !options?.signal?.aborted && seq === threadsSeqRef.current) {
           setLoadingThreads(false);
         }
       }
     },
-    [t],
+    [t, onUnreadChange],
   );
 
   const loadMessages = useCallback(
-    async (targetStudentId: string, teacherId: string, signal?: AbortSignal) => {
-      setLoadingMessages(true);
-      setError(null);
+    async (
+      targetStudentId: string,
+      teacherId: string,
+      options?: { signal?: AbortSignal; silent?: boolean },
+    ) => {
+      const seq = ++messagesSeqRef.current;
+      const silent = Boolean(options?.silent);
+      const wasNearBottom = isNearBottom();
+      if (!silent) {
+        setLoadingMessages(true);
+        setError(null);
+        forceScrollNextRef.current = true;
+      }
       try {
-        const res = await fetchParentThreadMessages(targetStudentId, teacherId, signal);
-        if (signal?.aborted) return;
+        const res = await fetchParentThreadMessages(targetStudentId, teacherId, options?.signal);
+        if (options?.signal?.aborted || seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
-          setTeachers((prev) =>
-            prev.map((item) =>
+          setTeachers((prev) => {
+            const updated = prev.map((item) =>
               item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
-            ),
-          );
+            );
+            const nextUnread = updated.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+            onUnreadChange?.(nextUnread);
+            return updated;
+          });
         }
+        if (forceScrollNextRef.current || (wasNearBottom && res.messages.length > prevMsgCountRef.current)) {
+          forceScrollNextRef.current = false;
+          requestAnimationFrame(() => scrollToBottom(silent ? "smooth" : "auto"));
+        }
+        prevMsgCountRef.current = res.messages.length;
       } catch (err) {
-        if (isAbortError(err) || signal?.aborted) return;
-        setError(getLocalizedErrorMessage(err, t));
+        if (isAbortError(err) || options?.signal?.aborted || seq !== messagesSeqRef.current) return;
+        if (!silent) {
+          setError(getLocalizedErrorMessage(err, t));
+        }
       } finally {
-        if (!signal?.aborted) {
+        if (!silent && !options?.signal?.aborted && seq === messagesSeqRef.current) {
           setLoadingMessages(false);
         }
       }
     },
-    [t],
+    [t, isNearBottom, scrollToBottom, onUnreadChange],
   );
 
+  // Initial load on student change
   useEffect(() => {
-    // Synchronously clear previous child's teacher selection and messages to prevent cross-child 403
     setSelectedTeacherId(null);
     setMobileThreadOpen(false);
     setMessages([]);
     setTeachers([]);
+    prevMsgCountRef.current = 0;
     if (!studentId) return;
     const controller = new AbortController();
-    void loadThreads(studentId, controller.signal);
+    void loadThreads(studentId, { signal: controller.signal });
     return () => controller.abort();
   }, [studentId, loadThreads]);
 
+  // Apply incoming draft when teachers are available
+  useEffect(() => {
+    if (!draft || teachers.length === 0) return;
+    const matched =
+      (draft.teacherId && teachers.find((item) => item.teacherId === draft.teacherId)) ||
+      (draft.classId && teachers.find((item) => item.classId === draft.classId)) ||
+      teachers[0];
+    if (matched) {
+      setSelectedTeacherId(matched.teacherId);
+      setMobileThreadOpen(true);
+    }
+    setSubject(draft.subject);
+    setBody(draft.body);
+    onConsumeDraft?.();
+  }, [draft, teachers, onConsumeDraft]);
+
+  // Load thread messages when selected teacher changes
   useEffect(() => {
     if (!studentId || !selectedTeacherId) {
       setMessages([]);
+      prevMsgCountRef.current = 0;
       return;
     }
+    forceScrollNextRef.current = true;
     const controller = new AbortController();
-    void loadMessages(studentId, selectedTeacherId, controller.signal);
+    void loadMessages(studentId, selectedTeacherId, { signal: controller.signal });
     return () => controller.abort();
   }, [studentId, selectedTeacherId, loadMessages]);
+
+  // 15s background polling + focus/visibilitychange sync
+  useEffect(() => {
+    if (!studentId) return;
+    const syncSilent = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadThreads(studentId, { silent: true });
+      if (selectedTeacherId) {
+        void loadMessages(studentId, selectedTeacherId, { silent: true });
+      }
+    };
+    const interval = setInterval(syncSilent, 15_000);
+    const onVisibility = () => {
+      if (!document.hidden) syncSilent();
+    };
+    const onFocus = () => syncSilent();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [studentId, selectedTeacherId, loadThreads, loadMessages]);
+
+  async function handleManualRefresh() {
+    if (!studentId || refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadThreads(studentId, { silent: true }),
+        selectedTeacherId
+          ? loadMessages(studentId, selectedTeacherId, { silent: true })
+          : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function handleSend(e: FormEvent) {
     e.preventDefault();
@@ -119,7 +255,12 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
         body: body.trim(),
         classId: activeTeacher?.classId,
       });
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => {
+        const next = [...prev, res.message];
+        prevMsgCountRef.current = next.length;
+        return next;
+      });
+      requestAnimationFrame(() => scrollToBottom("smooth"));
       setTeachers((prev) =>
         prev.map((item) =>
           item.teacherId === selectedTeacherId
@@ -141,6 +282,9 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
   }
 
   if (!studentId) {
+    if (onChildLinked) {
+      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
+    }
     return (
       <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
         {t.parent.noLinkedChildren}
@@ -159,19 +303,31 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Eligible Teachers List */}
       <aside
-        className={`rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4 ${
+        className={`parent-editorial-card rounded-2xl p-4 lg:col-span-4 ${
           mobileThreadOpen ? "hidden lg:block" : "block"
         }`}
       >
-        <div className="mb-3 flex items-center gap-2">
-          <MessageSquareHeart className="h-5 w-5 text-amber-600" />
-          <h2 className="text-sm font-semibold text-slate-900">{t.parent.chatTeachersTitle}</h2>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MessageSquareHeart className="h-5 w-5 text-[#C86D2D]" />
+            <h2 className="text-sm font-bold text-[#2D221C]">{t.parent.chatTeachersTitle}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2 py-1 text-[11px] font-medium text-[#5C3822] transition hover:bg-[#F4EFE6] disabled:opacity-60"
+            title={t.parent.chatAutoSyncHint}
+          >
+            <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+            <span>{refreshing ? t.parent.chatRefreshingBtn : t.parent.chatRefreshBtn}</span>
+          </button>
         </div>
 
         {loadingThreads ? (
-          <p className="py-6 text-center text-xs text-slate-500">{t.common.loading}</p>
+          <p className="py-6 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
         ) : teachers.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+          <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] p-4 text-center text-xs text-[#7A685C]">
             {t.parent.chatNoTeachers}
           </p>
         ) : (
@@ -189,20 +345,20 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                   }}
                   className={`w-full rounded-xl border p-3 text-left transition ${
                     active
-                      ? "border-amber-400 bg-amber-50/70 ring-1 ring-amber-400/30"
-                      : "border-slate-100 bg-slate-50/70 hover:bg-slate-100"
+                      ? "border-[#C86D2D] bg-[#FFF8EE] ring-1 ring-[#C86D2D]/25"
+                      : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60 hover:bg-[#F4EFE6]"
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#F4EFE6] text-[#8A4B1E]">
                         <UserRound className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-slate-900">
+                        <p className="truncate text-sm font-semibold text-[#2D221C]">
                           {pick(teacher.displayName, teacher.displayNameEn)}
                         </p>
-                        <p className="truncate text-[11px] text-slate-500">
+                        <p className="truncate text-[11px] text-[#7A685C]">
                           {pick(teacher.className, teacher.classNameEn)}
                         </p>
                       </div>
@@ -214,12 +370,12 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                     )}
                   </div>
                   {subjectsList.length > 0 && (
-                    <p className="mt-1.5 truncate text-[11px] text-amber-700">
+                    <p className="mt-1.5 truncate text-[11px] font-medium text-[#9A5523]">
                       {subjectsList.join(" · ")}
                     </p>
                   )}
                   {teacher.lastMessagePreview && (
-                    <p className="mt-1 line-clamp-1 text-xs text-slate-500">
+                    <p className="mt-1 line-clamp-1 text-xs text-[#7A685C]">
                       {teacher.lastMessagePreview}
                     </p>
                   )}
@@ -232,32 +388,32 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
 
       {/* Right: Conversation Thread */}
       <section
-        className={`flex min-h-[480px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8 ${
+        className={`parent-editorial-card flex min-h-[480px] max-h-[680px] flex-col rounded-2xl lg:col-span-8 ${
           mobileThreadOpen ? "flex" : "hidden lg:flex"
         }`}
       >
         {!activeTeacher ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">
+          <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-[#7A685C]">
             {t.parent.chatSelectTeacher}
           </div>
         ) : (
           <>
             {/* Thread Header */}
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3.5 sm:px-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAE2D6] px-4 py-3.5 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => setMobileThreadOpen(false)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 lg:hidden"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] px-2 py-1 text-xs font-medium text-[#5C4C42] hover:bg-[#FAF7F2] lg:hidden"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   <span>{t.common.backToList}</span>
                 </button>
                 <div className="min-w-0">
-                  <h3 className="truncate text-sm font-bold text-slate-900">
+                  <h3 className="truncate text-sm font-bold text-[#2D221C]">
                     {pick(activeTeacher.displayName, activeTeacher.displayNameEn)}
                   </h3>
-                  <p className="truncate text-xs text-slate-500">
+                  <p className="truncate text-xs text-[#7A685C]">
                     {pick(activeTeacher.className, activeTeacher.classNameEn)}
                     {getTeacherSubjects(activeTeacher).length > 0
                       ? ` · ${getTeacherSubjects(activeTeacher).join(", ")}`
@@ -265,17 +421,31 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                   </p>
                 </div>
               </div>
-              <span className="hidden text-[11px] text-slate-400 sm:inline">
-                {activeTeacher.email}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="hidden text-[11px] text-[#8E7D70] sm:inline">
+                  {activeTeacher.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleManualRefresh()}
+                  disabled={refreshing}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1 text-[11px] font-semibold text-[#5C3822] transition hover:bg-[#F4EFE6] disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+                  <span>{refreshing ? t.parent.chatRefreshingBtn : t.parent.chatRefreshBtn}</span>
+                </button>
+              </div>
             </div>
 
             {/* Messages Area */}
-            <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/40 p-4 sm:p-5">
+            <div
+              ref={messagesContainerRef}
+              className="flex-1 space-y-3 overflow-y-auto bg-[#FAF7F2]/60 p-4 sm:p-5"
+            >
               {loadingMessages ? (
-                <p className="py-8 text-center text-xs text-slate-500">{t.common.loading}</p>
+                <p className="py-8 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
               ) : messages.length === 0 ? (
-                <p className="py-12 text-center text-xs text-slate-500">
+                <p className="py-12 text-center text-xs text-[#7A685C]">
                   {t.parent.chatEmptyThread}
                 </p>
               ) : (
@@ -293,14 +463,14 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                       <div
                         className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm shadow-2xs ${
                           isMine
-                            ? "bg-amber-600 text-white"
-                            : "border border-slate-200 bg-white text-slate-800"
+                            ? "bg-[#C86D2D] text-white"
+                            : "border border-[#EAE2D6] bg-white text-[#2D221C]"
                         }`}
                       >
                         {cleanSubject && (
                           <p
                             className={`mb-1 text-xs font-semibold ${
-                              isMine ? "text-amber-100" : "text-slate-900"
+                              isMine ? "text-amber-100" : "text-[#2D221C]"
                             }`}
                           >
                             {cleanSubject}
@@ -308,7 +478,7 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                         )}
                         <p className="whitespace-pre-wrap text-xs leading-relaxed">{msg.body}</p>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-slate-400 tabular-nums">
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px] text-[#8E7D70] tabular-nums">
                         <span>{pick(msg.senderName, msg.senderNameEn)}</span>
                         <span>·</span>
                         <span>{formatLocalDateTime(msg.createdAt, locale)}</span>
@@ -316,7 +486,7 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                           <span className="inline-flex items-center gap-0.5">
                             {msg.readAt ? (
                               <>
-                                <CheckCheck className="h-3 w-3 text-emerald-500" />
+                                <CheckCheck className="h-3 w-3 text-emerald-600" />
                                 <span>{t.parent.chatReadStatus}</span>
                               </>
                             ) : (
@@ -335,14 +505,14 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
             </div>
 
             {/* Composer */}
-            <form onSubmit={handleSend} className="space-y-2.5 border-t border-slate-100 p-4">
+            <form onSubmit={handleSend} className="space-y-2.5 border-t border-[#EAE2D6] p-4">
               {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
               <input
                 type="text"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.parent.chatSubjectOptional}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-amber-500 focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1.5 text-xs focus:border-[#C86D2D] focus:bg-white focus:outline-none"
               />
               <div className="flex items-end gap-2">
                 <textarea
@@ -350,12 +520,12 @@ export function ParentMessagingPanel({ studentId, currentUserId }: ParentMessagi
                   value={body}
                   onChange={(e) => setBody(e.target.value)}
                   placeholder={t.parent.chatReplyPlaceholder}
-                  className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-amber-500 focus:bg-white focus:outline-none"
+                  className="flex-1 resize-none rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-2 text-xs focus:border-[#C86D2D] focus:bg-white focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={sending || !body.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#C86D2D] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[#AE5B21] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" />
                   <span>{sending ? t.common.saving : t.parent.sendMessage}</span>

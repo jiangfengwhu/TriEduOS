@@ -53,6 +53,7 @@ interface TeacherWorkspaceProps {
   aiSettings: ClientAISettings;
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
+  onUnreadChange?: (count: number) => void;
 }
 
 export function TeacherWorkspace({
@@ -61,6 +62,7 @@ export function TeacherWorkspace({
   aiSettings,
   onRefresh,
   onChangeTab,
+  onUnreadChange,
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -1061,6 +1063,7 @@ export function TeacherWorkspace({
           currentUserId={dashboard.currentUser.id}
           selectedClassId={selectedClassId}
           onSelectClassId={setSelectedClassId}
+          onUnreadChange={onUnreadChange}
         />
       )}
     </div>

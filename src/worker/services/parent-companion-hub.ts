@@ -51,7 +51,33 @@ function defaultWeekRange(): { weekStart: string; weekEnd: string } {
 }
 
 function isValidIsoDate(value: string | undefined): value is string {
-  return Boolean(value && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()));
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return false;
+  const trimmed = value.trim();
+  const [y, m, d] = trimmed.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+function computePreviousPeriodRange(
+  startIso: string,
+  endIso: string,
+): { prevStart: string; prevEnd: string } {
+  const [sy, sm, sd] = startIso.split("-").map(Number);
+  const [ey, em, ed] = endIso.split("-").map(Number);
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const spanDays = Math.max(1, Math.round((endMs - startMs) / dayMs) + 1);
+  const prevEndMs = startMs - dayMs;
+  const prevStartMs = prevEndMs - (spanDays - 1) * dayMs;
+  return {
+    prevStart: new Date(prevStartMs).toISOString().slice(0, 10),
+    prevEnd: new Date(prevEndMs).toISOString().slice(0, 10),
+  };
 }
 
 export class ParentCompanionHubService {
@@ -537,15 +563,22 @@ export class ParentCompanionHubService {
           )
         : null;
 
-    // 3. Mistake mastery summary & subject breakdown
+    // 3. Mistake mastery summary & subject breakdown (with weak items for drill-down)
     const mistakeRows = await db
       .prepare(
-        `SELECT subject, mastery_status
+        `SELECT id, subject, knowledge_point, error_reason, mastery_status
          FROM student_mistakes
-         WHERE student_user_id = ?`,
+         WHERE student_user_id = ?
+         ORDER BY updated_at DESC`,
       )
       .bind(studentId)
-      .all<{ subject: string; mastery_status: "unmastered" | "reviewing" | "mastered" }>();
+      .all<{
+        id: string;
+        subject: string;
+        knowledge_point: string;
+        error_reason: string;
+        mastery_status: "unmastered" | "reviewing" | "mastered";
+      }>();
 
     const mistakes = mistakeRows.results ?? [];
     const bySubjectMap = new Map<string, ParentMistakeSubjectBreakdown>();
@@ -563,11 +596,28 @@ export class ParentCompanionHubService {
         mastered: 0,
         reviewing: 0,
         unmastered: 0,
+        weakItems: [],
       };
       current.total += 1;
-      if (m.mastery_status === "mastered") current.mastered += 1;
-      else if (m.mastery_status === "reviewing") current.reviewing += 1;
-      else current.unmastered += 1;
+      if (m.mastery_status === "mastered") {
+        current.mastered += 1;
+      } else if (m.mastery_status === "reviewing") {
+        current.reviewing += 1;
+        current.weakItems?.push({
+          id: m.id,
+          knowledgePoint: m.knowledge_point,
+          masteryStatus: "reviewing",
+          errorReason: m.error_reason,
+        });
+      } else {
+        current.unmastered += 1;
+        current.weakItems?.push({
+          id: m.id,
+          knowledgePoint: m.knowledge_point,
+          masteryStatus: "unmastered",
+          errorReason: m.error_reason,
+        });
+      }
       bySubjectMap.set(m.subject, current);
     }
 
@@ -738,6 +788,7 @@ export class ParentCompanionHubService {
 
     // 6. Unified Chronological School Performance Timeline
     const timeline: ParentTimelineEvent[] = [];
+    const nowIso = new Date().toISOString();
 
     for (const att of attendanceRecords.slice(0, 10)) {
       const statusMap = {
@@ -758,6 +809,9 @@ export class ParentCompanionHubService {
         badgeZh: statusMap.zh,
         badgeEn: statusMap.en,
         tone: statusMap.tone,
+        classId: att.classId,
+        actionHint:
+          att.status === "absent" ? "absent" : att.status === "late" ? "late" : undefined,
       });
     }
 
@@ -765,6 +819,7 @@ export class ParentCompanionHubService {
       if (asg.submissionStatus === "graded" && typeof asg.score === "number") {
         const ts = asg.gradedAt || asg.submittedAt || asg.dueAt;
         const feedbackSnippet = asg.feedback || asg.aiFeedback?.feedback || "";
+        const ratio = asg.score / Math.max(1, asg.maxScore);
         timeline.push({
           id: `tl_grade_${asg.id}`,
           type: "grade",
@@ -775,7 +830,10 @@ export class ParentCompanionHubService {
           detailEn: feedbackSnippet || `Graded in ${asg.courseNameEn}`,
           badgeZh: `${asg.score}/${asg.maxScore} 分`,
           badgeEn: `${asg.score}/${asg.maxScore}`,
-          tone: asg.score / Math.max(1, asg.maxScore) >= 0.85 ? "emerald" : "indigo",
+          tone: ratio >= 0.85 ? "emerald" : ratio < 0.6 ? "rose" : "indigo",
+          classId: asg.classId,
+          subject: asg.courseNameZh,
+          actionHint: ratio < 0.6 ? "low_score" : undefined,
         });
       } else if (asg.submissionStatus === "submitted" || asg.submissionStatus === "late") {
         const ts = asg.submittedAt || asg.dueAt;
@@ -790,6 +848,30 @@ export class ParentCompanionHubService {
           badgeZh: asg.submissionStatus === "late" ? "迟交" : "已提交",
           badgeEn: asg.submissionStatus === "late" ? "Late" : "Submitted",
           tone: asg.submissionStatus === "late" ? "amber" : "indigo",
+          classId: asg.classId,
+          subject: asg.courseNameZh,
+        });
+      } else if (asg.submissionStatus === "pending") {
+        const isOverdue = asg.dueAt < nowIso;
+        const dueDateShort = asg.dueAt.slice(0, 10);
+        timeline.push({
+          id: isOverdue ? `tl_overdue_${asg.id}` : `tl_pending_${asg.id}`,
+          type: "grade",
+          timestamp: asg.dueAt,
+          titleZh: isOverdue ? `已逾期未交：${asg.titleZh}` : `待提交作业：${asg.titleZh}`,
+          titleEn: isOverdue ? `Overdue: ${asg.titleEn}` : `Pending Homework: ${asg.titleEn}`,
+          detailZh: isOverdue
+            ? `${asg.courseNameZh} · 原定截止 ${dueDateShort}，尚未提交，建议及时跟进`
+            : `${asg.courseNameZh} · 截止日期 ${dueDateShort}，请提醒孩子按时完成`,
+          detailEn: isOverdue
+            ? `${asg.courseNameEn} · Was due ${dueDateShort} and not yet submitted`
+            : `${asg.courseNameEn} · Due ${dueDateShort}, awaiting submission`,
+          badgeZh: isOverdue ? "已逾期未交" : "待提交",
+          badgeEn: isOverdue ? "Overdue" : "Pending",
+          tone: isOverdue ? "rose" : "amber",
+          actionHint: isOverdue ? "overdue" : "pending",
+          classId: asg.classId,
+          subject: asg.courseNameZh,
         });
       }
     }
@@ -1001,6 +1083,184 @@ export class ParentCompanionHubService {
     return this.mapWeeklyReportRow(row);
   }
 
+  private async aggregatePeriodData(
+    db: D1Database,
+    studentId: string,
+    classIds: string[],
+    startDate: string,
+    endDate: string,
+  ): Promise<{
+    attendanceRate: number;
+    attendanceRecordsCount: number;
+    presentCount: number;
+    lateCount: number;
+    absentCount: number;
+    excusedCount: number;
+    attendanceNotes: string[];
+    averageScore: number | null;
+    completedAssignments: number;
+    totalAssignments: number;
+    gradedAssignments: number;
+    recentGradedNotes: string[];
+    totalMistakes: number;
+    masteredMistakes: number;
+    reviewingMistakes: number;
+    unmasteredMistakes: number;
+    weakKnowledgePoints: string[];
+  }> {
+    // 1. Period-filtered attendance
+    const attRows = await db
+      .prepare(
+        `SELECT record_date, status, note_zh, note_en
+         FROM attendance_records
+         WHERE student_user_id = ? AND record_date BETWEEN ? AND ?
+         ORDER BY record_date DESC, created_at DESC`,
+      )
+      .bind(studentId, startDate, endDate)
+      .all<{
+        record_date: string;
+        status: "present" | "late" | "absent" | "excused";
+        note_zh: string;
+        note_en: string;
+      }>();
+
+    const attList = attRows.results ?? [];
+    const presentCount = attList.filter((r) => r.status === "present").length;
+    const lateCount = attList.filter((r) => r.status === "late").length;
+    const absentCount = attList.filter((r) => r.status === "absent").length;
+    const excusedCount = attList.filter((r) => r.status === "excused").length;
+    const attendanceRecordsCount = attList.length;
+    const attendanceRate =
+      attendanceRecordsCount > 0 ? Math.round((presentCount / attendanceRecordsCount) * 100) : 100;
+    const attendanceNotes = attList
+      .slice(0, 5)
+      .map((a) => `${a.record_date} [${a.status}] ${a.note_zh || a.note_en || ""}`.trim());
+
+    // 2. Period-filtered assignments & submissions
+    let totalAssignments = 0;
+    let completedAssignments = 0;
+    let gradedAssignments = 0;
+    let averageScore: number | null = null;
+    let recentGradedNotes: string[] = [];
+
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      const asgRows = await db
+        .prepare(
+          `SELECT a.id, a.title_zh, a.max_score, a.due_at,
+                  s.status AS sub_status, s.score, s.feedback, s.ai_feedback_json,
+                  s.submitted_at, s.graded_at
+           FROM assignments a
+           LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+           WHERE a.class_id IN (${placeholders})
+             AND a.status != 'draft'
+             AND (
+               substr(a.due_at, 1, 10) BETWEEN ? AND ?
+               OR (s.submitted_at IS NOT NULL AND substr(s.submitted_at, 1, 10) BETWEEN ? AND ?)
+               OR (s.graded_at IS NOT NULL AND substr(s.graded_at, 1, 10) BETWEEN ? AND ?)
+             )
+           ORDER BY COALESCE(s.graded_at, s.submitted_at, a.due_at) DESC`,
+        )
+        .bind(
+          studentId,
+          ...classIds,
+          startDate,
+          endDate,
+          startDate,
+          endDate,
+          startDate,
+          endDate,
+        )
+        .all<{
+          id: string;
+          title_zh: string;
+          max_score: number;
+          due_at: string;
+          sub_status: "pending" | "submitted" | "graded" | "late" | null;
+          score: number | null;
+          feedback: string | null;
+          ai_feedback_json: string | null;
+          submitted_at: string | null;
+          graded_at: string | null;
+        }>();
+
+      const asgList = asgRows.results ?? [];
+      totalAssignments = asgList.length;
+      completedAssignments = asgList.filter(
+        (r) => r.sub_status === "submitted" || r.sub_status === "graded" || r.sub_status === "late",
+      ).length;
+      const gradedList = asgList.filter((r) => typeof r.score === "number");
+      gradedAssignments = gradedList.length;
+      averageScore =
+        gradedList.length > 0
+          ? Math.round(
+              gradedList.reduce((acc, item) => acc + (item.score ?? 0), 0) / gradedList.length,
+            )
+          : null;
+
+      recentGradedNotes = asgList
+        .filter((r) => {
+          const aiFb = safeParseJson<AIGradeSuggestion | null>(r.ai_feedback_json, null);
+          return Boolean(r.feedback || aiFb?.feedback || typeof r.score === "number");
+        })
+        .slice(0, 5)
+        .map((r) => {
+          const aiFb = safeParseJson<AIGradeSuggestion | null>(r.ai_feedback_json, null);
+          const fb = r.feedback || aiFb?.feedback || "";
+          return `${r.title_zh} (${r.score ?? "-"}/${r.max_score})${fb ? `: ${fb}` : ""}`;
+        });
+    }
+
+    // 3. Period-filtered mistakes
+    const mistakeRows = await db
+      .prepare(
+        `SELECT subject, knowledge_point, mastery_status
+         FROM student_mistakes
+         WHERE student_user_id = ?
+           AND (
+             substr(updated_at, 1, 10) BETWEEN ? AND ?
+             OR substr(created_at, 1, 10) BETWEEN ? AND ?
+           )
+         ORDER BY updated_at DESC`,
+      )
+      .bind(studentId, startDate, endDate, startDate, endDate)
+      .all<{
+        subject: string;
+        knowledge_point: string;
+        mastery_status: "unmastered" | "reviewing" | "mastered";
+      }>();
+
+    const mList = mistakeRows.results ?? [];
+    const totalMistakes = mList.length;
+    const masteredMistakes = mList.filter((m) => m.mastery_status === "mastered").length;
+    const reviewingMistakes = mList.filter((m) => m.mastery_status === "reviewing").length;
+    const unmasteredMistakes = mList.filter((m) => m.mastery_status === "unmastered").length;
+    const weakKnowledgePoints = mList
+      .filter((m) => m.mastery_status !== "mastered")
+      .slice(0, 6)
+      .map((r) => `${r.subject} - ${r.knowledge_point}`);
+
+    return {
+      attendanceRate,
+      attendanceRecordsCount,
+      presentCount,
+      lateCount,
+      absentCount,
+      excusedCount,
+      attendanceNotes,
+      averageScore,
+      completedAssignments,
+      totalAssignments,
+      gradedAssignments,
+      recentGradedNotes,
+      totalMistakes,
+      masteredMistakes,
+      reviewingMistakes,
+      unmasteredMistakes,
+      weakKnowledgePoints,
+    };
+  }
+
   async buildWeeklyReportAIContext(
     parent: AuthUser,
     studentId: string,
@@ -1011,54 +1271,93 @@ export class ParentCompanionHubService {
     context: Omit<ParentWeeklyReportAIContext, "provider" | "model" | "apiKey" | "baseUrl" | "locale">;
   }> {
     const childLink = await this.ensureParentLinkedToChild(parent, studentId);
-    const hub = await this.getChildHub(parent, studentId);
     const db = this.requireDb();
 
+    if (weekStart !== undefined && weekStart.trim() !== "" && !isValidIsoDate(weekStart)) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_DATE_RANGE",
+        "Invalid weekStart format; expected YYYY-MM-DD",
+      );
+    }
+    if (weekEnd !== undefined && weekEnd.trim() !== "" && !isValidIsoDate(weekEnd)) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_DATE_RANGE",
+        "Invalid weekEnd format; expected YYYY-MM-DD",
+      );
+    }
+
     const defaults = defaultWeekRange();
-    const resolvedStart = isValidIsoDate(weekStart) ? weekStart.trim() : defaults.weekStart;
-    const resolvedEnd = isValidIsoDate(weekEnd) ? weekEnd.trim() : defaults.weekEnd;
+    const resolvedStart =
+      weekStart && isValidIsoDate(weekStart) ? weekStart.trim() : defaults.weekStart;
+    const resolvedEnd =
+      weekEnd && isValidIsoDate(weekEnd) ? weekEnd.trim() : defaults.weekEnd;
 
-    const weakMistakeRows = await db
-      .prepare(
-        `SELECT subject, knowledge_point, mastery_status
-         FROM student_mistakes
-         WHERE student_user_id = ? AND mastery_status != 'mastered'
-         ORDER BY updated_at DESC
-         LIMIT 6`,
-      )
-      .bind(studentId)
-      .all<{ subject: string; knowledge_point: string; mastery_status: string }>();
+    if (resolvedStart > resolvedEnd) {
+      throw new WorkbenchError(
+        400,
+        "INVALID_DATE_RANGE",
+        "weekStart must be on or before weekEnd",
+      );
+    }
 
-    const weakKnowledgePoints = (weakMistakeRows.results ?? []).map(
-      (r) => `${r.subject} - ${r.knowledge_point}`,
+    const enrolledClasses = await this.getStudentEnrolledClasses(studentId);
+    const classIds = enrolledClasses.map((c) => c.id);
+
+    const periodData = await this.aggregatePeriodData(
+      db,
+      studentId,
+      classIds,
+      resolvedStart,
+      resolvedEnd,
     );
 
-    const recentGradedNotes = hub.assignments
-      .filter((a) => a.feedback || a.aiFeedback?.feedback || typeof a.score === "number")
-      .slice(0, 5)
-      .map((a) => {
-        const fb = a.feedback || a.aiFeedback?.feedback || "";
-        return `${a.titleZh} (${a.score ?? "-"}/${a.maxScore})${fb ? `: ${fb}` : ""}`;
-      });
+    const { prevStart, prevEnd } = computePreviousPeriodRange(resolvedStart, resolvedEnd);
+    const prevData = await this.aggregatePeriodData(db, studentId, classIds, prevStart, prevEnd);
 
-    const attendanceNotes = hub.attendanceRecords
-      .slice(0, 5)
-      .map((a) => `${a.recordDate} [${a.status}] ${a.noteZh || a.noteEn || ""}`.trim());
+    // Cumulative mistake baseline (clearly separated from selected period activity)
+    const cumulativeMistakeRow = await db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                SUM(CASE WHEN mastery_status = 'mastered' THEN 1 ELSE 0 END) AS mastered
+         FROM student_mistakes
+         WHERE student_user_id = ?`,
+      )
+      .bind(studentId)
+      .first<{ total: number; mastered: number | null }>();
+
+    const cumulativeTotalMistakes = Number(cumulativeMistakeRow?.total ?? 0);
+    const cumulativeMasteredMistakes = Number(cumulativeMistakeRow?.mastered ?? 0);
 
     const metrics: ParentWeeklyReportMetrics = {
-      attendanceRate: hub.attendanceSummary.rate,
-      presentCount: hub.attendanceSummary.present,
-      lateCount: hub.attendanceSummary.late,
-      absentCount: hub.attendanceSummary.absent,
-      excusedCount: hub.attendanceSummary.excused,
-      averageScore: hub.assignmentSummary.averageScore,
-      completedAssignments: hub.assignmentSummary.completed,
-      totalAssignments: hub.assignmentSummary.total,
-      gradedAssignments: hub.assignmentSummary.graded,
-      totalMistakes: hub.mistakesSummary.total,
-      masteredMistakes: hub.mistakesSummary.mastered,
-      reviewingMistakes: hub.mistakesSummary.reviewing,
-      unmasteredMistakes: hub.mistakesSummary.unmastered,
+      attendanceRate: periodData.attendanceRate,
+      attendanceRecordsCount: periodData.attendanceRecordsCount,
+      presentCount: periodData.presentCount,
+      lateCount: periodData.lateCount,
+      absentCount: periodData.absentCount,
+      excusedCount: periodData.excusedCount,
+      averageScore: periodData.averageScore,
+      completedAssignments: periodData.completedAssignments,
+      totalAssignments: periodData.totalAssignments,
+      gradedAssignments: periodData.gradedAssignments,
+      totalMistakes: periodData.totalMistakes,
+      masteredMistakes: periodData.masteredMistakes,
+      reviewingMistakes: periodData.reviewingMistakes,
+      unmasteredMistakes: periodData.unmasteredMistakes,
+      cumulativeTotalMistakes,
+      cumulativeMasteredMistakes,
+      previousPeriod: {
+        weekStart: prevStart,
+        weekEnd: prevEnd,
+        attendanceRate: prevData.attendanceRecordsCount > 0 ? prevData.attendanceRate : null,
+        attendanceRecordsCount: prevData.attendanceRecordsCount,
+        averageScore: prevData.averageScore,
+        completedAssignments: prevData.completedAssignments,
+        totalAssignments: prevData.totalAssignments,
+        totalMistakes: prevData.totalMistakes,
+        masteredMistakes: prevData.masteredMistakes,
+      },
     };
 
     return {
@@ -1066,13 +1365,13 @@ export class ParentCompanionHubService {
       context: {
         studentName: childLink.displayName,
         studentNameEn: childLink.displayNameEn,
-        classNames: hub.enrolledClasses.map((c) => c.className),
+        classNames: enrolledClasses.map((c) => c.className),
         weekStart: resolvedStart,
         weekEnd: resolvedEnd,
         metrics,
-        recentGradedNotes,
-        weakKnowledgePoints,
-        attendanceNotes,
+        recentGradedNotes: periodData.recentGradedNotes,
+        weakKnowledgePoints: periodData.weakKnowledgePoints,
+        attendanceNotes: periodData.attendanceNotes,
       },
     };
   }

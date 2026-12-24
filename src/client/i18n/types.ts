@@ -565,6 +565,8 @@ export interface TranslationDictionary {
     ttInvalidTimeRange: string;
     // Batch 2: Messages Search
     messagesSearchPlaceholder: string;
+    messagesRefreshBtn: string;
+    messagesRefreshingBtn: string;
     // Batch 2: Announcement Receipts
     annReceiptsProgress: string;
     annViewReceiptsBtn: string;
@@ -855,6 +857,36 @@ export interface TranslationDictionary {
     confirmReceiptBtn: string;
     confirmingReceiptBtn: string;
     receiptConfirmedBadge: string;
+    // Batch 4: Warm Parent Portal, Precision Weekly Reports & Live Messaging
+    bindAnotherChildBtn: string;
+    closeBindDrawerBtn: string;
+    timelineGroupToday: string;
+    timelineGroupThisWeek: string;
+    timelineGroupEarlier: string;
+    contactTeacherBtn: string;
+    askSubjectTeacherBtn: string;
+    mistakesExpandHint: string;
+    mistakesAllMasteredInSubject: string;
+    overdueWarningBadge: string;
+    weeklyPromoTag: string;
+    weeklyPromoTitle: string;
+    weeklyPromoDesc: string;
+    weeklyPromoCta: string;
+    weeklyPresetThisWeek: string;
+    weeklyPresetLastWeek: string;
+    weeklyInvalidDateRange: string;
+    weeklyCopyBtn: string;
+    weeklyCopiedBtn: string;
+    weeklyCopyFailed: string;
+    weeklyPrintBtn: string;
+    weeklyDeltaVsPrev: string;
+    weeklyDeltaFlat: string;
+    weeklyNoAttendanceInPeriod: string;
+    weeklyCumulativeBaseline: string;
+    chatRefreshBtn: string;
+    chatRefreshingBtn: string;
+    chatAutoSyncHint: string;
+    noLinkedChildrenCompact: string;
   };
   textbooks: {
     title: string;

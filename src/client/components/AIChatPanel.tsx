@@ -44,7 +44,12 @@ export function AIChatPanel({
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
 
   const isStudent = workspaceRole === "student";
-  const accent = isStudent ? "emerald" : "indigo";
+  const isParent = workspaceRole === "parent";
+  const accent: "emerald" | "indigo" | "amber" = isStudent
+    ? "emerald"
+    : isParent
+      ? "amber"
+      : "indigo";
   const { containerRef, handleScroll, scrollToBottom } = useChatScroll([turns.length, loading]);
 
   const placeholder =
@@ -153,12 +158,24 @@ export function AIChatPanel({
   }
 
   return (
-    <section className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-4">
+    <section
+      className={`flex flex-col rounded-2xl border bg-white shadow-xs ${
+        isParent ? "border-[#EAE2D6]" : "border-slate-200"
+      }`}
+    >
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4 ${
+          isParent ? "border-[#EAE2D6]/80" : "border-slate-100"
+        }`}
+      >
         <div className="flex items-center gap-2.5">
           <div
             className={`flex h-9 w-9 items-center justify-center rounded-xl ${
-              isStudent ? "bg-emerald-50 text-emerald-600" : "bg-indigo-50 text-indigo-600"
+              isStudent
+                ? "bg-emerald-50 text-emerald-600"
+                : isParent
+                  ? "bg-[#F4EFE6] text-[#C86D2D]"
+                  : "bg-indigo-50 text-indigo-600"
             }`}
           >
             <Sparkles className="h-4 w-4" />
@@ -180,8 +197,18 @@ export function AIChatPanel({
               <span>{t.ai.newChatBtn}</span>
             </button>
           )}
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
+              isParent
+                ? "bg-[#F4EFE6] text-[#6E4226]"
+                : "bg-emerald-50 text-emerald-700"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                isParent ? "bg-[#C86D2D]" : "bg-emerald-500"
+              }`}
+            />
             <span>{t.ai.friendlyEngineName}</span>
           </span>
         </div>
@@ -196,7 +223,11 @@ export function AIChatPanel({
           <div className="flex flex-1 flex-col items-center justify-center gap-4 py-6 text-center">
             <div
               className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
-                isStudent ? "bg-emerald-50 text-emerald-600" : "bg-indigo-50 text-indigo-600"
+                isStudent
+                  ? "bg-emerald-50 text-emerald-600"
+                  : isParent
+                    ? "bg-[#F4EFE6] text-[#C86D2D]"
+                    : "bg-indigo-50 text-indigo-600"
               }`}
             >
               <Bot className="h-6 w-6" />
@@ -211,7 +242,9 @@ export function AIChatPanel({
                   className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
                     isStudent
                       ? "border-emerald-200 bg-emerald-50/50 text-emerald-700 hover:bg-emerald-100"
-                      : "border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:bg-indigo-100"
+                      : isParent
+                        ? "border-[#EAE2D6] bg-[#FAF7F2] text-[#6E4226] hover:bg-[#F4EFE6]"
+                        : "border-indigo-200 bg-indigo-50/50 text-indigo-700 hover:bg-indigo-100"
                   }`}
                 >
                   {prompt}
@@ -229,7 +262,11 @@ export function AIChatPanel({
                 {turn.role === "assistant" && (
                   <div
                     className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white ${
-                      isStudent ? "bg-emerald-600" : "bg-indigo-600"
+                      isStudent
+                        ? "bg-emerald-600"
+                        : isParent
+                          ? "bg-[#C86D2D]"
+                          : "bg-indigo-600"
                     }`}
                   >
                     <Bot className="h-4 w-4" />
@@ -241,15 +278,19 @@ export function AIChatPanel({
                       turn.role === "user"
                         ? turn.failed
                           ? "border border-rose-300 bg-slate-800 text-white"
-                          : "bg-slate-900 text-white"
-                        : "border border-slate-200 bg-slate-50 text-slate-800"
+                          : isParent
+                            ? "bg-[#4A2E1B] text-white"
+                            : "bg-slate-900 text-white"
+                        : isParent
+                          ? "border border-[#EAE2D6] bg-[#FAF7F2] text-slate-800"
+                          : "border border-slate-200 bg-slate-50 text-slate-800"
                     }`}
                   >
                     <RichContentRenderer
                       content={turn.content}
                       inverted={turn.role === "user"}
                     />
-                    {turn.meta?.usedFallback && (
+                    {!isParent && turn.meta?.usedFallback && (
                       <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-slate-200/80 pt-2 text-[11px] text-slate-500">
                         <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">
                           {t.ai.fallbackBadge}

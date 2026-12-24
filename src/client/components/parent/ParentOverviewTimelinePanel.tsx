@@ -1,22 +1,24 @@
 import {
+  AlertCircle,
+  ArrowRight,
   Award,
   BookOpen,
   CalendarCheck,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Clock,
-  Link2,
   Megaphone,
+  MessageSquareHeart,
   Sparkles,
-  UserCheck,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState } from "react";
 import type { ParentChildHubResponse, ParentTimelineEvent } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { redeemParentLinkCode } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
-import { getLocalizedErrorMessage } from "../../lib/errors";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { ParentLinkChildCard } from "./ParentLinkChildCard";
+import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
 interface ParentOverviewTimelinePanelProps {
   hub: ParentChildHubResponse | null;
@@ -25,6 +27,23 @@ interface ParentOverviewTimelinePanelProps {
   hasLinkedChild?: boolean;
   onRetry?: () => void;
   onChildLinked: (studentId: string) => Promise<void>;
+  onContactTeacher?: (draft: ParentMessagingDraft) => void;
+  onOpenWeeklyReports?: () => void;
+}
+
+function localizeSubjectName(raw: string, locale: "zh-CN" | "en"): string {
+  const parts = raw.split(" / ");
+  if (parts.length === 2) {
+    return locale === "en" ? parts[1].trim() : parts[0].trim();
+  }
+  return raw;
+}
+
+function getLocalDateKey(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 export function ParentOverviewTimelinePanel({
@@ -34,54 +53,92 @@ export function ParentOverviewTimelinePanel({
   hasLinkedChild,
   onRetry,
   onChildLinked,
+  onContactTeacher,
+  onOpenWeeklyReports,
 }: ParentOverviewTimelinePanelProps) {
   const { locale, t, pick } = useI18n();
-  const [timelineFilter, setTimelineFilter] = useState<"all" | "attendance" | "grade" | "announcement">("all");
+  const [timelineFilter, setTimelineFilter] = useState<
+    "all" | "attendance" | "grade" | "announcement"
+  >("all");
+  const [expandedSubjects, setExpandedSubjects] = useState<Record<string, boolean>>({});
 
-  // Link another child state
-  const [linkCode, setLinkCode] = useState("");
-  const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("mother");
-  const [redeeming, setRedeeming] = useState(false);
-  const [linkNotice, setLinkNotice] = useState<string | null>(null);
-  const [linkError, setLinkError] = useState<string | null>(null);
-
-  async function handleRedeemLinkCode(e: FormEvent) {
-    e.preventDefault();
-    if (!linkCode.trim()) return;
-    setRedeeming(true);
-    setLinkNotice(null);
-    setLinkError(null);
-    try {
-      const res = await redeemParentLinkCode({
-        code: linkCode.trim(),
-        relationship,
-      });
-      setLinkCode("");
-      setLinkNotice(t.parent.linkChildSuccess);
-      await onChildLinked(res.child.studentId);
-    } catch (err) {
-      setLinkError(getLocalizedErrorMessage(err, t));
-    } finally {
-      setRedeeming(false);
-    }
-  }
-
-  const filteredTimeline: ParentTimelineEvent[] = (hub?.timeline ?? []).filter(
-    (ev) => timelineFilter === "all" || ev.type === timelineFilter,
+  const filteredTimeline: ParentTimelineEvent[] = useMemo(
+    () =>
+      (hub?.timeline ?? []).filter(
+        (ev) => timelineFilter === "all" || ev.type === timelineFilter,
+      ),
+    [hub?.timeline, timelineFilter],
   );
 
+  const groupedTimeline = useMemo(() => {
+    const now = new Date();
+    const todayKey = getLocalDateKey(now);
+    const weekAgoMs = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+
+    const today: ParentTimelineEvent[] = [];
+    const thisWeek: ParentTimelineEvent[] = [];
+    const earlier: ParentTimelineEvent[] = [];
+
+    for (const ev of filteredTimeline) {
+      const parsed = new Date(ev.timestamp);
+      if (Number.isNaN(parsed.getTime())) {
+        earlier.push(ev);
+        continue;
+      }
+      const evDateKey = getLocalDateKey(parsed);
+      if (evDateKey === todayKey) {
+        today.push(ev);
+      } else if (parsed.getTime() >= weekAgoMs) {
+        thisWeek.push(ev);
+      } else {
+        earlier.push(ev);
+      }
+    }
+
+    return [
+      { key: "today", label: t.parent.timelineGroupToday, items: today },
+      { key: "thisWeek", label: t.parent.timelineGroupThisWeek, items: thisWeek },
+      { key: "earlier", label: t.parent.timelineGroupEarlier, items: earlier },
+    ].filter((g) => g.items.length > 0);
+  }, [
+    filteredTimeline,
+    t.parent.timelineGroupToday,
+    t.parent.timelineGroupThisWeek,
+    t.parent.timelineGroupEarlier,
+  ]);
+
   const badgeClasses = (tone: ParentTimelineEvent["tone"]) => {
-    if (tone === "emerald") return "bg-emerald-100 text-emerald-700";
-    if (tone === "amber") return "bg-amber-100 text-amber-800";
-    if (tone === "rose") return "bg-rose-100 text-rose-700";
-    if (tone === "indigo") return "bg-indigo-100 text-indigo-700";
-    return "bg-slate-100 text-slate-700";
+    if (tone === "emerald") return "bg-emerald-100 text-emerald-800";
+    if (tone === "amber") return "bg-amber-100 text-amber-900";
+    if (tone === "rose") return "bg-rose-100 text-rose-800";
+    if (tone === "indigo") return "bg-[#F4EFE6] text-[#5C3822]";
+    return "bg-stone-100 text-stone-700";
   };
 
-  const timelineIcon = (type: ParentTimelineEvent["type"]) => {
-    if (type === "attendance") return <CalendarCheck className="h-4 w-4 text-emerald-600" />;
-    if (type === "grade") return <Award className="h-4 w-4 text-indigo-600" />;
-    return <Megaphone className="h-4 w-4 text-amber-600" />;
+  const dotClasses = (tone: ParentTimelineEvent["tone"]) => {
+    if (tone === "emerald") return "bg-emerald-500 ring-emerald-100";
+    if (tone === "amber") return "bg-amber-500 ring-amber-100";
+    if (tone === "rose") return "bg-rose-500 ring-rose-100";
+    if (tone === "indigo") return "bg-[#C86D2D] ring-amber-100";
+    return "bg-stone-400 ring-stone-100";
+  };
+
+  const timelineIcon = (type: ParentTimelineEvent["type"], tone: ParentTimelineEvent["tone"]) => {
+    if (type === "attendance") {
+      return (
+        <CalendarCheck
+          className={`h-3.5 w-3.5 ${tone === "rose" ? "text-rose-600" : tone === "amber" ? "text-amber-600" : "text-emerald-600"}`}
+        />
+      );
+    }
+    if (type === "grade") {
+      return (
+        <Award
+          className={`h-3.5 w-3.5 ${tone === "rose" ? "text-rose-600" : "text-[#C86D2D]"}`}
+        />
+      );
+    }
+    return <Megaphone className="h-3.5 w-3.5 text-amber-600" />;
   };
 
   const submissionStatusLabel = (status: "pending" | "submitted" | "graded" | "late") => {
@@ -91,6 +148,45 @@ export function ParentOverviewTimelinePanel({
     return t.common.submissionPending;
   };
 
+  function handleTimelineContactTeacher(event: ParentTimelineEvent) {
+    if (!onContactTeacher || !hub) return;
+    const childName = pick(hub.child.displayName, hub.child.displayNameEn);
+    const title = pick(event.titleZh, event.titleEn);
+    const detail = pick(event.detailZh, event.detailEn);
+    const subject =
+      locale === "en" ? `Follow-up: ${title}` : `关于「${title}」的家校沟通`;
+    const body =
+      locale === "en"
+        ? `Hello teacher, I noticed an update for ${childName}: ${title} (${detail}). Could you please share how we can best support at home?`
+        : `老师您好，我关注到${childName}的动态「${title}」（${detail}），想了解一下孩子在学校的具体情况以及我们在家需要如何配合督促。`;
+    onContactTeacher({
+      classId: event.classId,
+      subject,
+      body,
+    });
+  }
+
+  function handleMistakeContactTeacher(subjectRaw: string, topics: string[]) {
+    if (!onContactTeacher || !hub) return;
+    const childName = pick(hub.child.displayName, hub.child.displayNameEn);
+    const subjectName = localizeSubjectName(subjectRaw, locale);
+    const topicText = topics.slice(0, 3).join(locale === "en" ? ", " : "、");
+    const subject =
+      locale === "en"
+        ? `${subjectName} Review Support for ${childName}`
+        : `关于${childName}${subjectName}薄弱知识点的辅导咨询`;
+    const body =
+      locale === "en"
+        ? `Hello teacher, ${childName} currently has unmastered mistakes in ${subjectName}${topicText ? ` (${topicText})` : ""}. Could you advise on targeted practice we can do at home?`
+        : `老师您好，${childName}在${subjectName}中有尚未掌握的错题${topicText ? `（涉及：${topicText}）` : ""}，想请教一下在家如何安排针对性巩固练习？`;
+    onContactTeacher({
+      subject,
+      body,
+    });
+  }
+
+  const nowMs = Date.now();
+
   return (
     <div className="space-y-6">
       {hubError && hub && (
@@ -98,243 +194,369 @@ export function ParentOverviewTimelinePanel({
       )}
 
       {loading && !hub ? (
-        <div className="flex min-h-[200px] items-center justify-center rounded-2xl border border-slate-200 bg-white text-sm text-slate-500">
+        <div className="parent-editorial-card flex min-h-[200px] items-center justify-center rounded-2xl text-sm text-[#7A685C]">
           {t.common.loading}
         </div>
       ) : hubError && !hub ? (
         <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
       ) : hub ? (
-        <>
-          {/* Selected Child Snapshot + Attendance & Mistake Mastery Cards */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-100 text-amber-700">
-                  <UserCheck className="h-6 w-6" />
+        <div className="grid gap-6 xl:grid-cols-12">
+          {/* Left Column (7/12): Grouped Growth Timeline with Vertical Rail */}
+          <section className="parent-editorial-card rounded-2xl p-5 xl:col-span-7">
+            <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Clock className="h-5 w-5 text-[#C86D2D]" />
+                  <h2 className="text-base font-bold text-[#2D221C]">{t.parent.timelineTitle}</h2>
                 </div>
-                <div>
-                  <p className="text-xs font-medium text-slate-500">{t.parent.childCardTitle}</p>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    {pick(hub.child.displayName, hub.child.displayNameEn)}
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    {pick(hub.child.className, hub.child.classNameEn)}
-                  </p>
-                </div>
+                <p className="mt-0.5 text-xs text-[#7A685C]">{t.parent.timelineSubtitle}</p>
               </div>
 
-              {/* Attendance Breakdown Pills */}
-              <div className="flex flex-wrap gap-2 text-xs">
-                <span className="rounded-xl bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-700">
-                  {t.parent.attendanceCountsPresent}: {hub.attendanceSummary.present}
-                </span>
-                <span className="rounded-xl bg-amber-50 px-3 py-1.5 font-semibold text-amber-800">
-                  {t.parent.attendanceCountsLate}: {hub.attendanceSummary.late}
-                </span>
-                <span className="rounded-xl bg-rose-50 px-3 py-1.5 font-semibold text-rose-700">
-                  {t.parent.attendanceCountsAbsent}: {hub.attendanceSummary.absent}
-                </span>
-                <span className="rounded-xl bg-slate-100 px-3 py-1.5 font-semibold text-slate-700">
-                  {t.parent.attendanceCountsExcused}: {hub.attendanceSummary.excused}
-                </span>
+              <div className="flex flex-wrap gap-1 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] p-1">
+                {(
+                  [
+                    { id: "all", label: t.parent.timelineFilterAll },
+                    { id: "attendance", label: t.parent.timelineFilterAttendance },
+                    { id: "grade", label: t.parent.timelineFilterGrades },
+                    { id: "announcement", label: t.parent.timelineFilterAnnouncements },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTimelineFilter(item.id)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                      timelineFilter === item.id
+                        ? "bg-[#4A2E1B] text-white shadow-2xs"
+                        : "text-[#6E5C50] hover:bg-white hover:text-[#2D221C]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
             </div>
+
+            {groupedTimeline.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] py-8 text-center text-sm text-[#7A685C]">
+                {t.parent.timelineEmpty}
+              </p>
+            ) : (
+              <div className="space-y-5">
+                {groupedTimeline.map((group) => (
+                  <div key={group.key}>
+                    <div className="mb-2.5 flex items-center gap-2">
+                      <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[11px] font-bold text-[#5C3822]">
+                        {group.label}
+                      </span>
+                      <div className="h-px flex-1 bg-[#EAE2D6]/80" />
+                    </div>
+                    <div className="relative space-y-3 pl-6 before:absolute before:top-2 before:bottom-2 before:left-[9px] before:w-[2px] before:bg-amber-200/80">
+                      {group.items.map((event) => {
+                        const isAbnormal = Boolean(event.actionHint);
+                        const isHighRisk = event.tone === "rose";
+                        return (
+                          <article
+                            key={event.id}
+                            className={`relative rounded-xl border p-3.5 transition ${
+                              isHighRisk
+                                ? "border-rose-200/90 bg-rose-50/40"
+                                : event.tone === "amber"
+                                  ? "border-amber-200/80 bg-amber-50/35"
+                                  : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60"
+                            }`}
+                          >
+                            {/* Timeline Rail Dot */}
+                            <span
+                              className={`absolute top-4 -left-[21px] h-3 w-3 rounded-full ring-4 ${dotClasses(
+                                event.tone,
+                              )}`}
+                            />
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {timelineIcon(event.type, event.tone)}
+                                <h3 className="truncate text-sm font-semibold text-[#2D221C]">
+                                  {pick(event.titleZh, event.titleEn)}
+                                </h3>
+                              </div>
+                              <span
+                                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClasses(
+                                  event.tone,
+                                )}`}
+                              >
+                                {pick(event.badgeZh, event.badgeEn)}
+                              </span>
+                            </div>
+                            <p className="mt-1.5 text-xs leading-relaxed text-[#5C4C42]">
+                              {pick(event.detailZh, event.detailEn)}
+                            </p>
+                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-[11px] text-[#8E7D70] tabular-nums">
+                                {formatLocalDate(event.timestamp, locale)}
+                              </p>
+                              {isAbnormal && onContactTeacher && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleTimelineContactTeacher(event)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#8A4B1E] transition hover:bg-amber-50"
+                                >
+                                  <MessageSquareHeart className="h-3 w-3 text-[#C86D2D]" />
+                                  <span>{t.parent.contactTeacherBtn}</span>
+                                </button>
+                              )}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
 
-          {/* Main Grid: Unified School Performance Timeline + Mistake Mastery & Grades */}
-          <div className="grid gap-6 xl:grid-cols-12">
-            {/* Unified School Performance Timeline */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-7">
-              <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <Clock className="h-5 w-5 text-amber-600" />
-                    <h2 className="text-base font-semibold text-slate-900">
-                      {t.parent.timelineTitle}
+          {/* Right Column (5/12): Weekly Report Promo + Mistake Mastery Drill-Down + Homework & Grades */}
+          <div className="space-y-5 xl:col-span-5">
+            {/* Editorial Weekly AI Report Promo Card */}
+            {onOpenWeeklyReports && (
+              <section className="rounded-2xl border border-[#E5D3BC] bg-gradient-to-br from-[#FFF9F0] via-[#FDF3E3] to-[#F8E7CE] p-5 shadow-2xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#4A2E1B] px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-[#F5E6D3]">
+                      <Sparkles className="h-3 w-3 text-amber-300" />
+                      {t.parent.weeklyPromoTag}
+                    </span>
+                    <h2 className="mt-2 text-base font-bold text-[#3F2717]">
+                      {t.parent.weeklyPromoTitle}
                     </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#6E5340]">
+                      {t.parent.weeklyPromoDesc}
+                    </p>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-500">{t.parent.timelineSubtitle}</p>
                 </div>
+                <button
+                  type="button"
+                  onClick={onOpenWeeklyReports}
+                  className="mt-3.5 inline-flex items-center gap-1.5 rounded-xl bg-[#C86D2D] px-3.5 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#AE5B21]"
+                >
+                  <span>{t.parent.weeklyPromoCta}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              </section>
+            )}
 
-                <div className="flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-50 p-1">
-                  {(
-                    [
-                      { id: "all", label: t.parent.timelineFilterAll },
-                      { id: "attendance", label: t.parent.timelineFilterAttendance },
-                      { id: "grade", label: t.parent.timelineFilterGrades },
-                      { id: "announcement", label: t.parent.timelineFilterAnnouncements },
-                    ] as const
-                  ).map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => setTimelineFilter(item.id)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                        timelineFilter === item.id
-                          ? "bg-amber-600 text-white shadow-2xs"
-                          : "text-slate-600 hover:bg-white hover:text-slate-900"
-                      }`}
-                    >
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {filteredTimeline.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-sm text-slate-500">
-                  {t.parent.timelineEmpty}
-                </p>
-              ) : (
-                <div className="space-y-3">
-                  {filteredTimeline.map((event) => (
-                    <article
-                      key={event.id}
-                      className="flex gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
-                    >
-                      <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white shadow-2xs">
-                        {timelineIcon(event.type)}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-sm font-semibold text-slate-900">
-                            {pick(event.titleZh, event.titleEn)}
-                          </h3>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClasses(
-                              event.tone,
-                            )}`}
-                          >
-                            {pick(event.badgeZh, event.badgeEn)}
-                          </span>
-                        </div>
-                        <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                          {pick(event.detailZh, event.detailEn)}
-                        </p>
-                        <p className="mt-1.5 text-[11px] text-slate-400 tabular-nums">
-                          {formatLocalDate(event.timestamp, locale)}
-                        </p>
-                      </div>
-                    </article>
-                  ))}
-                </div>
-              )}
-            </section>
-
-            {/* Right Column: Mistake Mastery + Homework/Quiz Grades & Feedback */}
-            <div className="space-y-6 xl:col-span-5">
-              {/* Mistake Mastery Card */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="h-5 w-5 text-amber-600" />
-                    <h2 className="text-base font-semibold text-slate-900">
+            {/* Mistake Mastery Card with Subject Localization & Drill-Down */}
+            <section className="parent-editorial-card rounded-2xl p-5">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="h-5 w-5 text-[#C86D2D]" />
+                  <div>
+                    <h2 className="text-base font-bold text-[#2D221C]">
                       {t.parent.mistakesSummaryTitle}
                     </h2>
+                    {hub.mistakesSummary.bySubject.length > 0 && (
+                      <p className="text-[11px] text-[#8E7D70]">{t.parent.mistakesExpandHint}</p>
+                    )}
                   </div>
-                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-bold text-amber-700">
-                    {hub.mistakesSummary.masteryRate}%
-                  </span>
                 </div>
+                <span className="rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-xs font-bold text-[#8A4B1E] tabular-nums">
+                  {hub.mistakesSummary.masteryRate}%
+                </span>
+              </div>
 
-                {hub.mistakesSummary.total === 0 ? (
-                  <p className="text-xs text-slate-500">{t.parent.mistakesEmpty}</p>
-                ) : (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-3 gap-2 text-center">
-                      <div className="rounded-xl bg-emerald-50 p-2.5">
-                        <p className="text-[11px] text-emerald-700">
-                          {t.parent.mistakesMasteredLabel}
-                        </p>
-                        <p className="mt-0.5 text-lg font-bold text-emerald-800">
-                          {hub.mistakesSummary.mastered}
-                        </p>
-                      </div>
-                      <div className="rounded-xl bg-amber-50 p-2.5">
-                        <p className="text-[11px] text-amber-700">
-                          {t.parent.mistakesReviewingLabel}
-                        </p>
-                        <p className="mt-0.5 text-lg font-bold text-amber-800">
-                          {hub.mistakesSummary.reviewing}
-                        </p>
-                      </div>
-                      <div className="rounded-xl bg-rose-50 p-2.5">
-                        <p className="text-[11px] text-rose-700">
-                          {t.parent.mistakesUnmasteredLabel}
-                        </p>
-                        <p className="mt-0.5 text-lg font-bold text-rose-800">
-                          {hub.mistakesSummary.unmastered}
-                        </p>
-                      </div>
+              {hub.mistakesSummary.total === 0 ? (
+                <p className="text-xs text-[#7A685C]">{t.parent.mistakesEmpty}</p>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="rounded-xl bg-emerald-50 p-2.5">
+                      <p className="text-[11px] text-emerald-700">
+                        {t.parent.mistakesMasteredLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-emerald-800 tabular-nums">
+                        {hub.mistakesSummary.mastered}
+                      </p>
                     </div>
+                    <div className="rounded-xl bg-amber-50 p-2.5">
+                      <p className="text-[11px] text-amber-800">
+                        {t.parent.mistakesReviewingLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-amber-900 tabular-nums">
+                        {hub.mistakesSummary.reviewing}
+                      </p>
+                    </div>
+                    <div className="rounded-xl bg-rose-50 p-2.5">
+                      <p className="text-[11px] text-rose-700">
+                        {t.parent.mistakesUnmasteredLabel}
+                      </p>
+                      <p className="mt-0.5 text-lg font-bold text-rose-800 tabular-nums">
+                        {hub.mistakesSummary.unmastered}
+                      </p>
+                    </div>
+                  </div>
 
-                    <div className="space-y-2">
-                      {hub.mistakesSummary.bySubject.map((sub) => {
-                        const pct = sub.total > 0 ? Math.round((sub.mastered / sub.total) * 100) : 0;
-                        return (
-                          <div key={sub.subject} className="rounded-xl bg-slate-50 p-2.5 text-xs">
-                            <div className="flex items-center justify-between font-medium text-slate-700">
-                              <span>{sub.subject}</span>
-                              <span>
+                  <div className="space-y-2">
+                    {hub.mistakesSummary.bySubject.map((sub) => {
+                      const pct = sub.total > 0 ? Math.round((sub.mastered / sub.total) * 100) : 0;
+                      const isExpanded = Boolean(expandedSubjects[sub.subject]);
+                      const localizedSubject = localizeSubjectName(sub.subject, locale);
+                      const weakItems = sub.weakItems ?? [];
+                      return (
+                        <div
+                          key={sub.subject}
+                          className="rounded-xl border border-[#EAE2D6]/80 bg-[#FAF7F2]/70 text-xs transition"
+                        >
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedSubjects((prev) => ({
+                                ...prev,
+                                [sub.subject]: !prev[sub.subject],
+                              }))
+                            }
+                            className="w-full p-2.5 text-left"
+                          >
+                            <div className="flex items-center justify-between font-semibold text-[#3F2E24]">
+                              <span className="inline-flex items-center gap-1.5">
+                                <span>{localizedSubject}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5 text-[#8E7D70]" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5 text-[#8E7D70]" />
+                                )}
+                              </span>
+                              <span className="tabular-nums">
                                 {sub.mastered}/{sub.total} ({pct}%)
                               </span>
                             </div>
-                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200">
+                            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#EAE2D6]">
                               <div
                                 className="h-full rounded-full bg-emerald-500 transition-all"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+                          </button>
+
+                          {isExpanded && (
+                            <div className="space-y-2 border-t border-[#EAE2D6]/80 bg-white/80 px-3 py-2.5">
+                              {weakItems.length === 0 ? (
+                                <p className="text-[11px] font-medium text-emerald-700">
+                                  {t.parent.mistakesAllMasteredInSubject}
+                                </p>
+                              ) : (
+                                <>
+                                  {weakItems.map((item) => (
+                                    <div
+                                      key={item.id}
+                                      className="rounded-lg border border-[#EAE2D6]/80 bg-[#FAF7F2] p-2"
+                                    >
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-semibold text-[#3F2717]">
+                                          {item.knowledgePoint}
+                                        </span>
+                                        <span
+                                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                            item.masteryStatus === "unmastered"
+                                              ? "bg-rose-100 text-rose-700"
+                                              : "bg-amber-100 text-amber-800"
+                                          }`}
+                                        >
+                                          {item.masteryStatus === "unmastered"
+                                            ? t.parent.mistakesUnmasteredLabel
+                                            : t.parent.mistakesReviewingLabel}
+                                        </span>
+                                      </div>
+                                      {item.errorReason && (
+                                        <p className="mt-1 line-clamp-2 text-[11px] text-[#6E5C50]">
+                                          {item.errorReason}
+                                        </p>
+                                      )}
+                                    </div>
+                                  ))}
+                                  {onContactTeacher && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleMistakeContactTeacher(
+                                          sub.subject,
+                                          weakItems.map((w) => w.knowledgePoint),
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-amber-50/70 px-2.5 py-1 text-[11px] font-semibold text-[#8A4B1E] transition hover:bg-amber-100/70"
+                                    >
+                                      <MessageSquareHeart className="h-3 w-3 text-[#C86D2D]" />
+                                      <span>{t.parent.askSubjectTeacherBtn}</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                )}
-              </section>
-
-              {/* Homework & Quiz Grades + Feedback */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-                <div className="mb-3 flex items-center gap-2">
-                  <ClipboardCheck className="h-5 w-5 text-amber-600" />
-                  <h2 className="text-base font-semibold text-slate-900">
-                    {t.parent.gradesFeedbackTitle}
-                  </h2>
                 </div>
+              )}
+            </section>
 
-                {hub.assignments.length === 0 ? (
-                  <p className="text-xs text-slate-500">{t.parent.gradesNoAssignments}</p>
-                ) : (
-                  <div className="space-y-3">
-                    {hub.assignments.map((asg) => (
+            {/* Homework & Quiz Grades + Feedback */}
+            <section className="parent-editorial-card rounded-2xl p-5">
+              <div className="mb-3 flex items-center gap-2">
+                <ClipboardCheck className="h-5 w-5 text-[#C86D2D]" />
+                <h2 className="text-base font-bold text-[#2D221C]">
+                  {t.parent.gradesFeedbackTitle}
+                </h2>
+              </div>
+
+              {hub.assignments.length === 0 ? (
+                <p className="text-xs text-[#7A685C]">{t.parent.gradesNoAssignments}</p>
+              ) : (
+                <div className="space-y-3">
+                  {hub.assignments.map((asg) => {
+                    const isOverduePending =
+                      asg.submissionStatus === "pending" &&
+                      !Number.isNaN(Date.parse(asg.dueAt)) &&
+                      Date.parse(asg.dueAt) < nowMs;
+                    return (
                       <div
                         key={asg.id}
-                        className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-xs"
+                        className={`rounded-xl border p-3.5 text-xs ${
+                          isOverduePending
+                            ? "border-rose-200 bg-rose-50/40"
+                            : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60"
+                        }`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <p className="text-sm font-semibold text-slate-900">
+                            <p className="text-sm font-semibold text-[#2D221C]">
                               {pick(asg.titleZh, asg.titleEn)}
                             </p>
-                            <p className="mt-0.5 text-slate-500 tabular-nums">
+                            <p className="mt-0.5 text-[#7A685C] tabular-nums">
                               {pick(asg.courseNameZh, asg.courseNameEn)} · {t.common.dueDate}:{" "}
                               {formatLocalDate(asg.dueAt, locale)}
                             </p>
                           </div>
                           {typeof asg.score === "number" ? (
-                            <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-700 tabular-nums">
+                            <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-0.5 font-bold text-emerald-800 tabular-nums">
                               {asg.score}/{asg.maxScore}
                             </span>
+                          ) : isOverduePending ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 font-semibold text-rose-700">
+                              <AlertCircle className="h-3 w-3" />
+                              {t.parent.overdueWarningBadge}
+                            </span>
                           ) : (
-                            <span className="shrink-0 rounded-full bg-slate-200/80 px-2.5 py-0.5 font-medium text-slate-700">
+                            <span className="shrink-0 rounded-full bg-[#EFE8DC] px-2.5 py-0.5 font-medium text-[#5C4C42]">
                               {submissionStatusLabel(asg.submissionStatus)}
                             </span>
                           )}
                         </div>
 
                         {asg.feedback && (
-                          <div className="mt-2 rounded-lg bg-white p-2.5 text-slate-700">
-                            <span className="font-semibold text-slate-900">
+                          <div className="mt-2 rounded-lg bg-white p-2.5 text-[#4A3B32]">
+                            <span className="font-semibold text-[#2D221C]">
                               {t.parent.gradesTeacherFeedback}:{" "}
                             </span>
                             {asg.feedback}
@@ -342,71 +564,25 @@ export function ParentOverviewTimelinePanel({
                         )}
 
                         {asg.aiFeedback?.feedback && (
-                          <div className="mt-2 rounded-lg border border-indigo-100 bg-indigo-50/50 p-2.5 text-indigo-900">
-                            <span className="inline-flex items-center gap-1 font-semibold">
-                              <Sparkles className="h-3 w-3 text-indigo-600" />
+                          <div className="mt-2 rounded-lg border border-amber-200/80 bg-amber-50/60 p-2.5 text-[#5C3822]">
+                            <span className="inline-flex items-center gap-1 font-semibold text-[#8A4B1E]">
+                              <Sparkles className="h-3 w-3 text-[#C86D2D]" />
                               {t.parent.gradesAiFeedback}:
                             </span>{" "}
                             {asg.aiFeedback.feedback}
                           </div>
                         )}
                       </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           </div>
-        </>
-      ) : !hasLinkedChild ? (
-        <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
-          {t.parent.noLinkedChildren}
-        </section>
-      ) : null}
-
-      {/* Redeem Parent Link Code Card */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <div className="mb-2 flex items-center gap-2">
-          <Link2 className="h-5 w-5 text-amber-600" />
-          <h2 className="text-base font-semibold text-slate-900">{t.parent.linkChildTitle}</h2>
         </div>
-        <p className="text-xs text-slate-500">{t.parent.linkChildSubtitle}</p>
-
-        <form onSubmit={handleRedeemLinkCode} className="mt-4 flex flex-wrap items-center gap-2.5">
-          <input
-            type="text"
-            value={linkCode}
-            onChange={(e) => setLinkCode(e.target.value.toUpperCase())}
-            placeholder={t.parent.linkCodePlaceholder}
-            className="min-w-[200px] flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs uppercase focus:border-amber-500 focus:bg-white focus:outline-none"
-          />
-          <select
-            value={relationship}
-            onChange={(e) => setRelationship(e.target.value as "mother" | "father" | "guardian")}
-            aria-label={t.parent.relationshipLabel}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700"
-          >
-            <option value="mother">{t.parent.relMother}</option>
-            <option value="father">{t.parent.relFather}</option>
-            <option value="guardian">{t.parent.relGuardian}</option>
-          </select>
-          <button
-            type="submit"
-            disabled={redeeming || !linkCode.trim()}
-            className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
-          >
-            {redeeming ? t.parent.redeemingLink : t.parent.redeemLinkButton}
-          </button>
-        </form>
-
-        {linkNotice && (
-          <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-            <CheckCircle2 className="h-4 w-4" />
-            {linkNotice}
-          </p>
-        )}
-        {linkError && <p className="mt-2.5 text-xs font-medium text-rose-600">{linkError}</p>}
-      </section>
+      ) : !hasLinkedChild ? (
+        <ParentLinkChildCard onChildLinked={onChildLinked} />
+      ) : null}
     </div>
   );
 }

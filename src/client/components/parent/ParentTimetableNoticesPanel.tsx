@@ -6,6 +6,7 @@ import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
+import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 interface ParentTimetableNoticesPanelProps {
   hub: ParentChildHubResponse | null;
@@ -13,6 +14,7 @@ interface ParentTimetableNoticesPanelProps {
   hubError?: string | null;
   hasLinkedChild?: boolean;
   onRetry?: () => void;
+  onChildLinked?: (studentId: string) => Promise<void>;
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
 }
 
@@ -29,6 +31,7 @@ export function ParentTimetableNoticesPanel({
   hubError,
   hasLinkedChild,
   onRetry,
+  onChildLinked,
   onAnnouncementAcknowledged,
 }: ParentTimetableNoticesPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -93,6 +96,9 @@ export function ParentTimetableNoticesPanel({
   }
 
   if (!hub || hasLinkedChild === false) {
+    if (onChildLinked) {
+      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
+    }
     return (
       <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
         {t.parent.noLinkedChildren}

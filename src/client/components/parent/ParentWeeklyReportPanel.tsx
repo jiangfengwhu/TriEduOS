@@ -1,16 +1,23 @@
 import {
   AlertTriangle,
   Calendar,
+  Check,
   CheckCircle2,
+  Copy,
   FileText,
   HeartHandshake,
   Lightbulb,
   Loader2,
+  Printer,
   Sparkles,
   TrendingUp,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { ClientAISettings, ParentWeeklyReportItem } from "../../../shared/types";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ClientAISettings,
+  ParentWeeklyReportItem,
+  ParentWeeklyReportPreviousMetrics,
+} from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
@@ -18,22 +25,68 @@ import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AIChatPanel } from "../AIChatPanel";
+import { ParentLinkChildCard } from "./ParentLinkChildCard";
 
 interface ParentWeeklyReportPanelProps {
   studentId?: string;
   aiSettings: ClientAISettings;
+  onChildLinked?: (studentId: string) => Promise<void>;
 }
 
-function getDefaultDates(): { start: string; end: string } {
+function formatDateIso(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function getThisWeekRange(): { start: string; end: string } {
   const now = new Date();
-  const end = now.toISOString().slice(0, 10);
-  const start = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  return { start, end };
+  const end = formatDateIso(now);
+  const startDate = new Date(now.getTime() - 6 * 24 * 60 * 60 * 1000);
+  return { start: formatDateIso(startDate), end };
 }
 
-export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyReportPanelProps) {
+function getLastWeekRange(): { start: string; end: string } {
+  const now = new Date();
+  const endDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+  const startDate = new Date(now.getTime() - 13 * 24 * 60 * 60 * 1000);
+  return { start: formatDateIso(startDate), end: formatDateIso(endDate) };
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy textarea copy
+    }
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export function ParentWeeklyReportPanel({
+  studentId,
+  aiSettings,
+  onChildLinked,
+}: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
-  const defaults = getDefaultDates();
+  const defaults = useMemo(() => getThisWeekRange(), []);
 
   const [reports, setReports] = useState<ParentWeeklyReportItem[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
@@ -43,8 +96,12 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
   const [weekEnd, setWeekEnd] = useState(defaults.end);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
   const activeStudentIdRef = useRef<string | undefined>(studentId);
   activeStudentIdRef.current = studentId;
+
+  const isDateRangeInvalid = Boolean(weekStart && weekEnd && weekStart > weekEnd);
 
   const loadReports = useCallback(
     async (targetStudentId: string, signal?: AbortSignal) => {
@@ -85,7 +142,7 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
   }, [studentId, loadReports]);
 
   async function handleGenerateReport() {
-    if (!studentId) return;
+    if (!studentId || isDateRangeInvalid) return;
     const targetStudentId = studentId;
     setGenerating(true);
     setNotice(null);
@@ -114,7 +171,72 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
 
   const activeReport = reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
 
+  // Resolve previous-period comparison metrics (backend previousPeriod preferred; fallback to next-older report)
+  const previousMetrics: ParentWeeklyReportPreviousMetrics | null = useMemo(() => {
+    if (!activeReport) return null;
+    if (activeReport.metricsSnapshot.previousPeriod) {
+      return activeReport.metricsSnapshot.previousPeriod;
+    }
+    const idx = reports.findIndex((r) => r.id === activeReport.id);
+    if (idx >= 0 && idx + 1 < reports.length) {
+      const older = reports[idx + 1];
+      return {
+        weekStart: older.weekStart,
+        weekEnd: older.weekEnd,
+        attendanceRate: older.metricsSnapshot.attendanceRate,
+        attendanceRecordsCount: older.metricsSnapshot.attendanceRecordsCount ?? 1,
+        averageScore: older.metricsSnapshot.averageScore,
+        completedAssignments: older.metricsSnapshot.completedAssignments,
+        totalAssignments: older.metricsSnapshot.totalAssignments,
+        masteredMistakes: older.metricsSnapshot.masteredMistakes,
+        totalMistakes: older.metricsSnapshot.totalMistakes,
+      };
+    }
+    return null;
+  }, [activeReport, reports]);
+
+  async function handleCopySummary() {
+    if (!activeReport) return;
+    const m = activeReport.metricsSnapshot;
+    const lines = [
+      `${activeReport.title}`,
+      `${t.parent.weeklyReportPeriodLabel}: ${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+      "",
+      `${t.parent.statAttendanceRate}: ${m.attendanceRecordsCount === 0 ? t.parent.weeklyNoAttendanceInPeriod : `${m.attendanceRate}%`} | ${t.parent.statAvgScore}: ${m.averageScore !== null ? m.averageScore : "—"} | ${t.parent.statCompletedTasks}: ${m.completedAssignments}/${m.totalAssignments} | ${t.parent.statMistakeMastery}: ${m.masteredMistakes}/${m.totalMistakes}`,
+      "",
+      `【${t.parent.weeklyReportSummaryTitle}】`,
+      activeReport.summary,
+      "",
+      `【${t.parent.weeklyReportHighlightsTitle}】`,
+      ...activeReport.highlights.map((h) => `- ${h}`),
+      "",
+      `【${t.parent.weeklyReportWeakPointsTitle}】`,
+      ...activeReport.weakPoints.map((w) => `- ${w}`),
+      "",
+      `【${t.parent.weeklyReportTipsTitle}】`,
+      ...activeReport.parentTips.map((tip) => `- ${tip}`),
+    ];
+    const ok = await copyTextWithFallback(lines.join("\n"));
+    if (ok) {
+      setCopied(true);
+      setCopyFailed(false);
+      setTimeout(() => setCopied(false), 2000);
+    } else {
+      setCopyFailed(true);
+      setTimeout(() => setCopyFailed(false), 2500);
+    }
+  }
+
+  function handlePrintReport() {
+    if (typeof window !== "undefined") {
+      window.print();
+    }
+  }
+
   if (!studentId) {
+    if (onChildLinked) {
+      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
+    }
     return (
       <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
         {t.parent.noLinkedChildren}
@@ -122,49 +244,110 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
     );
   }
 
+  const m = activeReport?.metricsSnapshot;
+  const hasAttendanceInPeriod = m ? m.attendanceRecordsCount !== 0 : false;
+  const completionPct =
+    m && m.totalAssignments > 0
+      ? Math.round((m.completedAssignments / m.totalAssignments) * 100)
+      : 0;
+  const prevCompletionPct =
+    previousMetrics && previousMetrics.totalAssignments > 0
+      ? Math.round((previousMetrics.completedAssignments / previousMetrics.totalAssignments) * 100)
+      : null;
+  const mistakePct =
+    m && m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : 0;
+
+  const attendanceDelta =
+    m &&
+    hasAttendanceInPeriod &&
+    previousMetrics &&
+    previousMetrics.attendanceRecordsCount > 0 &&
+    previousMetrics.attendanceRate !== null
+      ? m.attendanceRate - previousMetrics.attendanceRate
+      : null;
+
+  const scoreDelta =
+    m &&
+    m.averageScore !== null &&
+    previousMetrics &&
+    previousMetrics.averageScore !== null
+      ? Math.round((m.averageScore - previousMetrics.averageScore) * 10) / 10
+      : null;
+
+  const completionDelta =
+    m && m.totalAssignments > 0 && prevCompletionPct !== null
+      ? completionPct - prevCompletionPct
+      : null;
+
   return (
     <div className="space-y-6">
       {/* Top Action & Period Bar */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="parent-editorial-card print-hidden rounded-2xl p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-amber-600" />
-              <h2 className="text-base font-semibold text-slate-900">
-                {t.parent.weeklyReportTitle}
-              </h2>
+              <Sparkles className="h-5 w-5 text-[#C86D2D]" />
+              <h2 className="text-base font-bold text-[#2D221C]">{t.parent.weeklyReportTitle}</h2>
             </div>
-            <p className="mt-1 text-xs text-slate-500">{t.parent.weeklyReportSubtitle}</p>
+            <p className="mt-1 text-xs text-[#7A685C]">{t.parent.weeklyReportSubtitle}</p>
           </div>
 
           <div className="flex flex-wrap items-end gap-2.5">
+            {/* Quick Period Presets */}
+            <div className="flex items-center gap-1 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const range = getThisWeekRange();
+                  setWeekStart(range.start);
+                  setWeekEnd(range.end);
+                }}
+                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#5C3822] transition hover:bg-white"
+              >
+                {t.parent.weeklyPresetThisWeek}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const range = getLastWeekRange();
+                  setWeekStart(range.start);
+                  setWeekEnd(range.end);
+                }}
+                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[#5C3822] transition hover:bg-white"
+              >
+                {t.parent.weeklyPresetLastWeek}
+              </button>
+            </div>
+
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">
+              <label className="mb-1 block text-[11px] font-medium text-[#7A685C]">
                 {t.parent.weeklyReportWeekStartLabel}
               </label>
               <input
                 type="date"
                 value={weekStart}
+                max={weekEnd || undefined}
                 onChange={(e) => setWeekStart(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
+                className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 text-xs text-[#2D221C] focus:border-[#C86D2D] focus:bg-white focus:outline-none"
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-slate-500">
+              <label className="mb-1 block text-[11px] font-medium text-[#7A685C]">
                 {t.parent.weeklyReportWeekEndLabel}
               </label>
               <input
                 type="date"
                 value={weekEnd}
+                min={weekStart || undefined}
                 onChange={(e) => setWeekEnd(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700"
+                className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-2.5 py-1.5 text-xs text-[#2D221C] focus:border-[#C86D2D] focus:bg-white focus:outline-none"
               />
             </div>
             <button
               type="button"
-              disabled={generating}
+              disabled={generating || isDateRangeInvalid}
               onClick={() => void handleGenerateReport()}
-              className="inline-flex items-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-amber-700 disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#C86D2D] px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-[#AE5B21] disabled:opacity-50"
             >
               {generating ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -178,6 +361,9 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
           </div>
         </div>
 
+        {isDateRangeInvalid && (
+          <p className="mt-3 text-xs font-medium text-rose-600">{t.parent.weeklyInvalidDateRange}</p>
+        )}
         {notice && (
           <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
             <CheckCircle2 className="h-4 w-4" />
@@ -190,18 +376,16 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
       {/* Main Report Grid */}
       <div className="grid gap-6 xl:grid-cols-12">
         {/* Past Reports List */}
-        <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs xl:col-span-4">
+        <aside className="parent-editorial-card print-hidden rounded-2xl p-4 xl:col-span-4">
           <div className="mb-3 flex items-center gap-2">
-            <FileText className="h-4 w-4 text-amber-600" />
-            <h3 className="text-sm font-semibold text-slate-900">
-              {t.parent.weeklyReportHistoryTitle}
-            </h3>
+            <FileText className="h-4 w-4 text-[#C86D2D]" />
+            <h3 className="text-sm font-bold text-[#2D221C]">{t.parent.weeklyReportHistoryTitle}</h3>
           </div>
 
           {loading ? (
-            <p className="py-6 text-center text-xs text-slate-500">{t.common.loading}</p>
+            <p className="py-6 text-center text-xs text-[#7A685C]">{t.common.loading}</p>
           ) : reports.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+            <p className="rounded-xl border border-dashed border-[#EAE2D6] bg-[#FAF7F2] p-4 text-center text-xs text-[#7A685C]">
               {t.parent.weeklyReportEmpty}
             </p>
           ) : (
@@ -215,12 +399,12 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
                     onClick={() => setSelectedReportId(rep.id)}
                     className={`w-full rounded-xl border p-3 text-left transition ${
                       active
-                        ? "border-amber-400 bg-amber-50/70 ring-1 ring-amber-400/30"
-                        : "border-slate-100 bg-slate-50/70 hover:bg-slate-100"
+                        ? "border-[#C86D2D] bg-[#FFF8EE] ring-1 ring-[#C86D2D]/25"
+                        : "border-[#EAE2D6]/80 bg-[#FAF7F2]/60 hover:bg-[#F4EFE6]"
                     }`}
                   >
-                    <p className="line-clamp-1 text-xs font-semibold text-slate-900">{rep.title}</p>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                    <p className="line-clamp-1 text-xs font-semibold text-[#2D221C]">{rep.title}</p>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-[#7A685C] tabular-nums">
                       <span className="inline-flex items-center gap-1">
                         <Calendar className="h-3 w-3" />
                         {rep.weekStart} ~ {rep.weekEnd}
@@ -234,98 +418,144 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
           )}
         </aside>
 
-        {/* Active Report Detail */}
+        {/* Active Report Detail (Magazine Editorial Print Surface) */}
         <div className="xl:col-span-8">
-          {!activeReport ? (
-            <section className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500 shadow-2xs">
+          {!activeReport || !m ? (
+            <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[#7A685C]">
               {t.parent.weeklyReportEmpty}
             </section>
           ) : (
-            <section className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xs">
-              {/* Header & Metadata */}
-              <div className="border-b border-slate-100 pb-4">
-                <div className="flex flex-wrap items-start justify-between gap-2">
+            <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-6 sm:p-7">
+              {/* Magazine Header & Copy/Print Actions */}
+              <div className="border-b border-[#EAE2D6] pb-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-lg font-bold text-slate-900">{activeReport.title}</h3>
-                    <p className="mt-1 text-xs text-slate-500 tabular-nums">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#F4EFE6] px-2.5 py-0.5 text-[10px] font-bold tracking-wider text-[#8A4B1E] uppercase">
+                      {t.parent.weeklyPromoTag}
+                    </span>
+                    <h3 className="mt-2 text-xl font-bold tracking-tight text-[#2D221C]">
+                      {activeReport.title}
+                    </h3>
+                    <p className="mt-1 text-xs text-[#7A685C] tabular-nums">
                       {t.parent.weeklyReportPeriodLabel}: {activeReport.weekStart} ~{" "}
                       {activeReport.weekEnd} · {formatLocalDate(activeReport.createdAt, locale)}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-1.5 text-[11px]">
-                    {import.meta.env.DEV && activeReport.aiProvider && (
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 font-mono font-medium text-indigo-700">
-                        {activeReport.aiProvider}
+
+                  {/* Copy Summary & Print / Export PDF */}
+                  <div className="print-hidden flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopySummary()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#EAE2D6] bg-[#FAF7F2] px-3 py-1.5 text-xs font-semibold text-[#4A2E1B] transition hover:bg-[#F4EFE6]"
+                    >
+                      {copied ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-[#C86D2D]" />
+                      )}
+                      <span>
+                        {copied
+                          ? t.parent.weeklyCopiedBtn
+                          : copyFailed
+                            ? t.parent.weeklyCopyFailed
+                            : t.parent.weeklyCopyBtn}
                       </span>
-                    )}
-                    {import.meta.env.DEV && activeReport.usedFallback && (
-                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 font-medium text-amber-800">
-                        {t.parent.weeklyReportFallbackBadge}
-                      </span>
-                    )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePrintReport}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#4A2E1B] bg-[#4A2E1B] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#5C3822]"
+                    >
+                      <Printer className="h-3.5 w-3.5" />
+                      <span>{t.parent.weeklyPrintBtn}</span>
+                    </button>
                   </div>
                 </div>
 
-                {/* Snapshot Metrics Strip */}
-                <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                {/* Snapshot Metrics Strip with Week-over-Week Deltas & Mini Bars */}
+                <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MetricBadge
                     label={t.parent.statAttendanceRate}
-                    value={`${activeReport.metricsSnapshot.attendanceRate}%`}
+                    value={
+                      hasAttendanceInPeriod
+                        ? `${m.attendanceRate}%`
+                        : t.parent.weeklyNoAttendanceInPeriod
+                    }
+                    progressPct={hasAttendanceInPeriod ? m.attendanceRate : 0}
+                    delta={attendanceDelta}
+                    deltaUnit="%"
+                    deltaLabel={t.parent.weeklyDeltaVsPrev}
+                    flatLabel={t.parent.weeklyDeltaFlat}
                   />
                   <MetricBadge
                     label={t.parent.statAvgScore}
-                    value={
-                      activeReport.metricsSnapshot.averageScore !== null
-                        ? String(activeReport.metricsSnapshot.averageScore)
-                        : "—"
-                    }
+                    value={m.averageScore !== null ? String(m.averageScore) : "—"}
+                    progressPct={m.averageScore !== null ? Math.min(100, m.averageScore) : 0}
+                    delta={scoreDelta}
+                    deltaUnit=""
+                    deltaLabel={t.parent.weeklyDeltaVsPrev}
+                    flatLabel={t.parent.weeklyDeltaFlat}
                   />
                   <MetricBadge
                     label={t.parent.statCompletedTasks}
-                    value={`${activeReport.metricsSnapshot.completedAssignments}/${activeReport.metricsSnapshot.totalAssignments}`}
+                    value={`${m.completedAssignments}/${m.totalAssignments}`}
+                    progressPct={completionPct}
+                    delta={completionDelta}
+                    deltaUnit="%"
+                    deltaLabel={t.parent.weeklyDeltaVsPrev}
+                    flatLabel={t.parent.weeklyDeltaFlat}
                   />
                   <MetricBadge
                     label={t.parent.statMistakeMastery}
-                    value={`${activeReport.metricsSnapshot.masteredMistakes}/${activeReport.metricsSnapshot.totalMistakes}`}
+                    value={`${m.masteredMistakes}/${m.totalMistakes}`}
+                    progressPct={mistakePct}
+                    delta={null}
+                    deltaUnit=""
+                    deltaLabel={t.parent.weeklyDeltaVsPrev}
+                    flatLabel={t.parent.weeklyDeltaFlat}
+                    subtext={
+                      typeof m.cumulativeTotalMistakes === "number"
+                        ? `${t.parent.weeklyCumulativeBaseline}: ${m.cumulativeMasteredMistakes ?? 0}/${m.cumulativeTotalMistakes}`
+                        : undefined
+                    }
                   />
                 </div>
               </div>
 
-              {/* Plain-Language Summary */}
-              <div className="rounded-xl bg-amber-50/60 p-4">
-                <h4 className="text-xs font-bold uppercase tracking-wide text-amber-800">
+              {/* Editorial Summary Pullquote */}
+              <div className="rounded-xl border border-[#EAD9C3] bg-[#FFF9F0] p-4 sm:p-5">
+                <h4 className="text-xs font-bold tracking-wider text-[#8A4B1E] uppercase">
                   {t.parent.weeklyReportSummaryTitle}
                 </h4>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-800">
-                  {activeReport.summary}
-                </p>
+                <p className="mt-2 text-sm leading-7 text-[#3F2E24]">{activeReport.summary}</p>
               </div>
 
-              {/* 4 Structured Insight Cards */}
+              {/* 4 Structured Insight Cards (Zero Indigo Bleed) */}
               <div className="grid gap-4 md:grid-cols-2">
                 <InsightListCard
                   title={t.parent.weeklyReportHighlightsTitle}
-                  icon={<TrendingUp className="h-4 w-4 text-emerald-600" />}
+                  icon={<TrendingUp className="h-4 w-4 text-emerald-700" />}
                   items={activeReport.highlights}
-                  accent="border-emerald-100 bg-emerald-50/40"
+                  accent="border-emerald-200/70 bg-emerald-50/40"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportWeakPointsTitle}
-                  icon={<AlertTriangle className="h-4 w-4 text-rose-600" />}
+                  icon={<AlertTriangle className="h-4 w-4 text-rose-700" />}
                   items={activeReport.weakPoints}
-                  accent="border-rose-100 bg-rose-50/40"
+                  accent="border-rose-200/70 bg-rose-50/40"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportHabitsTitle}
-                  icon={<HeartHandshake className="h-4 w-4 text-indigo-600" />}
+                  icon={<HeartHandshake className="h-4 w-4 text-teal-700" />}
                   items={activeReport.studyHabits}
-                  accent="border-indigo-100 bg-indigo-50/40"
+                  accent="border-teal-200/70 bg-teal-50/40"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportTipsTitle}
-                  icon={<Lightbulb className="h-4 w-4 text-amber-600" />}
+                  icon={<Lightbulb className="h-4 w-4 text-[#C86D2D]" />}
                   items={activeReport.parentTips}
-                  accent="border-amber-100 bg-amber-50/40"
+                  accent="border-amber-200/80 bg-amber-50/45"
                 />
               </div>
             </section>
@@ -333,23 +563,68 @@ export function ParentWeeklyReportPanel({ studentId, aiSettings }: ParentWeeklyR
         </div>
       </div>
 
-      {/* AI Family Education Advisor Chat */}
-      <AIChatPanel
-        key={studentId}
-        workspaceRole="parent"
-        aiSettings={aiSettings}
-        title={t.parent.aiAdvisorTitle}
-        subtitle={t.parent.aiAdvisorSubtitle}
-      />
+      {/* Warm AI Family Education Advisor Chat */}
+      <div className="print-hidden">
+        <AIChatPanel
+          key={studentId}
+          workspaceRole="parent"
+          aiSettings={aiSettings}
+          title={t.parent.aiAdvisorTitle}
+          subtitle={t.parent.aiAdvisorSubtitle}
+        />
+      </div>
     </div>
   );
 }
 
-function MetricBadge({ label, value }: { label: string; value: string }) {
+function MetricBadge({
+  label,
+  value,
+  progressPct,
+  delta,
+  deltaUnit,
+  deltaLabel,
+  flatLabel,
+  subtext,
+}: {
+  label: string;
+  value: string;
+  progressPct: number;
+  delta: number | null;
+  deltaUnit: string;
+  deltaLabel: string;
+  flatLabel: string;
+  subtext?: string;
+}) {
+  const deltaText =
+    delta === null
+      ? null
+      : delta === 0
+        ? `${deltaLabel} ${flatLabel}`
+        : `${deltaLabel} ${delta > 0 ? "+" : ""}${delta}${deltaUnit}`;
+  const deltaTone =
+    delta === null
+      ? ""
+      : delta > 0
+        ? "text-emerald-700"
+        : delta < 0
+          ? "text-rose-700"
+          : "text-[#7A685C]";
+
   return (
-    <div className="rounded-xl border border-slate-100 bg-slate-50 px-3 py-2">
-      <p className="text-[11px] text-slate-500">{label}</p>
-      <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">{value}</p>
+    <div className="rounded-xl border border-[#EAE2D6] bg-[#FAF7F2]/80 px-3 py-2.5">
+      <p className="text-[11px] font-medium text-[#7A685C]">{label}</p>
+      <p className="mt-0.5 text-base font-bold text-[#2D221C] tabular-nums">{value}</p>
+      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[#EAE2D6]">
+        <div
+          className="h-full rounded-full bg-[#C86D2D] transition-all"
+          style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
+        />
+      </div>
+      {deltaText && (
+        <p className={`mt-1 text-[10px] font-semibold tabular-nums ${deltaTone}`}>{deltaText}</p>
+      )}
+      {subtext && <p className="mt-1 text-[10px] text-[#7A685C] tabular-nums">{subtext}</p>}
     </div>
   );
 }
@@ -369,12 +644,12 @@ function InsightListCard({
     <div className={`rounded-xl border p-4 ${accent}`}>
       <div className="mb-2 flex items-center gap-2">
         {icon}
-        <h4 className="text-xs font-bold text-slate-900">{title}</h4>
+        <h4 className="text-xs font-bold text-[#2D221C]">{title}</h4>
       </div>
-      <ul className="space-y-1.5 text-xs leading-relaxed text-slate-700">
+      <ul className="space-y-1.5 text-xs leading-relaxed text-[#4A3B32]">
         {items.map((item, idx) => (
           <li key={idx} className="flex items-start gap-2">
-            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-slate-400" />
+            <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#9E8B7B]" />
             <span>{item}</span>
           </li>
         ))}

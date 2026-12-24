@@ -1,4 +1,12 @@
-import { Check, CheckCheck, MessageSquareHeart, Search, Send, UserRound } from "lucide-react";
+import {
+  Check,
+  CheckCheck,
+  MessageSquareHeart,
+  RefreshCw,
+  Search,
+  Send,
+  UserRound,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   HomeSchoolContactParent,
@@ -17,6 +25,7 @@ interface TeacherMessagesPanelProps {
   currentUserId: string;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
+  onUnreadChange?: (count: number) => void;
 }
 
 export function TeacherMessagesPanel({
@@ -24,6 +33,7 @@ export function TeacherMessagesPanel({
   currentUserId,
   selectedClassId: controlledClassId,
   onSelectClassId,
+  onUnreadChange,
 }: TeacherMessagesPanelProps) {
   const { t, pick } = useI18n();
   const [localClassId, setLocalClassId] = useState<string>(controlledClassId ?? "");
@@ -38,21 +48,45 @@ export function TeacherMessagesPanel({
   const [messages, setMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [loadingContacts, setLoadingContacts] = useState(false);
   const [loadingMessages, setLoadingMessages] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const contactsSeqRef = useRef(0);
+  const messagesSeqRef = useRef(0);
+  const forceScrollNextRef = useRef(true);
+  const prevMsgCountRef = useRef(0);
 
   const contactKey = (c: HomeSchoolContactParent) => `${c.studentId}::${c.parentId}`;
 
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    const el = messagesContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+  }, []);
+
+  const isNearBottom = useCallback(() => {
+    const el = messagesContainerRef.current;
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }, []);
+
   const loadContacts = useCallback(
-    async (classId?: string) => {
-      setLoadingContacts(true);
-      setError(null);
+    async (classId?: string, options?: { silent?: boolean }) => {
+      const seq = ++contactsSeqRef.current;
+      const silent = Boolean(options?.silent);
+      if (!silent) {
+        setLoadingContacts(true);
+        setError(null);
+      }
       try {
         const res = await fetchTeacherMessageThreads(classId || undefined);
+        if (seq !== contactsSeqRef.current) return;
         setContacts(res.contacts);
+        onUnreadChange?.(res.totalUnread);
         setSelectedKey((prev) =>
           prev && res.contacts.some((c) => contactKey(c) === prev)
             ? prev
@@ -61,12 +95,17 @@ export function TeacherMessagesPanel({
               : null,
         );
       } catch (err) {
-        setError(err instanceof Error ? err.message : t.common.retry);
+        if (seq !== contactsSeqRef.current) return;
+        if (!silent) {
+          setError(err instanceof Error ? err.message : t.common.retry);
+        }
       } finally {
-        setLoadingContacts(false);
+        if (!silent && seq === contactsSeqRef.current) {
+          setLoadingContacts(false);
+        }
       }
     },
-    [t.common.retry],
+    [t.common.retry, onUnreadChange],
   );
 
   useEffect(() => {
@@ -91,39 +130,98 @@ export function TeacherMessagesPanel({
   }, [contacts, contactSearch]);
 
   const loadMessages = useCallback(
-    async (studentId: string, parentId: string) => {
-      setLoadingMessages(true);
-      setError(null);
+    async (studentId: string, parentId: string, options?: { silent?: boolean }) => {
+      const seq = ++messagesSeqRef.current;
+      const silent = Boolean(options?.silent);
+      const wasNearBottom = isNearBottom();
+      if (!silent) {
+        setLoadingMessages(true);
+        setError(null);
+        forceScrollNextRef.current = true;
+      }
       try {
         const res = await fetchTeacherThreadMessages(studentId, parentId);
+        if (seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
-          setContacts((prev) =>
-            prev.map((c) =>
+          setContacts((prev) => {
+            const updated = prev.map((c) =>
               c.studentId === studentId && c.parentId === parentId ? { ...c, unreadCount: 0 } : c,
-            ),
-          );
+            );
+            const nextUnread = updated.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+            onUnreadChange?.(nextUnread);
+            return updated;
+          });
         }
+        if (
+          forceScrollNextRef.current ||
+          (wasNearBottom && res.messages.length > prevMsgCountRef.current)
+        ) {
+          forceScrollNextRef.current = false;
+          requestAnimationFrame(() => scrollToBottom(silent ? "smooth" : "auto"));
+        }
+        prevMsgCountRef.current = res.messages.length;
       } catch (err) {
-        setError(err instanceof Error ? err.message : t.common.retry);
+        if (seq !== messagesSeqRef.current) return;
+        if (!silent) {
+          setError(err instanceof Error ? err.message : t.common.retry);
+        }
       } finally {
-        setLoadingMessages(false);
+        if (!silent && seq === messagesSeqRef.current) {
+          setLoadingMessages(false);
+        }
       }
     },
-    [t.common.retry],
+    [t.common.retry, isNearBottom, scrollToBottom, onUnreadChange],
   );
 
   useEffect(() => {
     if (!activeStudentId || !activeParentId) {
       setMessages([]);
+      prevMsgCountRef.current = 0;
       return;
     }
+    forceScrollNextRef.current = true;
     void loadMessages(activeStudentId, activeParentId);
   }, [activeStudentId, activeParentId, loadMessages]);
 
+  // 15s background polling + focus/visibilitychange sync
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length]);
+    const syncSilent = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadContacts(selectedClassId, { silent: true });
+      if (activeStudentId && activeParentId) {
+        void loadMessages(activeStudentId, activeParentId, { silent: true });
+      }
+    };
+    const interval = setInterval(syncSilent, 15_000);
+    const onVisibility = () => {
+      if (!document.hidden) syncSilent();
+    };
+    const onFocus = () => syncSilent();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [selectedClassId, activeStudentId, activeParentId, loadContacts, loadMessages]);
+
+  async function handleManualRefresh() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadContacts(selectedClassId, { silent: true }),
+        activeStudentId && activeParentId
+          ? loadMessages(activeStudentId, activeParentId, { silent: true })
+          : Promise.resolve(),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function handleSend(e: FormEvent) {
     e.preventDefault();
@@ -140,7 +238,12 @@ export function TeacherMessagesPanel({
           classId: activeContact.classId,
         },
       );
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) => {
+        const next = [...prev, res.message];
+        prevMsgCountRef.current = next.length;
+        return next;
+      });
+      requestAnimationFrame(() => scrollToBottom("smooth"));
       setContacts((prev) =>
         prev.map((c) =>
           c.studentId === activeContact.studentId && c.parentId === activeContact.parentId
@@ -178,7 +281,7 @@ export function TeacherMessagesPanel({
           <p className="mt-0.5 text-xs text-slate-500">{t.teacher.messagesSubtitle}</p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label className="text-xs font-medium text-slate-600">
             {t.teacher.messagesFilterClass}:
           </label>
@@ -194,6 +297,17 @@ export function TeacherMessagesPanel({
               </option>
             ))}
           </select>
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+            <span>
+              {refreshing ? t.teacher.messagesRefreshingBtn : t.teacher.messagesRefreshBtn}
+            </span>
+          </button>
         </div>
       </section>
 
@@ -201,13 +315,13 @@ export function TeacherMessagesPanel({
         {/* Left: Bound Parents of Enrolled Students */}
         <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
           <div className="relative mb-3">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={contactSearch}
               onChange={(e) => setContactSearch(e.target.value)}
               placeholder={t.teacher.messagesSearchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
             />
           </div>
           {loadingContacts ? (
@@ -270,7 +384,7 @@ export function TeacherMessagesPanel({
         </aside>
 
         {/* Right: Conversation Thread */}
-        <section className="flex min-h-[480px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+        <section className="flex min-h-[480px] max-h-[680px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
           {!activeContact ? (
             <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-slate-500">
               {t.teacher.messagesSelectPrompt}
@@ -288,10 +402,28 @@ export function TeacherMessagesPanel({
                     {pick(activeContact.className, activeContact.classNameEn)}
                   </p>
                 </div>
-                <span className="text-[11px] text-slate-400">{activeContact.parentEmail}</span>
+                <div className="flex items-center gap-2">
+                  <span className="hidden text-[11px] text-slate-400 sm:inline">
+                    {activeContact.parentEmail}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleManualRefresh()}
+                    disabled={refreshing}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
+                    <span>
+                      {refreshing ? t.teacher.messagesRefreshingBtn : t.teacher.messagesRefreshBtn}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-              <div className="flex-1 space-y-3 overflow-y-auto bg-slate-50/40 p-5">
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 space-y-3 overflow-y-auto bg-slate-50/40 p-5"
+              >
                 {loadingMessages ? (
                   <p className="py-8 text-center text-xs text-slate-500">{t.common.loading}</p>
                 ) : messages.length === 0 ? (
@@ -348,7 +480,6 @@ export function TeacherMessagesPanel({
                     );
                   })
                 )}
-                <div ref={messagesEndRef} />
               </div>
 
               <form onSubmit={handleSend} className="space-y-2.5 border-t border-slate-100 p-4">
