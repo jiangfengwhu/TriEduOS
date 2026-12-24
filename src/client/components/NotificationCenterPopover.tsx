@@ -33,7 +33,11 @@ interface NotificationCenterPopoverProps {
   role: WorkspaceRole;
   unreadCount: number;
   onUnreadCountChange: (count: number) => void;
-  onNavigate?: (targetView: string | null, childStudentId?: string | null) => void;
+  onNavigate?: (
+    targetView: string | null,
+    childStudentId?: string | null,
+    item?: NotificationItem,
+  ) => void;
 }
 
 const CATEGORY_FILTER_OPTIONS: Array<"all" | NotificationCategory> = [
@@ -186,7 +190,7 @@ export function NotificationCenterPopover({
       }
     }
     setOpen(false);
-    onNavigate?.(item.targetView || null, item.childStudentId ?? null);
+    onNavigate?.(item.targetView || null, item.childStudentId ?? null, item);
   }
 
   async function handleMarkAllRead() {

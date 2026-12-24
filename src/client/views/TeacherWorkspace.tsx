@@ -24,15 +24,17 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useState, type SubmitEvent } from "react";
+import { useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   BatchImportClassStudentsResponse,
   ClassStudentSummary,
   ClientAISettings,
   ParentLinkCodeInfo,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
-import { AIChatPanel } from "../components/AIChatPanel";
+import { useAgentContextBridge } from "../agent/useAgentContextBridge";
+import { AgentQuickLaunchCard } from "../components/agent/AgentQuickLaunchCard";
 import { AnnouncementsPanel } from "../components/teacher/AnnouncementsPanel";
 import { AssignmentsGradingPanel } from "../components/teacher/AssignmentsGradingPanel";
 import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimetablePanel";
@@ -118,6 +120,66 @@ export function TeacherWorkspace({
     "roster",
   );
   const [gradingSubtab, setGradingSubtab] = useState<"assignments" | "gradebook">("assignments");
+
+  // Synchronize live class & focused business entity context to Global Agent Drawer
+  const activeClassObj = useMemo(
+    () => dashboard.classes.find((c) => c.id === selectedClassId) ?? dashboard.classes[0],
+    [dashboard.classes, selectedClassId],
+  );
+
+  const teacherAgentContext = useMemo(() => {
+    const entities: AgentFocusedEntity[] = [];
+    if (gradingTarget?.assignmentId) {
+      const asg = dashboard.assignments.find((a) => a.id === gradingTarget.assignmentId);
+      if (asg) {
+        entities.push({
+          type: "assignment",
+          id: asg.id,
+          label: pick(asg.titleZh, asg.titleEn),
+          sublabel: pick(asg.courseNameZh, asg.courseNameEn),
+        });
+      }
+    } else if (activeTab === "grading" && dashboard.assignments[0]) {
+      const firstAsg = dashboard.assignments[0];
+      entities.push({
+        type: "assignment",
+        id: firstAsg.id,
+        label: pick(firstAsg.titleZh, firstAsg.titleEn),
+        sublabel: pick(firstAsg.courseNameZh, firstAsg.courseNameEn),
+      });
+    }
+    if (remediationContext?.topic) {
+      entities.push({
+        type: "lesson_plan",
+        id: `remediation:${remediationContext.topic}`,
+        label: remediationContext.topic,
+      });
+    }
+    return {
+      classId: activeClassObj?.id,
+      className: activeClassObj
+        ? pick(activeClassObj.className, activeClassObj.classNameEn)
+        : undefined,
+      entities,
+      summary:
+        activeTab === "classes"
+          ? `当前子页：${classesSubtab}`
+          : activeTab === "grading"
+            ? `当前子页：${gradingSubtab}`
+            : undefined,
+    };
+  }, [
+    activeClassObj,
+    activeTab,
+    classesSubtab,
+    dashboard.assignments,
+    gradingSubtab,
+    gradingTarget?.assignmentId,
+    pick,
+    remediationContext?.topic,
+  ]);
+
+  useAgentContextBridge("teacher-workspace", teacherAgentContext);
 
   // Create Class & Invite Code State
   const [newClassName, setNewClassName] = useState("");
@@ -622,11 +684,12 @@ export function TeacherWorkspace({
             </section>
 
             <div className="xl:col-span-2">
-              <AIChatPanel
-                workspaceRole="teacher"
-                aiSettings={aiSettings}
+              <AgentQuickLaunchCard
+                role="teacher"
                 title={t.teacher.lessonPrepTitle}
                 subtitle={t.teacher.lessonPrepSubtitle}
+                quickPrompts={[t.ai.quickPromptTeacher1, t.ai.quickPromptTeacher2]}
+                testId="teacher-overview-agent-quick-launch"
               />
             </div>
           </div>
@@ -666,11 +729,12 @@ export function TeacherWorkspace({
             remediationContext={remediationContext}
             onConsumeRemediationContext={() => setRemediationContext(null)}
           />
-          <AIChatPanel
-            workspaceRole="teacher"
-            aiSettings={aiSettings}
+          <AgentQuickLaunchCard
+            role="teacher"
             title={t.teacher.lessonPrepTitle}
             subtitle={t.teacher.lessonPrepSubtitle}
+            quickPrompts={[t.ai.quickPromptTeacher1, t.ai.quickPromptTeacher2]}
+            testId="teacher-lesson-prep-agent-quick-launch"
           />
         </div>
       )}

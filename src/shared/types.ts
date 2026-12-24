@@ -96,6 +96,40 @@ export interface ParentAIChatContext {
   metrics?: Partial<ParentWeeklyReportMetrics>;
 }
 
+export type AgentEntityType =
+  | "class"
+  | "student"
+  | "assignment"
+  | "textbook"
+  | "chapter"
+  | "mistake"
+  | "weekly_report"
+  | "attendance"
+  | "announcement"
+  | "message_thread"
+  | "lesson_plan";
+
+export interface AgentFocusedEntity {
+  type: AgentEntityType;
+  id: string;
+  label: string;
+  sublabel?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export interface AgentContextPayload {
+  role: WorkspaceRole;
+  activeTab: string;
+  tabLabel?: string;
+  classId?: string;
+  className?: string;
+  studentId?: string;
+  studentName?: string;
+  entities?: AgentFocusedEntity[];
+  summary?: string;
+  parentContext?: ParentAIChatContext;
+}
+
 export interface AIChatRequest {
   provider?: AIProviderId;
   model?: string;
@@ -108,6 +142,7 @@ export interface AIChatRequest {
   stream?: boolean;
   studentId?: string;
   parentContext?: ParentAIChatContext;
+  agentContext?: AgentContextPayload;
   messages: AIMessage[];
   tools?: AIToolDefinition[];
   toolChoice?: AIToolChoice;
@@ -2187,6 +2222,27 @@ export interface CreateAgentRunRequest extends AIRequestProviderConfig {
   allowFallback?: boolean;
   maxSteps?: number;
   timeoutSeconds?: number;
+  agentContext?: AgentContextPayload;
+}
+
+export interface CreateAgentRunResponse {
+  session: AgentSessionItem;
+  run: AgentRunItem;
+  lastSeq: number;
+}
+
+export interface AgentRunDetailResponse {
+  run: AgentRunItem;
+  steps: AgentRunStepItem[];
+  pendingActions: AgentPendingActionItem[];
+  lastSeq: number;
+}
+
+export interface AgentSessionDetailResponse {
+  session: AgentSessionItem;
+  runs: AgentRunItem[];
+  steps: AgentRunStepItem[];
+  pendingActions: AgentPendingActionItem[];
 }
 
 export interface ConfirmAgentActionRequest {
@@ -2194,8 +2250,21 @@ export interface ConfirmAgentActionRequest {
   idempotencyKey?: string;
 }
 
+export interface ConfirmAgentActionResponse {
+  idempotentReplay: boolean;
+  action: AgentPendingActionItem;
+  result: Record<string, unknown> | null;
+  run: AgentRunItem;
+}
+
 export interface CancelAgentActionRequest {
   reason?: string;
+}
+
+export interface CancelAgentActionResponse {
+  idempotentReplay: boolean;
+  action: AgentPendingActionItem;
+  run: AgentRunItem;
 }
 
 

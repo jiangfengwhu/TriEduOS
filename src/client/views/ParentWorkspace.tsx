@@ -1,10 +1,13 @@
 import { Plus, Settings2, Trash2, UserCheck, Users, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  AgentFocusedEntity,
   ClientAISettings,
   ParentChildHubResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
+import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
+import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { ParentLinkChildCard } from "../components/parent/ParentLinkChildCard";
 import {
   ParentMessagingPanel,
@@ -54,6 +57,7 @@ export function ParentWorkspace({
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const agent = useOptionalGlobalAgent();
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
@@ -67,7 +71,7 @@ export function ParentWorkspace({
   const [aiAdvisorInitialPrompt, setAiAdvisorInitialPrompt] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
 
-  const linkedChildren = dashboard.linkedChildren ?? [];
+  const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
   const activeChildId =
     selectedChildId || dashboard.childSummary?.studentId || linkedChildren[0]?.studentId;
 
@@ -197,6 +201,48 @@ export function ParentWorkspace({
     }
     return points;
   }, [hub]);
+
+  const activeChildObj = useMemo(
+    () => linkedChildren.find((c) => c.studentId === activeChildId),
+    [linkedChildren, activeChildId],
+  );
+
+  const parentAgentContext = useMemo(() => {
+    const entities: AgentFocusedEntity[] = [];
+    if (activeTab === "attendance" && hub) {
+      entities.push({
+        type: "attendance",
+        id: `attendance:${activeChildId ?? "none"}`,
+        label: `${t.parent.statAttendanceRate} ${hub.attendanceSummary.rate}%`,
+        sublabel: `${t.parent.attendanceCountsAbsent} ${hub.attendanceSummary.absent}`,
+      });
+    }
+    if (weakKnowledgePoints.length > 0) {
+      entities.push({
+        type: "mistake",
+        id: `weak:${weakKnowledgePoints[0]}`,
+        label: weakKnowledgePoints[0],
+      });
+    }
+    return {
+      studentId: activeChildId,
+      studentName: activeChildObj
+        ? pick(activeChildObj.displayName, activeChildObj.displayNameEn)
+        : undefined,
+      entities,
+    };
+  }, [
+    activeChildId,
+    activeChildObj,
+    activeTab,
+    hub,
+    pick,
+    t.parent.attendanceCountsAbsent,
+    t.parent.statAttendanceRate,
+    weakKnowledgePoints,
+  ]);
+
+  useAgentContextBridge("parent-workspace", parentAgentContext);
 
   const avgScoreDisplay = hub
     ? hub.assignmentSummary.averageScore !== null
@@ -467,7 +513,22 @@ export function ParentWorkspace({
           role="parent"
           studentId={activeChildId}
           weakKnowledgePoints={weakKnowledgePoints}
-          onParentAskAI={({ prompt }) => {
+          onParentAskAI={({ textbook, chapter, prompt }) => {
+            if (agent) {
+              const tbTitle = pick(textbook.titleZh, textbook.titleEn);
+              const chTitle = pick(chapter.titleZh, chapter.titleEn);
+              agent.openDrawer({
+                prompt,
+                autoSend: false,
+                transientEntity: {
+                  type: "chapter",
+                  id: chapter.id,
+                  label: `${tbTitle} · ${chTitle}`,
+                  sublabel: pick(textbook.subjectZh, textbook.subjectEn),
+                },
+              });
+              return;
+            }
             setAiAdvisorInitialPrompt(prompt);
             onChangeTab?.("weekly-reports");
           }}

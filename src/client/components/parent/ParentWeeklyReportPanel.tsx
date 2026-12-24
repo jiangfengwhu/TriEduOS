@@ -19,13 +19,14 @@ import type {
   ParentWeeklyReportItem,
   ParentWeeklyReportPreviousMetrics,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
-import { AIChatPanel } from "../AIChatPanel";
+import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
@@ -89,7 +90,7 @@ export function ParentWeeklyReportPanel({
   aiSettings,
   onChildLinked,
   initialPrompt,
-  onConsumeInitialPrompt,
+  onConsumeInitialPrompt: _onConsumeInitialPrompt,
 }: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
   const defaults = useMemo(() => getThisWeekRange(), []);
@@ -180,14 +181,33 @@ export function ParentWeeklyReportPanel({
   const parentAiContext: ParentAIChatContext | undefined = useMemo(() => {
     if (!activeReport) return undefined;
     return {
-      reportTitle: activeReport.title,
-      weekRange: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+      weekStart: activeReport.weekStart,
+      weekEnd: activeReport.weekEnd,
       summary: activeReport.summary,
       highlights: activeReport.highlights,
       weakPoints: activeReport.weakPoints,
-      parentTips: activeReport.parentTips,
+      metrics: activeReport.metricsSnapshot,
     };
   }, [activeReport]);
+
+  const weeklyReportBridgeLayer = useMemo(() => {
+    if (!activeReport) return null;
+    return {
+      studentId,
+      parentContext: parentAiContext,
+      entities: [
+        {
+          type: "weekly_report" as const,
+          id: activeReport.id,
+          label: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+          sublabel: activeReport.title,
+        },
+      ],
+      summary: activeReport.summary,
+    };
+  }, [activeReport, parentAiContext, studentId]);
+
+  useAgentContextBridge("parent-weekly-report", weeklyReportBridgeLayer);
 
   // Resolve previous-period comparison metrics (backend previousPeriod preferred; fallback to next-older report)
   const previousMetrics: ParentWeeklyReportPreviousMetrics | null = useMemo(() => {
@@ -574,18 +594,28 @@ export function ParentWeeklyReportPanel({
         </div>
       </div>
 
-      {/* Warm AI Family Education Advisor Chat */}
+      {/* Warm AI Family Education Advisor Quick-Launch Card */}
       <div className="print-hidden">
-        <AIChatPanel
-          key={studentId}
-          workspaceRole="parent"
-          aiSettings={aiSettings}
+        <AgentQuickLaunchCard
+          role="parent"
           title={t.parent.aiAdvisorTitle}
           subtitle={t.parent.aiAdvisorSubtitle}
-          studentId={studentId}
-          parentContext={parentAiContext}
-          initialPrompt={initialPrompt}
-          onConsumeInitialPrompt={onConsumeInitialPrompt}
+          quickPrompts={[
+            ...(initialPrompt ? [initialPrompt] : []),
+            t.ai.quickPromptParent1,
+            t.ai.quickPromptParent2,
+          ]}
+          transientEntity={
+            activeReport
+              ? {
+                  type: "weekly_report",
+                  id: activeReport.id,
+                  label: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+                  sublabel: activeReport.title,
+                }
+              : undefined
+          }
+          testId="parent-weekly-report-agent-quick-launch"
         />
       </div>
     </div>

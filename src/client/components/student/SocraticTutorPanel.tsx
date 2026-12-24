@@ -157,6 +157,9 @@ interface SocraticTutorPanelProps {
   aiSettings: ClientAISettings;
   launchContext?: TutorLaunchContext | null;
   onConsumeLaunchContext?: () => void;
+  compact?: boolean;
+  initialSessionId?: string | null;
+  onSessionChange?: (sessionId: string | null) => void;
 }
 
 export function SocraticTutorPanel({
@@ -165,6 +168,9 @@ export function SocraticTutorPanel({
   aiSettings,
   launchContext,
   onConsumeLaunchContext,
+  compact = false,
+  initialSessionId,
+  onSessionChange,
 }: SocraticTutorPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -282,8 +288,13 @@ export function SocraticTutorPanel({
   );
 
   useEffect(() => {
-    void loadSessions();
-  }, [loadSessions]);
+    void loadSessions(initialSessionId ?? undefined);
+  }, [loadSessions, initialSessionId]);
+
+  const activeSessionIdVal = activeDetail?.session.id ?? null;
+  useEffect(() => {
+    onSessionChange?.(activeSessionIdVal);
+  }, [activeSessionIdVal, onSessionChange]);
 
   // Auto-reuse existing session or auto-create and activate new session on deep-link launchContext
   useEffect(() => {
@@ -625,9 +636,15 @@ export function SocraticTutorPanel({
     : undefined;
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
-      {/* Left Sidebar: Persistent Tutor Sessions */}
-      <aside className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs lg:col-span-4">
+    <div className={compact ? "flex h-full flex-col gap-3" : "grid gap-6 lg:grid-cols-12"}>
+      {/* Left Sidebar: Persistent Tutor Sessions (hidden in compact drawer mode in favor of inline selector) */}
+      <aside
+        className={
+          compact
+            ? "rounded-xl border border-[var(--student-soft-border)] bg-white p-2.5 shadow-2xs"
+            : "rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs lg:col-span-4"
+        }
+      >
         <div className="flex items-center justify-between gap-2 pb-3">
           <h2 className="text-sm font-bold text-slate-900">{t.student.tutorSessionsTitle}</h2>
           <button
@@ -784,7 +801,13 @@ export function SocraticTutorPanel({
       </aside>
 
       {/* Right Main Panel: Socratic Chat */}
-      <section className="flex min-h-[560px] flex-col rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs lg:col-span-8">
+      <section
+        className={
+          compact
+            ? "flex min-h-[360px] flex-1 flex-col rounded-xl border border-[var(--student-soft-border)] bg-white shadow-2xs"
+            : "flex min-h-[560px] flex-col rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs lg:col-span-8"
+        }
+      >
         <div className="border-b border-slate-100 p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="flex items-start gap-2.5">
