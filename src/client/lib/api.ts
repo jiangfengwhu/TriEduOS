@@ -22,18 +22,24 @@ import type {
   GenerateAssignmentAIResponse,
   GenerateLessonPlanRequest,
   GenerateLessonPlanResponse,
+  GenerateParentWeeklyReportRequest,
   GeneratePracticeRequest,
   GradebookResponse,
   HomeSchoolMessageItem,
+  HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   K12Stage,
   LessonPlanItem,
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
+  ParentChildHubResponse,
   ParentLinkCodeInfo,
+  ParentThreadsResponse,
+  ParentWeeklyReportItem,
   QuizAnswerItem,
   SchoolClassSummary,
+  SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
   SendTutorMessageResponse,
   StorageObjectSummary,
@@ -43,6 +49,8 @@ import type {
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
   SubmissionItem,
+  TeacherThreadsResponse,
+  ThreadMessagesResponse,
   TimetableSlot,
   TutorSessionDetail,
   TutorSessionItem,
@@ -648,6 +656,92 @@ export function deleteTutorSession(sessionId: string): Promise<{ deleted: boolea
 
 export function fetchStudentProgress(): Promise<StudentProgressResponse> {
   return requestJson<StudentProgressResponse>("/student/progress");
+}
+
+// -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
+
+export function fetchParentChildHub(studentId: string): Promise<ParentChildHubResponse> {
+  return requestJson<ParentChildHubResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/hub`,
+  );
+}
+
+export function listParentWeeklyReports(
+  studentId: string,
+): Promise<{ reports: ParentWeeklyReportItem[] }> {
+  return requestJson<{ reports: ParentWeeklyReportItem[] }>(
+    `/parent/children/${encodeURIComponent(studentId)}/reports`,
+  );
+}
+
+export function generateParentWeeklyReportApi(
+  studentId: string,
+  payload: GenerateParentWeeklyReportRequest,
+): Promise<{ report: ParentWeeklyReportItem }> {
+  return requestJson<{ report: ParentWeeklyReportItem }>(
+    `/parent/children/${encodeURIComponent(studentId)}/reports/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchParentThreads(studentId: string): Promise<ParentThreadsResponse> {
+  return requestJson<ParentThreadsResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/threads`,
+  );
+}
+
+export function fetchParentThreadMessages(
+  studentId: string,
+  teacherId: string,
+): Promise<ThreadMessagesResponse> {
+  return requestJson<ThreadMessagesResponse>(
+    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages`,
+  );
+}
+
+export function sendParentThreadMessageApi(
+  studentId: string,
+  teacherId: string,
+  payload: SendHomeSchoolThreadMessageRequest,
+): Promise<{ message: HomeSchoolThreadMessage }> {
+  return requestJson<{ message: HomeSchoolThreadMessage }>(
+    `/parent/children/${encodeURIComponent(studentId)}/threads/${encodeURIComponent(teacherId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchTeacherMessageThreads(classId?: string): Promise<TeacherThreadsResponse> {
+  const qs = classId ? `?classId=${encodeURIComponent(classId)}` : "";
+  return requestJson<TeacherThreadsResponse>(`/teacher/messages/threads${qs}`);
+}
+
+export function fetchTeacherThreadMessages(
+  studentId: string,
+  parentId: string,
+): Promise<ThreadMessagesResponse> {
+  return requestJson<ThreadMessagesResponse>(
+    `/teacher/messages/threads/${encodeURIComponent(studentId)}/${encodeURIComponent(parentId)}`,
+  );
+}
+
+export function sendTeacherThreadMessageApi(
+  studentId: string,
+  parentId: string,
+  payload: SendHomeSchoolThreadMessageRequest,
+): Promise<{ message: HomeSchoolThreadMessage }> {
+  return requestJson<{ message: HomeSchoolThreadMessage }>(
+    `/teacher/messages/threads/${encodeURIComponent(studentId)}/${encodeURIComponent(parentId)}`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function buildStorageDownloadUrl(key: string): string {

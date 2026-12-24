@@ -857,3 +857,203 @@ export interface StudentProgressResponse {
   };
   attendance: StudentAttendanceSummary;
 }
+
+// -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
+
+export interface ParentChildAssignmentItem {
+  id: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  courseId: string;
+  courseNameZh: string;
+  courseNameEn: string;
+  titleZh: string;
+  titleEn: string;
+  assignmentType: "homework" | "quiz";
+  dueAt: string;
+  maxScore: number;
+  status: "draft" | "published" | "closed";
+  submissionStatus: "pending" | "submitted" | "graded" | "late";
+  score: number | null;
+  feedback: string | null;
+  aiSuggestedScore: number | null;
+  aiFeedback: AIGradeSuggestion | null;
+  submittedAt: string | null;
+  gradedAt: string | null;
+}
+
+export interface ParentMistakeSubjectBreakdown {
+  subject: string;
+  total: number;
+  mastered: number;
+  reviewing: number;
+  unmastered: number;
+}
+
+export interface ParentTimelineEvent {
+  id: string;
+  type: "attendance" | "grade" | "announcement";
+  timestamp: string;
+  titleZh: string;
+  titleEn: string;
+  detailZh: string;
+  detailEn: string;
+  badgeZh: string;
+  badgeEn: string;
+  tone: "emerald" | "amber" | "rose" | "indigo" | "slate";
+}
+
+export interface ParentChildHubResponse {
+  child: {
+    studentId: string;
+    displayName: string;
+    displayNameEn: string;
+    relationship: "mother" | "father" | "guardian";
+    className: string;
+    classNameEn: string;
+  };
+  enrolledClasses: SchoolClassSummary[];
+  attendanceSummary: {
+    total: number;
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    rate: number;
+  };
+  attendanceRecords: AttendanceItem[];
+  assignmentSummary: {
+    total: number;
+    completed: number;
+    graded: number;
+    pending: number;
+    averageScore: number | null;
+  };
+  assignments: ParentChildAssignmentItem[];
+  mistakesSummary: {
+    total: number;
+    mastered: number;
+    reviewing: number;
+    unmastered: number;
+    masteryRate: number;
+    bySubject: ParentMistakeSubjectBreakdown[];
+  };
+  timetable: StudentTimetableSlot[];
+  announcements: AnnouncementItem[];
+  timeline: ParentTimelineEvent[];
+}
+
+export interface ParentWeeklyReportMetrics {
+  attendanceRate: number;
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+  excusedCount: number;
+  averageScore: number | null;
+  completedAssignments: number;
+  totalAssignments: number;
+  gradedAssignments: number;
+  totalMistakes: number;
+  masteredMistakes: number;
+  reviewingMistakes: number;
+  unmasteredMistakes: number;
+}
+
+export interface ParentWeeklyReportItem {
+  id: string;
+  studentUserId: string;
+  parentUserId: string;
+  locale: Locale;
+  weekStart: string;
+  weekEnd: string;
+  title: string;
+  summary: string;
+  highlights: string[];
+  weakPoints: string[];
+  studyHabits: string[];
+  parentTips: string[];
+  metricsSnapshot: ParentWeeklyReportMetrics;
+  aiProvider: string | null;
+  aiModel: string | null;
+  usedFallback: boolean;
+  createdAt: string;
+}
+
+export interface GenerateParentWeeklyReportRequest extends AIRequestProviderConfig {
+  weekStart?: string;
+  weekEnd?: string;
+}
+
+export interface HomeSchoolContactTeacher {
+  teacherId: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  subjects: string[];
+  unreadCount: number;
+  lastMessageAt: string | null;
+  lastMessagePreview: string | null;
+}
+
+export interface HomeSchoolContactParent {
+  parentId: string;
+  parentName: string;
+  parentNameEn: string;
+  parentEmail: string;
+  relationship: "mother" | "father" | "guardian";
+  studentId: string;
+  studentName: string;
+  studentNameEn: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  unreadCount: number;
+  lastMessageAt: string | null;
+  lastMessagePreview: string | null;
+}
+
+export interface HomeSchoolThreadMessage {
+  id: string;
+  classId: string | null;
+  studentUserId: string | null;
+  senderId: string;
+  senderName: string;
+  senderNameEn: string;
+  senderRole: UserRole;
+  recipientId: string;
+  recipientName: string;
+  recipientNameEn: string;
+  subject: string;
+  body: string;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface ParentThreadsResponse {
+  childId: string;
+  teachers: HomeSchoolContactTeacher[];
+  totalUnread: number;
+}
+
+export interface TeacherThreadsResponse {
+  contacts: HomeSchoolContactParent[];
+  totalUnread: number;
+}
+
+export interface ThreadMessagesResponse {
+  studentId: string;
+  counterpartId: string;
+  messages: HomeSchoolThreadMessage[];
+  markedReadCount: number;
+}
+
+export interface SendHomeSchoolThreadMessageRequest {
+  subject?: string;
+  body: string;
+  classId?: string | null;
+}
+

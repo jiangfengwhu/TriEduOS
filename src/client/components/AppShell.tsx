@@ -73,6 +73,7 @@ export function AppShell({
           { id: "classes", label: t.nav.teacher.classes, icon: <Users className="h-4 w-4" /> },
           { id: "grading", label: t.nav.teacher.grading, icon: <ClipboardCheck className="h-4 w-4" /> },
           { id: "admin", label: t.nav.teacher.admin, icon: <Megaphone className="h-4 w-4" /> },
+          { id: "messages", label: t.nav.teacher.messages, icon: <MessageSquareHeart className="h-4 w-4" /> },
         ]
       : role === "student"
         ? [
@@ -84,7 +85,8 @@ export function AppShell({
           ]
         : [
             { id: "overview", label: t.nav.parent.overview, icon: <TrendingUp className="h-4 w-4" /> },
-            { id: "attendance", label: t.nav.parent.attendanceNotices, icon: <Megaphone className="h-4 w-4" /> },
+            { id: "weekly-reports", label: t.nav.parent.weeklyReports, icon: <Sparkles className="h-4 w-4" /> },
+            { id: "attendance", label: t.nav.parent.attendanceNotices, icon: <Calendar className="h-4 w-4" /> },
             { id: "communication", label: t.nav.parent.communication, icon: <MessageSquareHeart className="h-4 w-4" /> },
           ];
 

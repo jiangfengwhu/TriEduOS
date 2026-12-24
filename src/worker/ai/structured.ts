@@ -12,6 +12,7 @@ import type {
   LessonPlanExercise,
   LessonPlanFlowStep,
   Locale,
+  ParentWeeklyReportMetrics,
   PracticeQuestionItem,
 } from "../../shared/types";
 import type { AIProviderRegistry } from "./registry";
@@ -970,6 +971,254 @@ export async function generateSocraticTutorReply(
 
   return {
     reply,
+    provider: aiResponse.provider,
+    model: aiResponse.model,
+    usedFallback: aiResponse.usedFallback,
+  };
+}
+
+// ==================== Phase 4: Parent AI Weekly Learning Report ====================
+
+export interface ParentWeeklyReportAIContext {
+  studentName: string;
+  studentNameEn: string;
+  classNames: string[];
+  weekStart: string;
+  weekEnd: string;
+  metrics: ParentWeeklyReportMetrics;
+  recentGradedNotes: string[];
+  weakKnowledgePoints: string[];
+  attendanceNotes: string[];
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  locale?: Locale;
+}
+
+export interface ParentWeeklyReportAIResult {
+  title: string;
+  summary: string;
+  highlights: string[];
+  weakPoints: string[];
+  studyHabits: string[];
+  parentTips: string[];
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+function buildFallbackWeeklyReport(
+  ctx: ParentWeeklyReportAIContext,
+  locale: Locale,
+): Omit<ParentWeeklyReportAIResult, "provider" | "model" | "usedFallback"> {
+  const m = ctx.metrics;
+  const studentDisplay = locale === "en" ? ctx.studentNameEn : ctx.studentName;
+  const periodShort = `${ctx.weekStart.slice(5)} ~ ${ctx.weekEnd.slice(5)}`;
+
+  if (locale === "en") {
+    const scoreText =
+      m.averageScore !== null
+        ? `an average graded score of ${m.averageScore}`
+        : "no newly graded assignments yet";
+    const highlights: string[] = [];
+    if (m.averageScore !== null && m.averageScore >= 85) {
+      highlights.push(
+        `Strong academic performance with an average score of ${m.averageScore} across ${m.gradedAssignments} graded task(s).`,
+      );
+    } else if (m.completedAssignments > 0) {
+      highlights.push(
+        `Completed ${m.completedAssignments} of ${m.totalAssignments} assigned homework/quiz tasks.`,
+      );
+    } else {
+      highlights.push(`Actively enrolled in ${ctx.classNames.join(", ") || "school classes"} and building weekly routines.`);
+    }
+    if (m.attendanceRate >= 85) {
+      highlights.push(`Consistent school attendance (${m.attendanceRate}% present rate).`);
+    }
+    if (m.masteredMistakes > 0) {
+      highlights.push(`Mastered ${m.masteredMistakes} mistake notebook entry(ies) through review.`);
+    }
+    if (ctx.recentGradedNotes[0]) {
+      highlights.push(`Recent teacher note: ${ctx.recentGradedNotes[0]}`);
+    }
+
+    const weakPoints: string[] = [];
+    if (ctx.weakKnowledgePoints.length > 0) {
+      for (const kp of ctx.weakKnowledgePoints.slice(0, 3)) {
+        weakPoints.push(`Needs reinforcement: ${kp}`);
+      }
+    } else if (m.unmasteredMistakes + m.reviewingMistakes > 0) {
+      weakPoints.push(
+        `${m.unmasteredMistakes + m.reviewingMistakes} mistake notebook item(s) still need review.`,
+      );
+    } else {
+      weakPoints.push("No urgent conceptual gaps recorded this week; keep steady practice.");
+    }
+    if (m.totalAssignments > m.completedAssignments) {
+      weakPoints.push(
+        `${m.totalAssignments - m.completedAssignments} pending assignment(s) remaining to submit.`,
+      );
+    }
+
+    const studyHabits: string[] = [
+      `Attendance record: ${m.presentCount} present, ${m.lateCount} late, ${m.absentCount} absent, ${m.excusedCount} excused (${m.attendanceRate}% on-time rate).`,
+      `Assignment completion: ${m.completedAssignments}/${m.totalAssignments} completed (${m.gradedAssignments} graded).`,
+      `Mistake review habit: ${m.masteredMistakes}/${m.totalMistakes} mastered, ${m.reviewingMistakes} reviewing, ${m.unmasteredMistakes} unmastered.`,
+    ];
+
+    const parentTips: string[] = [
+      `Spend 10–15 relaxed minutes asking ${studentDisplay} to teach you one key concept from this week in their own words.`,
+      ctx.weakKnowledgePoints[0]
+        ? `Revisit "${ctx.weakKnowledgePoints[0]}" together with one short worked example rather than extra worksheets.`
+        : `Celebrate effort and process first, then check upcoming homework deadlines together.`,
+      m.lateCount > 0 || m.absentCount > 0
+        ? `Review morning departure routines together to reduce rush and support calm, punctual arrivals.`
+        : `Acknowledge ${studentDisplay}'s punctual attendance and steady daily routine.`,
+    ];
+
+    return {
+      title: `${studentDisplay} Weekly Learning Report (${periodShort})`,
+      summary: `This week (${ctx.weekStart} to ${ctx.weekEnd}), ${studentDisplay} recorded ${scoreText}, completed ${m.completedAssignments}/${m.totalAssignments} assignments, and maintained a ${m.attendanceRate}% attendance rate. In the mistake notebook, ${m.masteredMistakes} of ${m.totalMistakes} entries are mastered (${m.reviewingMistakes} reviewing, ${m.unmasteredMistakes} unmastered).`,
+      highlights,
+      weakPoints,
+      studyHabits,
+      parentTips,
+    };
+  }
+
+  const scoreText =
+    m.averageScore !== null ? `已批改作业平均分 ${m.averageScore} 分` : "本周暂无新批改成绩";
+  const highlights: string[] = [];
+  if (m.averageScore !== null && m.averageScore >= 85) {
+    highlights.push(
+      `学业表现扎实，已批改 ${m.gradedAssignments} 项任务平均分达到 ${m.averageScore} 分。`,
+    );
+  } else if (m.completedAssignments > 0) {
+    highlights.push(`按节奏推进学习任务，已完成 ${m.completedAssignments}/${m.totalAssignments} 项作业与测验。`);
+  } else {
+    highlights.push(`已加入 ${ctx.classNames.join("、") || "所在班级"}，正在建立稳定的日常学习节奏。`);
+  }
+  if (m.attendanceRate >= 85) {
+    highlights.push(`出勤表现良好，近期准时出勤率达到 ${m.attendanceRate}%。`);
+  }
+  if (m.masteredMistakes > 0) {
+    highlights.push(`错题本已攻克 ${m.masteredMistakes} 道错题，体现出良好的复盘意识。`);
+  }
+  if (ctx.recentGradedNotes[0]) {
+    highlights.push(`近期作业反馈：${ctx.recentGradedNotes[0]}`);
+  }
+
+  const weakPoints: string[] = [];
+  if (ctx.weakKnowledgePoints.length > 0) {
+    for (const kp of ctx.weakKnowledgePoints.slice(0, 3)) {
+      weakPoints.push(`待巩固知识点：${kp}`);
+    }
+  } else if (m.unmasteredMistakes + m.reviewingMistakes > 0) {
+    weakPoints.push(
+      `错题本中仍有 ${m.unmasteredMistakes + m.reviewingMistakes} 道待巩固错题，建议周末安排复盘。`,
+    );
+  } else {
+    weakPoints.push("本周暂无明显知识薄弱项，可保持当前巩固节奏。");
+  }
+  if (m.totalAssignments > m.completedAssignments) {
+    weakPoints.push(`尚有 ${m.totalAssignments - m.completedAssignments} 项作业待提交，请注意截止时间。`);
+  }
+
+  const studyHabits: string[] = [
+    `考勤情况：出勤 ${m.presentCount} 次、迟到 ${m.lateCount} 次、缺勤 ${m.absentCount} 次、请假 ${m.excusedCount} 次（准时率 ${m.attendanceRate}%）。`,
+    `作业习惯：已完成 ${m.completedAssignments}/${m.totalAssignments} 项任务，其中 ${m.gradedAssignments} 项已获批改反馈。`,
+    `错题复盘：共 ${m.totalMistakes} 道错题，已掌握 ${m.masteredMistakes} 道、复习中 ${m.reviewingMistakes} 道、未掌握 ${m.unmasteredMistakes} 道。`,
+  ];
+
+  const parentTips: string[] = [
+    `周末可安排 15 分钟轻松亲子复盘，请${studentDisplay}用自己的话讲一遍本周学到的核心知识点，以教代学。`,
+    ctx.weakKnowledgePoints[0]
+      ? `针对「${ctx.weakKnowledgePoints[0]}」，和孩子一起看 1 道典型例题理清思路，避免盲目刷题。`
+      : `先肯定孩子本周的努力与进步，再一起核对下周作业与测验时间表。`,
+    m.lateCount > 0 || m.absentCount > 0
+      ? `近期有迟到或缺勤记录，建议提前一晚共同整理书包并预留充足出门时间。`
+      : `及时表扬孩子按时出勤的好习惯，帮助强化积极的校园归属感。`,
+  ];
+
+  return {
+    title: `${studentDisplay} 本周学情周报（${periodShort}）`,
+    summary: `本周（${ctx.weekStart} 至 ${ctx.weekEnd}），${studentDisplay}${scoreText}，共完成 ${m.completedAssignments}/${m.totalAssignments} 项作业任务，近期准时出勤率 ${m.attendanceRate}%。错题本共有 ${m.totalMistakes} 道记录，其中已掌握 ${m.masteredMistakes} 道、复习中 ${m.reviewingMistakes} 道、未掌握 ${m.unmasteredMistakes} 道。`,
+    highlights,
+    weakPoints,
+    studyHabits,
+    parentTips,
+  };
+}
+
+export async function generateParentWeeklyReport(
+  registry: AIProviderRegistry,
+  ctx: ParentWeeklyReportAIContext,
+): Promise<ParentWeeklyReportAIResult> {
+  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
+  const fallback = buildFallbackWeeklyReport(ctx, locale);
+
+  const systemPrompt =
+    locale === "en"
+      ? "You are TriEduOS AI Family Education Advisor. Write warm, plain-language, encouraging, and concrete weekly learning reports for K12 parents grounded strictly in the provided school data. Respond ONLY with a valid JSON object matching the exact schema."
+      : "你是 TriEduOS 家庭教育与学情分析专家。请严格基于提供的真实在校数据，用温暖、通俗易懂、不焦虑、可落地的简体中文为 K12 家长撰写学情周报。请严格只输出一个合法 JSON 对象，不要包含额外说明文字。";
+
+  const m = ctx.metrics;
+  const userPrompt = [
+    `Generate a structured parent-facing weekly learning report as JSON:`,
+    `- Student: ${locale === "en" ? ctx.studentNameEn : ctx.studentName}`,
+    `- Classes: ${ctx.classNames.join(", ") || "N/A"}`,
+    `- Period: ${ctx.weekStart} to ${ctx.weekEnd}`,
+    `- Attendance: ${m.presentCount} present, ${m.lateCount} late, ${m.absentCount} absent, ${m.excusedCount} excused (${m.attendanceRate}% rate)`,
+    ctx.attendanceNotes.length > 0 ? `- Attendance Notes: ${ctx.attendanceNotes.slice(0, 4).join(" | ")}` : "",
+    `- Assignments: ${m.completedAssignments}/${m.totalAssignments} completed, ${m.gradedAssignments} graded, average score: ${m.averageScore ?? "N/A"}`,
+    ctx.recentGradedNotes.length > 0 ? `- Teacher/AI Grading Feedback: ${ctx.recentGradedNotes.slice(0, 4).join(" | ")}` : "",
+    `- Mistake Notebook: total=${m.totalMistakes}, mastered=${m.masteredMistakes}, reviewing=${m.reviewingMistakes}, unmastered=${m.unmasteredMistakes}`,
+    ctx.weakKnowledgePoints.length > 0
+      ? `- Unmastered/Reviewing Knowledge Points: ${ctx.weakKnowledgePoints.slice(0, 5).join(" | ")}`
+      : "",
+    `JSON schema: {"title":"string","summary":"string","highlights":["string"],"weakPoints":["string"],"studyHabits":["string"],"parentTips":["string"]}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const aiResponse = await registry.chat({
+    provider: ctx.provider,
+    model: ctx.model,
+    apiKey: ctx.apiKey,
+    baseUrl: ctx.baseUrl,
+    role: "parent",
+    locale,
+    allowFallback: true,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+  });
+
+  const parsed = aiResponse.provider === "mock" ? null : extractJsonObject(aiResponse.reply);
+  if (!parsed) {
+    return {
+      ...fallback,
+      provider: aiResponse.provider,
+      model: aiResponse.model,
+      usedFallback: aiResponse.usedFallback,
+    };
+  }
+
+  return {
+    title:
+      typeof parsed.title === "string" && parsed.title.trim()
+        ? parsed.title.trim()
+        : fallback.title,
+    summary:
+      typeof parsed.summary === "string" && parsed.summary.trim()
+        ? parsed.summary.trim()
+        : fallback.summary,
+    highlights: toStringArray(parsed.highlights, fallback.highlights),
+    weakPoints: toStringArray(parsed.weakPoints, fallback.weakPoints),
+    studyHabits: toStringArray(parsed.studyHabits, fallback.studyHabits),
+    parentTips: toStringArray(parsed.parentTips, fallback.parentTips),
     provider: aiResponse.provider,
     model: aiResponse.model,
     usedFallback: aiResponse.usedFallback,

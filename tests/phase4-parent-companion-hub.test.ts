@@ -1,0 +1,638 @@
+import { afterEach, describe, expect, it } from "vitest";
+import type {
+  HomeSchoolThreadMessage,
+  ParentChildHubResponse,
+  ParentThreadsResponse,
+  ParentWeeklyReportItem,
+  TeacherThreadsResponse,
+  ThreadMessagesResponse,
+} from "../src/shared/types";
+import type { Env } from "../src/worker/env";
+import { createApp } from "../src/worker/index";
+import { createTestD1Database } from "./helpers/d1-sqlite";
+
+interface AuthResponse {
+  user: {
+    id: string;
+    role: "teacher" | "student" | "parent";
+    email: string;
+    displayName: string;
+  };
+  token: string;
+}
+
+describe("Phase 4: Parent Companion & Home-School Communication Hub (D1-backed)", () => {
+  const closers: Array<() => void> = [];
+
+  function makeTestEnv(): Env {
+    const { db, close } = createTestD1Database();
+    closers.push(close);
+    return {
+      APP_ENV: "test",
+      APP_DOMAIN: "297782.xyz",
+      AI_DEFAULT_PROVIDER: "mock",
+      DB: db,
+    };
+  }
+
+  afterEach(() => {
+    while (closers.length > 0) {
+      closers.pop()?.();
+    }
+  });
+
+  async function registerAndLogin(
+    app: ReturnType<typeof createApp>,
+    env: Env,
+    payload: { email: string; password: string; displayName: string; role: "teacher" | "student" | "parent" },
+  ): Promise<AuthResponse> {
+    const res = await app.request(
+      "/api/auth/register",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+      env,
+    );
+    expect(res.status).toBe(201);
+    return (await res.json()) as AuthResponse;
+  }
+
+  async function loginDemo(
+    app: ReturnType<typeof createApp>,
+    env: Env,
+    role: "teacher" | "student" | "parent",
+  ): Promise<AuthResponse> {
+    const res = await app.request(
+      "/api/auth/demo",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ role }),
+      },
+      env,
+    );
+    expect(res.status).toBe(200);
+    return (await res.json()) as AuthResponse;
+  }
+
+  function authHeaders(token: string) {
+    return {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    };
+  }
+
+  async function bindParentToStudent(
+    app: ReturnType<typeof createApp>,
+    env: Env,
+    studentToken: string,
+    parentToken: string,
+    relationship: "mother" | "father" | "guardian" = "mother",
+  ): Promise<void> {
+    const codeRes = await app.request(
+      "/api/parent-links/codes",
+      {
+        method: "POST",
+        headers: authHeaders(studentToken),
+        body: JSON.stringify({}),
+      },
+      env,
+    );
+    expect(codeRes.status).toBe(201);
+    const { linkCode } = (await codeRes.json()) as { linkCode: { code: string } };
+
+    const redeemRes = await app.request(
+      "/api/parent-links/redeem",
+      {
+        method: "POST",
+        headers: authHeaders(parentToken),
+        body: JSON.stringify({ code: linkCode.code, relationship }),
+      },
+      env,
+    );
+    expect(redeemRes.status).toBe(200);
+  }
+
+  it("returns real D1-backed child performance overview, mistake mastery, timetable, notices, and unified timeline", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+
+    const parent = await loginDemo(app, env, "parent");
+
+    const hubRes = await app.request(
+      "/api/parent/children/usr_student_01/hub",
+      {
+        headers: authHeaders(parent.token),
+      },
+      env,
+    );
+    expect(hubRes.status).toBe(200);
+    const hub = (await hubRes.json()) as ParentChildHubResponse;
+
+    expect(hub.child.studentId).toBe("usr_student_01");
+    expect(hub.enrolledClasses.length).toBeGreaterThanOrEqual(1);
+
+    // Attendance summary matches seeded data (2 present, 1 late)
+    expect(hub.attendanceSummary.total).toBe(3);
+    expect(hub.attendanceSummary.present).toBe(2);
+    expect(hub.attendanceSummary.late).toBe(1);
+    expect(hub.attendanceRecords.length).toBe(3);
+
+    // Assignments & graded feedback
+    expect(hub.assignments.length).toBeGreaterThanOrEqual(3);
+    expect(hub.assignmentSummary.graded).toBe(1);
+    expect(hub.assignmentSummary.averageScore).toBe(94);
+    const gradedAsg = hub.assignments.find((a) => a.id === "asg_01");
+    expect(gradedAsg?.score).toBe(94);
+    expect(gradedAsg?.feedback).toContain("思路清晰");
+
+    // Mistake mastery summary (seeded 2 mistakes: 1 reviewing, 1 unmastered)
+    expect(hub.mistakesSummary.total).toBe(2);
+    expect(hub.mistakesSummary.reviewing).toBe(1);
+    expect(hub.mistakesSummary.unmastered).toBe(1);
+    expect(hub.mistakesSummary.bySubject.length).toBe(2);
+
+    // Timetable & announcements
+    expect(hub.timetable.length).toBeGreaterThanOrEqual(5);
+    expect(hub.announcements.length).toBeGreaterThanOrEqual(2);
+
+    // Unified chronological timeline combines attendance, grades, and announcements
+    const eventTypes = new Set(hub.timeline.map((e) => e.type));
+    expect(eventTypes.has("attendance")).toBe(true);
+    expect(eventTypes.has("grade")).toBe(true);
+    expect(eventTypes.has("announcement")).toBe(true);
+    for (let i = 1; i < hub.timeline.length; i += 1) {
+      expect(hub.timeline[i - 1].timestamp >= hub.timeline[i].timestamp).toBe(true);
+    }
+  });
+
+  it("supports multi-child switching with isolated per-child data", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+
+    const teacher = await registerAndLogin(app, env, {
+      email: "t.multi@test.edu",
+      password: "Password123!",
+      displayName: "张老师",
+      role: "teacher",
+    });
+    const childA = await registerAndLogin(app, env, {
+      email: "child.a@test.edu",
+      password: "Password123!",
+      displayName: "小明",
+      role: "student",
+    });
+    const childB = await registerAndLogin(app, env, {
+      email: "child.b@test.edu",
+      password: "Password123!",
+      displayName: "小红",
+      role: "student",
+    });
+    const parent = await registerAndLogin(app, env, {
+      email: "parent.multi@test.edu",
+      password: "Password123!",
+      displayName: "多孩家长",
+      role: "parent",
+    });
+
+    // Teacher creates a class and enrolls childA only
+    const clsRes = await app.request(
+      "/api/classes",
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({ className: "七年级（1）班", gradeLevel: 7, subject: "数学" }),
+      },
+      env,
+    );
+    expect(clsRes.status).toBe(201);
+    const { class: createdClass, inviteCode } = (await clsRes.json()) as {
+      class: { id: string };
+      inviteCode: { code: string };
+    };
+
+    const joinRes = await app.request(
+      "/api/classes/join",
+      {
+        method: "POST",
+        headers: authHeaders(childA.token),
+        body: JSON.stringify({ code: inviteCode.code }),
+      },
+      env,
+    );
+    expect(joinRes.status).toBe(200);
+
+    // Record attendance for childA
+    const attRes = await app.request(
+      `/api/classes/${createdClass.id}/attendance/bulk`,
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          recordDate: "2026-12-23",
+          records: [{ studentUserId: childA.user.id, status: "present", noteZh: "表现优秀" }],
+        }),
+      },
+      env,
+    );
+    expect(attRes.status).toBe(200);
+
+    // Bind parent to both childA and childB
+    await bindParentToStudent(app, env, childA.token, parent.token, "mother");
+    await bindParentToStudent(app, env, childB.token, parent.token, "mother");
+
+    const childrenRes = await app.request(
+      "/api/parent/children",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(childrenRes.status).toBe(200);
+    const { children } = (await childrenRes.json()) as { children: Array<{ studentId: string }> };
+    expect(children.length).toBe(2);
+
+    const hubA = (await (
+      await app.request(`/api/parent/children/${childA.user.id}/hub`, {
+        headers: authHeaders(parent.token),
+      }, env)
+    ).json()) as ParentChildHubResponse;
+    const hubB = (await (
+      await app.request(`/api/parent/children/${childB.user.id}/hub`, {
+        headers: authHeaders(parent.token),
+      }, env)
+    ).json()) as ParentChildHubResponse;
+
+    expect(hubA.attendanceSummary.total).toBe(1);
+    expect(hubA.enrolledClasses.length).toBe(1);
+    expect(hubB.attendanceSummary.total).toBe(0);
+    expect(hubB.enrolledClasses.length).toBe(0);
+  });
+
+  it("generates, persists, lists, and retrieves AI weekly learning reports in zh-CN and en", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+
+    const parent = await loginDemo(app, env, "parent");
+
+    // 1. Seeded report exists
+    const initialListRes = await app.request(
+      "/api/parent/children/usr_student_01/reports",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(initialListRes.status).toBe(200);
+    const initialList = (await initialListRes.json()) as { reports: ParentWeeklyReportItem[] };
+    expect(initialList.reports.length).toBe(1);
+    expect(initialList.reports[0].id).toBe("pwr_demo_01");
+
+    // 2. Generate a new English weekly report via mock AI provider
+    const genEnRes = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "en",
+          weekStart: "2026-12-17",
+          weekEnd: "2026-12-23",
+        }),
+      },
+      env,
+    );
+    expect(genEnRes.status).toBe(201);
+    const { report: enReport } = (await genEnRes.json()) as { report: ParentWeeklyReportItem };
+    expect(enReport.locale).toBe("en");
+    expect(enReport.studentUserId).toBe("usr_student_01");
+    expect(enReport.title).toContain("Weekly Learning Report");
+    expect(enReport.highlights.length).toBeGreaterThan(0);
+    expect(enReport.weakPoints.length).toBeGreaterThan(0);
+    expect(enReport.studyHabits.length).toBeGreaterThan(0);
+    expect(enReport.parentTips.length).toBeGreaterThan(0);
+    expect(enReport.metricsSnapshot.averageScore).toBe(94);
+    expect(enReport.metricsSnapshot.totalMistakes).toBe(2);
+
+    // 3. Generate a zh-CN report
+    const genZhRes = await app.request(
+      "/api/parent/children/usr_student_01/reports/generate",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          provider: "mock",
+          locale: "zh-CN",
+        }),
+      },
+      env,
+    );
+    expect(genZhRes.status).toBe(201);
+    const { report: zhReport } = (await genZhRes.json()) as { report: ParentWeeklyReportItem };
+    expect(zhReport.locale).toBe("zh-CN");
+    expect(zhReport.title).toContain("学情周报");
+
+    // 4. List returns all 3 reports & GET /:reportId retrieves individual report
+    const listAfterRes = await app.request(
+      "/api/parent/children/usr_student_01/reports",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(listAfterRes.status).toBe(200);
+    const { reports } = (await listAfterRes.json()) as { reports: ParentWeeklyReportItem[] };
+    expect(reports.length).toBe(3);
+
+    const getSingleRes = await app.request(
+      `/api/parent/children/usr_student_01/reports/${enReport.id}`,
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(getSingleRes.status).toBe(200);
+    const { report: fetched } = (await getSingleRes.json()) as { report: ParentWeeklyReportItem };
+    expect(fetched.id).toBe(enReport.id);
+    expect(fetched.summary).toBe(enReport.summary);
+  });
+
+  it("supports two-way Home-School Messaging with unread counts and read receipts", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+
+    const parent = await loginDemo(app, env, "parent");
+    const teacher = await loginDemo(app, env, "teacher");
+
+    // 1. Parent lists eligible teachers for usr_student_01 (usr_teacher_01 + usr_teacher_02)
+    const parentThreadsRes = await app.request(
+      "/api/parent/children/usr_student_01/threads",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(parentThreadsRes.status).toBe(200);
+    const parentThreads = (await parentThreadsRes.json()) as ParentThreadsResponse;
+    expect(parentThreads.teachers.length).toBeGreaterThanOrEqual(2);
+    const msLin = parentThreads.teachers.find((t) => t.teacherId === "usr_teacher_01");
+    expect(msLin).toBeDefined();
+    expect(msLin!.unreadCount).toBe(1); // seeded msg_01 from usr_teacher_01
+
+    // 2. Parent opens thread -> marks incoming message as read
+    const openParentRes = await app.request(
+      "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages",
+      { headers: authHeaders(parent.token) },
+      env,
+    );
+    expect(openParentRes.status).toBe(200);
+    const openParent = (await openParentRes.json()) as ThreadMessagesResponse;
+    expect(openParent.markedReadCount).toBe(1);
+    expect(openParent.messages.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Parent sends a new message to usr_teacher_01
+    const parentSendRes = await app.request(
+      "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages",
+      {
+        method: "POST",
+        headers: authHeaders(parent.token),
+        body: JSON.stringify({
+          subject: "周末物理实验咨询",
+          body: "林老师您好，宇涵浮力实验报告需要补充哪些误差分析？",
+        }),
+      },
+      env,
+    );
+    expect(parentSendRes.status).toBe(201);
+    const { message: sentByParent } = (await parentSendRes.json()) as {
+      message: HomeSchoolThreadMessage;
+    };
+    expect(sentByParent.senderId).toBe("usr_parent_01");
+    expect(sentByParent.recipientId).toBe("usr_teacher_01");
+
+    // 4. Teacher sees bound parent in /api/teacher/messages/threads with unread count
+    const teacherThreadsRes = await app.request(
+      "/api/teacher/messages/threads",
+      { headers: authHeaders(teacher.token) },
+      env,
+    );
+    expect(teacherThreadsRes.status).toBe(200);
+    const teacherThreads = (await teacherThreadsRes.json()) as TeacherThreadsResponse;
+    const parentContact = teacherThreads.contacts.find(
+      (c) => c.parentId === "usr_parent_01" && c.studentId === "usr_student_01",
+    );
+    expect(parentContact).toBeDefined();
+    expect(parentContact!.unreadCount).toBeGreaterThanOrEqual(1);
+
+    // 5. Teacher reads thread -> marks parent's messages as read, then replies
+    const openTeacherRes = await app.request(
+      "/api/teacher/messages/threads/usr_student_01/usr_parent_01",
+      { headers: authHeaders(teacher.token) },
+      env,
+    );
+    expect(openTeacherRes.status).toBe(200);
+    const openTeacher = (await openTeacherRes.json()) as ThreadMessagesResponse;
+    expect(openTeacher.markedReadCount).toBeGreaterThanOrEqual(1);
+
+    const teacherReplyRes = await app.request(
+      "/api/teacher/messages/threads/usr_student_01/usr_parent_01",
+      {
+        method: "POST",
+        headers: authHeaders(teacher.token),
+        body: JSON.stringify({
+          subject: "Re: 周末物理实验咨询",
+          body: "家长您好，重点补充弹簧测力计读数误差与排开液体体积估算即可！",
+        }),
+      },
+      env,
+    );
+    expect(teacherReplyRes.status).toBe(201);
+
+    // 6. Parent now sees 1 unread message from teacher
+    const parentThreadsAfter = (await (
+      await app.request(
+        "/api/parent/children/usr_student_01/threads",
+        { headers: authHeaders(parent.token) },
+        env,
+      )
+    ).json()) as ParentThreadsResponse;
+    const msLinAfter = parentThreadsAfter.teachers.find((t) => t.teacherId === "usr_teacher_01");
+    expect(msLinAfter?.unreadCount).toBe(1);
+  });
+
+  it("enforces strict 401 Unauthorized and 403 Forbidden ownership isolation boundaries", async () => {
+    const app = createApp();
+    const env = makeTestEnv();
+
+    // 1. Unauthenticated requests -> 401
+    for (const [method, url] of [
+      ["GET", "/api/parent/children/usr_student_01/hub"],
+      ["GET", "/api/parent/children/usr_student_01/reports"],
+      ["POST", "/api/parent/children/usr_student_01/reports/generate"],
+      ["GET", "/api/parent/children/usr_student_01/threads"],
+      ["GET", "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages"],
+      ["POST", "/api/parent/children/usr_student_01/threads/usr_teacher_01/messages"],
+      ["GET", "/api/teacher/messages/threads"],
+      ["GET", "/api/teacher/messages/threads/usr_student_01/usr_parent_01"],
+      ["POST", "/api/teacher/messages/threads/usr_student_01/usr_parent_01"],
+    ] as const) {
+      const res = await app.request(url, { method }, env);
+      expect(res.status, `${method} ${url} should return 401`).toBe(401);
+    }
+
+    const demoParent = await loginDemo(app, env, "parent");
+    const demoStudent = await loginDemo(app, env, "student");
+    const demoTeacher = await loginDemo(app, env, "teacher");
+
+    const unrelatedTeacher = await registerAndLogin(app, env, {
+      email: "unrelated.teacher@test.edu",
+      password: "Password123!",
+      displayName: "外班老师",
+      role: "teacher",
+    });
+    const unrelatedParent = await registerAndLogin(app, env, {
+      email: "unrelated.parent@test.edu",
+      password: "Password123!",
+      displayName: "外班家长",
+      role: "parent",
+    });
+
+    // 2. Wrong role -> 403
+    expect(
+      (
+        await app.request(
+          "/api/parent/children/usr_student_01/hub",
+          { headers: authHeaders(demoStudent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/parent/children/usr_student_01/reports",
+          { headers: authHeaders(demoTeacher.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/teacher/messages/threads",
+          { headers: authHeaders(demoParent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/teacher/messages/threads",
+          { headers: authHeaders(demoStudent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 3. Parent cannot access unbound child (usr_student_02 is NOT linked to usr_parent_01) -> 403
+    expect(
+      (
+        await app.request(
+          "/api/parent/children/usr_student_02/hub",
+          { headers: authHeaders(demoParent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/parent/children/usr_student_02/reports/generate",
+          {
+            method: "POST",
+            headers: authHeaders(demoParent.token),
+            body: JSON.stringify({ provider: "mock" }),
+          },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/parent/children/usr_student_02/threads",
+          { headers: authHeaders(demoParent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 4. Parent cannot view/message a teacher who does NOT teach their bound child's classes -> 403
+    expect(
+      (
+        await app.request(
+          `/api/parent/children/usr_student_01/threads/${unrelatedTeacher.user.id}/messages`,
+          { headers: authHeaders(demoParent.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          `/api/parent/children/usr_student_01/threads/${unrelatedTeacher.user.id}/messages`,
+          {
+            method: "POST",
+            headers: authHeaders(demoParent.token),
+            body: JSON.stringify({ body: "Should be blocked" }),
+          },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 5. Unrelated teacher cannot view/message usr_parent_01 (doesn't teach usr_student_01) -> 403
+    expect(
+      (
+        await app.request(
+          "/api/teacher/messages/threads/usr_student_01/usr_parent_01",
+          { headers: authHeaders(unrelatedTeacher.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request(
+          "/api/teacher/messages/threads/usr_student_01/usr_parent_01",
+          {
+            method: "POST",
+            headers: authHeaders(unrelatedTeacher.token),
+            body: JSON.stringify({ body: "Should be blocked" }),
+          },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 6. Teacher cannot message an UNBOUND parent for a student in their class -> 403
+    expect(
+      (
+        await app.request(
+          `/api/teacher/messages/threads/usr_student_01/${unrelatedParent.user.id}`,
+          {
+            method: "POST",
+            headers: authHeaders(demoTeacher.token),
+            body: JSON.stringify({ body: "Parent not linked to student" }),
+          },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+
+    // 7. Teacher cannot filter /api/teacher/messages/threads by a class they do not own -> 403
+    expect(
+      (
+        await app.request(
+          "/api/teacher/messages/threads?classId=cls_mid_8a",
+          { headers: authHeaders(unrelatedTeacher.token) },
+          env,
+        )
+      ).status,
+    ).toBe(403);
+  });
+});
