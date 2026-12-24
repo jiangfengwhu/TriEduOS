@@ -26,7 +26,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
-import { ParentLinkChildCard } from "./ParentLinkChildCard";
+import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 interface ParentTimetableNoticesPanelProps {
   hub: ParentChildHubResponse | null;
@@ -232,14 +232,7 @@ export function ParentTimetableNoticesPanel({
   }
 
   if (!hub || hasLinkedChild === false) {
-    if (onChildLinked) {
-      return <ParentLinkChildCard onChildLinked={onChildLinked} />;
-    }
-    return (
-      <section className="rounded-2xl border border-amber-200 bg-amber-50/50 p-5 text-sm text-amber-900">
-        {t.parent.noLinkedChildren}
-      </section>
-    );
+    return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
 
   const groupedTimetable = ORDERED_DAYS.map((day) => ({

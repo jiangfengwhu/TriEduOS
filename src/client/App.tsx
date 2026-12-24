@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
   AIProvidersResponse,
   AuthUser,
@@ -6,11 +6,7 @@ import type {
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../shared/types";
-import { AIProviderModal } from "./components/AIProviderModal";
 import { AppShell } from "./components/AppShell";
-import { AuthScreen } from "./components/AuthScreen";
-import { ChangePasswordModal } from "./components/ChangePasswordModal";
-import { ReAuthModal } from "./components/ReAuthModal";
 import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
@@ -29,11 +25,38 @@ import {
   setUnauthorizedHandler,
 } from "./lib/api";
 import { getLocalizedErrorMessage } from "./lib/errors";
+import {
+  clearInFlightRequests,
+  isMessagingTabActiveForRole,
+  mergeChildUnreadCounts,
+  runInFlightDedup,
+  shouldSkipDuplicateChildWorkspaceFetch,
+  subscribeWindowResume,
+} from "./lib/polling";
 import { isAbortError } from "./lib/useAsyncResource";
 import { ThemeProvider } from "./theme/context";
-import { ParentWorkspace } from "./views/ParentWorkspace";
-import { StudentWorkspace } from "./views/StudentWorkspace";
-import { TeacherWorkspace } from "./views/TeacherWorkspace";
+
+const LazyAuthScreen = lazy(() =>
+  import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
+);
+const LazyTeacherWorkspace = lazy(() =>
+  import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace })),
+);
+const LazyStudentWorkspace = lazy(() =>
+  import("./views/StudentWorkspace").then((m) => ({ default: m.StudentWorkspace })),
+);
+const LazyParentWorkspace = lazy(() =>
+  import("./views/ParentWorkspace").then((m) => ({ default: m.ParentWorkspace })),
+);
+const LazyAIProviderModal = lazy(() =>
+  import("./components/AIProviderModal").then((m) => ({ default: m.AIProviderModal })),
+);
+const LazyChangePasswordModal = lazy(() =>
+  import("./components/ChangePasswordModal").then((m) => ({ default: m.ChangePasswordModal })),
+);
+const LazyReAuthModal = lazy(() =>
+  import("./components/ReAuthModal").then((m) => ({ default: m.ReAuthModal })),
+);
 
 function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
   if (role === "student" || role === "parent") return role;
@@ -42,6 +65,9 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
 
 function TriEduOSAppInner() {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
@@ -78,10 +104,14 @@ function TriEduOSAppInner() {
   const unreadAbortRef = useRef<AbortController | null>(null);
   const workspaceSeqRef = useRef(0);
   const unreadSeqRef = useRef(0);
+  const syncedChildIdRef = useRef<string | null>(null);
+  const unreadByChildRef = useRef<Record<string, number>>({});
+  unreadByChildRef.current = unreadByChild;
   const authUserRef = useRef<AuthUser | null>(null);
   authUserRef.current = authUser;
 
   const role: WorkspaceRole = authUser ? toWorkspaceRole(authUser.role) : "teacher";
+  const isMessagingTabActive = isMessagingTabActiveForRole(role, activeTab);
 
   // Sync semantic role theme on document root
   useEffect(() => {
@@ -95,6 +125,7 @@ function TriEduOSAppInner() {
     setUnauthorizedHandler(() => {
       workspaceAbortRef.current?.abort();
       unreadAbortRef.current?.abort();
+      clearInFlightRequests();
       if (authUserRef.current) {
         setReauthRequired(true);
       } else {
@@ -106,33 +137,34 @@ function TriEduOSAppInner() {
     };
   }, []);
 
-  const loadWorkspace = useCallback(
-    async (targetRole: WorkspaceRole, studentId?: string) => {
-      workspaceAbortRef.current?.abort();
-      const controller = new AbortController();
-      workspaceAbortRef.current = controller;
-      const seq = ++workspaceSeqRef.current;
+  const loadWorkspace = useCallback(async (targetRole: WorkspaceRole, studentId?: string) => {
+    workspaceAbortRef.current?.abort();
+    const controller = new AbortController();
+    workspaceAbortRef.current = controller;
+    const seq = ++workspaceSeqRef.current;
 
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await fetchWorkspace(targetRole, studentId, controller.signal);
-        if (seq !== workspaceSeqRef.current || controller.signal.aborted) return;
-        setDashboard(data);
-        if (targetRole === "parent" && data.childSummary && !studentId) {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await fetchWorkspace(targetRole, studentId, controller.signal);
+      if (seq !== workspaceSeqRef.current || controller.signal.aborted) return;
+      setDashboard(data);
+      if (targetRole === "parent") {
+        const resolvedChildId = studentId ?? data.childSummary?.studentId ?? null;
+        syncedChildIdRef.current = resolvedChildId;
+        if (data.childSummary && !studentId) {
           setSelectedChildId(data.childSummary.studentId);
         }
-      } catch (err) {
-        if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
-        setError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
-      } finally {
-        if (seq === workspaceSeqRef.current && !controller.signal.aborted) {
-          setLoading(false);
-        }
       }
-    },
-    [t],
-  );
+    } catch (err) {
+      if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
+      setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
+    } finally {
+      if (seq === workspaceSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   // Bootstrap session on initial load
   useEffect(() => {
@@ -154,10 +186,20 @@ function TriEduOSAppInner() {
   useEffect(() => {
     if (!authUserId || !authUserRole) {
       workspaceAbortRef.current?.abort();
+      syncedChildIdRef.current = null;
       setDashboard(null);
       return;
     }
     const targetRole = toWorkspaceRole(authUserRole);
+    if (
+      shouldSkipDuplicateChildWorkspaceFetch(
+        targetRole,
+        selectedChildId,
+        syncedChildIdRef.current,
+      )
+    ) {
+      return;
+    }
     void loadWorkspace(targetRole, targetRole === "parent" ? selectedChildId : undefined);
     return () => {
       workspaceAbortRef.current?.abort();
@@ -172,9 +214,8 @@ function TriEduOSAppInner() {
     const seq = ++unreadSeqRef.current;
 
     try {
-      const notifPromise = fetchNotificationsApi(
-        { unreadOnly: true, limit: 1 },
-        controller.signal,
+      const notifPromise = runInFlightDedup("unread-notifications", () =>
+        fetchNotificationsApi({ unreadOnly: true, limit: 1 }, controller.signal),
       )
         .then((res) => {
           if (!controller.signal.aborted && seq === unreadSeqRef.current) {
@@ -187,15 +228,21 @@ function TriEduOSAppInner() {
 
       if (targetRole === "parent") {
         const [res] = await Promise.all([
-          fetchParentUnreadSummary(controller.signal),
+          runInFlightDedup("parent-unread-summary", () =>
+            fetchParentUnreadSummary(controller.signal),
+          ),
           notifPromise,
         ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
         setUnreadMessageCount(res.totalUnread);
-        setUnreadByChild(res.unreadByChild ?? {});
+        const nextByChild = res.unreadByChild ?? {};
+        unreadByChildRef.current = nextByChild;
+        setUnreadByChild(nextByChild);
       } else if (targetRole === "teacher") {
         const [res] = await Promise.all([
-          fetchTeacherMessageThreads(undefined, controller.signal),
+          runInFlightDedup("teacher-threads:all", () =>
+            fetchTeacherMessageThreads(undefined, controller.signal),
+          ),
           notifPromise,
         ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
@@ -204,6 +251,7 @@ function TriEduOSAppInner() {
         await notifPromise;
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
         setUnreadMessageCount(0);
+        unreadByChildRef.current = {};
         setUnreadByChild({});
       }
     } catch {
@@ -214,11 +262,20 @@ function TriEduOSAppInner() {
   useEffect(() => {
     if (!authUser || reauthRequired) {
       unreadAbortRef.current?.abort();
+      clearInFlightRequests();
       if (!authUser) {
         setUnreadMessageCount(0);
         setUnreadNotificationCount(0);
+        unreadByChildRef.current = {};
         setUnreadByChild({});
       }
+      return;
+    }
+
+    // Pause top-level unread polling and focus/visibility listener while the active
+    // home-school messaging panel handles live syncing and reports unread counts directly.
+    if (isMessagingTabActive) {
+      unreadAbortRef.current?.abort();
       return;
     }
 
@@ -229,22 +286,16 @@ function TriEduOSAppInner() {
       void refreshUnreadCount(role);
     }, 30000);
 
-    const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === "visible") {
-        void refreshUnreadCount(role);
-      }
-    };
-
-    window.addEventListener("focus", handleVisibilityOrFocus);
-    document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    const unsubscribeResume = subscribeWindowResume(() => {
+      void refreshUnreadCount(role);
+    }, 1500);
 
     return () => {
       unreadAbortRef.current?.abort();
       window.clearInterval(intervalId);
-      window.removeEventListener("focus", handleVisibilityOrFocus);
-      document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      unsubscribeResume();
     };
-  }, [authUser, reauthRequired, role, refreshUnreadCount]);
+  }, [authUser, reauthRequired, role, isMessagingTabActive, refreshUnreadCount]);
 
   // Load server-side AI provider health only when authenticated as teacher
   useEffect(() => {
@@ -267,12 +318,21 @@ function TriEduOSAppInner() {
     };
   }, [authUser, reauthRequired, role]);
 
+  const handleParentChildUnreadChange = useCallback((studentId: string, childUnread: number) => {
+    const merged = mergeChildUnreadCounts(unreadByChildRef.current, studentId, childUnread);
+    unreadByChildRef.current = merged.unreadByChild;
+    setUnreadByChild(merged.unreadByChild);
+    setUnreadMessageCount(merged.totalUnread);
+  }, []);
+
   function handleSaveAISettings(next: ClientAISettings) {
     setAISettings(next);
     saveClientAISettings(next);
   }
 
   function handleAuthenticated(user: AuthUser) {
+    clearInFlightRequests();
+    syncedChildIdRef.current = null;
     setSessionExpired(false);
     setReauthRequired(false);
     setError(null);
@@ -283,6 +343,7 @@ function TriEduOSAppInner() {
   }
 
   function handleReauthenticated(user: AuthUser) {
+    clearInFlightRequests();
     setReauthRequired(false);
     setSessionExpired(false);
     setError(null);
@@ -306,6 +367,8 @@ function TriEduOSAppInner() {
   async function handleSignOut() {
     workspaceAbortRef.current?.abort();
     unreadAbortRef.current?.abort();
+    clearInFlightRequests();
+    syncedChildIdRef.current = null;
     try {
       await logoutAccount();
     } catch {
@@ -322,6 +385,8 @@ function TriEduOSAppInner() {
       setChangePasswordOpen(false);
       setUnreadMessageCount(0);
       setUnreadNotificationCount(0);
+      unreadByChildRef.current = {};
+      setUnreadByChild({});
       setError(null);
     }
   }
@@ -350,11 +415,23 @@ function TriEduOSAppInner() {
 
   if (!authUser) {
     return (
-      <AuthScreen
-        onAuthenticated={handleAuthenticated}
-        sessionExpired={sessionExpired}
-        onDismissSessionExpired={() => setSessionExpired(false)}
-      />
+      <ErrorBoundary>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[var(--surface-canvas)] p-6">
+              <div className="mx-auto max-w-6xl">
+                <WorkspaceSkeleton />
+              </div>
+            </div>
+          }
+        >
+          <LazyAuthScreen
+            onAuthenticated={handleAuthenticated}
+            sessionExpired={sessionExpired}
+            onDismissSessionExpired={() => setSessionExpired(false)}
+          />
+        </Suspense>
+      </ErrorBoundary>
     );
   }
 
@@ -402,87 +479,100 @@ function TriEduOSAppInner() {
         </div>
       ) : dashboard ? (
         <ErrorBoundary
-          key={`${role}-${activeTab}`}
+          key={`${role}-${authUser.id}`}
           onReset={() => void loadWorkspace(role, selectedChildId)}
         >
-          {role === "teacher" && (
-            <TeacherWorkspace
-              activeTab={activeTab}
-              dashboard={dashboard}
-              aiSettings={aiSettings}
-              onRefresh={() => loadWorkspace("teacher")}
-              onChangeTab={setActiveTab}
-              onUnreadChange={setUnreadMessageCount}
-            />
-          )}
-          {role === "student" && (
-            <StudentWorkspace
-              activeTab={activeTab}
-              dashboard={dashboard}
-              aiSettings={aiSettings}
-              onRefresh={() => loadWorkspace("student")}
-              onChangeTab={setActiveTab}
-              pendingJoinCode={pendingJoinCode}
-              onConsumeJoinCode={() => {
-                setPendingJoinCode(null);
-                try {
-                  window.sessionStorage.removeItem("triedu:pendingJoinCode");
-                  const url = new URL(window.location.href);
-                  if (url.searchParams.has("joinCode")) {
-                    url.searchParams.delete("joinCode");
-                    window.history.replaceState({}, "", url.toString());
+          <Suspense fallback={<WorkspaceSkeleton />}>
+            {role === "teacher" && (
+              <LazyTeacherWorkspace
+                activeTab={activeTab}
+                dashboard={dashboard}
+                aiSettings={aiSettings}
+                onRefresh={() => loadWorkspace("teacher")}
+                onChangeTab={setActiveTab}
+                onUnreadChange={setUnreadMessageCount}
+              />
+            )}
+            {role === "student" && (
+              <LazyStudentWorkspace
+                activeTab={activeTab}
+                dashboard={dashboard}
+                aiSettings={aiSettings}
+                onRefresh={() => loadWorkspace("student")}
+                onChangeTab={setActiveTab}
+                pendingJoinCode={pendingJoinCode}
+                onConsumeJoinCode={() => {
+                  setPendingJoinCode(null);
+                  try {
+                    window.sessionStorage.removeItem("triedu:pendingJoinCode");
+                    const url = new URL(window.location.href);
+                    if (url.searchParams.has("joinCode")) {
+                      url.searchParams.delete("joinCode");
+                      window.history.replaceState({}, "", url.toString());
+                    }
+                  } catch {
+                    // ignore
                   }
-                } catch {
-                  // ignore
-                }
-              }}
-            />
-          )}
-          {role === "parent" && (
-            <ParentWorkspace
-              activeTab={activeTab}
-              dashboard={dashboard}
-              aiSettings={aiSettings}
-              selectedChildId={selectedChildId}
-              onSelectChild={(studentId) => setSelectedChildId(studentId)}
-              onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
-              onChangeTab={setActiveTab}
-              onUnreadChange={setUnreadMessageCount}
-              unreadByChild={unreadByChild}
-              onRefreshUnread={() => void refreshUnreadCount("parent")}
-            />
-          )}
+                }}
+              />
+            )}
+            {role === "parent" && (
+              <LazyParentWorkspace
+                activeTab={activeTab}
+                dashboard={dashboard}
+                aiSettings={aiSettings}
+                selectedChildId={selectedChildId}
+                onSelectChild={(studentId) => setSelectedChildId(studentId)}
+                onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
+                onChangeTab={setActiveTab}
+                onUnreadChange={setUnreadMessageCount}
+                onChildUnreadChange={handleParentChildUnreadChange}
+                unreadByChild={unreadByChild}
+                onRefreshUnread={() => void refreshUnreadCount("parent")}
+              />
+            )}
+          </Suspense>
         </ErrorBoundary>
       ) : null}
 
-      {role === "teacher" && (
-        <AIProviderModal
-          open={aiModalOpen}
-          onClose={() => setAIModalOpen(false)}
-          providersData={providersData}
-          aiSettings={aiSettings}
-          onSaveSettings={handleSaveAISettings}
-        />
+      {role === "teacher" && aiModalOpen && (
+        <Suspense fallback={null}>
+          <LazyAIProviderModal
+            open={aiModalOpen}
+            onClose={() => setAIModalOpen(false)}
+            providersData={providersData}
+            aiSettings={aiSettings}
+            onSaveSettings={handleSaveAISettings}
+          />
+        </Suspense>
       )}
 
-      <ChangePasswordModal
-        open={changePasswordOpen}
-        onClose={() => setChangePasswordOpen(false)}
-        authUser={authUser}
-        onUserUpdated={(updatedUser) => {
-          setAuthUser(updatedUser);
-          void loadWorkspace(role, selectedChildId);
-        }}
-        onSignOut={() => void handleSignOut()}
-      />
+      {changePasswordOpen && (
+        <Suspense fallback={null}>
+          <LazyChangePasswordModal
+            open={changePasswordOpen}
+            onClose={() => setChangePasswordOpen(false)}
+            authUser={authUser}
+            onUserUpdated={(updatedUser) => {
+              setAuthUser(updatedUser);
+              void loadWorkspace(role, selectedChildId);
+            }}
+            onSignOut={() => void handleSignOut()}
+          />
+        </Suspense>
+      )}
 
-      <ReAuthModal
-        open={reauthRequired}
-        authUser={authUser}
-        role={role}
-        onReauthenticated={handleReauthenticated}
-        onSwitchAccount={() => void handleSignOut()}
-      />
+      {reauthRequired && (
+        <Suspense fallback={null}>
+          <LazyReAuthModal
+            open={reauthRequired}
+            authUser={authUser}
+            role={role}
+            onReauthenticated={handleReauthenticated}
+            onSwitchAccount={() => void handleSignOut()}
+          />
+        </Suspense>
+      )}
     </AppShell>
   );
 }

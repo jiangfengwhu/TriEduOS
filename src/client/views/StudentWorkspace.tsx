@@ -14,6 +14,7 @@ import { StudentAssignmentsPanel } from "../components/student/StudentAssignment
 import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel";
 import { StudentProgressPanel } from "../components/student/StudentProgressPanel";
 import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
+import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
 import { useI18n } from "../i18n/context";
 import { fetchStudentHub, joinClassByCode } from "../lib/api";
@@ -363,6 +364,7 @@ export function StudentWorkspace({
         />
       )}
 
+      <ErrorBoundary key={activeTab} onReset={() => void handleRefreshAll()}>
       {activeTab === "overview" && (
         <StudentOverviewPanel
           dashboard={dashboard}
@@ -429,6 +431,7 @@ export function StudentWorkspace({
       )}
 
       {activeTab === "progress" && <StudentProgressPanel />}
+      </ErrorBoundary>
     </div>
   );
 }

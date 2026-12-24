@@ -62,6 +62,7 @@ import type { TimetableWorkerResponse } from "../../workers/timetable-solver.wor
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
+import { useSelectedClassId } from "./useSelectedClassId";
 
 interface AttendanceTimetablePanelProps {
   mode: "attendance" | "timetable";
@@ -98,26 +99,12 @@ export function AttendanceTimetablePanel({
 }: AttendanceTimetablePanelProps) {
   const { t, pick } = useI18n();
   const confirm = useConfirm();
-  const [localClassId, setLocalClassId] = useState<string>(
-    controlledClassId || classes[0]?.id || "",
-  );
-  const selectedClassId =
-    controlledClassId && classes.some((c) => c.id === controlledClassId)
-      ? controlledClassId
-      : localClassId;
-
-  const setSelectedClassId = (nextId: string) => {
-    setLocalClassId(nextId);
-    onSelectClassId?.(nextId);
-  };
-
-  useEffect(() => {
-    if (!selectedClassId && classes[0]?.id) {
-      setLocalClassId(classes[0].id);
-    } else if (selectedClassId && !classes.some((c) => c.id === selectedClassId)) {
-      setLocalClassId(classes[0]?.id ?? "");
-    }
-  }, [classes, selectedClassId]);
+  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+    classes,
+    controlledClassId,
+    onSelectClassId,
+    resetOnMissing: true,
+  });
 
   const activeClass = useMemo(
     () => classes.find((c) => c.id === selectedClassId) ?? null,

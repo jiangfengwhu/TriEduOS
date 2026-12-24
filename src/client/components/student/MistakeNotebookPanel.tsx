@@ -15,7 +15,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   formatIntervalLabel,
   previewMistakeSchedule,
@@ -24,6 +24,7 @@ import type {
   ClientAISettings,
   DueMistakesResponse,
   FsrsRating,
+  Locale,
   MistakeDifficulty,
   MistakeMasteryStatus,
   MistakeNotebookItem,
@@ -81,6 +82,459 @@ function isOptionChecked(selectedValue: string, optionText: string): boolean {
   }
   return false;
 }
+
+type PracticeQuestion = StudentPracticeSession["questions"][number];
+type PracticeAnswerResult = StudentPracticeSession["answers"][number];
+
+interface PracticeQuestionCardProps {
+  question: PracticeQuestion;
+  index: number;
+  isCompleted: boolean;
+  currentAnswer: string;
+  showHint: boolean;
+  result: PracticeAnswerResult | undefined;
+  pointsUnit: string;
+  quizAnswerPlaceholder: string;
+  practiceHideHintBtn: string;
+  practiceHintBtn: string;
+  practiceCorrectBadge: string;
+  practiceReviewBadge: string;
+  practiceReferenceLabel: string;
+  practiceExplanationLabel: string;
+  onChangeAnswer: (questionId: string, value: string) => void;
+  onToggleHint: (questionId: string) => void;
+}
+
+const PracticeQuestionCard = memo(function PracticeQuestionCard({
+  question: q,
+  index: idx,
+  isCompleted,
+  currentAnswer,
+  showHint,
+  result,
+  pointsUnit,
+  quizAnswerPlaceholder,
+  practiceHideHintBtn,
+  practiceHintBtn,
+  practiceCorrectBadge,
+  practiceReviewBadge,
+  practiceReferenceLabel,
+  practiceExplanationLabel,
+  onChangeAnswer,
+  onToggleHint,
+}: PracticeQuestionCardProps) {
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-start gap-1.5 text-sm font-semibold text-slate-900">
+          <span className="shrink-0">{idx + 1}.</span>
+          <RichContentRenderer content={q.prompt} compact />
+        </div>
+        <span className="shrink-0 text-xs font-semibold text-teal-700 tabular-nums">
+          {q.points} {pointsUnit}
+        </span>
+      </div>
+
+      {q.options && q.options.length > 0 && (
+        <div className="mt-2.5 space-y-1.5">
+          {q.options.map((opt, optIdx) => {
+            const checked = isOptionChecked(currentAnswer, opt);
+            return (
+              <label
+                key={optIdx}
+                className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                  checked
+                    ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
+                    : "border-transparent bg-white text-slate-700 hover:bg-emerald-50/40"
+                }`}
+              >
+                <input
+                  type="radio"
+                  name={`practice-${q.id}`}
+                  disabled={isCompleted}
+                  checked={checked}
+                  onChange={() => onChangeAnswer(q.id, opt)}
+                  className="accent-emerald-600"
+                />
+                <div className="min-w-0 flex-1">
+                  <RichContentRenderer content={opt} compact />
+                </div>
+              </label>
+            );
+          })}
+        </div>
+      )}
+
+      {(!q.options || q.options.length === 0) && (
+        <textarea
+          rows={2}
+          disabled={isCompleted}
+          value={currentAnswer}
+          onChange={(e) => onChangeAnswer(q.id, e.target.value)}
+          placeholder={quizAnswerPlaceholder}
+          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
+        />
+      )}
+
+      <div className="mt-2.5 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => onToggleHint(q.id)}
+          className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800"
+        >
+          <Lightbulb className="h-3.5 w-3.5" />
+          {showHint ? practiceHideHintBtn : practiceHintBtn}
+        </button>
+      </div>
+
+      {showHint && (
+        <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <RichContentRenderer content={q.hint} compact />
+        </div>
+      )}
+
+      {result && (
+        <div
+          className={`mt-3 rounded-lg p-3 text-xs ${
+            result.isCorrect
+              ? "border border-emerald-200 bg-emerald-50 text-emerald-900"
+              : "border border-amber-200 bg-amber-50 text-amber-900"
+          }`}
+        >
+          <div className="flex items-center justify-between font-semibold tabular-nums">
+            <span>{result.isCorrect ? practiceCorrectBadge : practiceReviewBadge}</span>
+            <span>
+              +{result.earnedPoints}/{result.maxPoints}
+            </span>
+          </div>
+          <div className="mt-1.5">
+            <span className="font-semibold">{practiceReferenceLabel}: </span>
+            <RichContentRenderer content={q.referenceAnswer} compact />
+          </div>
+          <div className="mt-1.5">
+            <span className="font-semibold">{practiceExplanationLabel}: </span>
+            <RichContentRenderer content={q.explanation} compact />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+interface MistakeFlipCardProps {
+  mistake: MistakeNotebookItem;
+  locale: Locale;
+  isRevealed: boolean;
+  isReviewing: boolean;
+  isGeneratingPractice: boolean;
+  masteryStyleClass: string;
+  textbookLabel: string;
+  labels: {
+    masteryUnmastered: string;
+    masteryReviewing: string;
+    masteryMastered: string;
+    flipPromptHint: string;
+    flipRevealBtn: string;
+    mistakeStudentAnswerLabel: string;
+    mistakeCorrectAnswerLabel: string;
+    mistakeErrorReasonLabel: string;
+    mistakeNotesLabel: string;
+    flipHideBtn: string;
+    practiceCountLabel: string;
+    generatingPractice: string;
+    generatePracticeBtn: string;
+    askTutorBtn: string;
+    deleteMistakeBtn: string;
+  };
+  onUpdateMastery: (id: string, status: MistakeMasteryStatus) => void;
+  onSetRevealed: (id: string, revealed: boolean) => void;
+  onFsrsReview: (id: string, rating: FsrsRating) => void;
+  onGeneratePractice: (mistake: MistakeNotebookItem) => void;
+  onStartTutor: (mistake: MistakeNotebookItem) => void;
+  onEdit: (mistake: MistakeNotebookItem) => void;
+  onDelete: (id: string) => void;
+}
+
+const MistakeFlipCard = memo(function MistakeFlipCard({
+  mistake: mst,
+  locale,
+  isRevealed,
+  isReviewing,
+  isGeneratingPractice,
+  masteryStyleClass,
+  textbookLabel,
+  labels,
+  onUpdateMastery,
+  onSetRevealed,
+  onFsrsReview,
+  onGeneratePractice,
+  onStartTutor,
+  onEdit,
+  onDelete,
+}: MistakeFlipCardProps) {
+  const hasRecallContent = Boolean(
+    mst.studentAnswer || mst.correctAnswer || mst.errorReason || mst.notes,
+  );
+
+  return (
+    <article
+      className={`flex flex-col justify-between rounded-2xl border p-5 shadow-2xs transition ${
+        isRevealed
+          ? "border-emerald-200 bg-white"
+          : "border-slate-200 bg-white hover:border-emerald-200"
+      }`}
+    >
+      <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
+              {localizeSubjectName(mst.subject, locale)}
+            </span>
+            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
+              {mst.knowledgePoint}
+            </span>
+            {textbookLabel && (
+              <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
+                {textbookLabel}
+              </span>
+            )}
+          </div>
+          <select
+            value={mst.masteryStatus}
+            onChange={(e) => onUpdateMastery(mst.id, e.target.value as MistakeMasteryStatus)}
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${masteryStyleClass}`}
+          >
+            <option value="unmastered">{labels.masteryUnmastered}</option>
+            <option value="reviewing">{labels.masteryReviewing}</option>
+            <option value="mastered">{labels.masteryMastered}</option>
+          </select>
+        </div>
+
+        {/* Question Prompt (Front of Flashcard) */}
+        <div className="mt-3 text-sm font-semibold text-slate-900">
+          <RichContentRenderer content={mst.questionText} compact />
+        </div>
+
+        {mst.imageKey && (
+          <div className="mt-2.5">
+            <img
+              src={buildStorageDownloadUrl(mst.imageKey, "inline")}
+              alt={mst.knowledgePoint}
+              className="max-h-48 rounded-xl border border-slate-200 bg-slate-50 object-contain"
+            />
+          </div>
+        )}
+
+        {/* FSRS Retrievability & Due Metadata Pill */}
+        {mst.fsrs && (() => {
+          const isDueNow = !mst.fsrs.dueAt || new Date(mst.fsrs.dueAt).getTime() <= Date.now();
+          return (
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
+                  isDueNow ? "bg-indigo-100 text-indigo-800" : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                <Clock className="h-3 w-3" />
+                {isDueNow
+                  ? locale === "en"
+                    ? "Due Now"
+                    : "今日到期"
+                  : `${locale === "en" ? "Next" : "下次"}: ${mst.fsrs.dueAt ? formatLocalDate(mst.fsrs.dueAt, locale) : ""}`}
+              </span>
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 tabular-nums">
+                {locale === "en" ? "Retention" : "记忆保持率"}:{" "}
+                {Math.round(mst.fsrs.retrievability * 100)}%
+              </span>
+              {mst.fsrs.reps > 0 && (
+                <span className="text-slate-400 tabular-nums">
+                  {locale === "en"
+                    ? `${mst.fsrs.reps} reviews`
+                    : `已复习 ${mst.fsrs.reps} 次`}
+                </span>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Active-Recall Flip Area */}
+        {hasRecallContent && (
+          <div className="mt-3">
+            {!isRevealed ? (
+              <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
+                <p className="text-xs font-medium text-amber-900/90">{labels.flipPromptHint}</p>
+                <button
+                  type="button"
+                  onClick={() => onSetRevealed(mst.id, true)}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  {labels.flipRevealBtn}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-slate-700">
+                {mst.studentAnswer && (
+                  <div>
+                    <span className="font-semibold text-rose-700">
+                      {labels.mistakeStudentAnswerLabel}:{" "}
+                    </span>
+                    <RichContentRenderer content={mst.studentAnswer} compact />
+                  </div>
+                )}
+                {mst.correctAnswer && (
+                  <div>
+                    <span className="font-semibold text-emerald-700">
+                      {labels.mistakeCorrectAnswerLabel}:{" "}
+                    </span>
+                    <RichContentRenderer content={mst.correctAnswer} compact />
+                  </div>
+                )}
+                {mst.errorReason && (
+                  <div>
+                    <span className="font-semibold text-amber-700">
+                      {labels.mistakeErrorReasonLabel}:{" "}
+                    </span>
+                    <RichContentRenderer content={mst.errorReason} compact />
+                  </div>
+                )}
+                {mst.notes && (
+                  <div>
+                    <span className="font-semibold text-slate-700">
+                      {labels.mistakeNotesLabel}:{" "}
+                    </span>
+                    <RichContentRenderer content={mst.notes} compact />
+                  </div>
+                )}
+                {/* FSRS 4-Rating Spaced Repetition Buttons */}
+                {(() => {
+                  const previews = previewMistakeSchedule(
+                    mst.fsrs
+                      ? {
+                          dueAt: mst.fsrs.dueAt,
+                          fsrsState: mst.fsrs.state,
+                          fsrsStability: mst.fsrs.stability,
+                          fsrsDifficulty: mst.fsrs.difficulty,
+                          fsrsReps: mst.fsrs.reps,
+                          fsrsLapses: mst.fsrs.lapses,
+                          fsrsScheduledDays: mst.fsrs.scheduledDays,
+                          fsrsLearningSteps: mst.fsrs.learningSteps,
+                          fsrsLastReviewAt: mst.fsrs.lastReviewAt,
+                        }
+                      : {},
+                  );
+                  const ratingItems: Array<{
+                    rating: FsrsRating;
+                    label: string;
+                    cls: string;
+                  }> = [
+                    {
+                      rating: 1,
+                      label: locale === "en" ? "Again" : "重来",
+                      cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100",
+                    },
+                    {
+                      rating: 2,
+                      label: locale === "en" ? "Hard" : "困难",
+                      cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+                    },
+                    {
+                      rating: 3,
+                      label: locale === "en" ? "Good" : "良好",
+                      cls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
+                    },
+                    {
+                      rating: 4,
+                      label: locale === "en" ? "Easy" : "简单",
+                      cls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
+                    },
+                  ];
+                  return (
+                    <div className="border-t border-emerald-100 pt-2.5">
+                      <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
+                        {locale === "en"
+                          ? "FSRS Memory Rating (Schedules Next Review)"
+                          : "FSRS 记忆自评（自动调度下次复习间隔）"}
+                      </p>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {ratingItems.map((item) => (
+                          <button
+                            key={item.rating}
+                            type="button"
+                            disabled={isReviewing}
+                            onClick={() => onFsrsReview(mst.id, item.rating)}
+                            className={`flex flex-col items-center rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${item.cls}`}
+                          >
+                            <span>{item.label}</span>
+                            <span className="mt-0.5 text-[10px] font-normal opacity-80">
+                              {locale === "en"
+                                ? previews[item.rating].intervalLabelEn
+                                : previews[item.rating].intervalLabelZh}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    onClick={() => onSetRevealed(mst.id, false)}
+                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    {labels.flipHideBtn}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
+        <span className="text-[11px] text-slate-400 tabular-nums">
+          {labels.practiceCountLabel}: {mst.practiceCount}
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={isGeneratingPractice}
+            onClick={() => onGeneratePractice(mst)}
+            className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {isGeneratingPractice ? labels.generatingPractice : labels.generatePracticeBtn}
+          </button>
+          <button
+            type="button"
+            onClick={() => onStartTutor(mst)}
+            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+          >
+            {labels.askTutorBtn}
+          </button>
+          <button
+            type="button"
+            onClick={() => onEdit(mst)}
+            title={locale === "en" ? "Edit mistake" : "编辑错题"}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
+          >
+            <Pencil className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(mst.id)}
+            title={labels.deleteMistakeBtn}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+});
 
 export function MistakeNotebookPanel({
   assignments,
@@ -487,6 +941,86 @@ export function MistakeNotebookPanel({
     mastered: "bg-emerald-100 text-emerald-700",
   };
 
+  const mistakeHandlersRef = useRef({
+    handleUpdateMastery,
+    handleFsrsReview,
+    handleGeneratePractice,
+    openEditModal,
+    handleDeleteMistake,
+    onStartTutor,
+  });
+  mistakeHandlersRef.current = {
+    handleUpdateMastery,
+    handleFsrsReview,
+    handleGeneratePractice,
+    openEditModal,
+    handleDeleteMistake,
+    onStartTutor,
+  };
+
+  const handlePracticeAnswerChange = useCallback((questionId: string, value: string) => {
+    setPracticeAnswers((prev) => ({ ...prev, [questionId]: value }));
+  }, []);
+
+  const handleTogglePracticeHint = useCallback((questionId: string) => {
+    setRevealedHints((prev) => ({ ...prev, [questionId]: !prev[questionId] }));
+  }, []);
+
+  const handleSetMistakeRevealed = useCallback((id: string, revealed: boolean) => {
+    setRevealedIds((prev) => ({ ...prev, [id]: revealed }));
+  }, []);
+
+  const handleCardUpdateMastery = useCallback((id: string, status: MistakeMasteryStatus) => {
+    void mistakeHandlersRef.current.handleUpdateMastery(id, status);
+  }, []);
+
+  const handleCardFsrsReview = useCallback((id: string, rating: FsrsRating) => {
+    void mistakeHandlersRef.current.handleFsrsReview(id, rating);
+  }, []);
+
+  const handleCardGeneratePractice = useCallback((mst: MistakeNotebookItem) => {
+    void mistakeHandlersRef.current.handleGeneratePractice(mst);
+  }, []);
+
+  const handleCardStartTutor = useCallback((mst: MistakeNotebookItem) => {
+    mistakeHandlersRef.current.onStartTutor({
+      subject: mst.subject,
+      mistakeId: mst.id,
+      textbookId: mst.textbookId ?? undefined,
+      chapterId: mst.chapterId ?? undefined,
+      knowledgePoint: mst.knowledgePoint,
+    });
+  }, []);
+
+  const handleCardEdit = useCallback((mst: MistakeNotebookItem) => {
+    mistakeHandlersRef.current.openEditModal(mst);
+  }, []);
+
+  const handleCardDelete = useCallback((id: string) => {
+    void mistakeHandlersRef.current.handleDeleteMistake(id);
+  }, []);
+
+  const mistakeCardLabels = useMemo(
+    () => ({
+      masteryUnmastered: t.student.masteryUnmastered,
+      masteryReviewing: t.student.masteryReviewing,
+      masteryMastered: t.student.masteryMastered,
+      flipPromptHint: t.student.flipPromptHint,
+      flipRevealBtn: t.student.flipRevealBtn,
+      mistakeStudentAnswerLabel: t.student.mistakeStudentAnswerLabel,
+      mistakeCorrectAnswerLabel: t.student.mistakeCorrectAnswerLabel,
+      mistakeErrorReasonLabel: t.student.mistakeErrorReasonLabel,
+      mistakeNotesLabel: t.student.mistakeNotesLabel,
+      flipHideBtn: t.student.flipHideBtn,
+      practiceCountLabel: t.student.practiceCountLabel,
+      generatingPractice: t.student.generatingPractice,
+      generatePracticeBtn: t.student.generatePracticeBtn,
+      askTutorBtn: t.student.askTutorBtn,
+      deleteMistakeBtn: t.student.deleteMistakeBtn,
+    }),
+    [t.student],
+  );
+
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
@@ -871,118 +1405,25 @@ export function MistakeNotebookPanel({
               const showHint = Boolean(revealedHints[q.id]);
               const currentAnswer = practiceAnswers[q.id] ?? result?.studentAnswer ?? "";
               return (
-                <div
+                <PracticeQuestionCard
                   key={q.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-start gap-1.5 text-sm font-semibold text-slate-900">
-                      <span className="shrink-0">{idx + 1}.</span>
-                      <RichContentRenderer content={q.prompt} compact />
-                    </div>
-                    <span className="shrink-0 text-xs font-semibold text-teal-700 tabular-nums">
-                      {q.points} {t.teacher.asgPointsUnit}
-                    </span>
-                  </div>
-
-                  {q.options && q.options.length > 0 && (
-                    <div className="mt-2.5 space-y-1.5">
-                      {q.options.map((opt, optIdx) => {
-                        const checked = isOptionChecked(currentAnswer, opt);
-                        return (
-                          <label
-                            key={optIdx}
-                            className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs transition ${
-                              checked
-                                ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
-                                : "border-transparent bg-white text-slate-700 hover:bg-emerald-50/40"
-                            }`}
-                          >
-                            <input
-                              type="radio"
-                              name={`practice-${q.id}`}
-                              disabled={activePractice.status === "completed"}
-                              checked={checked}
-                              onChange={() =>
-                                setPracticeAnswers((prev) => ({
-                                  ...prev,
-                                  [q.id]: opt,
-                                }))
-                              }
-                              className="accent-emerald-600"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <RichContentRenderer content={opt} compact />
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {(!q.options || q.options.length === 0) && (
-                    <textarea
-                      rows={2}
-                      disabled={activePractice.status === "completed"}
-                      value={currentAnswer}
-                      onChange={(e) =>
-                        setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
-                      }
-                      placeholder={t.student.quizAnswerPlaceholder}
-                      className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
-                    />
-                  )}
-
-                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRevealedHints((prev) => ({ ...prev, [q.id]: !prev[q.id] }))
-                      }
-                      className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 hover:text-amber-800"
-                    >
-                      <Lightbulb className="h-3.5 w-3.5" />
-                      {showHint ? t.student.practiceHideHintBtn : t.student.practiceHintBtn}
-                    </button>
-                  </div>
-
-                  {showHint && (
-                    <div className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                      <RichContentRenderer content={q.hint} compact />
-                    </div>
-                  )}
-
-                  {result && (
-                    <div
-                      className={`mt-3 rounded-lg p-3 text-xs ${
-                        result.isCorrect
-                          ? "border border-emerald-200 bg-emerald-50 text-emerald-900"
-                          : "border border-amber-200 bg-amber-50 text-amber-900"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between font-semibold tabular-nums">
-                        <span>
-                          {result.isCorrect
-                            ? t.student.practiceCorrectBadge
-                            : t.student.practiceReviewBadge}
-                        </span>
-                        <span>
-                          +{result.earnedPoints}/{result.maxPoints}
-                        </span>
-                      </div>
-                      <div className="mt-1.5">
-                        <span className="font-semibold">{t.student.practiceReferenceLabel}: </span>
-                        <RichContentRenderer content={q.referenceAnswer} compact />
-                      </div>
-                      <div className="mt-1.5">
-                        <span className="font-semibold">
-                          {t.student.practiceExplanationLabel}:{" "}
-                        </span>
-                        <RichContentRenderer content={q.explanation} compact />
-                      </div>
-                    </div>
-                  )}
-                </div>
+                  question={q}
+                  index={idx}
+                  isCompleted={activePractice.status === "completed"}
+                  currentAnswer={currentAnswer}
+                  showHint={showHint}
+                  result={result}
+                  pointsUnit={t.teacher.asgPointsUnit}
+                  quizAnswerPlaceholder={t.student.quizAnswerPlaceholder}
+                  practiceHideHintBtn={t.student.practiceHideHintBtn}
+                  practiceHintBtn={t.student.practiceHintBtn}
+                  practiceCorrectBadge={t.student.practiceCorrectBadge}
+                  practiceReviewBadge={t.student.practiceReviewBadge}
+                  practiceReferenceLabel={t.student.practiceReferenceLabel}
+                  practiceExplanationLabel={t.student.practiceExplanationLabel}
+                  onChangeAnswer={handlePracticeAnswerChange}
+                  onToggleHint={handleTogglePracticeHint}
+                />
               );
             })}
           </div>
@@ -1014,298 +1455,31 @@ export function MistakeNotebookPanel({
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           {mistakes.map((mst) => {
-            const isRevealed = Boolean(revealedIds[mst.id]);
-            const hasRecallContent = Boolean(
-              mst.studentAnswer || mst.correctAnswer || mst.errorReason || mst.notes,
-            );
+            const textbookLabel = [
+              mst.textbookTitle ? pick(mst.textbookTitle, mst.textbookTitleEn) : null,
+              mst.chapterTitle ? pick(mst.chapterTitle, mst.chapterTitleEn) : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             return (
-              <article
+              <MistakeFlipCard
                 key={mst.id}
-                className={`flex flex-col justify-between rounded-2xl border p-5 shadow-2xs transition ${
-                  isRevealed
-                    ? "border-emerald-200 bg-white"
-                    : "border-slate-200 bg-white hover:border-emerald-200"
-                }`}
-              >
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-                        {localizeSubjectName(mst.subject, locale)}
-                      </span>
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                        {mst.knowledgePoint}
-                      </span>
-                      {(mst.textbookTitle || mst.chapterTitle) && (
-                        <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
-                          {[
-                            mst.textbookTitle
-                              ? pick(mst.textbookTitle, mst.textbookTitleEn)
-                              : null,
-                            mst.chapterTitle
-                              ? pick(mst.chapterTitle, mst.chapterTitleEn)
-                              : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                      )}
-                    </div>
-                    <select
-                      value={mst.masteryStatus}
-                      onChange={(e) =>
-                        void handleUpdateMastery(mst.id, e.target.value as MistakeMasteryStatus)
-                      }
-                      className={`rounded-full px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${masteryStyle[mst.masteryStatus]}`}
-                    >
-                      <option value="unmastered">{t.student.masteryUnmastered}</option>
-                      <option value="reviewing">{t.student.masteryReviewing}</option>
-                      <option value="mastered">{t.student.masteryMastered}</option>
-                    </select>
-                  </div>
-
-                  {/* Question Prompt (Front of Flashcard) */}
-                  <div className="mt-3 text-sm font-semibold text-slate-900">
-                    <RichContentRenderer content={mst.questionText} compact />
-                  </div>
-
-                  {mst.imageKey && (
-                    <div className="mt-2.5">
-                      <img
-                        src={buildStorageDownloadUrl(mst.imageKey, "inline")}
-                        alt={mst.knowledgePoint}
-                        className="max-h-48 rounded-xl border border-slate-200 object-contain bg-slate-50"
-                      />
-                    </div>
-                  )}
-
-                  {/* FSRS Retrievability & Due Metadata Pill */}
-                  {mst.fsrs && (() => {
-                    const isDueNow =
-                      !mst.fsrs.dueAt || new Date(mst.fsrs.dueAt).getTime() <= Date.now();
-                    return (
-                      <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-                            isDueNow
-                              ? "bg-indigo-100 text-indigo-800"
-                              : "bg-slate-100 text-slate-600"
-                          }`}
-                        >
-                          <Clock className="h-3 w-3" />
-                          {isDueNow
-                            ? locale === "en"
-                              ? "Due Now"
-                              : "今日到期"
-                            : `${locale === "en" ? "Next" : "下次"}: ${mst.fsrs.dueAt ? formatLocalDate(mst.fsrs.dueAt, locale) : ""}`}
-                        </span>
-                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 tabular-nums">
-                          {locale === "en" ? "Retention" : "记忆保持率"}:{" "}
-                          {Math.round(mst.fsrs.retrievability * 100)}%
-                        </span>
-                        {mst.fsrs.reps > 0 && (
-                          <span className="text-slate-400 tabular-nums">
-                            {locale === "en"
-                              ? `${mst.fsrs.reps} reviews`
-                              : `已复习 ${mst.fsrs.reps} 次`}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })()}
-
-                  {/* Active-Recall Flip Area */}
-                  {hasRecallContent && (
-                    <div className="mt-3">
-                      {!isRevealed ? (
-                        <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
-                          <p className="text-xs font-medium text-amber-900/90">
-                            {t.student.flipPromptHint}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRevealedIds((prev) => ({ ...prev, [mst.id]: true }))
-                            }
-                            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
-                          >
-                            <Eye className="h-3.5 w-3.5" />
-                            {t.student.flipRevealBtn}
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-slate-700">
-                          {mst.studentAnswer && (
-                            <div>
-                              <span className="font-semibold text-rose-700">
-                                {t.student.mistakeStudentAnswerLabel}:{" "}
-                              </span>
-                              <RichContentRenderer content={mst.studentAnswer} compact />
-                            </div>
-                          )}
-                          {mst.correctAnswer && (
-                            <div>
-                              <span className="font-semibold text-emerald-700">
-                                {t.student.mistakeCorrectAnswerLabel}:{" "}
-                              </span>
-                              <RichContentRenderer content={mst.correctAnswer} compact />
-                            </div>
-                          )}
-                          {mst.errorReason && (
-                            <div>
-                              <span className="font-semibold text-amber-700">
-                                {t.student.mistakeErrorReasonLabel}:{" "}
-                              </span>
-                              <RichContentRenderer content={mst.errorReason} compact />
-                            </div>
-                          )}
-                          {mst.notes && (
-                            <div>
-                              <span className="font-semibold text-slate-700">
-                                {t.student.mistakeNotesLabel}:{" "}
-                              </span>
-                              <RichContentRenderer content={mst.notes} compact />
-                            </div>
-                          )}
-                          {/* FSRS 4-Rating Spaced Repetition Buttons */}
-                          {(() => {
-                            const previews = previewMistakeSchedule(
-                              mst.fsrs
-                                ? {
-                                    dueAt: mst.fsrs.dueAt,
-                                    fsrsState: mst.fsrs.state,
-                                    fsrsStability: mst.fsrs.stability,
-                                    fsrsDifficulty: mst.fsrs.difficulty,
-                                    fsrsReps: mst.fsrs.reps,
-                                    fsrsLapses: mst.fsrs.lapses,
-                                    fsrsScheduledDays: mst.fsrs.scheduledDays,
-                                    fsrsLearningSteps: mst.fsrs.learningSteps,
-                                    fsrsLastReviewAt: mst.fsrs.lastReviewAt,
-                                  }
-                                : {},
-                            );
-                            const ratingItems: Array<{
-                              rating: FsrsRating;
-                              label: string;
-                              cls: string;
-                            }> = [
-                              {
-                                rating: 1,
-                                label: locale === "en" ? "Again" : "重来",
-                                cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100",
-                              },
-                              {
-                                rating: 2,
-                                label: locale === "en" ? "Hard" : "困难",
-                                cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
-                              },
-                              {
-                                rating: 3,
-                                label: locale === "en" ? "Good" : "良好",
-                                cls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
-                              },
-                              {
-                                rating: 4,
-                                label: locale === "en" ? "Easy" : "简单",
-                                cls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
-                              },
-                            ];
-                            return (
-                              <div className="border-t border-emerald-100 pt-2.5">
-                                <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
-                                  {locale === "en"
-                                    ? "FSRS Memory Rating (Schedules Next Review)"
-                                    : "FSRS 记忆自评（自动调度下次复习间隔）"}
-                                </p>
-                                <div className="grid grid-cols-4 gap-1.5">
-                                  {ratingItems.map((item) => (
-                                    <button
-                                      key={item.rating}
-                                      type="button"
-                                      disabled={reviewingId === mst.id}
-                                      onClick={() => void handleFsrsReview(mst.id, item.rating)}
-                                      className={`flex flex-col items-center rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${item.cls}`}
-                                    >
-                                      <span>{item.label}</span>
-                                      <span className="mt-0.5 text-[10px] font-normal opacity-80">
-                                        {locale === "en"
-                                          ? previews[item.rating].intervalLabelEn
-                                          : previews[item.rating].intervalLabelZh}
-                                      </span>
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            );
-                          })()}
-                          <div className="flex justify-end pt-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRevealedIds((prev) => ({ ...prev, [mst.id]: false }))
-                              }
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800"
-                            >
-                              <RotateCcw className="h-3 w-3" />
-                              {t.student.flipHideBtn}
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
-                  <span className="text-[11px] text-slate-400 tabular-nums">
-                    {t.student.practiceCountLabel}: {mst.practiceCount}
-                  </span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={generatingForId === mst.id}
-                      onClick={() => void handleGeneratePractice(mst)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {generatingForId === mst.id
-                        ? t.student.generatingPractice
-                        : t.student.generatePracticeBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onStartTutor({
-                          subject: mst.subject,
-                          mistakeId: mst.id,
-                          textbookId: mst.textbookId ?? undefined,
-                          chapterId: mst.chapterId ?? undefined,
-                          knowledgePoint: mst.knowledgePoint,
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                    >
-                      {t.student.askTutorBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(mst)}
-                      title={locale === "en" ? "Edit mistake" : "编辑错题"}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleDeleteMistake(mst.id)}
-                      title={t.student.deleteMistakeBtn}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-              </article>
+                mistake={mst}
+                locale={locale}
+                isRevealed={Boolean(revealedIds[mst.id])}
+                isReviewing={reviewingId === mst.id}
+                isGeneratingPractice={generatingForId === mst.id}
+                masteryStyleClass={masteryStyle[mst.masteryStatus]}
+                textbookLabel={textbookLabel}
+                labels={mistakeCardLabels}
+                onUpdateMastery={handleCardUpdateMastery}
+                onSetRevealed={handleSetMistakeRevealed}
+                onFsrsReview={handleCardFsrsReview}
+                onGeneratePractice={handleCardGeneratePractice}
+                onStartTutor={handleCardStartTutor}
+                onEdit={handleCardEdit}
+                onDelete={handleCardDelete}
+              />
             );
           })}
         </div>
