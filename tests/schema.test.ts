@@ -121,4 +121,43 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0005_student_learning_hub.sql cleanly on top of 0001-0004", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+      "migrations/0005_student_learning_hub.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    const tableNames = tables.map((t) => t.name);
+
+    expect(tableNames).toContain("student_mistakes");
+    expect(tableNames).toContain("student_practice_sessions");
+    expect(tableNames).toContain("student_tutor_sessions");
+    expect(tableNames).toContain("student_tutor_messages");
+
+    const mistakeCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM student_mistakes")
+      .get() as { cnt: number };
+    const tutorSessionCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM student_tutor_sessions")
+      .get() as { cnt: number };
+    const tutorMsgCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM student_tutor_messages")
+      .get() as { cnt: number };
+
+    expect(mistakeCount.cnt).toBeGreaterThanOrEqual(2);
+    expect(tutorSessionCount.cnt).toBeGreaterThanOrEqual(1);
+    expect(tutorMsgCount.cnt).toBeGreaterThanOrEqual(2);
+
+    db.close();
+  });
 });

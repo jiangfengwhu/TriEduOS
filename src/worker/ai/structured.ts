@@ -1,5 +1,7 @@
 import type {
   AIGradeSuggestion,
+  AIMessage,
+  AIProviderId,
   AssignmentQuestion,
   AssignmentRubricItem,
   GenerateAssignmentAIRequest,
@@ -10,6 +12,7 @@ import type {
   LessonPlanExercise,
   LessonPlanFlowStep,
   Locale,
+  PracticeQuestionItem,
 } from "../../shared/types";
 import type { AIProviderRegistry } from "./registry";
 
@@ -625,6 +628,348 @@ export async function generateSubmissionAIGrade(
       typeof parsed.feedback === "string" && parsed.feedback.trim()
         ? parsed.feedback.trim()
         : fallback.feedback,
+    provider: aiResponse.provider,
+    model: aiResponse.model,
+    usedFallback: aiResponse.usedFallback,
+  };
+}
+
+// ==================== Phase 3: Targeted Practice ("举一反三") & Socratic AI Tutor ====================
+
+export interface TargetedPracticeAIContext {
+  subject: string;
+  knowledgePoint: string;
+  questionText: string;
+  studentAnswer?: string;
+  correctAnswer?: string;
+  errorReason?: string;
+  questionCount?: number;
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  locale?: Locale;
+}
+
+export interface TargetedPracticeAIResult {
+  title: string;
+  questions: PracticeQuestionItem[];
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+function buildFallbackPracticeQuestions(
+  ctx: TargetedPracticeAIContext,
+  locale: Locale,
+): { title: string; questions: PracticeQuestionItem[] } {
+  const count = Math.min(5, Math.max(2, Number(ctx.questionCount) || 3));
+  const basePoints = Math.floor(100 / count);
+  const remainder = 100 - basePoints * count;
+
+  if (locale === "en") {
+    const questions: PracticeQuestionItem[] = Array.from({ length: count }, (_, idx) => {
+      const pts = basePoints + (idx === count - 1 ? remainder : 0);
+      if (idx === 0) {
+        return {
+          id: `pq_${idx + 1}`,
+          type: "multiple-choice",
+          prompt: `[Concept Check] Which statement best captures the key rule of "${ctx.knowledgePoint}" in ${ctx.subject}?`,
+          options: [
+            `A. Identify the core condition of "${ctx.knowledgePoint}" before applying formulas`,
+            `B. Skip intermediate verification and guess directly`,
+            `C. Ignore sign/unit constraints when substituting values`,
+            `D. Memorize one special case without checking boundary conditions`,
+          ],
+          hint: `Think back to why the previous mistake happened: ${ctx.errorReason || "watch the core condition carefully"}.`,
+          referenceAnswer: "A",
+          explanation: `Option A is correct because mastering "${ctx.knowledgePoint}" starts with checking the core condition and avoiding the trap noted in your mistake entry.`,
+          points: pts,
+        };
+      }
+      if (idx === 1) {
+        return {
+          id: `pq_${idx + 1}`,
+          type: "short-answer",
+          prompt: `[Similar Variant] Using "${ctx.knowledgePoint}", briefly state the key step needed to avoid repeating the error: "${ctx.errorReason || "misreading key conditions"}".`,
+          hint: "Break the problem into two checks: condition identification -> step-by-step verification.",
+          referenceAnswer: ctx.correctAnswer || `Check the key conditions of ${ctx.knowledgePoint} and verify each step.`,
+          explanation: `A strong solution explicitly states the condition for "${ctx.knowledgePoint}" and checks the final result against it.`,
+          points: pts,
+        };
+      }
+      return {
+        id: `pq_${idx + 1}`,
+        type: "problem-solving",
+        prompt: `[Transfer Challenge ${idx}] Apply "${ctx.knowledgePoint}" to a slightly modified version of your original problem and explain how you verify your conclusion.`,
+        hint: `Re-read your original problem ("${ctx.questionText.slice(0, 60)}") and write down knowns, formula/rule, and verification.`,
+        referenceAnswer: ctx.correctAnswer || `Apply ${ctx.knowledgePoint} step-by-step and verify units/signs.`,
+        explanation: `Transferring "${ctx.knowledgePoint}" to a new context proves true mastery rather than rote memorization.`,
+        points: pts,
+      };
+    });
+
+    return {
+      title: `Targeted Practice: ${ctx.knowledgePoint}`,
+      questions,
+    };
+  }
+
+  const questions: PracticeQuestionItem[] = Array.from({ length: count }, (_, idx) => {
+    const pts = basePoints + (idx === count - 1 ? remainder : 0);
+    if (idx === 0) {
+      return {
+        id: `pq_${idx + 1}`,
+        type: "multiple-choice",
+        prompt: `【概念辨析】围绕${ctx.subject}「${ctx.knowledgePoint}」，下列哪种审题与解题思路最规范？`,
+        options: [
+          `A. 先明确「${ctx.knowledgePoint}」的适用条件与符号/单位，再分步推导并检验`,
+          `B. 直接套用记忆中的结论，不需要检查题目限定条件`,
+          `C. 省略中间关键步骤，只写出最终猜测结果`,
+          `D. 将不同概念的公式混用，不做合理性验算`,
+        ],
+        hint: `回顾你的错因提示：${ctx.errorReason || "先找准核心已知条件与易错点"}。`,
+        referenceAnswer: "A",
+        explanation: `选 A。掌握「${ctx.knowledgePoint}」的关键在于先核对条件、分步推导并在最后完成检验，避免再次落入同类易错点。`,
+        points: pts,
+      };
+    }
+    if (idx === 1) {
+      return {
+        id: `pq_${idx + 1}`,
+        type: "short-answer",
+        prompt: `【同类变式】针对「${ctx.knowledgePoint}」，请用 1-2 句话写出规避“${ctx.errorReason || "条件混淆"}”的核心判断依据。`,
+        hint: "试着用“先看……，再判断……”的句式总结自己的解题口诀。",
+        referenceAnswer: ctx.correctAnswer || `先明确「${ctx.knowledgePoint}」的核心条件，再逐步推导并验算。`,
+        explanation: `将易错点提炼成清晰判断步骤，能帮助你在考场上快速避坑。参考要点：${ctx.correctAnswer || ctx.knowledgePoint}。`,
+        points: pts,
+      };
+    }
+    return {
+      id: `pq_${idx + 1}`,
+      type: "problem-solving",
+      prompt: `【举一反三 ${idx}】结合原题情境（${ctx.questionText.slice(0, 48)}…），请改变一个已知条件或用自己的话重新完整推导一遍正确结论，并写出验算方法。`,
+      hint: `先列出已知量与目标量，再对照「${ctx.knowledgePoint}」的标准方法逐步展开。`,
+      referenceAnswer: ctx.correctAnswer || `依据「${ctx.knowledgePoint}」完整推导并完成验算。`,
+      explanation: `能够把「${ctx.knowledgePoint}」迁移到变式题中并自检，说明已经真正攻克这道错题。`,
+      points: pts,
+    };
+  });
+
+  return {
+    title: `举一反三专项练习：${ctx.knowledgePoint}`,
+    questions,
+  };
+}
+
+export async function generateTargetedPracticeQuestions(
+  registry: AIProviderRegistry,
+  ctx: TargetedPracticeAIContext,
+): Promise<TargetedPracticeAIResult> {
+  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
+  const fallback = buildFallbackPracticeQuestions(ctx, locale);
+  const count = Math.min(5, Math.max(2, Number(ctx.questionCount) || 3));
+
+  const systemPrompt =
+    locale === "en"
+      ? "You are a K12 personalized practice generator. Respond ONLY with a valid JSON object matching the exact schema."
+      : "你是 K12 智能错题举一反三命题专家。请严格只输出一个合法 JSON 对象，不要输出任何额外文字。";
+
+  const userPrompt = [
+    `Generate ${count} targeted practice questions ("举一反三" similar problems) to help a K12 student master this mistake:`,
+    `- Subject: ${ctx.subject}`,
+    `- Knowledge Point: ${ctx.knowledgePoint}`,
+    `- Original Mistake Question: ${ctx.questionText}`,
+    ctx.studentAnswer ? `- Student's Wrong Answer: ${ctx.studentAnswer}` : "",
+    ctx.correctAnswer ? `- Correct Answer: ${ctx.correctAnswer}` : "",
+    ctx.errorReason ? `- Error Reason: ${ctx.errorReason}` : "",
+    `JSON schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const aiResponse = await registry.chat({
+    provider: ctx.provider,
+    model: ctx.model,
+    apiKey: ctx.apiKey,
+    baseUrl: ctx.baseUrl,
+    role: "student",
+    locale,
+    allowFallback: true,
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userPrompt },
+    ],
+  });
+
+  const parsed = extractJsonObject(aiResponse.reply);
+  if (!parsed || !Array.isArray(parsed.questions)) {
+    return {
+      ...fallback,
+      provider: aiResponse.provider,
+      model: aiResponse.model,
+      usedFallback: aiResponse.usedFallback,
+    };
+  }
+
+  const questions: PracticeQuestionItem[] = parsed.questions
+    .map((item, idx): PracticeQuestionItem | null => {
+      if (!item || typeof item !== "object") return null;
+      const obj = item as Record<string, unknown>;
+      const prompt = typeof obj.prompt === "string" ? obj.prompt.trim() : "";
+      if (!prompt) return null;
+      const rawType = String(obj.type || "short-answer");
+      const type: PracticeQuestionItem["type"] =
+        rawType === "multiple-choice" || rawType === "problem-solving"
+          ? rawType
+          : "short-answer";
+      const options = Array.isArray(obj.options)
+        ? obj.options.map((o) => String(o).trim()).filter(Boolean)
+        : undefined;
+      return {
+        id: typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : `pq_${idx + 1}`,
+        type,
+        prompt,
+        ...(options && options.length > 0 ? { options } : {}),
+        hint:
+          typeof obj.hint === "string" && obj.hint.trim()
+            ? obj.hint.trim()
+            : locale === "en"
+              ? "Break the problem down step by step."
+              : "先找出已知条件，再逐步推导。",
+        referenceAnswer:
+          typeof obj.referenceAnswer === "string" && obj.referenceAnswer.trim()
+            ? obj.referenceAnswer.trim()
+            : ctx.correctAnswer || "A",
+        explanation:
+          typeof obj.explanation === "string" && obj.explanation.trim()
+            ? obj.explanation.trim()
+            : locale === "en"
+              ? "Review the core rule and verify your final step."
+              : "对照核心概念与易错点进行检验。",
+        points: Math.max(10, Number(obj.points) || Math.round(100 / count)),
+      };
+    })
+    .filter((q): q is PracticeQuestionItem => q !== null);
+
+  return {
+    title:
+      typeof parsed.title === "string" && parsed.title.trim()
+        ? parsed.title.trim()
+        : fallback.title,
+    questions: questions.length > 0 ? questions : fallback.questions,
+    provider: aiResponse.provider,
+    model: aiResponse.model,
+    usedFallback: aiResponse.usedFallback,
+  };
+}
+
+export interface SocraticTutorAIContext {
+  subject: string;
+  contextSummary: string;
+  history: AIMessage[];
+  studentMessage: string;
+  hintLevel: number;
+  requestHint?: boolean;
+  provider?: AIProviderId;
+  model?: string;
+  apiKey?: string;
+  baseUrl?: string;
+  locale?: Locale;
+}
+
+export interface SocraticTutorAIResult {
+  reply: string;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+function buildFallbackSocraticReply(ctx: SocraticTutorAIContext, locale: Locale): string {
+  const topic = ctx.subject || (locale === "en" ? "this topic" : "当前知识点");
+  if (locale === "en") {
+    const stepText = ctx.requestHint
+      ? `Here is a Level-${ctx.hintLevel} Socratic hint to nudge you forward without giving away the final answer:`
+      : `Great question! Let's work through ${topic} together step by step instead of jumping straight to the final answer:`;
+    return [
+      stepText,
+      "",
+      `1. **Spot the Knowns**: From your message ("${ctx.studentMessage.slice(0, 70)}"), what key condition or quantity is already given?`,
+      `2. **Connect the Rule**: Which core definition or formula in ${topic} links the knowns to what you need to find?`,
+      `3. **Your Turn**: Try writing just the first intermediate step, and I'll check your reasoning with you!`,
+    ].join("\n");
+  }
+
+  const stepText = ctx.requestHint
+    ? `我先给你一个 **第 ${ctx.hintLevel} 级启发提示**（不直接剧透最终答案，帮你自己推出来）：`
+    : `很棒的思考！我们不急着直接看最终答案，一起用苏格拉底式提问把「${topic}」拆成小步骤：`;
+
+  return [
+    stepText,
+    "",
+    `1. **圈出已知条件**：结合你刚才提到的「${ctx.studentMessage.slice(0, 48)}」，题目里最关键的已知条件或限制是什么？`,
+    `2. **联想核心规律**：在「${topic}」中，哪一条定义、性质或公式正好把已知条件和目标联系起来？`,
+    `3. **试着迈出第一步**：你可以先告诉我第一步你想怎么列式或判断，我们一起往下推进！`,
+  ].join("\n");
+}
+
+export async function generateSocraticTutorReply(
+  registry: AIProviderRegistry,
+  ctx: SocraticTutorAIContext,
+): Promise<SocraticTutorAIResult> {
+  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
+
+  const systemPrompt =
+    locale === "en"
+      ? [
+          "You are TriEduOS Socratic AI Tutor for K12 students.",
+          "STRICT PEDAGOGICAL RULE: Never give away the direct final answer immediately. Instead, guide the student step-by-step using Socratic questions, scaffolding, and small hints.",
+          "Acknowledge what the student got right, gently probe any misconception, and end with 1 clear guiding question for the student's next step.",
+          ctx.contextSummary ? `Learning Context:\n${ctx.contextSummary}` : "",
+          ctx.requestHint
+            ? `The student explicitly asked for Hint Level ${ctx.hintLevel}. Give a slightly more concrete scaffolded hint while still letting the student complete the final step.`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : [
+          "你是 TriEduOS 的 K12 AI 苏格拉底启发式学伴。",
+          "核心教学原则：绝不直接抛出最终标准答案，而是通过苏格拉底式提问、分步脚手架和启发提示，引导学生自己一步步思考并得出结论。",
+          "先肯定学生已有的合理思路，再针对卡点给出 1-2 个循序渐进的引导问题，最后请学生尝试回答下一步。",
+          ctx.contextSummary ? `学习上下文：\n${ctx.contextSummary}` : "",
+          ctx.requestHint
+            ? `学生主动请求了第 ${ctx.hintLevel} 级启发提示：请给出更聚焦一点的思路支架，但仍保留最后一步留给学生独立完成。`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+  const recentHistory = ctx.history.slice(-10);
+  const messages: AIMessage[] = [
+    { role: "system", content: systemPrompt },
+    ...recentHistory,
+    { role: "user", content: ctx.studentMessage },
+  ];
+
+  const aiResponse = await registry.chat({
+    provider: ctx.provider,
+    model: ctx.model,
+    apiKey: ctx.apiKey,
+    baseUrl: ctx.baseUrl,
+    role: "student",
+    locale,
+    allowFallback: true,
+    messages,
+  });
+
+  // If the local mock provider responded, return a richer context-aware Socratic scaffold
+  const reply =
+    aiResponse.provider === "mock"
+      ? buildFallbackSocraticReply(ctx, locale)
+      : aiResponse.reply;
+
+  return {
+    reply,
     provider: aiResponse.provider,
     model: aiResponse.model,
     usedFallback: aiResponse.usedFallback,

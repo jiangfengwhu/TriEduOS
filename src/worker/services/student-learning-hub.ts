@@ -1,0 +1,1806 @@
+import type {
+  AIGradeSuggestion,
+  AnnouncementItem,
+  AssignmentQuestion,
+  AssignmentRubricItem,
+  AttendanceItem,
+  AuthUser,
+  CreateMistakeRequest,
+  CreateTutorSessionRequest,
+  DayOfWeek,
+  K12Stage,
+  LessonPlanExercise,
+  Locale,
+  MistakeDifficulty,
+  MistakeMasteryStatus,
+  MistakeNotebookItem,
+  PracticeAnswerResult,
+  PracticeQuestionItem,
+  QuizAnswerItem,
+  SchoolClassSummary,
+  ScoreTrendPoint,
+  StorageObjectSummary,
+  StudentAssignmentDetail,
+  StudentHubResponse,
+  StudentLessonMaterial,
+  StudentPracticeSession,
+  StudentProgressResponse,
+  StudentSubmitAssignmentRequest,
+  StudentTimetableSlot,
+  SubjectMasteryItem,
+  SubmissionItem,
+  TutorMessageItem,
+  TutorSessionDetail,
+  TutorSessionItem,
+  UpdateMistakeRequest,
+} from "../../shared/types";
+import { AuthService } from "../auth/service";
+import { WorkbenchError } from "./teacher-workbench";
+
+const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const VALID_DIFFICULTIES: readonly MistakeDifficulty[] = ["easy", "medium", "hard"];
+const VALID_MASTERY_STATUSES: readonly MistakeMasteryStatus[] = [
+  "unmastered",
+  "reviewing",
+  "mastered",
+];
+
+function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function dayOrder(day: DayOfWeek): number {
+  const idx = VALID_DAYS.indexOf(day);
+  return idx === -1 ? 99 : idx;
+}
+
+function normalizeAnswerForCheck(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s,.;:!?'"()[\]{}，。；：！？、“”‘’（）【】]/g, "")
+    .trim();
+}
+
+export class StudentLearningHubService {
+  private readonly db?: D1Database;
+  private readonly authService: AuthService;
+
+  constructor(db?: D1Database) {
+    this.db = db;
+    this.authService = new AuthService(db);
+  }
+
+  private requireDb(): D1Database {
+    if (!this.db) {
+      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
+    }
+    return this.db;
+  }
+
+  private ensureStudent(user: AuthUser): void {
+    if (user.role !== "student") {
+      throw new WorkbenchError(403, "FORBIDDEN", "Only students can access this resource");
+    }
+  }
+
+  async getEnrolledClassIds(studentId: string): Promise<string[]> {
+    const db = this.requireDb();
+    const rows = await db
+      .prepare("SELECT class_id FROM class_enrollments WHERE student_user_id = ?")
+      .bind(studentId)
+      .all<{ class_id: string }>();
+    return (rows.results ?? []).map((r) => r.class_id);
+  }
+
+  async isEnrolledInClass(studentId: string, classId: string): Promise<boolean> {
+    const db = this.requireDb();
+    const row = await db
+      .prepare("SELECT id FROM class_enrollments WHERE class_id = ? AND student_user_id = ? LIMIT 1")
+      .bind(classId, studentId)
+      .first<{ id: string }>();
+    return Boolean(row);
+  }
+
+  // ==================== Unified Student Hub ====================
+
+  async getStudentHub(
+    student: AuthUser,
+    allR2Materials: StorageObjectSummary[],
+  ): Promise<StudentHubResponse> {
+    this.ensureStudent(student);
+    const enrolledClasses = await this.authService.listClassesForUser(student);
+    const classIds = enrolledClasses.map((c) => c.id);
+    const assignments = await this.listStudentAssignments(student);
+    const materials = await this.listStudentMaterials(student, classIds);
+    const timetable = await this.listStudentTimetable(student, classIds);
+    const announcements = await this.listStudentAnnouncements(student, classIds);
+    const mistakesSummary = await this.getMistakesCountSummary(student.id);
+
+    // Filter R2 lesson materials to those matching enrolled courses/classes or general school demo materials
+    const db = this.requireDb();
+    let allowedCourseIds = new Set<string>();
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      const courseRows = await db
+        .prepare(`SELECT id FROM subjects_courses WHERE class_id IN (${placeholders})`)
+        .bind(...classIds)
+        .all<{ id: string }>();
+      allowedCourseIds = new Set((courseRows.results ?? []).map((r) => r.id));
+    }
+    const allowedClassIdSet = new Set(classIds);
+    const r2Materials = allR2Materials.filter((item) => {
+      if (item.category !== "lesson-materials") return false;
+      if (classIds.length === 0) return false;
+      // Match by scope segment: schools/{schoolId}/lesson-materials/{scopeId}/...
+      const parts = item.key.split("/");
+      const scopeId = parts[3] ?? "";
+      return (
+        allowedCourseIds.has(scopeId) ||
+        allowedClassIdSet.has(scopeId) ||
+        scopeId === "general"
+      );
+    });
+
+    return {
+      enrolledClasses,
+      assignments,
+      materials,
+      r2Materials,
+      timetable,
+      announcements,
+      mistakesSummary,
+    };
+  }
+
+  // ==================== Published Assignments & Submissions ====================
+
+  async listStudentAssignments(student: AuthUser): Promise<StudentAssignmentDetail[]> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const classIds = await this.getEnrolledClassIds(student.id);
+    if (classIds.length === 0) return [];
+
+    const placeholders = classIds.map(() => "?").join(", ");
+    const rows = await db
+      .prepare(
+        `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+                a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
+                a.due_at, a.max_score, a.status,
+                sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
+                gc.class_name, gc.class_name_en,
+                s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
+                s.attachment_key AS submission_attachment_key, s.status AS submission_status,
+                s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+                s.submitted_at, s.graded_at
+         FROM assignments a
+         JOIN subjects_courses sc ON sc.id = a.course_id
+         JOIN grades_classes gc ON gc.id = a.class_id
+         LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
+         WHERE a.class_id IN (${placeholders})
+           AND a.status != 'draft'
+         ORDER BY a.due_at ASC, a.created_at DESC`,
+      )
+      .bind(student.id, ...classIds)
+      .all<StudentAssignmentRow>();
+
+    const nowIso = new Date().toISOString();
+
+    return (rows.results ?? []).map((row) => {
+      const subStatus = row.submission_status ?? "pending";
+      const isOverdue =
+        Boolean(row.due_at) &&
+        nowIso > row.due_at &&
+        (subStatus === "pending" || subStatus === "late");
+
+      return {
+        id: row.id,
+        courseId: row.course_id,
+        classId: row.class_id,
+        className: row.class_name,
+        classNameEn: row.class_name_en,
+        courseNameZh: row.course_name_zh,
+        courseNameEn: row.course_name_en,
+        titleZh: row.title_zh,
+        titleEn: row.title_en,
+        descriptionZh: row.description_zh,
+        descriptionEn: row.description_en,
+        assignmentType: row.assignment_type || "homework",
+        attachmentKey: row.attachment_key ?? null,
+        questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
+        rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
+        dueAt: row.due_at,
+        maxScore: row.max_score,
+        status: row.status,
+        submissionId: row.submission_id ?? null,
+        submissionContent: row.submission_content ?? "",
+        quizAnswers: safeParseJson<QuizAnswerItem[]>(row.submission_answers_json, []),
+        submissionAttachmentKey: row.submission_attachment_key ?? null,
+        submissionStatus: subStatus,
+        score: row.score ?? null,
+        feedback: row.feedback ?? null,
+        aiSuggestedScore: row.ai_suggested_score ?? null,
+        aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
+        submittedAt: row.submitted_at ?? null,
+        gradedAt: row.graded_at ?? null,
+        isOverdue,
+      };
+    });
+  }
+
+  async submitStudentAssignment(
+    student: AuthUser,
+    assignmentId: string,
+    input: StudentSubmitAssignmentRequest,
+  ): Promise<SubmissionItem & { quizAnswers: QuizAnswerItem[] }> {
+    this.ensureStudent(student);
+
+    const quizAnswers: QuizAnswerItem[] = Array.isArray(input.quizAnswers)
+      ? input.quizAnswers
+          .filter((a) => a && typeof a.questionId === "string" && typeof a.answer === "string")
+          .map((a) => ({ questionId: a.questionId.trim(), answer: a.answer.trim() }))
+          .filter((a) => a.questionId && a.answer)
+      : [];
+
+    let content = input.content?.trim() ?? "";
+    if (!content && quizAnswers.length > 0) {
+      content = quizAnswers
+        .map((a, idx) => `Q${idx + 1} (${a.questionId}): ${a.answer}`)
+        .join("\n");
+    }
+    if (!content && !input.attachmentKey) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "Submission content, quiz answers, or file attachment is required",
+      );
+    }
+
+    const db = this.requireDb();
+    const asg = await db
+      .prepare("SELECT id, class_id, status, due_at FROM assignments WHERE id = ? LIMIT 1")
+      .bind(assignmentId)
+      .first<{ id: string; class_id: string; status: string; due_at: string }>();
+
+    if (!asg) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
+    }
+
+    const enrolled = await this.isEnrolledInClass(student.id, asg.class_id);
+    if (!enrolled) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
+    }
+
+    if (asg.status !== "published") {
+      throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open for submission");
+    }
+
+    const existing = await db
+      .prepare(
+        "SELECT id, status FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+      )
+      .bind(assignmentId, student.id)
+      .first<{ id: string; status: string }>();
+
+    if (existing && existing.status === "graded") {
+      throw new WorkbenchError(
+        409,
+        "ALREADY_GRADED",
+        "This submission has already been graded and cannot be modified",
+      );
+    }
+
+    const now = new Date().toISOString();
+    const isLate = Boolean(asg.due_at && now > asg.due_at);
+    const status = isLate ? "late" : "submitted";
+    const id = existing?.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
+
+    await db
+      .prepare(
+        `INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, attachment_key, status, submitted_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
+           content = excluded.content,
+           answers_json = excluded.answers_json,
+           attachment_key = COALESCE(excluded.attachment_key, submissions.attachment_key),
+           status = excluded.status,
+           submitted_at = excluded.submitted_at`,
+      )
+      .bind(
+        id,
+        assignmentId,
+        student.id,
+        content,
+        JSON.stringify(quizAnswers),
+        input.attachmentKey ?? null,
+        status,
+        now,
+      )
+      .run();
+
+    const row = await db
+      .prepare(
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.attachment_key,
+                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+                s.ai_suggested_score, s.ai_feedback_json,
+                u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
+         FROM submissions s
+         JOIN users u ON u.id = s.student_user_id
+         WHERE s.assignment_id = ? AND s.student_user_id = ?
+         LIMIT 1`,
+      )
+      .bind(assignmentId, student.id)
+      .first<SubmissionWithAnswersRow>();
+
+    return {
+      id: row!.id,
+      assignmentId: row!.assignment_id,
+      studentUserId: row!.student_user_id,
+      studentName: row!.student_name,
+      studentNameEn: row!.student_name_en,
+      studentEmail: row!.student_email,
+      content: row!.content,
+      quizAnswers: safeParseJson<QuizAnswerItem[]>(row!.answers_json, []),
+      attachmentKey: row!.attachment_key ?? null,
+      score: row!.score,
+      feedback: row!.feedback,
+      status: row!.status,
+      submittedAt: row!.submitted_at,
+      gradedAt: row!.graded_at,
+      aiSuggestedScore: row!.ai_suggested_score ?? null,
+      aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
+    };
+  }
+
+  // ==================== Class Materials, Timetable & Announcements ====================
+
+  private async listStudentMaterials(
+    student: AuthUser,
+    classIds: string[],
+  ): Promise<StudentLessonMaterial[]> {
+    if (classIds.length === 0) return [];
+    const db = this.requireDb();
+    const placeholders = classIds.map(() => "?").join(", ");
+    const rows = await db
+      .prepare(
+        `SELECT lp.id, lp.class_id, lp.stage, lp.grade_level, lp.subject, lp.topic,
+                lp.duration_minutes, lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+                lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at,
+                gc.class_name, gc.class_name_en,
+                u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
+         FROM lesson_plans lp
+         JOIN grades_classes gc ON gc.id = lp.class_id
+         JOIN users u ON u.id = lp.teacher_user_id
+         WHERE lp.school_id = ? AND lp.class_id IN (${placeholders})
+         ORDER BY lp.updated_at DESC`,
+      )
+      .bind(student.schoolId, ...classIds)
+      .all<StudentLessonMaterialRow>();
+
+    return (rows.results ?? []).map((row) => ({
+      id: row.id,
+      classId: row.class_id,
+      className: row.class_name,
+      classNameEn: row.class_name_en,
+      teacherName: row.teacher_name,
+      teacherNameEn: row.teacher_name_en,
+      stage: row.stage,
+      gradeLevel: row.grade_level,
+      subject: row.subject,
+      topic: row.topic,
+      durationMinutes: row.duration_minutes,
+      objectives: safeParseJson<string[]>(row.objectives_json, []),
+      keyPoints: safeParseJson<string[]>(row.key_points_json, []),
+      difficultPoints: safeParseJson<string[]>(row.difficult_points_json, []),
+      differentiatedExercises: safeParseJson<LessonPlanExercise[]>(
+        row.differentiated_exercises_json,
+        [],
+      ),
+      attachmentKeys: safeParseJson<string[]>(row.attachment_keys_json, []),
+      notes: row.notes,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  private async listStudentTimetable(
+    student: AuthUser,
+    classIds: string[],
+  ): Promise<StudentTimetableSlot[]> {
+    if (classIds.length === 0) return [];
+    const db = this.requireDb();
+    const placeholders = classIds.map(() => "?").join(", ");
+    const rows = await db
+      .prepare(
+        `SELECT ts.*, gc.class_name, gc.class_name_en
+         FROM class_timetable_slots ts
+         JOIN grades_classes gc ON gc.id = ts.class_id
+         WHERE ts.school_id = ? AND ts.class_id IN (${placeholders})`,
+      )
+      .bind(student.schoolId, ...classIds)
+      .all<StudentTimetableSlotRow>();
+
+    return (rows.results ?? [])
+      .map((row) => ({
+        id: row.id,
+        classId: row.class_id,
+        className: row.class_name,
+        classNameEn: row.class_name_en,
+        teacherUserId: row.teacher_user_id,
+        dayOfWeek: row.day_of_week,
+        periodLabel: row.period_label,
+        startTime: row.start_time,
+        endTime: row.end_time,
+        subject: row.subject,
+        room: row.room,
+        note: row.note,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      }))
+      .sort((a, b) => {
+        const d = dayOrder(a.dayOfWeek) - dayOrder(b.dayOfWeek);
+        if (d !== 0) return d;
+        return a.startTime.localeCompare(b.startTime);
+      });
+  }
+
+  private async listStudentAnnouncements(
+    student: AuthUser,
+    classIds: string[],
+  ): Promise<AnnouncementItem[]> {
+    const db = this.requireDb();
+    const rows = await db
+      .prepare(
+        `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
+                an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
+                u.display_name AS author_name, u.display_name_en AS author_name_en
+         FROM announcements an
+         JOIN users u ON u.id = an.author_user_id
+         WHERE an.school_id = ?
+           AND an.audience IN ('all', 'students')
+         ORDER BY an.is_pinned DESC, an.published_at DESC
+         LIMIT 50`,
+      )
+      .bind(student.schoolId)
+      .all<AnnouncementRow>();
+
+    const classSet = new Set(classIds);
+    return (rows.results ?? [])
+      .filter((row) => !row.class_id || classSet.has(row.class_id))
+      .map((row) => ({
+        id: row.id,
+        classId: row.class_id,
+        audience: row.audience,
+        titleZh: row.title_zh,
+        titleEn: row.title_en,
+        bodyZh: row.body_zh,
+        bodyEn: row.body_en,
+        priority: row.priority,
+        isPinned: Boolean(row.is_pinned),
+        authorId: row.author_user_id,
+        authorName: row.author_name,
+        authorNameEn: row.author_name_en,
+        publishedAt: row.published_at,
+      }));
+  }
+
+  // ==================== Mistake Notebook (智能错题本) ====================
+
+  private async getMistakesCountSummary(studentId: string): Promise<{
+    total: number;
+    unmastered: number;
+    reviewing: number;
+    mastered: number;
+  }> {
+    const db = this.requireDb();
+    const rows = await db
+      .prepare(
+        `SELECT mastery_status, COUNT(*) AS cnt
+         FROM student_mistakes
+         WHERE student_user_id = ?
+         GROUP BY mastery_status`,
+      )
+      .bind(studentId)
+      .all<{ mastery_status: MistakeMasteryStatus; cnt: number }>();
+
+    let unmastered = 0;
+    let reviewing = 0;
+    let mastered = 0;
+    for (const r of rows.results ?? []) {
+      if (r.mastery_status === "unmastered") unmastered = r.cnt;
+      if (r.mastery_status === "reviewing") reviewing = r.cnt;
+      if (r.mastery_status === "mastered") mastered = r.cnt;
+    }
+    return {
+      total: unmastered + reviewing + mastered,
+      unmastered,
+      reviewing,
+      mastered,
+    };
+  }
+
+  async listMistakes(
+    student: AuthUser,
+    filters?: { subject?: string; masteryStatus?: string },
+  ): Promise<MistakeNotebookItem[]> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+
+    const clauses = ["student_user_id = ?"];
+    const params: unknown[] = [student.id];
+
+    if (filters?.subject?.trim()) {
+      clauses.push("subject = ?");
+      params.push(filters.subject.trim());
+    }
+    if (
+      filters?.masteryStatus &&
+      VALID_MASTERY_STATUSES.includes(filters.masteryStatus as MistakeMasteryStatus)
+    ) {
+      clauses.push("mastery_status = ?");
+      params.push(filters.masteryStatus);
+    }
+
+    const rows = await db
+      .prepare(
+        `SELECT * FROM student_mistakes
+         WHERE ${clauses.join(" AND ")}
+         ORDER BY updated_at DESC, created_at DESC`,
+      )
+      .bind(...params)
+      .all<MistakeRow>();
+
+    return (rows.results ?? []).map(mapMistakeRow);
+  }
+
+  async getOwnedMistake(student: AuthUser, mistakeId: string): Promise<MistakeNotebookItem> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const row = await db
+      .prepare("SELECT * FROM student_mistakes WHERE id = ? LIMIT 1")
+      .bind(mistakeId)
+      .first<MistakeRow>();
+
+    if (!row) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Mistake entry not found");
+    }
+    if (row.student_user_id !== student.id) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You do not own this mistake entry");
+    }
+    return mapMistakeRow(row);
+  }
+
+  async createMistake(
+    student: AuthUser,
+    input: CreateMistakeRequest,
+  ): Promise<MistakeNotebookItem> {
+    this.ensureStudent(student);
+    const subject = input.subject?.trim();
+    const knowledgePoint = input.knowledgePoint?.trim();
+    const questionText = input.questionText?.trim();
+    if (!subject || !knowledgePoint || !questionText) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "subject, knowledgePoint, and questionText are required",
+      );
+    }
+
+    if (input.classId) {
+      const enrolled = await this.isEnrolledInClass(student.id, input.classId);
+      if (!enrolled) {
+        throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
+      }
+    }
+
+    const difficulty: MistakeDifficulty = VALID_DIFFICULTIES.includes(
+      input.difficulty as MistakeDifficulty,
+    )
+      ? input.difficulty!
+      : "medium";
+    const masteryStatus: MistakeMasteryStatus = VALID_MASTERY_STATUSES.includes(
+      input.masteryStatus as MistakeMasteryStatus,
+    )
+      ? input.masteryStatus!
+      : "unmastered";
+
+    const id = `mst_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+    const db = this.requireDb();
+
+    await db
+      .prepare(
+        `INSERT INTO student_mistakes (
+          id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+          subject, knowledge_point, question_text, student_answer, correct_answer,
+          error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+      )
+      .bind(
+        id,
+        student.schoolId,
+        student.id,
+        input.classId ?? null,
+        input.courseId ?? null,
+        input.assignmentId ?? null,
+        input.submissionId ?? null,
+        subject,
+        knowledgePoint,
+        questionText,
+        input.studentAnswer?.trim() ?? "",
+        input.correctAnswer?.trim() ?? "",
+        input.errorReason?.trim() ?? "",
+        difficulty,
+        masteryStatus,
+        input.notes?.trim() ?? "",
+        now,
+        now,
+      )
+      .run();
+
+    return this.getOwnedMistake(student, id);
+  }
+
+  async importMistakeFromSubmission(
+    student: AuthUser,
+    input: {
+      submissionId: string;
+      knowledgePoint?: string;
+      errorReason?: string;
+      difficulty?: MistakeDifficulty;
+    },
+  ): Promise<MistakeNotebookItem> {
+    this.ensureStudent(student);
+    const submissionId = input.submissionId?.trim();
+    if (!submissionId) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "submissionId is required");
+    }
+
+    const db = this.requireDb();
+    const sub = await db
+      .prepare(
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.score, s.feedback,
+                s.status, s.ai_feedback_json,
+                a.class_id, a.course_id, a.title_zh, a.title_en, a.description_zh, a.max_score,
+                sc.name_zh AS course_name_zh
+         FROM submissions s
+         JOIN assignments a ON a.id = s.assignment_id
+         JOIN subjects_courses sc ON sc.id = a.course_id
+         WHERE s.id = ?
+         LIMIT 1`,
+      )
+      .bind(submissionId)
+      .first<{
+        id: string;
+        assignment_id: string;
+        student_user_id: string;
+        content: string;
+        score: number | null;
+        feedback: string | null;
+        status: string;
+        ai_feedback_json: string | null;
+        class_id: string;
+        course_id: string;
+        title_zh: string;
+        title_en: string;
+        description_zh: string;
+        max_score: number;
+        course_name_zh: string;
+      }>();
+
+    if (!sub) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Submission not found");
+    }
+    if (sub.student_user_id !== student.id) {
+      throw new WorkbenchError(
+        403,
+        "FORBIDDEN",
+        "You can only import mistakes from your own submissions",
+      );
+    }
+
+    const aiFeedback = safeParseJson<AIGradeSuggestion | null>(sub.ai_feedback_json, null);
+    const inferredKnowledgePoint =
+      input.knowledgePoint?.trim() ||
+      aiFeedback?.knowledgeGaps?.[0] ||
+      sub.title_zh;
+    const inferredErrorReason =
+      input.errorReason?.trim() ||
+      aiFeedback?.weaknesses?.join("；") ||
+      sub.feedback ||
+      "作业得分偏低，需复盘解题步骤与易错点";
+    const difficulty: MistakeDifficulty = VALID_DIFFICULTIES.includes(
+      input.difficulty as MistakeDifficulty,
+    )
+      ? input.difficulty!
+      : sub.score !== null && sub.max_score > 0 && sub.score / sub.max_score < 0.7
+        ? "hard"
+        : "medium";
+
+    const id = `mst_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+    const questionText = sub.description_zh
+      ? `${sub.title_zh}：${sub.description_zh}`
+      : sub.title_zh;
+    const correctAnswer =
+      aiFeedback?.feedback ||
+      sub.feedback ||
+      "请结合老师评语与课堂例题梳理完整规范解法。";
+
+    await db
+      .prepare(
+        `INSERT INTO student_mistakes (
+          id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+          subject, knowledge_point, question_text, student_answer, correct_answer,
+          error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unmastered', ?, 'submission', ?, ?)`,
+      )
+      .bind(
+        id,
+        student.schoolId,
+        student.id,
+        sub.class_id,
+        sub.course_id,
+        sub.assignment_id,
+        sub.id,
+        sub.course_name_zh,
+        inferredKnowledgePoint,
+        questionText,
+        sub.content || "",
+        correctAnswer,
+        inferredErrorReason,
+        difficulty,
+        sub.score !== null ? `原作业得分：${sub.score}/${sub.max_score}` : "",
+        now,
+        now,
+      )
+      .run();
+
+    return this.getOwnedMistake(student, id);
+  }
+
+  async updateMistake(
+    student: AuthUser,
+    mistakeId: string,
+    input: UpdateMistakeRequest,
+  ): Promise<MistakeNotebookItem> {
+    const existing = await this.getOwnedMistake(student, mistakeId);
+    const subject = input.subject !== undefined ? input.subject.trim() : existing.subject;
+    const knowledgePoint =
+      input.knowledgePoint !== undefined ? input.knowledgePoint.trim() : existing.knowledgePoint;
+    const questionText =
+      input.questionText !== undefined ? input.questionText.trim() : existing.questionText;
+
+    if (!subject || !knowledgePoint || !questionText) {
+      throw new WorkbenchError(
+        400,
+        "VALIDATION_ERROR",
+        "subject, knowledgePoint, and questionText cannot be empty",
+      );
+    }
+
+    const difficulty: MistakeDifficulty =
+      input.difficulty && VALID_DIFFICULTIES.includes(input.difficulty)
+        ? input.difficulty
+        : existing.difficulty;
+    const masteryStatus: MistakeMasteryStatus =
+      input.masteryStatus && VALID_MASTERY_STATUSES.includes(input.masteryStatus)
+        ? input.masteryStatus
+        : existing.masteryStatus;
+
+    const now = new Date().toISOString();
+    const db = this.requireDb();
+
+    await db
+      .prepare(
+        `UPDATE student_mistakes SET
+          subject = ?, knowledge_point = ?, question_text = ?,
+          student_answer = ?, correct_answer = ?, error_reason = ?,
+          difficulty = ?, mastery_status = ?, notes = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        subject,
+        knowledgePoint,
+        questionText,
+        input.studentAnswer !== undefined ? input.studentAnswer.trim() : existing.studentAnswer,
+        input.correctAnswer !== undefined ? input.correctAnswer.trim() : existing.correctAnswer,
+        input.errorReason !== undefined ? input.errorReason.trim() : existing.errorReason,
+        difficulty,
+        masteryStatus,
+        input.notes !== undefined ? input.notes.trim() : existing.notes,
+        now,
+        mistakeId,
+      )
+      .run();
+
+    return this.getOwnedMistake(student, mistakeId);
+  }
+
+  async deleteMistake(student: AuthUser, mistakeId: string): Promise<void> {
+    await this.getOwnedMistake(student, mistakeId);
+    const db = this.requireDb();
+    await db.prepare("DELETE FROM student_mistakes WHERE id = ?").bind(mistakeId).run();
+  }
+
+  // ==================== Personalized Practice Sessions ("举一反三") ====================
+
+  async listPracticeSessions(
+    student: AuthUser,
+    mistakeId?: string,
+  ): Promise<StudentPracticeSession[]> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+
+    const query = mistakeId
+      ? db
+          .prepare(
+            `SELECT * FROM student_practice_sessions
+             WHERE student_user_id = ? AND mistake_id = ?
+             ORDER BY created_at DESC LIMIT 20`,
+          )
+          .bind(student.id, mistakeId)
+      : db
+          .prepare(
+            `SELECT * FROM student_practice_sessions
+             WHERE student_user_id = ?
+             ORDER BY created_at DESC LIMIT 30`,
+          )
+          .bind(student.id);
+
+    const rows = await query.all<PracticeSessionRow>();
+    return (rows.results ?? []).map(mapPracticeSessionRow);
+  }
+
+  async savePracticeSession(
+    student: AuthUser,
+    input: {
+      mistakeId: string | null;
+      subject: string;
+      knowledgePoint: string;
+      title: string;
+      questions: PracticeQuestionItem[];
+      aiProvider: string;
+      aiModel: string;
+    },
+  ): Promise<StudentPracticeSession> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const id = `prc_${crypto.randomUUID().slice(0, 10)}`;
+    const maxScore = input.questions.reduce((sum, q) => sum + (q.points || 0), 0) || 100;
+    const now = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO student_practice_sessions (
+          id, school_id, student_user_id, mistake_id, subject, knowledge_point,
+          title, questions_json, answers_json, max_score, status, ai_provider, ai_model, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, 'in_progress', ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        student.schoolId,
+        student.id,
+        input.mistakeId,
+        input.subject,
+        input.knowledgePoint,
+        input.title,
+        JSON.stringify(input.questions),
+        maxScore,
+        input.aiProvider,
+        input.aiModel,
+        now,
+      )
+      .run();
+
+    const row = await db
+      .prepare("SELECT * FROM student_practice_sessions WHERE id = ? LIMIT 1")
+      .bind(id)
+      .first<PracticeSessionRow>();
+
+    return mapPracticeSessionRow(row!);
+  }
+
+  async submitPracticeSession(
+    student: AuthUser,
+    sessionId: string,
+    answers: QuizAnswerItem[],
+  ): Promise<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }> {
+    this.ensureStudent(student);
+    if (!Array.isArray(answers) || answers.length === 0) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "answers must be a non-empty array");
+    }
+
+    const db = this.requireDb();
+    const row = await db
+      .prepare("SELECT * FROM student_practice_sessions WHERE id = ? LIMIT 1")
+      .bind(sessionId)
+      .first<PracticeSessionRow>();
+
+    if (!row) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Practice session not found");
+    }
+    if (row.student_user_id !== student.id) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You do not own this practice session");
+    }
+
+    const questions = safeParseJson<PracticeQuestionItem[]>(row.questions_json, []);
+    const answerMap = new Map<string, string>();
+    for (const a of answers) {
+      if (a && typeof a.questionId === "string" && typeof a.answer === "string") {
+        answerMap.set(a.questionId.trim(), a.answer.trim());
+      }
+    }
+
+    let totalEarned = 0;
+    const results: PracticeAnswerResult[] = questions.map((q) => {
+      const studentAnswer = answerMap.get(q.id) ?? "";
+      const normStudent = normalizeAnswerForCheck(studentAnswer);
+      const normRef = normalizeAnswerForCheck(q.referenceAnswer);
+
+      let isCorrect = false;
+      if (normStudent.length > 0) {
+        if (q.type === "multiple-choice") {
+          isCorrect =
+            normStudent === normRef ||
+            normStudent.startsWith(normRef.slice(0, 1)) && normRef.length <= 2 ||
+            normRef.includes(normStudent) ||
+            normStudent.includes(normRef);
+        } else {
+          isCorrect =
+            normStudent === normRef ||
+            normStudent.includes(normRef) ||
+            (normStudent.length >= 6 && normRef.includes(normStudent));
+        }
+      }
+
+      const earnedPoints = isCorrect
+        ? q.points
+        : normStudent.length >= 8
+          ? Math.round(q.points * 0.5)
+          : 0;
+      totalEarned += earnedPoints;
+
+      return {
+        questionId: q.id,
+        studentAnswer,
+        isCorrect,
+        earnedPoints,
+        maxPoints: q.points,
+        feedback: isCorrect
+          ? "回答正确，思路清晰！"
+          : `建议对照解析复盘关键步骤：${q.explanation}`,
+      };
+    });
+
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE student_practice_sessions
+         SET answers_json = ?, score = ?, status = 'completed', completed_at = ?
+         WHERE id = ?`,
+      )
+      .bind(JSON.stringify(results), totalEarned, now, sessionId)
+      .run();
+
+    let updatedMistake: MistakeNotebookItem | undefined;
+    if (row.mistake_id) {
+      const mistakeRow = await db
+        .prepare("SELECT * FROM student_mistakes WHERE id = ? AND student_user_id = ? LIMIT 1")
+        .bind(row.mistake_id, student.id)
+        .first<MistakeRow>();
+
+      if (mistakeRow) {
+        const scoreRatio = row.max_score > 0 ? totalEarned / row.max_score : 0;
+        let nextStatus = mistakeRow.mastery_status;
+        if (scoreRatio >= 0.85) {
+          nextStatus = "mastered";
+        } else if (nextStatus === "unmastered") {
+          nextStatus = "reviewing";
+        }
+
+        await db
+          .prepare(
+            `UPDATE student_mistakes
+             SET practice_count = practice_count + 1,
+                 last_practiced_at = ?,
+                 mastery_status = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(now, nextStatus, now, mistakeRow.id)
+          .run();
+
+        updatedMistake = await this.getOwnedMistake(student, mistakeRow.id);
+      }
+    }
+
+    const updatedSession = await db
+      .prepare("SELECT * FROM student_practice_sessions WHERE id = ? LIMIT 1")
+      .bind(sessionId)
+      .first<PracticeSessionRow>();
+
+    return {
+      session: mapPracticeSessionRow(updatedSession!),
+      updatedMistake,
+    };
+  }
+
+  // ==================== Socratic AI Tutor Sessions (D1 Persisted) ====================
+
+  async listTutorSessions(student: AuthUser): Promise<TutorSessionItem[]> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const rows = await db
+      .prepare(
+        `SELECT s.*,
+                (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
+                (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
+         FROM student_tutor_sessions s
+         WHERE s.student_user_id = ?
+         ORDER BY s.updated_at DESC
+         LIMIT 40`,
+      )
+      .bind(student.id)
+      .all<TutorSessionRow>();
+
+    return (rows.results ?? []).map(mapTutorSessionRow);
+  }
+
+  async createTutorSession(
+    student: AuthUser,
+    input: CreateTutorSessionRequest,
+  ): Promise<TutorSessionDetail> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+
+    let classId = input.classId ?? null;
+    let subject = input.subject?.trim() ?? "";
+    let title = input.title?.trim() ?? "";
+
+    if (classId) {
+      const enrolled = await this.isEnrolledInClass(student.id, classId);
+      if (!enrolled) {
+        throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
+      }
+    }
+
+    if (input.assignmentId) {
+      const asg = await db
+        .prepare(
+          `SELECT a.id, a.class_id, a.title_zh, a.status, sc.name_zh AS course_name_zh
+           FROM assignments a
+           JOIN subjects_courses sc ON sc.id = a.course_id
+           WHERE a.id = ? LIMIT 1`,
+        )
+        .bind(input.assignmentId)
+        .first<{
+          id: string;
+          class_id: string;
+          title_zh: string;
+          status: string;
+          course_name_zh: string;
+        }>();
+      if (!asg || asg.status === "draft") {
+        throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
+      }
+      const enrolled = await this.isEnrolledInClass(student.id, asg.class_id);
+      if (!enrolled) {
+        throw new WorkbenchError(
+          403,
+          "FORBIDDEN",
+          "You cannot start a tutor session for an unenrolled class assignment",
+        );
+      }
+      classId = asg.class_id;
+      if (!subject) subject = asg.course_name_zh;
+      if (!title) title = `${asg.title_zh} · 苏格拉底引导`;
+    }
+
+    if (input.mistakeId) {
+      const mistake = await this.getOwnedMistake(student, input.mistakeId);
+      if (!classId) classId = mistake.classId;
+      if (!subject) subject = mistake.subject;
+      if (!title) title = `${mistake.knowledgePoint} · 错题苏格拉底引导`;
+    }
+
+    const locale: Locale = input.locale === "en" ? "en" : "zh-CN";
+    const finalTitle =
+      title ||
+      (locale === "en"
+        ? `${subject || "K12 Study"} Socratic Session`
+        : `${subject || "学科探究"}苏格拉底学伴会话`);
+
+    const id = `tut_${crypto.randomUUID().slice(0, 10)}`;
+    const now = new Date().toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO student_tutor_sessions (
+          id, school_id, student_user_id, title, subject, class_id, assignment_id, mistake_id,
+          locale, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        id,
+        student.schoolId,
+        student.id,
+        finalTitle,
+        subject,
+        classId,
+        input.assignmentId ?? null,
+        input.mistakeId ?? null,
+        locale,
+        now,
+        now,
+      )
+      .run();
+
+    return this.getTutorSessionDetail(student, id);
+  }
+
+  async getTutorSessionDetail(student: AuthUser, sessionId: string): Promise<TutorSessionDetail> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const sessionRow = await db
+      .prepare(
+        `SELECT s.*,
+                (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
+                (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
+         FROM student_tutor_sessions s
+         WHERE s.id = ?
+         LIMIT 1`,
+      )
+      .bind(sessionId)
+      .first<TutorSessionRow>();
+
+    if (!sessionRow) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Tutor session not found");
+    }
+    if (sessionRow.student_user_id !== student.id) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You do not own this tutor session");
+    }
+
+    const msgRows = await db
+      .prepare(
+        `SELECT * FROM student_tutor_messages
+         WHERE session_id = ?
+         ORDER BY created_at ASC, rowid ASC`,
+      )
+      .bind(sessionId)
+      .all<TutorMessageRow>();
+
+    return {
+      session: mapTutorSessionRow(sessionRow),
+      messages: (msgRows.results ?? []).map(mapTutorMessageRow),
+    };
+  }
+
+  async getTutorSessionContextSummary(
+    student: AuthUser,
+    session: TutorSessionItem,
+  ): Promise<string> {
+    const db = this.requireDb();
+    const parts: string[] = [];
+    if (session.subject) parts.push(`Subject: ${session.subject}`);
+
+    if (session.assignmentId) {
+      const asg = await db
+        .prepare("SELECT title_zh, description_zh FROM assignments WHERE id = ? LIMIT 1")
+        .bind(session.assignmentId)
+        .first<{ title_zh: string; description_zh: string }>();
+      if (asg) {
+        parts.push(`Linked Assignment: ${asg.title_zh} — ${asg.description_zh}`);
+      }
+    }
+
+    if (session.mistakeId) {
+      const mst = await db
+        .prepare(
+          `SELECT knowledge_point, question_text, student_answer, error_reason
+           FROM student_mistakes
+           WHERE id = ? AND student_user_id = ? LIMIT 1`,
+        )
+        .bind(session.mistakeId, student.id)
+        .first<{
+          knowledge_point: string;
+          question_text: string;
+          student_answer: string;
+          error_reason: string;
+        }>();
+      if (mst) {
+        parts.push(
+          `Linked Mistake (${mst.knowledge_point}): Question="${mst.question_text}", Student's prior wrong answer="${mst.student_answer}", Error reason="${mst.error_reason}"`,
+        );
+      }
+    }
+
+    return parts.join("\n");
+  }
+
+  async appendTutorMessages(
+    student: AuthUser,
+    sessionId: string,
+    input: {
+      userContent: string;
+      assistantContent: string;
+      hintLevel: number;
+      aiProvider: string;
+      aiModel: string;
+    },
+  ): Promise<{
+    session: TutorSessionItem;
+    userMessage: TutorMessageItem;
+    assistantMessage: TutorMessageItem;
+  }> {
+    await this.getTutorSessionDetail(student, sessionId);
+    const db = this.requireDb();
+
+    const userMsgId = `tmsg_${crypto.randomUUID().slice(0, 10)}`;
+    const assistantMsgId = `tmsg_${crypto.randomUUID().slice(0, 10)}`;
+    const userTime = new Date().toISOString();
+    const assistantTime = new Date(Date.now() + 2).toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO student_tutor_messages (id, session_id, role, content, hint_level, created_at)
+         VALUES (?, ?, 'user', ?, 0, ?)`,
+      )
+      .bind(userMsgId, sessionId, input.userContent, userTime)
+      .run();
+
+    await db
+      .prepare(
+        `INSERT INTO student_tutor_messages (id, session_id, role, content, hint_level, ai_provider, ai_model, created_at)
+         VALUES (?, ?, 'assistant', ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        assistantMsgId,
+        sessionId,
+        input.assistantContent,
+        input.hintLevel,
+        input.aiProvider,
+        input.aiModel,
+        assistantTime,
+      )
+      .run();
+
+    await db
+      .prepare(
+        `UPDATE student_tutor_sessions
+         SET ai_provider = ?, ai_model = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(input.aiProvider, input.aiModel, assistantTime, sessionId)
+      .run();
+
+    const detail = await this.getTutorSessionDetail(student, sessionId);
+    const userMessage = detail.messages.find((m) => m.id === userMsgId)!;
+    const assistantMessage = detail.messages.find((m) => m.id === assistantMsgId)!;
+
+    return {
+      session: detail.session,
+      userMessage,
+      assistantMessage,
+    };
+  }
+
+  async deleteTutorSession(student: AuthUser, sessionId: string): Promise<void> {
+    await this.getTutorSessionDetail(student, sessionId);
+    const db = this.requireDb();
+    await db.prepare("DELETE FROM student_tutor_sessions WHERE id = ?").bind(sessionId).run();
+  }
+
+  // ==================== Learning Progress & Mastery Aggregation ====================
+
+  async getStudentProgress(student: AuthUser): Promise<StudentProgressResponse> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+    const assignments = await this.listStudentAssignments(student);
+    const mistakes = await this.listMistakes(student);
+    const practiceSessions = await this.listPracticeSessions(student);
+
+    const totalAssignments = assignments.length;
+    const completedAssignments = assignments.filter(
+      (a) =>
+        a.submissionStatus === "submitted" ||
+        a.submissionStatus === "graded" ||
+        a.submissionStatus === "late",
+    ).length;
+    const gradedList = assignments.filter(
+      (a) => a.submissionStatus === "graded" && typeof a.score === "number",
+    );
+    const gradedAssignments = gradedList.length;
+    const pendingAssignments = assignments.filter((a) => a.submissionStatus === "pending").length;
+    const overdueAssignments = assignments.filter((a) => a.isOverdue).length;
+    const completionRate =
+      totalAssignments > 0 ? Math.round((completedAssignments / totalAssignments) * 100) : 0;
+
+    const scorePercents = gradedList.map((a) =>
+      a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0,
+    );
+    const averageScorePercent =
+      scorePercents.length > 0
+        ? Math.round(scorePercents.reduce((acc, v) => acc + v, 0) / scorePercents.length)
+        : null;
+
+    // Score trend sorted chronologically
+    const scoreTrend: ScoreTrendPoint[] = gradedList
+      .map((a) => ({
+        assignmentId: a.id,
+        titleZh: a.titleZh,
+        titleEn: a.titleEn,
+        subject: a.courseNameZh,
+        score: a.score ?? 0,
+        maxScore: a.maxScore,
+        percent: a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0,
+        gradedAt: a.gradedAt || a.submittedAt || a.dueAt,
+      }))
+      .sort((a, b) => a.gradedAt.localeCompare(b.gradedAt));
+
+    // Subject Mastery combining enrolled courses + graded assignments + mistake mastery
+    const classIds = await this.getEnrolledClassIds(student.id);
+    const subjectMap = new Map<
+      string,
+      {
+        subject: string;
+        subjectEn: string;
+        courseId?: string;
+        scorePercents: number[];
+        mistakesTotal: number;
+        mistakesMastered: number;
+      }
+    >();
+
+    if (classIds.length > 0) {
+      const placeholders = classIds.map(() => "?").join(", ");
+      const courseRows = await db
+        .prepare(
+          `SELECT id, name_zh, name_en FROM subjects_courses WHERE class_id IN (${placeholders}) ORDER BY id ASC`,
+        )
+        .bind(...classIds)
+        .all<{ id: string; name_zh: string; name_en: string }>();
+
+      for (const c of courseRows.results ?? []) {
+        subjectMap.set(c.id, {
+          subject: c.name_zh,
+          subjectEn: c.name_en,
+          courseId: c.id,
+          scorePercents: [],
+          mistakesTotal: 0,
+          mistakesMastered: 0,
+        });
+      }
+    }
+
+    for (const a of gradedList) {
+      const key = a.courseId;
+      if (!subjectMap.has(key)) {
+        subjectMap.set(key, {
+          subject: a.courseNameZh,
+          subjectEn: a.courseNameEn,
+          courseId: a.courseId,
+          scorePercents: [],
+          mistakesTotal: 0,
+          mistakesMastered: 0,
+        });
+      }
+      const pct = a.maxScore > 0 ? Math.round(((a.score ?? 0) / a.maxScore) * 100) : 0;
+      subjectMap.get(key)!.scorePercents.push(pct);
+    }
+
+    for (const m of mistakes) {
+      const matchedKey =
+        m.courseId && subjectMap.has(m.courseId)
+          ? m.courseId
+          : [...subjectMap.entries()].find(
+              ([, entry]) =>
+                entry.subject.includes(m.subject) ||
+                m.subject.includes(entry.subject) ||
+                entry.subjectEn.toLowerCase().includes(m.subject.toLowerCase()),
+            )?.[0] ?? `subj_${m.subject}`;
+
+      if (!subjectMap.has(matchedKey)) {
+        subjectMap.set(matchedKey, {
+          subject: m.subject,
+          subjectEn: m.subject,
+          mistakesTotal: 0,
+          mistakesMastered: 0,
+          scorePercents: [],
+        });
+      }
+      const entry = subjectMap.get(matchedKey)!;
+      entry.mistakesTotal += 1;
+      if (m.masteryStatus === "mastered") {
+        entry.mistakesMastered += 1;
+      }
+    }
+
+    const subjectMastery: SubjectMasteryItem[] = [...subjectMap.values()].map((entry) => {
+      const avgScore =
+        entry.scorePercents.length > 0
+          ? Math.round(
+              entry.scorePercents.reduce((sum, v) => sum + v, 0) / entry.scorePercents.length,
+            )
+          : null;
+      const mistakeMasteryPct =
+        entry.mistakesTotal > 0
+          ? Math.round((entry.mistakesMastered / entry.mistakesTotal) * 100)
+          : null;
+
+      let masteryPercent = 0;
+      if (avgScore !== null && mistakeMasteryPct !== null) {
+        masteryPercent = Math.round(avgScore * 0.7 + mistakeMasteryPct * 0.3);
+      } else if (avgScore !== null) {
+        masteryPercent = avgScore;
+      } else if (mistakeMasteryPct !== null) {
+        masteryPercent = mistakeMasteryPct;
+      }
+
+      return {
+        subject: entry.subject,
+        subjectEn: entry.subjectEn,
+        courseId: entry.courseId,
+        gradedCount: entry.scorePercents.length,
+        averageScorePercent: avgScore,
+        mistakesTotal: entry.mistakesTotal,
+        mistakesMastered: entry.mistakesMastered,
+        masteryPercent,
+      };
+    });
+
+    const unmastered = mistakes.filter((m) => m.masteryStatus === "unmastered").length;
+    const reviewing = mistakes.filter((m) => m.masteryStatus === "reviewing").length;
+    const mastered = mistakes.filter((m) => m.masteryStatus === "mastered").length;
+    const masteryRate = mistakes.length > 0 ? Math.round((mastered / mistakes.length) * 100) : 100;
+    const practiceSessionsCompleted = practiceSessions.filter(
+      (p) => p.status === "completed",
+    ).length;
+
+    const overallMasteryPercent =
+      subjectMastery.length > 0
+        ? Math.round(
+            subjectMastery.reduce((sum, s) => sum + s.masteryPercent, 0) / subjectMastery.length,
+          )
+        : averageScorePercent ?? 0;
+
+    // Attendance summary across enrolled classes
+    const attendanceRows = await db
+      .prepare(
+        `SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+                u.display_name AS student_name, u.display_name_en AS student_name_en
+         FROM attendance_records ar
+         JOIN users u ON u.id = ar.student_user_id
+         WHERE ar.student_user_id = ?
+         ORDER BY ar.record_date DESC
+         LIMIT 50`,
+      )
+      .bind(student.id)
+      .all<AttendanceRow>();
+
+    const recentAttendance: AttendanceItem[] = (attendanceRows.results ?? []).map((r) => ({
+      id: r.id,
+      classId: r.class_id,
+      studentId: r.student_user_id,
+      studentName: r.student_name,
+      studentNameEn: r.student_name_en,
+      recordDate: r.record_date,
+      status: r.status,
+      noteZh: r.note_zh,
+      noteEn: r.note_en,
+    }));
+
+    const present = recentAttendance.filter((a) => a.status === "present").length;
+    const late = recentAttendance.filter((a) => a.status === "late").length;
+    const absent = recentAttendance.filter((a) => a.status === "absent").length;
+    const excused = recentAttendance.filter((a) => a.status === "excused").length;
+    const attTotal = recentAttendance.length;
+    const attendanceRate =
+      attTotal > 0 ? Math.round(((present + late) / attTotal) * 100) : 100;
+
+    return {
+      overview: {
+        totalAssignments,
+        completedAssignments,
+        gradedAssignments,
+        pendingAssignments,
+        overdueAssignments,
+        completionRate,
+        averageScorePercent,
+        overallMasteryPercent,
+      },
+      subjectMastery,
+      scoreTrend,
+      mistakesSummary: {
+        total: mistakes.length,
+        unmastered,
+        reviewing,
+        mastered,
+        masteryRate,
+        practiceSessionsCompleted,
+      },
+      attendance: {
+        total: attTotal,
+        present,
+        late,
+        absent,
+        excused,
+        attendanceRate,
+        recent: recentAttendance.slice(0, 10),
+      },
+    };
+  }
+}
+
+// ==================== Internal Row Types & Mappers ====================
+
+interface StudentAssignmentRow {
+  id: string;
+  course_id: string;
+  class_id: string;
+  class_name: string;
+  class_name_en: string;
+  course_name_zh: string;
+  course_name_en: string;
+  title_zh: string;
+  title_en: string;
+  description_zh: string;
+  description_en: string;
+  assignment_type: "homework" | "quiz" | null;
+  attachment_key: string | null;
+  questions_json: string;
+  rubric_json: string;
+  due_at: string;
+  max_score: number;
+  status: "draft" | "published" | "closed";
+  submission_id: string | null;
+  submission_content: string | null;
+  submission_answers_json: string | null;
+  submission_attachment_key: string | null;
+  submission_status: "pending" | "submitted" | "graded" | "late" | null;
+  score: number | null;
+  feedback: string | null;
+  ai_suggested_score: number | null;
+  ai_feedback_json: string | null;
+  submitted_at: string | null;
+  graded_at: string | null;
+}
+
+interface SubmissionWithAnswersRow {
+  id: string;
+  assignment_id: string;
+  student_user_id: string;
+  student_name: string;
+  student_name_en: string;
+  student_email: string;
+  content: string;
+  answers_json: string;
+  attachment_key: string | null;
+  score: number | null;
+  feedback: string | null;
+  status: "pending" | "submitted" | "graded" | "late";
+  submitted_at: string | null;
+  graded_at: string | null;
+  ai_suggested_score: number | null;
+  ai_feedback_json: string | null;
+}
+
+interface StudentLessonMaterialRow {
+  id: string;
+  class_id: string;
+  class_name: string;
+  class_name_en: string;
+  teacher_name: string;
+  teacher_name_en: string;
+  stage: K12Stage;
+  grade_level: number;
+  subject: string;
+  topic: string;
+  duration_minutes: number;
+  objectives_json: string;
+  key_points_json: string;
+  difficult_points_json: string;
+  differentiated_exercises_json: string;
+  attachment_keys_json: string;
+  notes: string;
+  updated_at: string;
+}
+
+interface StudentTimetableSlotRow {
+  id: string;
+  class_id: string;
+  class_name: string;
+  class_name_en: string;
+  teacher_user_id: string;
+  day_of_week: DayOfWeek;
+  period_label: string;
+  start_time: string;
+  end_time: string;
+  subject: string;
+  room: string;
+  note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface AnnouncementRow {
+  id: string;
+  class_id: string | null;
+  author_user_id: string;
+  audience: "all" | "teachers" | "students" | "parents";
+  title_zh: string;
+  title_en: string;
+  body_zh: string;
+  body_en: string;
+  priority: "normal" | "important" | "urgent";
+  is_pinned: number;
+  published_at: string;
+  author_name: string;
+  author_name_en: string;
+}
+
+interface MistakeRow {
+  id: string;
+  student_user_id: string;
+  class_id: string | null;
+  course_id: string | null;
+  assignment_id: string | null;
+  submission_id: string | null;
+  subject: string;
+  knowledge_point: string;
+  question_text: string;
+  student_answer: string;
+  correct_answer: string;
+  error_reason: string;
+  difficulty: MistakeDifficulty;
+  mastery_status: MistakeMasteryStatus;
+  notes: string;
+  source_type: "manual" | "submission";
+  practice_count: number;
+  last_practiced_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PracticeSessionRow {
+  id: string;
+  student_user_id: string;
+  mistake_id: string | null;
+  subject: string;
+  knowledge_point: string;
+  title: string;
+  questions_json: string;
+  answers_json: string;
+  score: number | null;
+  max_score: number;
+  status: "in_progress" | "completed";
+  ai_provider: string | null;
+  ai_model: string | null;
+  created_at: string;
+  completed_at: string | null;
+}
+
+interface TutorSessionRow {
+  id: string;
+  student_user_id: string;
+  title: string;
+  subject: string;
+  class_id: string | null;
+  assignment_id: string | null;
+  mistake_id: string | null;
+  locale: Locale;
+  ai_provider: string | null;
+  ai_model: string | null;
+  message_count: number;
+  last_message_preview: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface TutorMessageRow {
+  id: string;
+  session_id: string;
+  role: "user" | "assistant";
+  content: string;
+  hint_level: number;
+  ai_provider: string | null;
+  ai_model: string | null;
+  created_at: string;
+}
+
+interface AttendanceRow {
+  id: string;
+  class_id: string;
+  student_user_id: string;
+  record_date: string;
+  status: "present" | "late" | "absent" | "excused";
+  note_zh: string;
+  note_en: string;
+  student_name: string;
+  student_name_en: string;
+}
+
+function mapMistakeRow(row: MistakeRow): MistakeNotebookItem {
+  return {
+    id: row.id,
+    studentUserId: row.student_user_id,
+    classId: row.class_id,
+    courseId: row.course_id,
+    assignmentId: row.assignment_id,
+    submissionId: row.submission_id,
+    subject: row.subject,
+    knowledgePoint: row.knowledge_point,
+    questionText: row.question_text,
+    studentAnswer: row.student_answer,
+    correctAnswer: row.correct_answer,
+    errorReason: row.error_reason,
+    difficulty: row.difficulty,
+    masteryStatus: row.mastery_status,
+    notes: row.notes,
+    sourceType: row.source_type,
+    practiceCount: row.practice_count,
+    lastPracticedAt: row.last_practiced_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapPracticeSessionRow(row: PracticeSessionRow): StudentPracticeSession {
+  return {
+    id: row.id,
+    studentUserId: row.student_user_id,
+    mistakeId: row.mistake_id,
+    subject: row.subject,
+    knowledgePoint: row.knowledge_point,
+    title: row.title,
+    questions: safeParseJson<PracticeQuestionItem[]>(row.questions_json, []),
+    answers: safeParseJson<PracticeAnswerResult[]>(row.answers_json, []),
+    score: row.score,
+    maxScore: row.max_score,
+    status: row.status,
+    aiProvider: row.ai_provider,
+    aiModel: row.ai_model,
+    createdAt: row.created_at,
+    completedAt: row.completed_at,
+  };
+}
+
+function mapTutorSessionRow(row: TutorSessionRow): TutorSessionItem {
+  return {
+    id: row.id,
+    studentUserId: row.student_user_id,
+    title: row.title,
+    subject: row.subject,
+    classId: row.class_id,
+    assignmentId: row.assignment_id,
+    mistakeId: row.mistake_id,
+    locale: row.locale,
+    aiProvider: row.ai_provider,
+    aiModel: row.ai_model,
+    messageCount: row.message_count ?? 0,
+    lastMessagePreview: row.last_message_preview
+      ? row.last_message_preview.slice(0, 90)
+      : undefined,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapTutorMessageRow(row: TutorMessageRow): TutorMessageItem {
+  return {
+    id: row.id,
+    sessionId: row.session_id,
+    role: row.role,
+    content: row.content,
+    hintLevel: row.hint_level,
+    aiProvider: row.ai_provider,
+    aiModel: row.ai_model,
+    createdAt: row.created_at,
+  };
+}
+
+// Re-export SchoolClassSummary so callers can reference cleanly
+export type { SchoolClassSummary };

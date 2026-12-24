@@ -15,24 +15,40 @@ import type {
   ClassStudentSummary,
   CreateAssignmentRequest,
   CreateLessonPlanRequest,
+  CreateMistakeRequest,
   CreateTimetableSlotRequest,
+  CreateTutorSessionRequest,
   GenerateAssignmentAIRequest,
   GenerateAssignmentAIResponse,
   GenerateLessonPlanRequest,
   GenerateLessonPlanResponse,
+  GeneratePracticeRequest,
   GradebookResponse,
   HomeSchoolMessageItem,
+  ImportMistakeFromSubmissionRequest,
   K12Stage,
   LessonPlanItem,
   LinkedChildSummary,
   Locale,
+  MistakeNotebookItem,
   ParentLinkCodeInfo,
+  QuizAnswerItem,
   SchoolClassSummary,
+  SendTutorMessageRequest,
+  SendTutorMessageResponse,
   StorageObjectSummary,
+  StudentAssignmentDetail,
+  StudentHubResponse,
+  StudentPracticeSession,
+  StudentProgressResponse,
+  StudentSubmitAssignmentRequest,
   SubmissionItem,
   TimetableSlot,
+  TutorSessionDetail,
+  TutorSessionItem,
   UpdateAssignmentRequest,
   UpdateLessonPlanRequest,
+  UpdateMistakeRequest,
   UpdateTimetableSlotRequest,
   WorkspaceDashboardResponse,
   WorkspaceRole,
@@ -477,4 +493,163 @@ export function deleteAnnouncement(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/announcements/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+// -------------------- Phase 3: Student Super Learning Hub APIs --------------------
+
+export function fetchStudentHub(): Promise<StudentHubResponse> {
+  return requestJson<StudentHubResponse>("/student/hub");
+}
+
+export function fetchStudentAssignments(): Promise<{ assignments: StudentAssignmentDetail[] }> {
+  return requestJson<{ assignments: StudentAssignmentDetail[] }>("/student/assignments");
+}
+
+export function submitStudentAssignment(
+  assignmentId: string,
+  payload: StudentSubmitAssignmentRequest,
+): Promise<{ submission: SubmissionItem & { quizAnswers?: QuizAnswerItem[] } }> {
+  return requestJson<{ submission: SubmissionItem & { quizAnswers?: QuizAnswerItem[] } }>(
+    `/assignments/${encodeURIComponent(assignmentId)}/submit`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listStudentMistakes(filters?: {
+  subject?: string;
+  masteryStatus?: string;
+}): Promise<{ mistakes: MistakeNotebookItem[] }> {
+  const params = new URLSearchParams();
+  if (filters?.subject) params.set("subject", filters.subject);
+  if (filters?.masteryStatus) params.set("masteryStatus", filters.masteryStatus);
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return requestJson<{ mistakes: MistakeNotebookItem[] }>(`/student/mistakes${qs}`);
+}
+
+export function createStudentMistake(
+  payload: CreateMistakeRequest,
+): Promise<{ mistake: MistakeNotebookItem }> {
+  return requestJson<{ mistake: MistakeNotebookItem }>("/student/mistakes", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function importMistakeFromSubmission(
+  payload: ImportMistakeFromSubmissionRequest,
+): Promise<{ mistake: MistakeNotebookItem }> {
+  return requestJson<{ mistake: MistakeNotebookItem }>(
+    "/student/mistakes/import-from-submission",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateStudentMistake(
+  id: string,
+  payload: UpdateMistakeRequest,
+): Promise<{ mistake: MistakeNotebookItem }> {
+  return requestJson<{ mistake: MistakeNotebookItem }>(
+    `/student/mistakes/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteStudentMistake(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(`/student/mistakes/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function generateMistakePractice(
+  mistakeId: string,
+  payload: GeneratePracticeRequest,
+): Promise<{
+  session: StudentPracticeSession;
+  provider: string;
+  model: string;
+  usedFallback: boolean;
+}> {
+  return requestJson<{
+    session: StudentPracticeSession;
+    provider: string;
+    model: string;
+    usedFallback: boolean;
+  }>(`/student/mistakes/${encodeURIComponent(mistakeId)}/practice`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function listStudentPracticeSessions(
+  mistakeId?: string,
+): Promise<{ sessions: StudentPracticeSession[] }> {
+  const qs = mistakeId ? `?mistakeId=${encodeURIComponent(mistakeId)}` : "";
+  return requestJson<{ sessions: StudentPracticeSession[] }>(`/student/practice${qs}`);
+}
+
+export function submitPracticeAnswers(
+  sessionId: string,
+  answers: QuizAnswerItem[],
+): Promise<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }> {
+  return requestJson<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }>(
+    `/student/practice/${encodeURIComponent(sessionId)}/submit`,
+    {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    },
+  );
+}
+
+export function listTutorSessions(): Promise<{ sessions: TutorSessionItem[] }> {
+  return requestJson<{ sessions: TutorSessionItem[] }>("/student/tutor/sessions");
+}
+
+export function createTutorSession(
+  payload: CreateTutorSessionRequest,
+): Promise<TutorSessionDetail> {
+  return requestJson<TutorSessionDetail>("/student/tutor/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchTutorSessionDetail(sessionId: string): Promise<TutorSessionDetail> {
+  return requestJson<TutorSessionDetail>(`/student/tutor/sessions/${encodeURIComponent(sessionId)}`);
+}
+
+export function sendTutorMessage(
+  sessionId: string,
+  payload: SendTutorMessageRequest,
+): Promise<SendTutorMessageResponse> {
+  return requestJson<SendTutorMessageResponse>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/messages`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteTutorSession(sessionId: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchStudentProgress(): Promise<StudentProgressResponse> {
+  return requestJson<StudentProgressResponse>("/student/progress");
+}
+
+export function buildStorageDownloadUrl(key: string): string {
+  return `${API_BASE}/storage/download?key=${encodeURIComponent(key)}`;
 }
