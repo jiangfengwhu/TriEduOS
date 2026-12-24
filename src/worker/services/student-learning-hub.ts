@@ -31,7 +31,6 @@ import type {
   PracticeQuestionItem,
   QuizAnswerItem,
   RubricScoreItem,
-  SchoolClassSummary,
   ScoreTrendPoint,
   StartAssignmentResponse,
   StorageObjectSummary,
@@ -52,31 +51,23 @@ import type {
 import type { AIProviderRegistry } from "../ai/registry";
 import { gradePracticeSubjectiveAnswer } from "../ai/structured";
 import { AuthService } from "../auth/service";
+import {
+  type AnnouncementRowBase,
+  dayOrder,
+  mapAnnouncementRow,
+  requireD1Database,
+  safeParseJson,
+  WorkbenchError,
+} from "./common";
 import { KnowledgeOerService } from "./knowledge-oer";
-import { WorkbenchError } from "./teacher-workbench";
 import { TextbookCurriculumService } from "./textbook-curriculum";
 
-const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const VALID_DIFFICULTIES: readonly MistakeDifficulty[] = ["easy", "medium", "hard"];
 const VALID_MASTERY_STATUSES: readonly MistakeMasteryStatus[] = [
   "unmastered",
   "reviewing",
   "mastered",
 ];
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function dayOrder(day: DayOfWeek): number {
-  const idx = VALID_DAYS.indexOf(day);
-  return idx === -1 ? 99 : idx;
-}
 
 function normalizeAnswerForCheck(text: string): string {
   return text
@@ -420,10 +411,7 @@ export class StudentLearningHubService {
   }
 
   private requireDb(): D1Database {
-    if (!this.db) {
-      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
-    }
-    return this.db;
+    return requireD1Database(this.db);
   }
 
   private ensureStudent(user: AuthUser): void {
@@ -656,27 +644,8 @@ export class StudentLearningHubService {
         : [];
 
     const announcements: AnnouncementItem[] = (
-      (batchResults[annIdx]?.results ?? []) as AnnouncementRow[]
-    ).map((row) => ({
-      id: row.id,
-      classId: row.class_id,
-      audience: row.audience,
-      titleZh: row.title_zh,
-      titleEn: row.title_en,
-      bodyZh: row.body_zh,
-      bodyEn: row.body_en,
-      priority: row.priority,
-      isPinned: Boolean(row.is_pinned),
-      authorId: row.author_user_id,
-      authorName: row.author_name,
-      authorNameEn: row.author_name_en,
-      publishedAt: row.published_at,
-      updatedAt: row.updated_at ?? null,
-      lastRemindedAt: row.last_reminded_at ?? null,
-      attachmentKey: row.attachment_key ?? null,
-      attachmentName: row.attachment_name ?? null,
-      attachmentMime: row.attachment_mime ?? null,
-    }));
+      (batchResults[annIdx]?.results ?? []) as AnnouncementRowBase[]
+    ).map((row) => mapAnnouncementRow(row));
 
     const summaryRow = ((batchResults[mistakesSummaryIdx]?.results ?? [])[0] as
       | {
@@ -1142,6 +1111,23 @@ export class StudentLearningHubService {
       }
     }
 
+    const submission = await this.loadSubmissionWithAnswers(
+      db,
+      "s.assignment_id = ? AND s.student_user_id = ?",
+      [assignmentId, student.id],
+    );
+
+    return {
+      ...submission,
+      flaggedQuestionIds: safeParseJson<string[]>(nextFlagsJson, []),
+    };
+  }
+
+  private async loadSubmissionWithAnswers(
+    db: D1Database,
+    whereClause: string,
+    params: unknown[],
+  ): Promise<SubmissionItem & { quizAnswers: QuizAnswerItem[] }> {
     const row = await db
       .prepare(
         `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.attachment_key,
@@ -1151,10 +1137,10 @@ export class StudentLearningHubService {
                 u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
          FROM submissions s
          JOIN users u ON u.id = s.student_user_id
-         WHERE s.assignment_id = ? AND s.student_user_id = ?
+         WHERE ${whereClause}
          LIMIT 1`,
       )
-      .bind(assignmentId, student.id)
+      .bind(...params)
       .first<SubmissionWithAnswersRow>();
 
     return {
@@ -1177,7 +1163,6 @@ export class StudentLearningHubService {
       revisionCount: row!.revision_count ?? 0,
       aiSuggestedScore: row!.ai_suggested_score ?? null,
       aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
-      flaggedQuestionIds: safeParseJson<string[]>(nextFlagsJson, []),
     };
   }
 
@@ -1234,41 +1219,7 @@ export class StudentLearningHubService {
       .bind(existing.id)
       .run();
 
-    const row = await db
-      .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.attachment_key,
-                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
-                s.returned_at, s.return_reason, s.revision_count,
-                s.ai_suggested_score, s.ai_feedback_json,
-                u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
-         FROM submissions s
-         JOIN users u ON u.id = s.student_user_id
-         WHERE s.id = ? LIMIT 1`,
-      )
-      .bind(existing.id)
-      .first<SubmissionWithAnswersRow>();
-
-    return {
-      id: row!.id,
-      assignmentId: row!.assignment_id,
-      studentUserId: row!.student_user_id,
-      studentName: row!.student_name,
-      studentNameEn: row!.student_name_en,
-      studentEmail: row!.student_email,
-      content: row!.content,
-      quizAnswers: safeParseJson<QuizAnswerItem[]>(row!.answers_json, []),
-      attachmentKey: row!.attachment_key ?? null,
-      score: row!.score,
-      feedback: row!.feedback,
-      status: row!.status,
-      submittedAt: row!.submitted_at,
-      gradedAt: row!.graded_at,
-      returnedAt: row!.returned_at ?? null,
-      returnReason: row!.return_reason ?? null,
-      revisionCount: row!.revision_count ?? 0,
-      aiSuggestedScore: row!.ai_suggested_score ?? null,
-      aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
-    };
+    return this.loadSubmissionWithAnswers(db, "s.id = ?", [existing.id]);
   }
 
   // ==================== Mistake Notebook (智能错题本) ====================
@@ -3057,27 +3008,6 @@ interface StudentTimetableSlotRow {
   updated_at: string;
 }
 
-interface AnnouncementRow {
-  id: string;
-  class_id: string | null;
-  author_user_id: string;
-  audience: "all" | "teachers" | "students" | "parents";
-  title_zh: string;
-  title_en: string;
-  body_zh: string;
-  body_en: string;
-  priority: "normal" | "important" | "urgent";
-  is_pinned: number;
-  published_at: string;
-  attachment_key?: string | null;
-  attachment_name?: string | null;
-  attachment_mime?: string | null;
-  updated_at?: string | null;
-  last_reminded_at?: string | null;
-  author_name: string;
-  author_name_en: string;
-}
-
 interface MistakeRow {
   id: string;
   student_user_id: string;
@@ -3334,6 +3264,3 @@ function mapTutorMessageRow(row: TutorMessageRow): TutorMessageItem {
     createdAt: row.created_at,
   };
 }
-
-// Re-export SchoolClassSummary so callers can reference cleanly
-export type { SchoolClassSummary };

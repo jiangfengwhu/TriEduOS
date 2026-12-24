@@ -16,16 +16,7 @@ import type {
   UpsertClassTextbookBindingRequest,
 } from "../../shared/types";
 import { AuthService } from "../auth/service";
-import { WorkbenchError } from "./teacher-workbench";
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
+import { requireD1Database, safeParseJson, WorkbenchError } from "./common";
 
 export interface TextbookSearchFilters {
   region?: string;
@@ -48,10 +39,7 @@ export class TextbookCurriculumService {
   }
 
   private requireDb(): D1Database {
-    if (!this.db) {
-      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
-    }
-    return this.db;
+    return requireD1Database(this.db);
   }
 
   async listRegions(): Promise<CurriculumRegionItem[]> {

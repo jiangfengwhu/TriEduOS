@@ -1,4 +1,3 @@
-import type { ApiErrorCode } from "../../shared/error-codes";
 import {
   clusterStudentScores,
   computeScoreDistribution,
@@ -55,43 +54,21 @@ import type {
   UpdateTimetableSlotRequest,
 } from "../../shared/types";
 import { AuthService, inferStageFromGrade } from "../auth/service";
+import {
+  type AnnouncementRowBase,
+  dayOrder,
+  mapAnnouncementRow,
+  requireD1Database,
+  safeParseJson,
+  VALID_DAYS,
+  WorkbenchError,
+} from "./common";
 
-export class WorkbenchError extends Error {
-  readonly status: number;
-  readonly code: ApiErrorCode;
-  readonly details?: Record<string, unknown>;
+export { WorkbenchError } from "./common";
 
-  constructor(
-    status: number,
-    code: ApiErrorCode,
-    message: string,
-    details?: Record<string, unknown>,
-  ) {
-    super(message);
-    this.status = status;
-    this.code = code;
-    this.details = details;
-  }
-}
-
-const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const VALID_ATTENDANCE_STATUSES = ["present", "late", "absent", "excused"] as const;
 const VALID_ASSIGNMENT_STATUSES = ["draft", "published", "closed"] as const;
 const VALID_ASSIGNMENT_TYPES = ["homework", "quiz"] as const;
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function dayOrder(day: DayOfWeek): number {
-  const idx = VALID_DAYS.indexOf(day);
-  return idx === -1 ? 99 : idx;
-}
 
 export class TeacherWorkbenchService {
   private readonly db?: D1Database;
@@ -103,10 +80,7 @@ export class TeacherWorkbenchService {
   }
 
   private requireDb(): D1Database {
-    if (!this.db) {
-      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
-    }
-    return this.db;
+    return requireD1Database(this.db);
   }
 
   async ensureTeacherOwnsClass(user: AuthUser, classId: string): Promise<void> {
@@ -508,15 +482,6 @@ export class TeacherWorkbenchService {
       );
     }
     return new Date(parsedPub).toISOString();
-  }
-
-  async createAssignment(
-    user: AuthUser,
-    classId: string,
-    input: CreateAssignmentRequest,
-  ): Promise<AssignmentItem> {
-    const createdList = await this.createAssignmentForClasses(user, classId, input);
-    return createdList[0];
   }
 
   private async getAssignmentsByIds(
@@ -1158,76 +1123,6 @@ export class TeacherWorkbenchService {
       },
       submissions,
     };
-  }
-
-  async submitAssignment(
-    student: AuthUser,
-    assignmentId: string,
-    input: { content: string; attachmentKey?: string | null },
-  ): Promise<SubmissionItem> {
-    if (student.role !== "student") {
-      throw new WorkbenchError(403, "FORBIDDEN", "Only students can submit assignments");
-    }
-    const content = input.content?.trim();
-    if (!content) {
-      throw new WorkbenchError(400, "VALIDATION_ERROR", "Submission content is required");
-    }
-
-    const db = this.requireDb();
-    const asg = await db
-      .prepare("SELECT id, class_id, status, due_at, publish_at FROM assignments WHERE id = ? LIMIT 1")
-      .bind(assignmentId)
-      .first<{ id: string; class_id: string; status: string; due_at: string; publish_at: string | null }>();
-
-    if (!asg) {
-      throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
-    }
-
-    const enrolled = await db
-      .prepare("SELECT id FROM class_enrollments WHERE class_id = ? AND student_user_id = ? LIMIT 1")
-      .bind(asg.class_id, student.id)
-      .first<{ id: string }>();
-    if (!enrolled) {
-      throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
-    }
-
-    const now = new Date().toISOString();
-    if (asg.status !== "published" || (asg.publish_at && asg.publish_at > now)) {
-      throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open for submission");
-    }
-
-    const isLate = asg.due_at && now > asg.due_at;
-    const status = isLate ? "late" : "submitted";
-    const id = `sub_${crypto.randomUUID().slice(0, 10)}`;
-
-    await db
-      .prepare(
-        `INSERT INTO submissions (id, assignment_id, student_user_id, content, attachment_key, status, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
-           content = excluded.content,
-           attachment_key = COALESCE(excluded.attachment_key, submissions.attachment_key),
-           status = excluded.status,
-           submitted_at = excluded.submitted_at`,
-      )
-      .bind(id, assignmentId, student.id, content, input.attachmentKey ?? null, status, now)
-      .run();
-
-    const row = await db
-      .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.attachment_key,
-                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
-                s.ai_suggested_score, s.ai_feedback_json,
-                u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
-         FROM submissions s
-         JOIN users u ON u.id = s.student_user_id
-         WHERE s.assignment_id = ? AND s.student_user_id = ?
-         LIMIT 1`,
-      )
-      .bind(assignmentId, student.id)
-      .first<SubmissionRow>();
-
-    return mapSubmissionRow(row!);
   }
 
   async getSubmissionContextForTeacher(
@@ -2733,26 +2628,7 @@ export class TeacherWorkbenchService {
          LIMIT 50`,
       )
       .bind(user.schoolId)
-      .all<{
-        id: string;
-        class_id: string | null;
-        author_user_id: string;
-        audience: "all" | "teachers" | "students" | "parents";
-        title_zh: string;
-        title_en: string;
-        body_zh: string;
-        body_en: string;
-        priority: "normal" | "important" | "urgent";
-        is_pinned: number;
-        published_at: string;
-        attachment_key?: string | null;
-        attachment_name?: string | null;
-        attachment_mime?: string | null;
-        updated_at?: string | null;
-        last_reminded_at?: string | null;
-        author_name: string;
-        author_name_en: string;
-      }>();
+      .all<AnnouncementRowBase>();
 
     let allowedClassIds: Set<string> | null = null;
     if (user.role !== "admin") {
@@ -2869,30 +2745,12 @@ export class TeacherWorkbenchService {
           : undefined;
       const myAckAt = myAckMap.get(row.id) ?? null;
 
-      return {
-        id: row.id,
-        classId: row.class_id,
-        audience: row.audience,
-        titleZh: row.title_zh,
-        titleEn: row.title_en,
-        bodyZh: row.body_zh,
-        bodyEn: row.body_en,
-        priority: row.priority,
-        isPinned: row.is_pinned === 1,
-        authorId: row.author_user_id,
-        authorName: row.author_name,
-        authorNameEn: row.author_name_en,
-        publishedAt: row.published_at,
-        updatedAt: row.updated_at ?? null,
-        lastRemindedAt: row.last_reminded_at ?? null,
-        attachmentKey: row.attachment_key ?? null,
-        attachmentName: row.attachment_name ?? null,
-        attachmentMime: row.attachment_mime ?? null,
+      return mapAnnouncementRow(row, {
         acknowledgedCount,
         targetParentCount,
         acknowledgedByMe: user.role === "teacher" || user.role === "admin" ? undefined : Boolean(myAckAt),
         acknowledgedAt: user.role === "teacher" || user.role === "admin" ? undefined : myAckAt,
-      };
+      });
     });
   }
 

@@ -33,23 +33,14 @@ import type {
 import { createAIRegistry } from "../ai/registry";
 import type { ParentWeeklyReportAIContext, ParentWeeklyReportAIResult } from "../ai/structured";
 import type { Env } from "../env";
-import { WorkbenchError } from "./teacher-workbench";
-
-const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
-}
-
-function dayOrder(day: DayOfWeek): number {
-  const idx = VALID_DAYS.indexOf(day);
-  return idx === -1 ? 99 : idx;
-}
+import {
+  type AnnouncementRowBase,
+  dayOrder,
+  mapAnnouncementRow,
+  requireD1Database,
+  safeParseJson,
+  WorkbenchError,
+} from "./common";
 
 function defaultWeekRange(): { weekStart: string; weekEnd: string } {
   const now = new Date();
@@ -97,10 +88,7 @@ export class ParentCompanionHubService {
   }
 
   private requireDb(): D1Database {
-    if (!this.db) {
-      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
-    }
-    return this.db;
+    return requireD1Database(this.db);
   }
 
   // ==================== Authorization & Ownership Guards ====================
@@ -612,46 +600,34 @@ export class ParentCompanionHubService {
           .bind(studentId),
       ) - 1;
 
-    const annIdx =
+    const annWhere =
       classIds.length > 0
-        ? stage2Stmts.push(
-            db
-              .prepare(
-                `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
-                        a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                        a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-                        u.display_name AS author_name, u.display_name_en AS author_name_en,
-                        ar.acknowledged_at AS acknowledged_at
-                 FROM announcements a
-                 JOIN users u ON u.id = a.author_user_id
-                 LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
-                 WHERE a.school_id = ?
-                   AND (
-                     a.class_id IN (${classIds.map(() => "?").join(", ")})
-                     OR (a.class_id IS NULL AND a.audience IN ('all', 'parents'))
-                   )
-                 ORDER BY a.is_pinned DESC, a.published_at DESC
-                 LIMIT 20`,
-              )
-              .bind(parent.id, childLink.schoolId, ...classIds),
-          ) - 1
-        : stage2Stmts.push(
-            db
-              .prepare(
-                `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
-                        a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                        a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
-                        u.display_name AS author_name, u.display_name_en AS author_name_en,
-                        ar.acknowledged_at AS acknowledged_at
-                 FROM announcements a
-                 JOIN users u ON u.id = a.author_user_id
-                 LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
-                 WHERE a.school_id = ? AND a.class_id IS NULL AND a.audience IN ('all', 'parents')
-                 ORDER BY a.is_pinned DESC, a.published_at DESC
-                 LIMIT 20`,
-              )
-              .bind(parent.id, childLink.schoolId),
-          ) - 1;
+        ? `a.school_id = ?
+           AND (
+             a.class_id IN (${classIds.map(() => "?").join(", ")})
+             OR (a.class_id IS NULL AND a.audience IN ('all', 'parents'))
+           )`
+        : "a.school_id = ? AND a.class_id IS NULL AND a.audience IN ('all', 'parents')";
+    const annParams =
+      classIds.length > 0 ? [parent.id, childLink.schoolId, ...classIds] : [parent.id, childLink.schoolId];
+    const annIdx =
+      stage2Stmts.push(
+        db
+          .prepare(
+            `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
+                    a.priority, a.is_pinned, a.author_user_id, a.published_at,
+                    a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+                    u.display_name AS author_name, u.display_name_en AS author_name_en,
+                    ar.acknowledged_at AS acknowledged_at
+             FROM announcements a
+             JOIN users u ON u.id = a.author_user_id
+             LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
+             WHERE ${annWhere}
+             ORDER BY a.is_pinned DESC, a.published_at DESC
+             LIMIT 20`,
+          )
+          .bind(...annParams),
+      ) - 1;
 
     const stage2Results = await db.batch(stage2Stmts);
 
@@ -863,50 +839,16 @@ export class ParentCompanionHubService {
       });
 
     // 5. Class & School Announcements for enrolled classes
-    const annRows = (stage2Results[annIdx]?.results ?? []) as Array<{
-      id: string;
-      class_id: string | null;
-      audience: "all" | "teachers" | "students" | "parents";
-      title_zh: string;
-      title_en: string;
-      body_zh: string;
-      body_en: string;
-      priority: "normal" | "important" | "urgent";
-      is_pinned: number;
-      author_user_id: string;
-      published_at: string;
-      attachment_key?: string | null;
-      attachment_name?: string | null;
-      attachment_mime?: string | null;
-      updated_at?: string | null;
-      last_reminded_at?: string | null;
-      author_name: string;
-      author_name_en: string;
-      acknowledged_at: string | null;
-    }>;
+    const annRows = (stage2Results[annIdx]?.results ?? []) as Array<
+      AnnouncementRowBase & { acknowledged_at: string | null }
+    >;
 
-    const announcements: AnnouncementItem[] = annRows.map((r) => ({
-      id: r.id,
-      classId: r.class_id,
-      audience: r.audience,
-      titleZh: r.title_zh,
-      titleEn: r.title_en,
-      bodyZh: r.body_zh,
-      bodyEn: r.body_en,
-      priority: r.priority,
-      isPinned: Boolean(r.is_pinned),
-      authorId: r.author_user_id,
-      authorName: r.author_name,
-      authorNameEn: r.author_name_en,
-      publishedAt: r.published_at,
-      updatedAt: r.updated_at ?? null,
-      lastRemindedAt: r.last_reminded_at ?? null,
-      attachmentKey: r.attachment_key ?? null,
-      attachmentName: r.attachment_name ?? null,
-      attachmentMime: r.attachment_mime ?? null,
-      acknowledgedByMe: Boolean(r.acknowledged_at),
-      acknowledgedAt: r.acknowledged_at ?? null,
-    }));
+    const announcements: AnnouncementItem[] = annRows.map((r) =>
+      mapAnnouncementRow(r, {
+        acknowledgedByMe: Boolean(r.acknowledged_at),
+        acknowledgedAt: r.acknowledged_at ?? null,
+      }),
+    );
 
     // 6. Unified Chronological School Performance Timeline
     const timeline: ParentTimelineEvent[] = [];
