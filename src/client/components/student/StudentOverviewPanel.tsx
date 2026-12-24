@@ -1,7 +1,9 @@
 import {
+  ArrowRight,
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock,
   Copy,
@@ -11,10 +13,11 @@ import {
   Link2,
   Megaphone,
   Pin,
+  Settings2,
   Sparkles,
   Users,
 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import type {
   DayOfWeek,
   StudentHubResponse,
@@ -24,6 +27,7 @@ import { useI18n } from "../../i18n/context";
 import { buildStorageDownloadUrl, createParentLinkCode, joinClassByCode } from "../../lib/api";
 import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 interface StudentOverviewPanelProps {
   dashboard: WorkspaceDashboardResponse;
@@ -31,10 +35,12 @@ interface StudentOverviewPanelProps {
   loadingHub: boolean;
   onRefresh: () => Promise<void>;
   onOpenTab: (tab: string) => void;
-  onStartTutor: (opts: { subject?: string; assignmentId?: string }) => void;
+  onOpenAssignment: (assignmentId: string) => void;
+  onStartTutor: (opts: TutorLaunchContext) => void;
 }
 
 const WEEK_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const JS_DAY_TO_DOW: DayOfWeek[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function StudentOverviewPanel({
   dashboard,
@@ -42,6 +48,7 @@ export function StudentOverviewPanel({
   loadingHub,
   onRefresh,
   onOpenTab,
+  onOpenAssignment,
   onStartTutor,
 }: StudentOverviewPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -54,6 +61,7 @@ export function StudentOverviewPanel({
   const [latestLinkCode, setLatestLinkCode] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [adminExpanded, setAdminExpanded] = useState(false);
 
   const dayLabel: Record<DayOfWeek, string> = {
     Mon: t.teacher.ttDaysMon,
@@ -108,22 +116,37 @@ export function StudentOverviewPanel({
   const activeLinkCodes = dashboard.parentLinkCodes ?? [];
   const displayedLinkCode = latestLinkCode || activeLinkCodes[0]?.code || null;
 
-  const assignments = hub?.assignments ?? [];
-  const timetable = hub?.timetable ?? [];
+  const assignments = useMemo(() => hub?.assignments ?? [], [hub]);
+  const timetable = useMemo(() => hub?.timetable ?? [], [hub]);
   const materials = hub?.materials ?? [];
   const r2Materials = hub?.r2Materials ?? [];
   const announcements = hub?.announcements ?? dashboard.announcements;
   const enrolledClasses = hub?.enrolledClasses ?? dashboard.classes;
 
-  const todayTasks = assignments.slice(0, 5);
+  // Prioritize pending & overdue assignments at the top
+  const todayTasks = useMemo(() => {
+    const rank = (status: string) =>
+      status === "pending" ? 0 : status === "late" ? 1 : status === "submitted" ? 2 : 3;
+    return [...assignments]
+      .sort((a, b) => rank(a.submissionStatus) - rank(b.submissionStatus))
+      .slice(0, 5);
+  }, [assignments]);
+
+  const todayDow = JS_DAY_TO_DOW[new Date().getDay()] ?? "Mon";
+  const compactTodaySlots = useMemo(() => {
+    const todaySlots = timetable.filter((s) => s.dayOfWeek === todayDow);
+    if (todaySlots.length > 0) return todaySlots.slice(0, 4);
+    return timetable.slice(0, 3);
+  }, [timetable, todayDow]);
+
   const activeWeekDays = WEEK_DAYS.filter(
-    (day) => day !== "Sat" && day !== "Sun" || timetable.some((s) => s.dayOfWeek === day),
+    (day) => (day !== "Sat" && day !== "Sun") || timetable.some((s) => s.dayOfWeek === day),
   );
 
   const showColdStartJoinCard = !loadingHub && enrolledClasses.length === 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Cold-Start Onboarding Card when student has no enrolled classes */}
       {showColdStartJoinCard && (
         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-2xs">
@@ -165,20 +188,19 @@ export function StudentOverviewPanel({
         </section>
       )}
 
-      {/* Row 1: Today's Tasks + Class Announcements */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      {/* Row 1: Balanced 7:3 Two-Column Layout (Left 70%: Priority Assignments; Right 30%: Notices + Today Schedule & AI Prompts) */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-10">
+        {/* Left Column (70%) */}
+        <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs lg:col-span-7">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <ClipboardCheck className="h-5 w-5 text-emerald-600" />
-              <h2 className="text-base font-semibold text-slate-900">
-                {t.student.todayTasksTitle}
-              </h2>
+              <h2 className="text-base font-bold text-slate-900">{t.student.todayTasksTitle}</h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenTab("homework")}
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800"
+              className="text-xs font-semibold text-emerald-700 transition hover:text-emerald-800"
             >
               {t.student.viewAllTasks} →
             </button>
@@ -187,32 +209,62 @@ export function StudentOverviewPanel({
           {loadingHub && !hub ? (
             <p className="text-sm text-slate-500">{t.common.loading}</p>
           ) : todayTasks.length === 0 ? (
-            <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+            <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">
               {t.student.todayTasksEmpty}
             </p>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               {todayTasks.map((asg) => {
+                const isPending = asg.submissionStatus === "pending";
                 const statusBadge =
                   asg.submissionStatus === "graded"
-                    ? { label: t.common.submissionGraded, cls: "bg-emerald-100 text-emerald-700" }
+                    ? {
+                        label: t.common.submissionGraded,
+                        cls: "bg-emerald-50 text-emerald-700 border border-emerald-200/70",
+                      }
                     : asg.submissionStatus === "submitted"
-                      ? { label: t.common.submissionSubmitted, cls: "bg-sky-100 text-sky-700" }
+                      ? {
+                          label: t.common.submissionSubmitted,
+                          cls: "bg-sky-50 text-sky-700 border border-sky-200/70",
+                        }
                       : asg.submissionStatus === "late"
-                        ? { label: t.common.submissionLate, cls: "bg-rose-100 text-rose-700" }
-                        : { label: t.common.submissionPending, cls: "bg-amber-100 text-amber-800" };
+                        ? {
+                            label: t.common.submissionLate,
+                            cls: "bg-rose-50 text-rose-700 border border-rose-200/70",
+                          }
+                        : {
+                            label: t.common.submissionPending,
+                            cls: "bg-amber-100 text-amber-800 border border-amber-200",
+                          };
+
                 return (
-                  <div
+                  <article
                     key={asg.id}
-                    className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:border-emerald-200"
+                    onClick={() => onOpenAssignment(asg.id)}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onOpenAssignment(asg.id);
+                      }
+                    }}
+                    className={`cursor-pointer rounded-xl border p-4 transition ${
+                      isPending
+                        ? "border-amber-300/90 bg-amber-50/35 hover:border-amber-400"
+                        : "border-[#EBE6DF] bg-white hover:border-emerald-300"
+                    }`}
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/70">
                             {asg.assignmentType === "quiz"
                               ? t.student.quizBadge
                               : t.student.homeworkBadge}
+                          </span>
+                          <span className="text-xs font-medium text-emerald-700">
+                            {pick(asg.courseNameZh, asg.courseNameEn)}
                           </span>
                           {asg.isOverdue && (
                             <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
@@ -220,123 +272,234 @@ export function StudentOverviewPanel({
                             </span>
                           )}
                         </div>
-                        <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                        <h3 className="text-sm font-bold text-slate-900 sm:text-base">
                           {pick(asg.titleZh, asg.titleEn)}
-                        </p>
-                        <p className="text-xs text-emerald-700">
-                          {pick(asg.courseNameZh, asg.courseNameEn)}
-                        </p>
+                        </h3>
                       </div>
-                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusBadge.cls}`}>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge.cls}`}
+                      >
                         {statusBadge.label}
                       </span>
                     </div>
 
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                      <span className="inline-flex items-center gap-1 tabular-nums">
-                        <Clock className="h-3.5 w-3.5" />
-                        {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        {typeof asg.score === "number" && (
-                          <span className="font-semibold text-emerald-700 tabular-nums">
-                            {asg.score}/{asg.maxScore}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onStartTutor({
-                              subject: pick(asg.courseNameZh, asg.courseNameEn),
-                              assignmentId: asg.id,
-                            })
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
-                        >
-                          <Sparkles className="h-3 w-3" />
-                          {t.student.askTutorBtn}
-                        </button>
+                    {isPending ? (
+                      <>
+                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500 tabular-nums">
+                          <Clock className="h-3.5 w-3.5" />
+                          {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
+                        </p>
+                        <div className="mt-3.5 flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenAssignment(asg.id);
+                            }}
+                            className="btn-3d-emerald rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                          >
+                            {t.student.startNowBtn}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStartTutor({
+                                subject: pick(asg.courseNameZh, asg.courseNameEn),
+                                assignmentId: asg.id,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3.5 py-2 text-xs font-medium text-emerald-700 transition hover:bg-emerald-50"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            {t.student.askTutorBtn}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Clock className="h-3.5 w-3.5" />
+                          {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
+                        </span>
+                        <div className="flex items-center gap-2.5">
+                          {typeof asg.score === "number" && (
+                            <span className="text-xs font-bold text-emerald-700 tabular-nums">
+                              {asg.score}/{asg.maxScore}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onStartTutor({
+                                subject: pick(asg.courseNameZh, asg.courseNameEn),
+                                assignmentId: asg.id,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50/80 px-2.5 py-1.5 text-xs font-medium text-emerald-700 transition hover:bg-emerald-100"
+                          >
+                            <Sparkles className="h-3 w-3" />
+                            {t.student.askTutorBtn}
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    )}
+                  </article>
                 );
               })}
             </div>
           )}
         </section>
 
-        {/* Class Announcements */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <div className="mb-4 flex items-center gap-2">
-            <Megaphone className="h-5 w-5 text-emerald-600" />
-            <h2 className="text-base font-semibold text-slate-900">
-              {t.student.recentNoticesTitle}
-            </h2>
-          </div>
-          {announcements.length === 0 ? (
-            <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">{t.common.noData}</p>
-          ) : (
-            <div className="space-y-3">
-              {announcements.map((ann) => (
-                <article
-                  key={ann.id}
-                  className={`rounded-xl border p-4 ${
-                    ann.isPinned
-                      ? "border-amber-200 bg-amber-50/40"
-                      : "border-slate-100 bg-slate-50/70"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold text-slate-900">
-                      {pick(ann.titleZh, ann.titleEn)}
-                    </h3>
-                    <div className="flex items-center gap-1.5">
-                      {ann.isPinned && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          <Pin className="h-3 w-3" />
-                          {t.teacher.annPinnedBadge}
-                        </span>
-                      )}
-                      {ann.priority !== "normal" && (
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                            ann.priority === "urgent"
-                              ? "bg-rose-100 text-rose-700"
-                              : "bg-indigo-100 text-indigo-700"
-                          }`}
-                        >
-                          {ann.priority === "urgent"
-                            ? t.common.priorityUrgent
-                            : t.common.priorityImportant}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                    {pick(ann.bodyZh, ann.bodyEn)}
-                  </p>
-                  <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
-                    {pick(ann.authorName, ann.authorNameEn)} ·{" "}
-                    {formatLocalDate(ann.publishedAt, locale)}
-                  </p>
-                </article>
-              ))}
+        {/* Right Column (30%): Compact Class Notices + Today's Schedule & Socratic Prompts */}
+        <div className="space-y-4 lg:col-span-3">
+          {/* Class Latest Notices */}
+          <section className="rounded-2xl border border-[#EBE6DF] bg-white p-4 shadow-2xs">
+            <div className="mb-3 flex items-center gap-2">
+              <Megaphone className="h-4 w-4 text-amber-600" />
+              <h2 className="text-sm font-bold text-slate-900">{t.student.recentNoticesTitle}</h2>
             </div>
-          )}
-        </section>
+            {announcements.length === 0 ? (
+              <p className="rounded-xl bg-[#FAF8F5] p-3 text-xs text-slate-500">
+                {t.common.noData}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {announcements.slice(0, 3).map((ann) => (
+                  <article
+                    key={ann.id}
+                    className={`rounded-xl border p-3.5 ${
+                      ann.isPinned
+                        ? "border-amber-200 bg-amber-50/40"
+                        : "border-[#EBE6DF] bg-[#FAF8F5]/75"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-xs font-bold leading-snug text-slate-900">
+                        {pick(ann.titleZh, ann.titleEn)}
+                      </h3>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {ann.isPinned && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            <Pin className="h-2.5 w-2.5" />
+                            {t.teacher.annPinnedBadge}
+                          </span>
+                        )}
+                        {ann.priority !== "normal" && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              ann.priority === "urgent"
+                                ? "bg-rose-100 text-rose-700"
+                                : "border border-amber-200 bg-amber-100 text-amber-800"
+                            }`}
+                          >
+                            {ann.priority === "urgent"
+                              ? t.common.priorityUrgent
+                              : t.common.priorityImportant}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                      {pick(ann.bodyZh, ann.bodyEn)}
+                    </p>
+                    <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
+                      {pick(ann.authorName, ann.authorNameEn)} ·{" "}
+                      {formatLocalDate(ann.publishedAt, locale)}
+                    </p>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* Today's Compact Schedule & Socratic AI Prompts */}
+          <section className="rounded-2xl border border-[#EBE6DF] bg-white p-4 shadow-2xs">
+            <div className="mb-3 flex items-center gap-2">
+              <Clock className="h-4 w-4 text-emerald-600" />
+              <h2 className="text-sm font-bold text-slate-900">
+                {t.student.todayScheduleAndAiTitle}
+              </h2>
+            </div>
+
+            {compactTodaySlots.length === 0 ? (
+              <p className="rounded-lg bg-[#FAF8F5] px-3 py-2.5 text-xs text-slate-500">
+                {t.student.todayScheduleEmpty}
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {compactTodaySlots.map((slot) => (
+                  <li
+                    key={slot.id}
+                    className="flex items-center justify-between gap-2 rounded-lg bg-[#FAF8F5] px-3 py-2 text-xs"
+                  >
+                    <span className="truncate font-semibold text-slate-800 tabular-nums">
+                      {slot.startTime} {slot.subject}
+                    </span>
+                    <span className="shrink-0 text-[11px] text-slate-500">
+                      {slot.room || dayLabel[slot.dayOfWeek]}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Socratic Quick Prompt Chips */}
+            <div className="mt-3.5 border-t border-[#EBE6DF] pt-3">
+              <p className="mb-2 text-[11px] font-medium text-slate-500">
+                {t.student.socraticQuickPromptsTitle}
+              </p>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartTutor({
+                      subject: todayTasks[0]
+                        ? pick(todayTasks[0].courseNameZh, todayTasks[0].courseNameEn)
+                        : undefined,
+                      assignmentId: todayTasks[0]?.id,
+                      initialPrompt: t.student.socraticQuickPrompt1,
+                    })
+                  }
+                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                    {t.student.socraticQuickPrompt1}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onStartTutor({
+                      initialPrompt: t.student.socraticQuickPrompt2,
+                    })
+                  }
+                  className="flex items-center justify-between rounded-lg border border-emerald-200/80 bg-emerald-50/50 px-3 py-2 text-left text-xs font-medium text-emerald-800 transition hover:bg-emerald-100/70"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                    {t.student.socraticQuickPrompt2}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
       </div>
 
       {/* Row 2: Weekly Class Timetable */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
           <Calendar className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-semibold text-slate-900">
-            {t.student.weeklyTimetableTitle}
-          </h2>
+          <h2 className="text-base font-bold text-slate-900">{t.student.weeklyTimetableTitle}</h2>
         </div>
 
         {timetable.length === 0 ? (
-          <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+          <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">
             {t.student.weeklyTimetableEmpty}
           </p>
         ) : (
@@ -346,9 +509,9 @@ export function StudentOverviewPanel({
               return (
                 <div
                   key={day}
-                  className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3"
+                  className="rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/70 p-3"
                 >
-                  <p className="mb-2.5 border-b border-slate-200/70 pb-1.5 text-xs font-bold text-slate-700">
+                  <p className="mb-2.5 border-b border-[#EBE6DF] pb-1.5 text-xs font-bold text-slate-700">
                     {dayLabel[day]}
                   </p>
                   {slots.length === 0 ? (
@@ -360,7 +523,7 @@ export function StudentOverviewPanel({
                           key={slot.id}
                           className="rounded-lg border border-emerald-100 bg-white p-2.5 shadow-2xs"
                         >
-                          <p className="text-[11px] font-semibold text-emerald-700">
+                          <p className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                             {slot.startTime}–{slot.endTime}
                             {slot.periodLabel ? ` · ${slot.periodLabel}` : ""}
                           </p>
@@ -384,16 +547,14 @@ export function StudentOverviewPanel({
       </section>
 
       {/* Row 3: Class Materials / Lesson Resources */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="rounded-2xl border border-[#EBE6DF] bg-white p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
           <BookOpen className="h-5 w-5 text-emerald-600" />
-          <h2 className="text-base font-semibold text-slate-900">
-            {t.student.classMaterialsTitle}
-          </h2>
+          <h2 className="text-base font-bold text-slate-900">{t.student.classMaterialsTitle}</h2>
         </div>
 
         {materials.length === 0 && r2Materials.length === 0 ? (
-          <p className="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">
+          <p className="rounded-xl bg-[#FAF8F5] p-4 text-sm text-slate-500">
             {t.student.classMaterialsEmpty}
           </p>
         ) : (
@@ -401,7 +562,7 @@ export function StudentOverviewPanel({
             {materials.map((lp) => (
               <div
                 key={lp.id}
-                className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-4"
+                className="rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/60 p-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -444,7 +605,7 @@ export function StudentOverviewPanel({
                           key={key}
                           href={buildStorageDownloadUrl(key)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:text-emerald-700"
                         >
                           <Download className="h-3.5 w-3.5 text-emerald-600" />
@@ -464,8 +625,8 @@ export function StudentOverviewPanel({
                     key={file.key}
                     href={buildStorageDownloadUrl(file.key)}
                     target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs transition hover:border-emerald-300 hover:bg-emerald-50/30"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EBE6DF] bg-white p-3 text-xs transition hover:border-emerald-300 hover:bg-emerald-50/30"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <FileText className="h-4 w-4 shrink-0 text-emerald-600" />
@@ -480,118 +641,150 @@ export function StudentOverviewPanel({
         )}
       </section>
 
-      {/* Row 4: Enrolled Classes + Parent Link Code */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <div className="mb-4 flex items-center gap-2">
-            <Users className="h-5 w-5 text-emerald-600" />
-            <h2 className="text-base font-semibold text-slate-900">{t.student.myClassesTitle}</h2>
-          </div>
-
-          {!showColdStartJoinCard && (
-            <>
-              <form onSubmit={handleJoinClass} className="mb-4 flex gap-2">
-                <input
-                  type="text"
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
-                  placeholder={t.student.joinClassPlaceholder}
-                  className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus:bg-white focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={joining || !inviteCode.trim()}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  <KeyRound className="h-3.5 w-3.5" />
-                  <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
-                </button>
-              </form>
-
-              {joinNotice && (
-                <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" />
-                  {joinNotice}
-                </p>
-              )}
-              {joinError && <p className="mb-3 text-xs font-medium text-rose-600">{joinError}</p>}
-            </>
-          )}
-
-          {enrolledClasses.length === 0 ? (
-            <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
-          ) : (
-            <div className="space-y-2.5">
-              {enrolledClasses.map((cls) => (
-                <div
-                  key={cls.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3"
-                >
-                  <div>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {pick(cls.className, cls.classNameEn)}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
-                      {cls.academicYear}
-                    </p>
-                  </div>
-                  <span className="text-xs font-medium text-emerald-700 tabular-nums">
-                    {cls.studentCount} {t.common.studentsUnit}
-                  </span>
-                </div>
-              ))}
+      {/* Row 4: Collapsible Administrative Section (Join Class + Parent Link Code) */}
+      <section className="rounded-2xl border border-[#EBE6DF] bg-white shadow-2xs">
+        <button
+          type="button"
+          onClick={() => setAdminExpanded((prev) => !prev)}
+          aria-expanded={adminExpanded}
+          className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-[#FAF8F5]/60"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+              <Settings2 className="h-4 w-4" />
             </div>
-          )}
-        </section>
-
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-          <div className="mb-3 flex items-center gap-2">
-            <Link2 className="h-5 w-5 text-emerald-600" />
-            <h2 className="text-base font-semibold text-slate-900">{t.student.parentLinkTitle}</h2>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">{t.student.adminToolsTitle}</h2>
+              <p className="text-xs text-slate-500">{t.student.adminToolsExpandHint}</p>
+            </div>
           </div>
-          <p className="text-xs leading-relaxed text-slate-500">{t.student.parentLinkSubtitle}</p>
+          <ChevronDown
+            className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+              adminExpanded ? "rotate-180" : ""
+            }`}
+          />
+        </button>
 
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={generatingLink}
-              onClick={() => void handleGenerateParentLinkCode()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
-            >
-              <Link2 className="h-3.5 w-3.5" />
-              <span>
-                {generatingLink ? t.student.generatingLinkCode : t.student.generateLinkCode}
-              </span>
-            </button>
-          </div>
-
-          {linkError && <p className="mt-3 text-xs font-medium text-rose-600">{linkError}</p>}
-
-          {displayedLinkCode && (
-            <div className="mt-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/60 px-4 py-3">
-              <div>
-                <p className="text-[11px] font-medium text-emerald-700">
-                  {t.student.activeLinkCodeLabel}
-                </p>
-                <code className="mt-0.5 block font-mono text-base font-bold tracking-wider text-emerald-900">
-                  {displayedLinkCode}
-                </code>
+        {adminExpanded && (
+          <div className="grid gap-5 border-t border-[#EBE6DF] p-5 lg:grid-cols-2">
+            {/* Enrolled Classes & Join Class */}
+            <div className="rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/50 p-4">
+              <div className="mb-3 flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-600" />
+                <h3 className="text-sm font-semibold text-slate-900">{t.student.myClassesTitle}</h3>
               </div>
-              <button
-                type="button"
-                onClick={() => handleCopy(displayedLinkCode)}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>
-                  {copiedCode === displayedLinkCode ? t.teacher.copied : t.teacher.copyCode}
-                </span>
-              </button>
+
+              {!showColdStartJoinCard && (
+                <>
+                  <form onSubmit={handleJoinClass} className="mb-3 flex gap-2">
+                    <input
+                      type="text"
+                      value={inviteCode}
+                      onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                      placeholder={t.student.joinClassPlaceholder}
+                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs uppercase focus:border-emerald-500 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={joining || !inviteCode.trim()}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" />
+                      <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
+                    </button>
+                  </form>
+
+                  {joinNotice && (
+                    <p className="mb-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                      <CheckCircle2 className="h-4 w-4" />
+                      {joinNotice}
+                    </p>
+                  )}
+                  {joinError && <p className="mb-3 text-xs font-medium text-rose-600">{joinError}</p>}
+                </>
+              )}
+
+              {enrolledClasses.length === 0 ? (
+                <p className="text-xs text-slate-500">{t.student.noEnrolledClasses}</p>
+              ) : (
+                <div className="space-y-2">
+                  {enrolledClasses.map((cls) => (
+                    <div
+                      key={cls.id}
+                      className="flex items-center justify-between rounded-xl border border-[#EBE6DF] bg-white p-3"
+                    >
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">
+                          {pick(cls.className, cls.classNameEn)}
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {t.stages[cls.stage]} · {formatGradeLevel(cls.gradeLevel, locale)} ·{" "}
+                          {cls.academicYear}
+                        </p>
+                      </div>
+                      <span className="text-xs font-medium text-emerald-700 tabular-nums">
+                        {cls.studentCount} {t.common.studentsUnit}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
-        </section>
-      </div>
+
+            {/* Parent Link Code */}
+            <div className="rounded-xl border border-[#EBE6DF] bg-[#FAF8F5]/50 p-4">
+              <div className="mb-2 flex items-center gap-2">
+                <Link2 className="h-4 w-4 text-emerald-600" />
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {t.student.parentLinkTitle}
+                </h3>
+              </div>
+              <p className="text-xs leading-relaxed text-slate-500">
+                {t.student.parentLinkSubtitle}
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  disabled={generatingLink}
+                  onClick={() => void handleGenerateParentLinkCode()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>
+                    {generatingLink ? t.student.generatingLinkCode : t.student.generateLinkCode}
+                  </span>
+                </button>
+              </div>
+
+              {linkError && <p className="mt-2.5 text-xs font-medium text-rose-600">{linkError}</p>}
+
+              {displayedLinkCode && (
+                <div className="mt-3 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                  <div>
+                    <p className="text-[11px] font-medium text-emerald-700">
+                      {t.student.activeLinkCodeLabel}
+                    </p>
+                    <code className="mt-0.5 block font-mono text-base font-bold tracking-wider text-emerald-900 tabular-nums">
+                      {displayedLinkCode}
+                    </code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(displayedLinkCode)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>
+                      {copiedCode === displayedLinkCode ? t.teacher.copied : t.teacher.copyCode}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

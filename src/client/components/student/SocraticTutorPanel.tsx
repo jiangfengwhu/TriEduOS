@@ -1,18 +1,23 @@
 import {
+  AlertCircle,
+  BookMarked,
   Bot,
+  ClipboardCheck,
   Lightbulb,
   MessageSquarePlus,
-  Send,
+  RotateCcw,
   Sparkles,
   Trash2,
+  Undo2,
   User,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   ClientAISettings,
   CourseItem,
   MistakeNotebookItem,
   StudentAssignmentDetail,
+  TutorMessageItem,
   TutorSessionDetail,
   TutorSessionItem,
 } from "../../../shared/types";
@@ -28,8 +33,12 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
+import { ThinkingBubble } from "../chat/ThinkingBubble";
+import { useChatScroll } from "../chat/useChatScroll";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { RichContentRenderer } from "../ui/RichContentRenderer";
 
 export interface TutorLaunchContext {
   title?: string;
@@ -40,6 +49,12 @@ export interface TutorLaunchContext {
   chapterId?: string;
   knowledgePoint?: string;
   initialPrompt?: string;
+}
+
+interface DisplayTutorMessage extends TutorMessageItem {
+  optimistic?: boolean;
+  failed?: boolean;
+  requestHint?: boolean;
 }
 
 interface SocraticTutorPanelProps {
@@ -60,9 +75,13 @@ export function SocraticTutorPanel({
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
-  const [activeDetail, setActiveDetail] = useState<TutorSessionDetail | null>(null);
+  const [activeDetail, setActiveDetail] = useState<{
+    session: TutorSessionItem;
+    messages: DisplayTutorMessage[];
+  } | null>(null);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [sessionsReady, setSessionsReady] = useState(false);
 
   // New session form
   const [showNewForm, setShowNewForm] = useState(false);
@@ -80,47 +99,104 @@ export function SocraticTutorPanel({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const loadSessions = useCallback(async (selectId?: string) => {
-    setLoading(true);
-    try {
-      const [sRes, mRes] = await Promise.all([listTutorSessions(), listStudentMistakes()]);
-      setSessions(sRes.sessions);
-      setMistakes(mRes.mistakes);
+  const handlingLaunchRef = useRef(false);
+  const { containerRef, handleScroll, scrollToBottom } = useChatScroll([
+    activeDetail?.session.id,
+    activeDetail?.messages.length ?? 0,
+    sending,
+  ]);
 
-      const targetId = selectId || sRes.sessions[0]?.id;
-      if (targetId) {
-        const detail = await fetchTutorSessionDetail(targetId);
-        setActiveDetail(detail);
-      } else {
-        setActiveDetail(null);
+  const scaffoldChips: ChatScaffoldChip[] = useMemo(
+    () => [
+      { label: t.student.tutorScaffoldIdea, prompt: t.student.tutorScaffoldIdea },
+      { label: t.student.tutorScaffoldFirstStep, prompt: t.student.tutorScaffoldFirstStep },
+      { label: t.student.tutorScaffoldCheckWork, prompt: t.student.tutorScaffoldCheckWork },
+    ],
+    [
+      t.student.tutorScaffoldCheckWork,
+      t.student.tutorScaffoldFirstStep,
+      t.student.tutorScaffoldIdea,
+    ],
+  );
+
+  const loadSessions = useCallback(
+    async (selectId?: string) => {
+      setLoading(true);
+      try {
+        const [sRes, mRes] = await Promise.all([listTutorSessions(), listStudentMistakes()]);
+        setSessions(sRes.sessions);
+        setMistakes(mRes.mistakes);
+
+        const targetId = selectId || sRes.sessions[0]?.id;
+        if (targetId) {
+          const detail = await fetchTutorSessionDetail(targetId);
+          setActiveDetail(detail);
+        } else {
+          setActiveDetail(null);
+        }
+      } catch (err) {
+        setError(getLocalizedErrorMessage(err, t));
+      } finally {
+        setLoading(false);
+        setSessionsReady(true);
       }
-    } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
-    } finally {
-      setLoading(false);
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   useEffect(() => {
     void loadSessions();
   }, [loadSessions]);
 
-  // Handle deep-link launch context from Homework, Mistake Notebook, or Textbook Library
+  // Auto-reuse existing session or auto-create and activate new session on deep-link launchContext
   useEffect(() => {
-    if (!launchContext) return;
-    setShowNewForm(true);
-    setSubject(launchContext.subject || "");
-    setCustomTitle(launchContext.title || "");
-    setAssignmentId(launchContext.assignmentId || "");
-    setMistakeId(launchContext.mistakeId || "");
-    setTextbookId(launchContext.textbookId ?? null);
-    setChapterId(launchContext.chapterId ?? null);
-    setKnowledgePoint(launchContext.knowledgePoint || "");
-    if (launchContext.initialPrompt) {
-      setInput(launchContext.initialPrompt);
-    }
+    if (!launchContext || !sessionsReady || handlingLaunchRef.current) return;
+    handlingLaunchRef.current = true;
+
+    const ctx = launchContext;
     onConsumeLaunchContext?.();
-  }, [launchContext, onConsumeLaunchContext]);
+
+    void (async () => {
+      setError(null);
+      setShowNewForm(false);
+      try {
+        // Match existing session by assignmentId, mistakeId, or textbook+chapter
+        const existing = sessions.find((s) => {
+          if (ctx.assignmentId && s.assignmentId === ctx.assignmentId) return true;
+          if (ctx.mistakeId && s.mistakeId === ctx.mistakeId) return true;
+          if (ctx.chapterId && s.chapterId === ctx.chapterId) return true;
+          return false;
+        });
+
+        let detail: TutorSessionDetail;
+        if (existing) {
+          detail = await fetchTutorSessionDetail(existing.id);
+        } else {
+          detail = await createTutorSession({
+            title: ctx.title?.trim() || undefined,
+            subject: ctx.subject?.trim() || undefined,
+            assignmentId: ctx.assignmentId || null,
+            mistakeId: ctx.mistakeId || null,
+            textbookId: ctx.textbookId ?? null,
+            chapterId: ctx.chapterId ?? null,
+            knowledgePoint: ctx.knowledgePoint?.trim() || undefined,
+            locale,
+          });
+          const listRes = await listTutorSessions();
+          setSessions(listRes.sessions);
+        }
+
+        setActiveDetail(detail);
+        if (ctx.initialPrompt) {
+          setInput(ctx.initialPrompt);
+        }
+      } catch (err) {
+        setError(getLocalizedErrorMessage(err, t));
+      } finally {
+        handlingLaunchRef.current = false;
+      }
+    })();
+  }, [launchContext, sessionsReady, sessions, locale, t, onConsumeLaunchContext]);
 
   async function handleSelectSession(id: string) {
     setError(null);
@@ -182,22 +258,72 @@ export function SocraticTutorPanel({
     }
   }
 
-  async function handleSend(requestHint = false) {
-    let targetSessionId = activeDetail?.session.id;
-    const text = input.trim() || (requestHint ? t.student.tutorNeedHintBtn : "");
+  async function handleSend(opts?: {
+    overrideText?: string;
+    requestHint?: boolean;
+    retryMessageId?: string;
+  }) {
+    if (sending) return;
+    const requestHint = Boolean(opts?.requestHint);
+    const text =
+      (opts?.overrideText ?? input).trim() || (requestHint ? t.student.tutorNeedHintBtn : "");
     if (!text) return;
 
+    const optimisticId = opts?.retryMessageId ?? `opt_${Date.now()}`;
     setSending(true);
     setError(null);
+
     try {
-      if (!targetSessionId) {
+      let currentDetail = activeDetail;
+      if (!currentDetail) {
         const created = await createTutorSession({
           subject: courses[0] ? pick(courses[0].nameZh, courses[0].nameEn) : undefined,
           locale,
         });
-        targetSessionId = created.session.id;
+        currentDetail = created;
         setActiveDetail(created);
       }
+
+      const targetSessionId = currentDetail.session.id;
+
+      if (opts?.retryMessageId) {
+        setActiveDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                messages: prev.messages.map((m) =>
+                  m.id === optimisticId ? { ...m, failed: false } : m,
+                ),
+              }
+            : prev,
+        );
+      } else {
+        const optimisticMsg: DisplayTutorMessage = {
+          id: optimisticId,
+          sessionId: targetSessionId,
+          role: "user",
+          content: text,
+          hintLevel: 0,
+          aiProvider: null,
+          aiModel: null,
+          createdAt: new Date().toISOString(),
+          optimistic: true,
+          requestHint,
+        };
+        setActiveDetail((prev) =>
+          prev
+            ? {
+                ...prev,
+                messages: [...prev.messages.filter((m) => !m.failed), optimisticMsg],
+              }
+            : prev,
+        );
+        if (!opts?.overrideText) {
+          setInput("");
+        }
+      }
+
+      scrollToBottom("smooth");
 
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
       const res = await sendTutorMessage(targetSessionId, {
@@ -207,24 +333,52 @@ export function SocraticTutorPanel({
         requestHint,
       });
 
-      setInput("");
       setActiveDetail((prev) => ({
         session: res.session,
-        messages: [...(prev?.messages ?? []), res.userMessage, res.assistantMessage],
+        messages: [
+          ...(prev?.messages ?? []).filter((m) => m.id !== optimisticId && !m.failed),
+          res.userMessage,
+          res.assistantMessage,
+        ],
       }));
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+      setActiveDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              messages: prev.messages.map((m) =>
+                m.id === optimisticId ? { ...m, failed: true } : m,
+              ),
+            }
+          : prev,
+      );
     } finally {
       setSending(false);
     }
   }
 
+  function handleRestoreDraft(msg: DisplayTutorMessage) {
+    setInput(msg.content);
+    setActiveDetail((prev) =>
+      prev ? { ...prev, messages: prev.messages.filter((m) => m.id !== msg.id) } : prev,
+    );
+    setError(null);
+  }
+
+  const linkedAssignment = activeDetail?.session.assignmentId
+    ? assignments.find((a) => a.id === activeDetail.session.assignmentId)
+    : undefined;
+  const linkedMistake = activeDetail?.session.mistakeId
+    ? mistakes.find((m) => m.id === activeDetail.session.mistakeId)
+    : undefined;
+
   return (
     <div className="grid gap-6 lg:grid-cols-12">
       {/* Left Sidebar: Persistent Tutor Sessions */}
-      <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
+      <aside className="rounded-2xl border border-[#EBE6DF] bg-white p-4 shadow-2xs lg:col-span-4">
         <div className="flex items-center justify-between gap-2 pb-3">
           <h2 className="text-sm font-bold text-slate-900">{t.student.tutorSessionsTitle}</h2>
           <button
@@ -379,25 +533,42 @@ export function SocraticTutorPanel({
       </aside>
 
       {/* Right Main Panel: Socratic Chat */}
-      <section className="flex min-h-[540px] flex-col rounded-2xl border border-slate-200 bg-white shadow-2xs lg:col-span-8">
+      <section className="flex min-h-[560px] flex-col rounded-2xl border border-[#EBE6DF] bg-white shadow-2xs lg:col-span-8">
         <div className="border-b border-slate-100 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-emerald-600" />
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2.5">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                <Sparkles className="h-5 w-5" />
+              </div>
               <div>
                 <h2 className="text-base font-bold text-slate-900">
                   {activeDetail?.session.title || t.student.aiTutorTitle}
                 </h2>
                 <p className="text-xs text-slate-500">{t.student.tutorSocraticNotice}</p>
-                {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
-                  <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
-                    <span>
+
+                {/* Context Tags */}
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {linkedAssignment && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                      <ClipboardCheck className="h-3 w-3" />
+                      {t.student.tutorContextBadgeAsg}:{" "}
+                      {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
+                    </span>
+                  )}
+                  {linkedMistake && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                      <BookMarked className="h-3 w-3" />
+                      {t.student.tutorContextBadgeMistake}: {linkedMistake.knowledgePoint}
+                    </span>
+                  )}
+                  {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
                       {[activeDetail.session.textbookTitle, activeDetail.session.chapterTitle]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>
-                  </p>
-                )}
+                  )}
+                </div>
               </div>
             </div>
             <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
@@ -407,92 +578,138 @@ export function SocraticTutorPanel({
         </div>
 
         {/* Messages Feed */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          className="max-h-[480px] flex-1 space-y-4 overflow-y-auto p-4"
+        >
           {!activeDetail || activeDetail.messages.length === 0 ? (
-            <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl bg-slate-50/70 p-6 text-center">
-              <Sparkles className="h-8 w-8 text-emerald-500" />
-              <p className="mt-2 max-w-md text-sm text-slate-600">{t.student.tutorEmptySession}</p>
+            <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl bg-[#FAF8F5] p-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+                <Sparkles className="h-6 w-6" />
+              </div>
+              <p className="mt-3 max-w-md text-sm text-slate-600">{t.student.tutorEmptySession}</p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {scaffoldChips.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => void handleSend({ overrideText: chip.prompt })}
+                    className="rounded-full border border-emerald-200 bg-white px-3.5 py-1.5 text-xs font-medium text-emerald-800 shadow-2xs transition hover:bg-emerald-50 disabled:opacity-50"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
-            activeDetail.messages.map((msg) => {
-              const isUser = msg.role === "user";
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}
-                >
+            <>
+              {activeDetail.messages.map((msg) => {
+                const isUser = msg.role === "user";
+                return (
                   <div
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                      isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
-                    }`}
+                    key={msg.id}
+                    className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}
                   >
-                    {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+                    <div
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
+                    </div>
+                    <div className="max-w-[82%] space-y-1.5">
+                      <div
+                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                          isUser
+                            ? msg.failed
+                              ? "border border-rose-300 bg-slate-800 text-white"
+                              : "bg-slate-900 text-white"
+                            : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
+                        }`}
+                      >
+                        {!isUser && msg.hintLevel > 0 && (
+                          <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                            <Lightbulb className="h-3 w-3" />
+                            {t.student.tutorHintLevelBadge} #{msg.hintLevel}
+                          </span>
+                        )}
+                        <RichContentRenderer content={msg.content} inverted={isUser} />
+                      </div>
+
+                      {msg.failed && isUser && (
+                        <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+                          <span className="inline-flex items-center gap-1 font-medium text-rose-600">
+                            <AlertCircle className="h-3.5 w-3.5" />
+                            {t.ai.sendFailedTag}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={sending}
+                            onClick={() =>
+                              void handleSend({
+                                overrideText: msg.content,
+                                requestHint: msg.requestHint,
+                                retryMessageId: msg.id,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            {t.ai.retrySendBtn}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={sending}
+                            onClick={() => handleRestoreDraft(msg)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Undo2 className="h-3 w-3" />
+                            {t.ai.restoreDraftBtn}
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  <div
-                    className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
-                      isUser
-                        ? "bg-slate-900 text-white"
-                        : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
-                    }`}
-                  >
-                    {!isUser && msg.hintLevel > 0 && (
-                      <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                        <Lightbulb className="h-3 w-3" />
-                        {t.student.tutorHintLevelBadge} #{msg.hintLevel}
-                      </span>
-                    )}
-                    <div>{msg.content}</div>
-                    {import.meta.env.DEV && !isUser && msg.aiProvider && (
-                      <p className="mt-2 text-[10px] text-slate-400">
-                        {msg.aiProvider} · {msg.aiModel}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              );
-            })
+                );
+              })}
+              {sending && <ThinkingBubble label={t.ai.thinkingLabel} accent="emerald" />}
+            </>
           )}
         </div>
 
-        {error && <p className="px-4 pb-2 text-xs font-medium text-rose-600">{error}</p>}
+        {error && (
+          <p className="mx-4 mb-2 rounded-lg bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            {error}
+          </p>
+        )}
 
-        {/* Input Composer */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSend(false);
-          }}
-          className="border-t border-slate-100 p-4"
-        >
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <input
-              type="text"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={t.student.tutorInputPlaceholder}
-              className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-white focus:outline-none"
-            />
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={sending}
-                onClick={() => void handleSend(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
-              >
-                <Lightbulb className="h-4 w-4" />
-                <span>{t.student.tutorNeedHintBtn}</span>
-              </button>
-              <button
-                type="submit"
-                disabled={sending || !input.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-              >
-                <Send className="h-4 w-4" />
-                <span>{sending ? t.ai.sending : t.ai.send}</span>
-              </button>
-            </div>
-          </div>
-        </form>
+        {/* Shared Multi-Line Composer with Scaffold Prompt Chips */}
+        <ChatComposer
+          value={input}
+          onChange={setInput}
+          onSubmit={() => void handleSend({ requestHint: false })}
+          placeholder={t.student.tutorInputPlaceholder}
+          sendLabel={t.ai.send}
+          sendingLabel={t.ai.sending}
+          hintText={t.ai.composerHint}
+          sending={sending}
+          accent="emerald"
+          scaffoldChips={scaffoldChips}
+          onSelectScaffold={(prompt) => void handleSend({ overrideText: prompt })}
+          extraActions={
+            <button
+              type="button"
+              disabled={sending}
+              onClick={() => void handleSend({ requestHint: true })}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+            >
+              <Lightbulb className="h-4 w-4" />
+              <span>{t.student.tutorNeedHintBtn}</span>
+            </button>
+          }
+        />
       </section>
     </div>
   );

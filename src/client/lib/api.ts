@@ -31,6 +31,7 @@ import type {
   HomeSchoolMessageItem,
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
+  ImportMistakeResponse,
   K12Stage,
   LessonPlanItem,
   LinkedChildSummary,
@@ -732,8 +733,8 @@ export function createStudentMistake(
 
 export function importMistakeFromSubmission(
   payload: ImportMistakeFromSubmissionRequest,
-): Promise<{ mistake: MistakeNotebookItem }> {
-  return requestJson<{ mistake: MistakeNotebookItem }>(
+): Promise<ImportMistakeResponse> {
+  return requestJson<ImportMistakeResponse>(
     "/student/mistakes/import-from-submission",
     {
       method: "POST",
@@ -791,12 +792,13 @@ export function listStudentPracticeSessions(
 export function submitPracticeAnswers(
   sessionId: string,
   answers: QuizAnswerItem[],
+  aiConfig?: AIRequestProviderConfig,
 ): Promise<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }> {
   return requestJson<{ session: StudentPracticeSession; updatedMistake?: MistakeNotebookItem }>(
     `/student/practice/${encodeURIComponent(sessionId)}/submit`,
     {
       method: "POST",
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, ...(aiConfig ?? {}) }),
     },
   );
 }
