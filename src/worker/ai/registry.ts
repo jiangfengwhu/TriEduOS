@@ -53,10 +53,6 @@ export class AIProviderRegistry {
       : "workers-ai";
   }
 
-  getDefaultProviderId(): AIProviderId {
-    return this.defaultProviderId;
-  }
-
   getActiveProviderId(): AIProviderId {
     const preferred = this.providers.get(this.defaultProviderId);
     if (preferred?.isConfigured()) {

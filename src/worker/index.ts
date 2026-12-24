@@ -1,8 +1,9 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type {
   AIChatRequest,
+  AIProviderId,
   AIMessage,
   AITestConnectionRequest,
   ChapterProgressStatus,
@@ -212,12 +213,52 @@ function handleAuthError(
   };
 }
 
+async function parseJsonBody<T>(
+  c: Context<{ Bindings: Env }>,
+  options?: { optional?: boolean },
+): Promise<T> {
+  try {
+    if (options?.optional) {
+      const text = await c.req.text();
+      return (text.trim() ? JSON.parse(text) : {}) as T;
+    }
+    return await c.req.json<T>();
+  } catch {
+    throw new WorkbenchError(400, "INVALID_JSON", "Request body must be valid JSON");
+  }
+}
+
+function assertValidProvider(
+  provider: string | undefined,
+  options: { required: true },
+): asserts provider is AIProviderId;
+function assertValidProvider(
+  provider: string | undefined,
+  options?: { required?: false },
+): asserts provider is AIProviderId | undefined;
+function assertValidProvider(
+  provider: string | undefined,
+  options?: { required?: boolean },
+): void {
+  if (options?.required) {
+    if (!provider || !isValidProviderId(provider)) {
+      throw new WorkbenchError(400, "INVALID_PROVIDER", "A valid provider ID is required");
+    }
+    return;
+  }
+  if (provider && !isValidProviderId(provider)) {
+    throw new WorkbenchError(400, "INVALID_PROVIDER", `Unsupported provider: ${provider}`);
+  }
+}
+
 export function createApp() {
   const app = new Hono<{ Bindings: Env }>();
 
   app.onError((error, c) => {
     const isProduction = (c.env?.APP_ENV || "").toLowerCase() === "production";
-    console.error("[TriEduOS Worker Error]", error);
+    if (!(error instanceof WorkbenchError) && !(error instanceof AuthServiceError)) {
+      console.error("[TriEduOS Worker Error]", error);
+    }
     const err = handleAuthError(error, isProduction);
     return c.json(err.body, err.status);
   });
@@ -267,82 +308,48 @@ export function createApp() {
   // -------------------- Auth & Sessions --------------------
 
   app.post("/api/auth/register", async (c) => {
-    let body: {
+    const body = await parseJsonBody<{
       email?: string;
       password?: string;
       displayName?: string;
       displayNameEn?: string;
       role?: WorkspaceRole;
       preferredLocale?: Locale;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const { user, token } = await authService.register({
-        email: body.email ?? "",
-        password: body.password ?? "",
-        displayName: body.displayName ?? "",
-        displayNameEn: body.displayNameEn,
-        role: body.role as WorkspaceRole,
-        preferredLocale: body.preferredLocale,
-      });
-      c.header(
-        "Set-Cookie",
-        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
-      );
-      return c.json({ user, token }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const { user, token } = await authService.register({
+      email: body.email ?? "",
+      password: body.password ?? "",
+      displayName: body.displayName ?? "",
+      displayNameEn: body.displayNameEn,
+      role: body.role as WorkspaceRole,
+      preferredLocale: body.preferredLocale,
+    });
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+    );
+    return c.json({ user, token }, 201);
   });
 
   app.post("/api/auth/login", async (c) => {
-    let body: { email?: string; password?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ email?: string; password?: string }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const { user, token } = await authService.login({
-        email: body.email ?? "",
-        password: body.password ?? "",
-      });
-      c.header(
-        "Set-Cookie",
-        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
-      );
-      return c.json({ user, token });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const { user, token } = await authService.login({
+      email: body.email ?? "",
+      password: body.password ?? "",
+    });
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+    );
+    return c.json({ user, token });
   });
 
   app.post("/api/auth/demo", async (c) => {
-    let body: { role?: WorkspaceRole };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ role?: WorkspaceRole }>(c);
 
     const role = body.role;
     if (!role || !VALID_WORKSPACE_ROLES.includes(role)) {
@@ -353,17 +360,12 @@ export function createApp() {
     }
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const { user, token } = await authService.loginDemo(role);
-      c.header(
-        "Set-Cookie",
-        buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
-      );
-      return c.json({ user, token });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const { user, token } = await authService.loginDemo(role);
+    c.header(
+      "Set-Cookie",
+      buildSessionCookie(token, c.req.url, c.req.header("x-forwarded-proto")),
+    );
+    return c.json({ user, token });
   });
 
   app.post("/api/auth/logout", async (c) => {
@@ -386,15 +388,7 @@ export function createApp() {
   });
 
   app.post("/api/auth/forgot-password", async (c) => {
-    let body: { email?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ email?: string }>(c);
 
     const clientIp =
       c.req.header("cf-connecting-ip") ||
@@ -402,113 +396,69 @@ export function createApp() {
       undefined;
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.requestPasswordReset(body.email ?? "", clientIp);
-      if (result.issued && result.token && result.email) {
-        const origin =
-          c.env.APP_BASE_URL?.trim() ||
-          (() => {
-            try {
-              return new URL(c.req.url).origin;
-            } catch {
-              return "";
-            }
-          })();
-        const resetUrl = `${origin}/?resetToken=${encodeURIComponent(result.token)}`;
-        await sendPasswordResetEmail(c.env, {
-          to: result.email,
-          displayName: result.displayName || result.email,
-          resetUrl,
-          token: result.token,
-          expiresMinutes: 30,
-        });
-      }
-      // Uniform response to prevent account enumeration
-      return c.json({ ok: true });
-    } catch (error) {
-      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
-      return c.json(err.body, err.status);
+    const result = await authService.requestPasswordReset(body.email ?? "", clientIp);
+    if (result.issued && result.token && result.email) {
+      const origin =
+        c.env.APP_BASE_URL?.trim() ||
+        (() => {
+          try {
+            return new URL(c.req.url).origin;
+          } catch {
+            return "";
+          }
+        })();
+      const resetUrl = `${origin}/?resetToken=${encodeURIComponent(result.token)}`;
+      await sendPasswordResetEmail(c.env, {
+        to: result.email,
+        displayName: result.displayName || result.email,
+        resetUrl,
+        token: result.token,
+        expiresMinutes: 30,
+      });
     }
+    // Uniform response to prevent account enumeration
+    return c.json({ ok: true });
   });
 
   app.post("/api/auth/reset-password", async (c) => {
-    let body: { token?: string; newPassword?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ token?: string; newPassword?: string }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.resetPassword(body.token ?? "", body.newPassword ?? "");
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.resetPassword(body.token ?? "", body.newPassword ?? "");
+    return c.json(result);
   });
 
   app.post("/api/auth/change-password", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
 
-    let body: { currentPassword?: string; newPassword?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ currentPassword?: string; newPassword?: string }>(c);
 
     const authService = new AuthService(c.env.DB);
     const currentSessionToken = extractSessionToken(c);
-    try {
-      const result = await authService.changePassword(
-        auth.user,
-        body.currentPassword ?? "",
-        body.newPassword ?? "",
-        currentSessionToken,
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error, (c.env?.APP_ENV || "").toLowerCase() === "production");
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.changePassword(
+      auth.user,
+      body.currentPassword ?? "",
+      body.newPassword ?? "",
+      currentSessionToken,
+    );
+    return c.json(result);
   });
 
   app.patch("/api/auth/profile", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       displayName?: string;
       displayNameEn?: string;
       phone?: string | null;
       avatarKey?: string | null;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const user = await authService.updateUserProfile(auth.user, body);
-      return c.json({ user });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const user = await authService.updateUserProfile(auth.user, body);
+    return c.json({ user });
   });
 
   app.get("/api/auth/sessions", async (c) => {
@@ -517,13 +467,8 @@ export function createApp() {
 
     const authService = new AuthService(c.env.DB);
     const currentToken = extractSessionToken(c);
-    try {
-      const data = await authService.listActiveSessions(auth.user, currentToken);
-      return c.json(data);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const data = await authService.listActiveSessions(auth.user, currentToken);
+    return c.json(data);
   });
 
   app.post("/api/auth/sessions/revoke-all", async (c) => {
@@ -540,19 +485,14 @@ export function createApp() {
     const keepCurrent = Boolean(body.keepCurrent);
     const currentToken = extractSessionToken(c);
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.revokeAllUserSessions(auth.user, keepCurrent, currentToken);
-      if (!keepCurrent) {
-        c.header(
-          "Set-Cookie",
-          buildClearSessionCookie(c.req.url, c.req.header("x-forwarded-proto")),
-        );
-      }
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+    const result = await authService.revokeAllUserSessions(auth.user, keepCurrent, currentToken);
+    if (!keepCurrent) {
+      c.header(
+        "Set-Cookie",
+        buildClearSessionCookie(c.req.url, c.req.header("x-forwarded-proto")),
+      );
     }
+    return c.json(result);
   });
 
   // -------------------- Persistent Notification Center & Preferences --------------------
@@ -568,18 +508,13 @@ export function createApp() {
     const offsetParam = c.req.query("offset");
 
     const svc = new NotificationService(c.env.DB);
-    try {
-      const data = await svc.listNotifications(auth.user, {
-        unreadOnly,
-        category,
-        limit: limitParam ? Number(limitParam) : undefined,
-        offset: offsetParam ? Number(offsetParam) : undefined,
-      });
-      return c.json(data);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const data = await svc.listNotifications(auth.user, {
+      unreadOnly,
+      category,
+      limit: limitParam ? Number(limitParam) : undefined,
+      offset: offsetParam ? Number(offsetParam) : undefined,
+    });
+    return c.json(data);
   });
 
   app.post("/api/notifications/read-all", async (c) => {
@@ -587,13 +522,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new NotificationService(c.env.DB);
-    try {
-      const result = await svc.markAllRead(auth.user);
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await svc.markAllRead(auth.user);
+    return c.json(result);
   });
 
   app.post("/api/notifications/:id/read", async (c) => {
@@ -601,13 +531,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new NotificationService(c.env.DB);
-    try {
-      const notification = await svc.markRead(auth.user, c.req.param("id"));
-      return c.json({ notification });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const notification = await svc.markRead(auth.user, c.req.param("id"));
+    return c.json({ notification });
   });
 
   app.get("/api/notification-preferences", async (c) => {
@@ -615,20 +540,15 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new NotificationService(c.env.DB);
-    try {
-      const preferences = await svc.getPreferences(auth.user.id);
-      return c.json({ preferences });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const preferences = await svc.getPreferences(auth.user.id);
+    return c.json({ preferences });
   });
 
   app.put("/api/notification-preferences", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       enableGradeAlerts?: boolean;
       gradeThreshold?: number;
       enableAssignmentAlerts?: boolean;
@@ -637,24 +557,11 @@ export function createApp() {
       enableMessageAlerts?: boolean;
       quietHoursStart?: string | null;
       quietHoursEnd?: string | null;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const svc = new NotificationService(c.env.DB);
-    try {
-      const preferences = await svc.updatePreferences(auth.user, body);
-      return c.json({ preferences });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const preferences = await svc.updatePreferences(auth.user, body);
+    return c.json({ preferences });
   });
 
   // -------------------- AI Providers & Chat --------------------
@@ -665,22 +572,9 @@ export function createApp() {
   });
 
   app.post("/api/ai/test", async (c) => {
-    let body: Partial<AITestConnectionRequest>;
-    try {
-      body = await c.req.json<Partial<AITestConnectionRequest>>();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Partial<AITestConnectionRequest>>(c);
 
-    if (!body.provider || !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: "A valid provider ID is required" } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider, { required: true });
 
     const registry = createAIRegistry(c.env);
     const result = await registry.testConnection({
@@ -693,15 +587,7 @@ export function createApp() {
   });
 
   app.post("/api/ai/chat", async (c) => {
-    let body: Partial<AIChatRequest>;
-    try {
-      body = await c.req.json<Partial<AIChatRequest>>();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Partial<AIChatRequest>>(c);
 
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       return c.json(
@@ -710,12 +596,7 @@ export function createApp() {
       );
     }
 
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const authUser = await resolveOptionalAuthUser(c);
     const role: WorkspaceRole = VALID_WORKSPACE_ROLES.includes(body.role as WorkspaceRole)
@@ -751,8 +632,7 @@ export function createApp() {
         chatMessages = [{ role: "system", content: parentSystemPrompt }, ...nonSystemMessages];
       } catch (error) {
         if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-          const err = handleAuthError(error);
-          return c.json(err.body, err.status);
+          throw error;
         }
         // If DB is unavailable in pure memory mode, still allow fallback without leaking unauthorized data
         return c.json(
@@ -919,38 +799,25 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       className?: string;
       classNameEn?: string;
       gradeLevel?: number;
       stage?: K12Stage;
       subject?: string;
       academicYear?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.createClass(auth.user, {
-        className: body.className ?? "",
-        classNameEn: body.classNameEn,
-        gradeLevel: Number(body.gradeLevel),
-        stage: body.stage,
-        subject: body.subject,
-        academicYear: body.academicYear,
-      });
-      return c.json({ class: result.schoolClass, inviteCode: result.inviteCode }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.createClass(auth.user, {
+      className: body.className ?? "",
+      classNameEn: body.classNameEn,
+      gradeLevel: Number(body.gradeLevel),
+      stage: body.stage,
+      subject: body.subject,
+      academicYear: body.academicYear,
+    });
+    return c.json({ class: result.schoolClass, inviteCode: result.inviteCode }, 201);
   });
 
   app.get("/api/classes/:classId/invite-code", async (c) => {
@@ -959,13 +826,8 @@ export function createApp() {
 
     const classId = c.req.param("classId");
     const authService = new AuthService(c.env.DB);
-    try {
-      const inviteCode = await authService.getOrCreateClassInviteCode(auth.user, classId);
-      return c.json({ inviteCode });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const inviteCode = await authService.getOrCreateClassInviteCode(auth.user, classId);
+    return c.json({ inviteCode });
   });
 
   app.post("/api/classes/:classId/invite-code/rotate", async (c) => {
@@ -974,69 +836,38 @@ export function createApp() {
 
     const classId = c.req.param("classId");
     const authService = new AuthService(c.env.DB);
-    try {
-      const inviteCode = await authService.rotateClassInviteCode(auth.user, classId);
-      return c.json({ inviteCode });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const inviteCode = await authService.rotateClassInviteCode(auth.user, classId);
+    return c.json({ inviteCode });
   });
 
   app.patch("/api/classes/:classId/invite-code", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { isActive?: boolean; maxUses?: number | null; expiresAt?: string | null };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ isActive?: boolean; maxUses?: number | null; expiresAt?: string | null }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const inviteCode = await authService.updateClassInviteCode(
-        auth.user,
-        c.req.param("classId"),
-        body,
-      );
-      return c.json({ inviteCode });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const inviteCode = await authService.updateClassInviteCode(
+      auth.user,
+      c.req.param("classId"),
+      body,
+    );
+    return c.json({ inviteCode });
   });
 
   app.post("/api/classes/join", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: { code?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ code?: string }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.joinClassByCode(auth.user, body.code ?? "");
-      return c.json({
-        class: result.schoolClass,
-        enrolled: true,
-        alreadyEnrolled: result.alreadyEnrolled,
-      });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.joinClassByCode(auth.user, body.code ?? "");
+    return c.json({
+      class: result.schoolClass,
+      enrolled: true,
+      alreadyEnrolled: result.alreadyEnrolled,
+    });
   });
 
   // -------------------- Parent-Student Link Codes & Child Data Isolation --------------------
@@ -1045,27 +876,11 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["student", "teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { studentId?: string } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text) as { studentId?: string };
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ studentId?: string }>(c, { optional: true });
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const linkCode = await authService.createParentLinkCode(auth.user, body.studentId);
-      return c.json({ linkCode }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const linkCode = await authService.createParentLinkCode(auth.user, body.studentId);
+    return c.json({ linkCode }, 201);
   });
 
   app.get("/api/parent-links/codes", async (c) => {
@@ -1074,41 +889,23 @@ export function createApp() {
 
     const studentId = c.req.query("studentId");
     const authService = new AuthService(c.env.DB);
-    try {
-      const linkCodes = await authService.listParentLinkCodes(auth.user, studentId);
-      return c.json({ linkCodes });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const linkCodes = await authService.listParentLinkCodes(auth.user, studentId);
+    return c.json({ linkCodes });
   });
 
   app.post("/api/parent-links/redeem", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: { code?: string; relationship?: "mother" | "father" | "guardian" };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ code?: string; relationship?: "mother" | "father" | "guardian" }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.redeemParentLinkCode(
-        auth.user,
-        body.code ?? "",
-        body.relationship,
-      );
-      return c.json({ child: result.child, linked: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.redeemParentLinkCode(
+      auth.user,
+      body.code ?? "",
+      body.relationship,
+    );
+    return c.json({ child: result.child, linked: true });
   });
 
   app.get("/api/parent/children", async (c) => {
@@ -1124,28 +921,15 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: { relationship?: "mother" | "father" | "guardian" };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ relationship?: "mother" | "father" | "guardian" }>(c);
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.updateParentChildRelationship(
-        auth.user,
-        c.req.param("studentId"),
-        body.relationship as "mother" | "father" | "guardian",
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.updateParentChildRelationship(
+      auth.user,
+      c.req.param("studentId"),
+      body.relationship as "mother" | "father" | "guardian",
+    );
+    return c.json(result);
   });
 
   app.delete("/api/parent/children/:studentId", async (c) => {
@@ -1153,13 +937,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const authService = new AuthService(c.env.DB);
-    try {
-      const result = await authService.unlinkParentChild(auth.user, c.req.param("studentId"));
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await authService.unlinkParentChild(auth.user, c.req.param("studentId"));
+    return c.json(result);
   });
 
   app.get("/api/parent/children/:studentId/overview", async (c) => {
@@ -1202,20 +981,15 @@ export function createApp() {
 
     const classId = c.req.query("classId");
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const announcements = await workbench.listAnnouncements(auth.user, classId || undefined);
-      return c.json({ announcements });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const announcements = await workbench.listAnnouncements(auth.user, classId || undefined);
+    return c.json({ announcements });
   });
 
   app.post("/api/announcements", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       classId?: string;
       titleZh?: string;
       titleEn?: string;
@@ -1223,15 +997,7 @@ export function createApp() {
       bodyEn?: string;
       audience?: "all" | "teachers" | "students" | "parents";
       priority?: "normal" | "important" | "urgent";
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     if (!body.titleZh?.trim() || !body.bodyZh?.trim()) {
       return c.json(
@@ -1367,90 +1133,45 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["updateAnnouncement"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["updateAnnouncement"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const announcement = await workbench.updateAnnouncement(
-        auth.user,
-        c.req.param("id"),
-        body,
-      );
-      return c.json({ announcement });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const announcement = await workbench.updateAnnouncement(
+      auth.user,
+      c.req.param("id"),
+      body,
+    );
+    return c.json({ announcement });
   });
 
   app.post("/api/announcements/:id/remind", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { parentIds?: string[] } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text) as { parentIds?: string[] };
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ parentIds?: string[] }>(c, { optional: true });
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.remindUnreadParents(
-        auth.user,
-        c.req.param("id"),
-        body.parentIds,
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.remindUnreadParents(
+      auth.user,
+      c.req.param("id"),
+      body.parentIds,
+    );
+    return c.json(result);
   });
 
   app.patch("/api/announcements/:id/pin", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { isPinned?: boolean } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text) as { isPinned?: boolean };
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ isPinned?: boolean }>(c, { optional: true });
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.setAnnouncementPinned(
-        auth.user,
-        c.req.param("id"),
-        typeof body.isPinned === "boolean" ? body.isPinned : undefined,
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.setAnnouncementPinned(
+      auth.user,
+      c.req.param("id"),
+      typeof body.isPinned === "boolean" ? body.isPinned : undefined,
+    );
+    return c.json(result);
   });
 
   app.delete("/api/announcements/:id", async (c) => {
@@ -1458,13 +1179,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      await workbench.deleteAnnouncement(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await workbench.deleteAnnouncement(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   app.post("/api/announcements/:id/acknowledge", async (c) => {
@@ -1472,13 +1188,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const receipt = await workbench.acknowledgeAnnouncement(auth.user, c.req.param("id"));
-      return c.json(receipt);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const receipt = await workbench.acknowledgeAnnouncement(auth.user, c.req.param("id"));
+    return c.json(receipt);
   });
 
   app.get("/api/announcements/:id/receipts", async (c) => {
@@ -1486,13 +1197,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const receipts = await workbench.getAnnouncementReceipts(auth.user, c.req.param("id"));
-      return c.json(receipts);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const receipts = await workbench.getAnnouncementReceipts(auth.user, c.req.param("id"));
+    return c.json(receipts);
   });
 
   // -------------------- Phase 2: AI Lesson Prep Studio --------------------
@@ -1501,15 +1207,7 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<typeof generateStructuredLessonPlan>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<typeof generateStructuredLessonPlan>[1]>(c);
 
     if (!body.subject?.trim() || !body.topic?.trim()) {
       return c.json(
@@ -1517,20 +1215,10 @@ export function createApp() {
         400,
       );
     }
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
     if (body.classId) {
       const workbench = new TeacherWorkbenchService(c.env.DB);
-      try {
-        await workbench.ensureTeacherOwnsClass(auth.user, body.classId);
-      } catch (error) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
-      }
+      await workbench.ensureTeacherOwnsClass(auth.user, body.classId);
     }
 
     const registry = createAIRegistry(c.env);
@@ -1576,61 +1264,30 @@ export function createApp() {
 
     const classId = c.req.query("classId");
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const lessonPlans = await workbench.listLessonPlans(auth.user, classId || undefined);
-      return c.json({ lessonPlans });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const lessonPlans = await workbench.listLessonPlans(auth.user, classId || undefined);
+    return c.json({ lessonPlans });
   });
 
   app.post("/api/teacher/lesson-plans", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["createLessonPlan"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["createLessonPlan"]>[1]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const lessonPlan = await workbench.createLessonPlan(auth.user, body);
-      return c.json({ lessonPlan }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const lessonPlan = await workbench.createLessonPlan(auth.user, body);
+    return c.json({ lessonPlan }, 201);
   });
 
   app.put("/api/teacher/lesson-plans/:id", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["updateLessonPlan"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["updateLessonPlan"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const lessonPlan = await workbench.updateLessonPlan(auth.user, c.req.param("id"), body);
-      return c.json({ lessonPlan });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const lessonPlan = await workbench.updateLessonPlan(auth.user, c.req.param("id"), body);
+    return c.json({ lessonPlan });
   });
 
   app.delete("/api/teacher/lesson-plans/:id", async (c) => {
@@ -1638,13 +1295,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      await workbench.deleteLessonPlan(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await workbench.deleteLessonPlan(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   // -------------------- Phase 2: Assignments, Quizzes, Submissions & AI Grading --------------------
@@ -1653,15 +1305,7 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<typeof generateStructuredAssignmentContent>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<typeof generateStructuredAssignmentContent>[1]>(c);
 
     if (!body.subject?.trim() || !body.topic?.trim()) {
       return c.json(
@@ -1669,12 +1313,7 @@ export function createApp() {
         400,
       );
     }
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const registry = createAIRegistry(c.env);
     try {
@@ -1717,134 +1356,74 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const assignments = await workbench.listClassAssignments(auth.user, c.req.param("classId"));
-      return c.json({ assignments });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const assignments = await workbench.listClassAssignments(auth.user, c.req.param("classId"));
+    return c.json({ assignments });
   });
 
   app.post("/api/classes/:classId/assignments", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["createAssignment"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["createAssignmentForClasses"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const createdList = await workbench.createAssignmentForClasses(
-        auth.user,
-        c.req.param("classId"),
-        body,
-      );
-      return c.json(
-        {
-          assignment: createdList[0],
-          createdAssignments: createdList,
-        },
-        201,
-      );
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const createdList = await workbench.createAssignmentForClasses(
+      auth.user,
+      c.req.param("classId"),
+      body,
+    );
+    return c.json(
+      {
+        assignment: createdList[0],
+        createdAssignments: createdList,
+      },
+      201,
+    );
   });
 
   app.post("/api/assignments/:assignmentId/clone", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["cloneAssignment"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["cloneAssignment"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const assignments = await workbench.cloneAssignment(
-        auth.user,
-        c.req.param("assignmentId"),
-        body,
-      );
-      return c.json({ assignments }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const assignments = await workbench.cloneAssignment(
+      auth.user,
+      c.req.param("assignmentId"),
+      body,
+    );
+    return c.json({ assignments }, 201);
   });
 
   app.post("/api/assignments/:assignmentId/remind-missing", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { studentIds?: string[] } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text) as { studentIds?: string[] };
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ studentIds?: string[] }>(c, { optional: true });
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.remindMissingSubmissions(
-        auth.user,
-        c.req.param("assignmentId"),
-        body.studentIds,
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.remindMissingSubmissions(
+      auth.user,
+      c.req.param("assignmentId"),
+      body.studentIds,
+    );
+    return c.json(result);
   });
 
   app.put("/api/assignments/:assignmentId", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["updateAssignment"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["updateAssignment"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const assignment = await workbench.updateAssignment(
-        auth.user,
-        c.req.param("assignmentId"),
-        body,
-      );
-      return c.json({ assignment });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const assignment = await workbench.updateAssignment(
+      auth.user,
+      c.req.param("assignmentId"),
+      body,
+    );
+    return c.json({ assignment });
   });
 
   app.delete("/api/assignments/:assignmentId", async (c) => {
@@ -1852,13 +1431,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      await workbench.deleteAssignment(auth.user, c.req.param("assignmentId"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await workbench.deleteAssignment(auth.user, c.req.param("assignmentId"));
+    return c.json({ deleted: true });
   });
 
   app.get("/api/assignments/:assignmentId/submissions", async (c) => {
@@ -1866,16 +1440,11 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.listSubmissionsForAssignment(
-        auth.user,
-        c.req.param("assignmentId"),
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.listSubmissionsForAssignment(
+      auth.user,
+      c.req.param("assignmentId"),
+    );
+    return c.json(result);
   });
 
   app.post("/api/assignments/:assignmentId/start", async (c) => {
@@ -1883,56 +1452,38 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const attempt = await studentHub.startAssignmentAttempt(
-        auth.user,
-        c.req.param("assignmentId"),
-      );
-      return c.json(attempt);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const attempt = await studentHub.startAssignmentAttempt(
+      auth.user,
+      c.req.param("assignmentId"),
+    );
+    return c.json(attempt);
   });
 
   app.post("/api/assignments/:assignmentId/submit", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       content?: string;
       quizAnswers?: Array<{ questionId: string; answer: string }>;
       attachmentKey?: string | null;
       flaggedQuestionIds?: string[];
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const submission = await studentHub.submitStudentAssignment(
-        auth.user,
-        c.req.param("assignmentId"),
-        {
-          content: body.content ?? "",
-          quizAnswers: body.quizAnswers,
-          attachmentKey: "attachmentKey" in body ? body.attachmentKey : undefined,
-          flaggedQuestionIds: Array.isArray(body.flaggedQuestionIds)
-            ? body.flaggedQuestionIds
-            : undefined,
-        },
-      );
-      return c.json({ submission }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const submission = await studentHub.submitStudentAssignment(
+      auth.user,
+      c.req.param("assignmentId"),
+      {
+        content: body.content ?? "",
+        quizAnswers: body.quizAnswers,
+        attachmentKey: "attachmentKey" in body ? body.attachmentKey : undefined,
+        flaggedQuestionIds: Array.isArray(body.flaggedQuestionIds)
+          ? body.flaggedQuestionIds
+          : undefined,
+      },
+    );
+    return c.json({ submission }, 201);
   });
 
   app.post("/api/student/assignments/:assignmentId/unsubmit", async (c) => {
@@ -1940,47 +1491,26 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const submission = await studentHub.unsubmitAssignment(
-        auth.user,
-        c.req.param("assignmentId"),
-      );
-      return c.json({ submission });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const submission = await studentHub.unsubmitAssignment(
+      auth.user,
+      c.req.param("assignmentId"),
+    );
+    return c.json({ submission });
   });
 
   app.post("/api/submissions/:submissionId/ai-grade", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       provider?: AIChatRequest["provider"];
       model?: string;
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c, { optional: true });
 
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const submissionId = c.req.param("submissionId");
     const workbench = new TeacherWorkbenchService(c.env.DB);
@@ -2007,8 +1537,7 @@ export function createApp() {
       return c.json({ suggestion });
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "AI grading failed";
       return c.json({ error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } }, 502);
@@ -2019,114 +1548,88 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       score?: number;
       feedback?: string;
       rubricScores?: Array<{ criterion: string; score: number; maxPoints: number }>;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const submission = await workbench.gradeSubmission(auth.user, c.req.param("submissionId"), {
-        score: Number(body.score),
-        feedback: body.feedback,
-        rubricScores: body.rubricScores,
-      });
+    const submission = await workbench.gradeSubmission(auth.user, c.req.param("submissionId"), {
+      score: Number(body.score),
+      feedback: body.feedback,
+      rubricScores: body.rubricScores,
+    });
 
-      // Non-blocking notification dispatch for student and linked parents
-      if (c.env.DB && typeof submission.score === "number") {
-        try {
-          const assignmentRow = await c.env.DB
-            .prepare("SELECT title_zh, max_score FROM assignments WHERE id = ? LIMIT 1")
-            .bind(submission.assignmentId)
-            .first<{ title_zh: string; max_score: number }>();
-          const maxScore = assignmentRow?.max_score || 100;
-          const normalizedPct = Math.round((submission.score / maxScore) * 100);
-          const titleZh = assignmentRow?.title_zh || "作业";
+    // Non-blocking notification dispatch for student and linked parents
+    if (c.env.DB && typeof submission.score === "number") {
+      try {
+        const assignmentRow = await c.env.DB
+          .prepare("SELECT title_zh, max_score FROM assignments WHERE id = ? LIMIT 1")
+          .bind(submission.assignmentId)
+          .first<{ title_zh: string; max_score: number }>();
+        const maxScore = assignmentRow?.max_score || 100;
+        const normalizedPct = Math.round((submission.score / maxScore) * 100);
+        const titleZh = assignmentRow?.title_zh || "作业";
 
-          const inputs: CreateNotificationInput[] = [
-            {
-              schoolId: auth.user.schoolId,
-              userId: submission.studentUserId,
-              role: "student",
-              category: "grade",
-              severity: "info",
-              title: `成绩已发布：${titleZh}（${submission.score}/${maxScore}）`,
-              body: submission.feedback?.slice(0, 140) || `教师已完成批改，得分 ${submission.score} 分。`,
-              targetView: "homework",
-              targetEntityId: submission.assignmentId,
-              gradeScore: normalizedPct,
-            },
-          ];
+        const inputs: CreateNotificationInput[] = [
+          {
+            schoolId: auth.user.schoolId,
+            userId: submission.studentUserId,
+            role: "student",
+            category: "grade",
+            severity: "info",
+            title: `成绩已发布：${titleZh}（${submission.score}/${maxScore}）`,
+            body: submission.feedback?.slice(0, 140) || `教师已完成批改，得分 ${submission.score} 分。`,
+            targetView: "homework",
+            targetEntityId: submission.assignmentId,
+            gradeScore: normalizedPct,
+          },
+        ];
 
-          const links = await c.env.DB
-            .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
-            .bind(submission.studentUserId)
-            .all<{ parent_user_id: string }>();
-          for (const link of links.results ?? []) {
-            inputs.push({
-              schoolId: auth.user.schoolId,
-              userId: link.parent_user_id,
-              role: "parent",
-              category: "grade",
-              severity: "info",
-              title: `孩子成绩更新：${submission.studentName} · ${titleZh}（${submission.score}/${maxScore}）`,
-              body: submission.feedback?.slice(0, 140) || `作业得分 ${submission.score}/${maxScore}。`,
-              targetView: "overview",
-              targetEntityId: submission.assignmentId,
-              childStudentId: submission.studentUserId,
-              gradeScore: normalizedPct,
-            });
-          }
-
-          const notifSvc = new NotificationService(c.env.DB);
-          await notifSvc.dispatchSafely(inputs);
-        } catch (err) {
-          console.error("[Notifications] grade hook failed:", err);
+        const links = await c.env.DB
+          .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
+          .bind(submission.studentUserId)
+          .all<{ parent_user_id: string }>();
+        for (const link of links.results ?? []) {
+          inputs.push({
+            schoolId: auth.user.schoolId,
+            userId: link.parent_user_id,
+            role: "parent",
+            category: "grade",
+            severity: "info",
+            title: `孩子成绩更新：${submission.studentName} · ${titleZh}（${submission.score}/${maxScore}）`,
+            body: submission.feedback?.slice(0, 140) || `作业得分 ${submission.score}/${maxScore}。`,
+            targetView: "overview",
+            targetEntityId: submission.assignmentId,
+            childStudentId: submission.studentUserId,
+            gradeScore: normalizedPct,
+          });
         }
-      }
 
-      return c.json({ submission });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely(inputs);
+      } catch (err) {
+        console.error("[Notifications] grade hook failed:", err);
+      }
     }
+
+    return c.json({ submission });
   });
 
   app.post("/api/submissions/:submissionId/return", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { reason?: string; feedback?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ reason?: string; feedback?: string }>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const submission = await workbench.returnSubmission(
-        auth.user,
-        c.req.param("submissionId"),
-        body,
-      );
-      return c.json({ submission });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const submission = await workbench.returnSubmission(
+      auth.user,
+      c.req.param("submissionId"),
+      body,
+    );
+    return c.json({ submission });
   });
 
   app.get("/api/classes/:classId/gradebook", async (c) => {
@@ -2134,13 +1637,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const gradebook = await workbench.getClassGradebook(auth.user, c.req.param("classId"));
-      return c.json(gradebook);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const gradebook = await workbench.getClassGradebook(auth.user, c.req.param("classId"));
+    return c.json(gradebook);
   });
 
   // -------------------- Phase 2: Roster, Attendance & Weekly Timetable --------------------
@@ -2150,13 +1648,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const students = await workbench.listClassStudents(auth.user, c.req.param("classId"));
-      return c.json({ students });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const students = await workbench.listClassStudents(auth.user, c.req.param("classId"));
+    return c.json({ students });
   });
 
   app.delete("/api/classes/:classId/students/:studentId", async (c) => {
@@ -2164,45 +1657,27 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.removeStudentFromClass(
-        auth.user,
-        c.req.param("classId"),
-        c.req.param("studentId"),
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.removeStudentFromClass(
+      auth.user,
+      c.req.param("classId"),
+      c.req.param("studentId"),
+    );
+    return c.json(result);
   });
 
   app.post("/api/classes/:classId/students/import", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { emails?: string[] };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ emails?: string[] }>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.batchImportClassStudents(
-        auth.user,
-        c.req.param("classId"),
-        body.emails ?? [],
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.batchImportClassStudents(
+      auth.user,
+      c.req.param("classId"),
+      body.emails ?? [],
+    );
+    return c.json(result);
   });
 
   app.get("/api/classes/:classId/attendance", async (c) => {
@@ -2218,105 +1693,87 @@ export function createApp() {
     const offset = offsetParam ? Number(offsetParam) : undefined;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const data = await workbench.getClassAttendance(auth.user, c.req.param("classId"), date, {
-        fromDate,
-        toDate,
-        limit,
-        offset,
-      });
-      return c.json(data);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const data = await workbench.getClassAttendance(auth.user, c.req.param("classId"), date, {
+      fromDate,
+      toDate,
+      limit,
+      offset,
+    });
+    return c.json(data);
   });
 
   app.post("/api/classes/:classId/attendance/bulk", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       recordDate?: string;
       records?: Parameters<TeacherWorkbenchService["bulkUpsertAttendance"]>[3];
       notifyGuardiansOnAnomaly?: boolean;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const classId = c.req.param("classId");
     const recordDate = body.recordDate ?? "";
     const records = body.records ?? [];
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const data = await workbench.bulkUpsertAttendance(
-        auth.user,
-        classId,
-        recordDate,
-        records,
-        Boolean(body.notifyGuardiansOnAnomaly),
-      );
+    const data = await workbench.bulkUpsertAttendance(
+      auth.user,
+      classId,
+      recordDate,
+      records,
+      Boolean(body.notifyGuardiansOnAnomaly),
+    );
 
-      // Non-blocking notification dispatch for absent / late students and their linked parents
-      if (c.env.DB) {
-        try {
-          const anomalies = records.filter((r) => r.status === "absent" || r.status === "late");
-          if (anomalies.length > 0) {
-            const studentMap = new Map(data.students.map((s) => [s.studentId, s]));
-            const inputs: CreateNotificationInput[] = [];
-            for (const entry of anomalies) {
-              const stu = studentMap.get(entry.studentUserId);
-              const label = entry.status === "absent" ? "缺勤" : "迟到";
+    // Non-blocking notification dispatch for absent / late students and their linked parents
+    if (c.env.DB) {
+      try {
+        const anomalies = records.filter((r) => r.status === "absent" || r.status === "late");
+        if (anomalies.length > 0) {
+          const studentMap = new Map(data.students.map((s) => [s.studentId, s]));
+          const inputs: CreateNotificationInput[] = [];
+          for (const entry of anomalies) {
+            const stu = studentMap.get(entry.studentUserId);
+            const label = entry.status === "absent" ? "缺勤" : "迟到";
+            inputs.push({
+              schoolId: auth.user.schoolId,
+              userId: entry.studentUserId,
+              role: "student",
+              category: "attendance",
+              severity: entry.status === "absent" ? "warning" : "info",
+              title: `考勤异常提醒（${recordDate}）：${label}`,
+              body: entry.noteZh?.trim() || `${recordDate} 考勤记录为${label}。`,
+              targetView: "overview",
+              targetEntityId: classId,
+            });
+
+            const links = await c.env.DB
+              .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
+              .bind(entry.studentUserId)
+              .all<{ parent_user_id: string }>();
+            for (const link of links.results ?? []) {
               inputs.push({
                 schoolId: auth.user.schoolId,
-                userId: entry.studentUserId,
-                role: "student",
+                userId: link.parent_user_id,
+                role: "parent",
                 category: "attendance",
-                severity: entry.status === "absent" ? "warning" : "info",
-                title: `考勤异常提醒（${recordDate}）：${label}`,
-                body: entry.noteZh?.trim() || `${recordDate} 考勤记录为${label}。`,
-                targetView: "overview",
+                severity: entry.status === "absent" ? "urgent" : "warning",
+                title: `孩子考勤异常：${stu?.displayName ?? entry.studentUserId}（${label}）`,
+                body: `${recordDate} 考勤标记为「${label}」${entry.noteZh?.trim() ? `：${entry.noteZh.trim()}` : ""}。`,
+                targetView: "attendance",
                 targetEntityId: classId,
+                childStudentId: entry.studentUserId,
               });
-
-              const links = await c.env.DB
-                .prepare("SELECT parent_user_id FROM parent_student_links WHERE student_user_id = ?")
-                .bind(entry.studentUserId)
-                .all<{ parent_user_id: string }>();
-              for (const link of links.results ?? []) {
-                inputs.push({
-                  schoolId: auth.user.schoolId,
-                  userId: link.parent_user_id,
-                  role: "parent",
-                  category: "attendance",
-                  severity: entry.status === "absent" ? "urgent" : "warning",
-                  title: `孩子考勤异常：${stu?.displayName ?? entry.studentUserId}（${label}）`,
-                  body: `${recordDate} 考勤标记为「${label}」${entry.noteZh?.trim() ? `：${entry.noteZh.trim()}` : ""}。`,
-                  targetView: "attendance",
-                  targetEntityId: classId,
-                  childStudentId: entry.studentUserId,
-                });
-              }
             }
-            const notifSvc = new NotificationService(c.env.DB);
-            await notifSvc.dispatchSafely(inputs);
           }
-        } catch (err) {
-          console.error("[Notifications] attendance hook failed:", err);
+          const notifSvc = new NotificationService(c.env.DB);
+          await notifSvc.dispatchSafely(inputs);
         }
+      } catch (err) {
+        console.error("[Notifications] attendance hook failed:", err);
       }
-
-      return c.json(data);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
     }
+
+    return c.json(data);
   });
 
   // -------------------- Student Leave Requests (Teacher Review) --------------------
@@ -2327,71 +1784,53 @@ export function createApp() {
 
     const status = c.req.query("status") || undefined;
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const leaveRequests = await workbench.listClassLeaveRequests(
-        auth.user,
-        c.req.param("classId"),
-        status,
-      );
-      return c.json({ leaveRequests });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const leaveRequests = await workbench.listClassLeaveRequests(
+      auth.user,
+      c.req.param("classId"),
+      status,
+    );
+    return c.json({ leaveRequests });
   });
 
   app.patch("/api/classes/:classId/leave-requests/:requestId/review", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { decision?: "approved" | "rejected"; reviewNote?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ decision?: "approved" | "rejected"; reviewNote?: string }>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.reviewClassLeaveRequest(
-        auth.user,
-        c.req.param("classId"),
-        c.req.param("requestId"),
+    const result = await workbench.reviewClassLeaveRequest(
+      auth.user,
+      c.req.param("classId"),
+      c.req.param("requestId"),
+      {
+        decision: body.decision as "approved" | "rejected",
+        reviewNote: body.reviewNote,
+      },
+    );
+
+    // Non-blocking notification to parent
+    if (c.env.DB) {
+      const lr = result.leaveRequest;
+      const statusZh = lr.status === "approved" ? "已批准" : "已驳回";
+      const notifSvc = new NotificationService(c.env.DB);
+      await notifSvc.dispatchSafely([
         {
-          decision: body.decision as "approved" | "rejected",
-          reviewNote: body.reviewNote,
+          schoolId: auth.user.schoolId,
+          userId: lr.parentId,
+          role: "parent",
+          category: "attendance",
+          severity: lr.status === "approved" ? "info" : "warning",
+          title: `请假审批结果：${lr.studentName ?? ""} ${statusZh}`,
+          body: `${lr.startDate} 至 ${lr.endDate} 请假申请${statusZh}${lr.reviewNote ? `（${lr.reviewNote}）` : ""}。`,
+          targetView: "attendance",
+          targetEntityId: lr.id,
+          childStudentId: lr.studentId,
         },
-      );
-
-      // Non-blocking notification to parent
-      if (c.env.DB) {
-        const lr = result.leaveRequest;
-        const statusZh = lr.status === "approved" ? "已批准" : "已驳回";
-        const notifSvc = new NotificationService(c.env.DB);
-        await notifSvc.dispatchSafely([
-          {
-            schoolId: auth.user.schoolId,
-            userId: lr.parentId,
-            role: "parent",
-            category: "attendance",
-            severity: lr.status === "approved" ? "info" : "warning",
-            title: `请假审批结果：${lr.studentName ?? ""} ${statusZh}`,
-            body: `${lr.startDate} 至 ${lr.endDate} 请假申请${statusZh}${lr.reviewNote ? `（${lr.reviewNote}）` : ""}。`,
-            targetView: "attendance",
-            targetEntityId: lr.id,
-            childStudentId: lr.studentId,
-          },
-        ]);
-      }
-
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+      ]);
     }
+
+    return c.json(result);
   });
 
   app.get("/api/classes/:classId/timetable", async (c) => {
@@ -2399,13 +1838,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const slots = await workbench.listClassTimetable(auth.user, c.req.param("classId"));
-      return c.json({ slots });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const slots = await workbench.listClassTimetable(auth.user, c.req.param("classId"));
+    return c.json({ slots });
   });
 
   app.get("/api/school/timetable", async (c) => {
@@ -2413,56 +1847,30 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const slots = await workbench.listSchoolTimetable(auth.user, {
-        classId: c.req.query("classId") || undefined,
-        teacherUserId: c.req.query("teacherUserId") || undefined,
-        room: c.req.query("room") || undefined,
-      });
-      return c.json({ slots });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const slots = await workbench.listSchoolTimetable(auth.user, {
+      classId: c.req.query("classId") || undefined,
+      teacherUserId: c.req.query("teacherUserId") || undefined,
+      room: c.req.query("room") || undefined,
+    });
+    return c.json({ slots });
   });
 
   app.post("/api/school/timetable/bulk", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["bulkSaveTimetableSlots"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["bulkSaveTimetableSlots"]>[1]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const result = await workbench.bulkSaveTimetableSlots(auth.user, body);
-      return c.json(result, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await workbench.bulkSaveTimetableSlots(auth.user, body);
+    return c.json(result, 201);
   });
 
   app.post("/api/school/timetable/allocate-quotas", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<typeof allocateTeacherQuotasWithYALPS>[0];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<typeof allocateTeacherQuotasWithYALPS>[0]>(c);
 
     if (!Array.isArray(body.teachers) || !Array.isArray(body.requirements)) {
       return c.json(
@@ -2479,48 +1887,22 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["createTimetableSlot"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["createTimetableSlot"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const slot = await workbench.createTimetableSlot(auth.user, c.req.param("classId"), body);
-      return c.json({ slot }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const slot = await workbench.createTimetableSlot(auth.user, c.req.param("classId"), body);
+    return c.json({ slot }, 201);
   });
 
   app.put("/api/timetable/:slotId", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<TeacherWorkbenchService["updateTimetableSlot"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<TeacherWorkbenchService["updateTimetableSlot"]>[2]>(c);
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      const slot = await workbench.updateTimetableSlot(auth.user, c.req.param("slotId"), body);
-      return c.json({ slot });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const slot = await workbench.updateTimetableSlot(auth.user, c.req.param("slotId"), body);
+    return c.json({ slot });
   });
 
   app.delete("/api/timetable/:slotId", async (c) => {
@@ -2528,33 +1910,20 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const workbench = new TeacherWorkbenchService(c.env.DB);
-    try {
-      await workbench.deleteTimetableSlot(auth.user, c.req.param("slotId"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await workbench.deleteTimetableSlot(auth.user, c.req.param("slotId"));
+    return c.json({ deleted: true });
   });
 
   app.post("/api/messages", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       recipientId?: string;
       studentId?: string;
       subject?: string;
       body?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     if (!body.subject?.trim() || !body.body?.trim()) {
       return c.json(
@@ -2594,14 +1963,9 @@ export function createApp() {
 
     const studentHub = new StudentLearningHubService(c.env.DB);
     const storage = new R2StorageService(c.env.STORAGE);
-    try {
-      const materialsPromise = storage.list();
-      const hub = await studentHub.getStudentHub(auth.user, materialsPromise);
-      return c.json(hub);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const materialsPromise = storage.list();
+    const hub = await studentHub.getStudentHub(auth.user, materialsPromise);
+    return c.json(hub);
   });
 
   app.get("/api/student/assignments", async (c) => {
@@ -2609,13 +1973,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const assignments = await studentHub.listStudentAssignments(auth.user);
-      return c.json({ assignments });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const assignments = await studentHub.listStudentAssignments(auth.user);
+    return c.json({ assignments });
   });
 
   // Mistake Notebook (智能错题本)
@@ -2624,20 +1983,15 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const dueOnlyParam = c.req.query("dueOnly");
-      const mistakes = await studentHub.listMistakes(auth.user, {
-        subject: c.req.query("subject") || undefined,
-        masteryStatus: c.req.query("masteryStatus") || undefined,
-        difficulty: c.req.query("difficulty") || undefined,
-        q: c.req.query("q") || undefined,
-        dueOnly: dueOnlyParam === "true" || dueOnlyParam === "1",
-      });
-      return c.json({ mistakes });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const dueOnlyParam = c.req.query("dueOnly");
+    const mistakes = await studentHub.listMistakes(auth.user, {
+      subject: c.req.query("subject") || undefined,
+      masteryStatus: c.req.query("masteryStatus") || undefined,
+      difficulty: c.req.query("difficulty") || undefined,
+      q: c.req.query("q") || undefined,
+      dueOnly: dueOnlyParam === "true" || dueOnlyParam === "1",
+    });
+    return c.json({ mistakes });
   });
 
   app.get("/api/student/mistakes/due", async (c) => {
@@ -2645,47 +1999,29 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const result = await studentHub.listDueMistakes(auth.user);
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await studentHub.listDueMistakes(auth.user);
+    return c.json(result);
   });
 
   app.post("/api/student/mistakes/:id/review", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: { rating?: FsrsRating; elapsedMs?: number; reviewDurationMs?: number };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ rating?: FsrsRating; elapsedMs?: number; reviewDurationMs?: number }>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const result = await studentHub.reviewMistake(auth.user, c.req.param("id"), {
-        rating: body.rating as FsrsRating,
-        elapsedMs: body.elapsedMs ?? body.reviewDurationMs,
-      });
-      return c.json({ mistake: result });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await studentHub.reviewMistake(auth.user, c.req.param("id"), {
+      rating: body.rating as FsrsRating,
+      elapsedMs: body.elapsedMs ?? body.reviewDurationMs,
+    });
+    return c.json({ mistake: result });
   });
 
   app.post("/api/student/mistakes/recognize-photo", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       imageDataUrl?: string;
       imageKey?: string;
       subject?: string;
@@ -2694,15 +2030,7 @@ export function createApp() {
       model?: string;
       apiKey?: string;
       baseUrl?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const apiKey = body.apiKey?.trim() || c.env.OPENAI_API_KEY?.trim() || "";
     const baseUrl = (
@@ -2788,72 +2116,33 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<StudentLearningHubService["createMistake"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<StudentLearningHubService["createMistake"]>[1]>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const mistake = await studentHub.createMistake(auth.user, body);
-      return c.json({ mistake }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const mistake = await studentHub.createMistake(auth.user, body);
+    return c.json({ mistake }, 201);
   });
 
   app.post("/api/student/mistakes/import-from-submission", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<StudentLearningHubService["importMistakeFromSubmission"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<StudentLearningHubService["importMistakeFromSubmission"]>[1]>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const result = await studentHub.importMistakeFromSubmission(auth.user, body);
-      return c.json(result, result.alreadyImported ? 200 : 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await studentHub.importMistakeFromSubmission(auth.user, body);
+    return c.json(result, result.alreadyImported ? 200 : 201);
   });
 
   app.put("/api/student/mistakes/:id", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<StudentLearningHubService["updateMistake"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<StudentLearningHubService["updateMistake"]>[2]>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const mistake = await studentHub.updateMistake(auth.user, c.req.param("id"), body);
-      return c.json({ mistake });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const mistake = await studentHub.updateMistake(auth.user, c.req.param("id"), body);
+    return c.json({ mistake });
   });
 
   app.delete("/api/student/mistakes/:id", async (c) => {
@@ -2861,13 +2150,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      await studentHub.deleteMistake(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await studentHub.deleteMistake(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   // Personalized Practice ("举一反三")
@@ -2875,7 +2159,7 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       questionCount?: number;
       textbookId?: string | null;
       chapterId?: string | null;
@@ -2884,25 +2168,9 @@ export function createApp() {
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c, { optional: true });
 
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
     try {
@@ -2952,8 +2220,7 @@ export function createApp() {
       );
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "Practice generation failed";
       return c.json(
@@ -2968,60 +2235,42 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const sessions = await studentHub.listPracticeSessions(
-        auth.user,
-        c.req.query("mistakeId") || undefined,
-      );
-      return c.json({ sessions });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const sessions = await studentHub.listPracticeSessions(
+      auth.user,
+      c.req.query("mistakeId") || undefined,
+    );
+    return c.json({ sessions });
   });
 
   app.post("/api/student/practice/:sessionId/submit", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       answers?: Array<{ questionId: string; answer: string }>;
       provider?: AIChatRequest["provider"];
       model?: string;
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const studentHub = new StudentLearningHubService(c.env.DB);
     const registry = createAIRegistry(c.env);
-    try {
-      const result = await studentHub.submitPracticeSession(
-        auth.user,
-        c.req.param("sessionId"),
-        body.answers ?? [],
-        {
-          registry,
-          provider: body.provider,
-          model: body.model,
-          apiKey: body.apiKey,
-          baseUrl: body.baseUrl,
-          locale: body.locale === "en" ? "en" : "zh-CN",
-        },
-      );
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await studentHub.submitPracticeSession(
+      auth.user,
+      c.req.param("sessionId"),
+      body.answers ?? [],
+      {
+        registry,
+        provider: body.provider,
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale: body.locale === "en" ? "en" : "zh-CN",
+      },
+    );
+    return c.json(result);
   });
 
   // Socratic AI Tutor (D1 Persisted)
@@ -3030,40 +2279,19 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const sessions = await studentHub.listTutorSessions(auth.user);
-      return c.json({ sessions });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const sessions = await studentHub.listTutorSessions(auth.user);
+    return c.json({ sessions });
   });
 
   app.post("/api/student/tutor/sessions", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<StudentLearningHubService["createTutorSession"]>[1] = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<StudentLearningHubService["createTutorSession"]>[1]>(c, { optional: true });
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const detail = await studentHub.createTutorSession(auth.user, body);
-      return c.json(detail, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const detail = await studentHub.createTutorSession(auth.user, body);
+    return c.json(detail, 201);
   });
 
   app.get("/api/student/tutor/sessions/:id", async (c) => {
@@ -3071,20 +2299,15 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const detail = await studentHub.getTutorSessionDetail(auth.user, c.req.param("id"));
-      return c.json(detail);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const detail = await studentHub.getTutorSessionDetail(auth.user, c.req.param("id"));
+    return c.json(detail);
   });
 
   app.post("/api/student/tutor/sessions/:id/messages", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       content?: string;
       requestHint?: boolean;
       stream?: boolean;
@@ -3093,15 +2316,7 @@ export function createApp() {
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const content = body.content?.trim();
     if (!content) {
@@ -3110,12 +2325,7 @@ export function createApp() {
         400,
       );
     }
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const sessionId = c.req.param("id");
     const studentHub = new StudentLearningHubService(c.env.DB);
@@ -3200,8 +2410,7 @@ export function createApp() {
       );
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "Socratic tutor request failed";
       return c.json(
@@ -3216,13 +2425,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      await studentHub.deleteTutorSession(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await studentHub.deleteTutorSession(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   // Learning Progress & Mastery Dashboard
@@ -3231,13 +2435,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const studentHub = new StudentLearningHubService(c.env.DB);
-    try {
-      const progress = await studentHub.getStudentProgress(auth.user);
-      return c.json(progress);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const progress = await studentHub.getStudentProgress(auth.user);
+    return c.json(progress);
   });
 
   // -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
@@ -3248,13 +2447,8 @@ export function createApp() {
 
     const studentId = c.req.param("studentId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const hub = await parentHub.getChildHub(auth.user, studentId);
-      return c.json(hub);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const hub = await parentHub.getChildHub(auth.user, studentId);
+    return c.json(hub);
   });
 
   app.get("/api/parent/children/:studentId/reports", async (c) => {
@@ -3263,13 +2457,8 @@ export function createApp() {
 
     const studentId = c.req.param("studentId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const reports = await parentHub.listWeeklyReports(auth.user, studentId);
-      return c.json({ reports });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const reports = await parentHub.listWeeklyReports(auth.user, studentId);
+    return c.json({ reports });
   });
 
   app.get("/api/parent/children/:studentId/reports/:reportId", async (c) => {
@@ -3279,20 +2468,15 @@ export function createApp() {
     const studentId = c.req.param("studentId");
     const reportId = c.req.param("reportId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const report = await parentHub.getWeeklyReport(auth.user, studentId, reportId);
-      return c.json({ report });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const report = await parentHub.getWeeklyReport(auth.user, studentId, reportId);
+    return c.json({ report });
   });
 
   app.post("/api/parent/children/:studentId/reports/generate", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       provider?: string;
       model?: string;
       apiKey?: string;
@@ -3300,25 +2484,9 @@ export function createApp() {
       locale?: Locale;
       weekStart?: string;
       weekEnd?: string;
-    } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text) as typeof body;
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c, { optional: true });
 
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const studentId = c.req.param("studentId");
     const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
@@ -3355,8 +2523,7 @@ export function createApp() {
       return c.json({ report }, 201);
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "Weekly report generation failed";
       return c.json(
@@ -3371,13 +2538,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const summary = await parentHub.getUnreadSummaryForParent(auth.user);
-      return c.json(summary);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const summary = await parentHub.getUnreadSummaryForParent(auth.user);
+    return c.json(summary);
   });
 
   app.get("/api/parent/children/:studentId/threads", async (c) => {
@@ -3386,13 +2548,8 @@ export function createApp() {
 
     const studentId = c.req.param("studentId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const threads = await parentHub.listParentThreads(auth.user, studentId);
-      return c.json(threads);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const threads = await parentHub.listParentThreads(auth.user, studentId);
+    return c.json(threads);
   });
 
   app.get("/api/parent/children/:studentId/threads/:teacherId/messages", async (c) => {
@@ -3402,13 +2559,8 @@ export function createApp() {
     const studentId = c.req.param("studentId");
     const teacherId = c.req.param("teacherId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const result = await parentHub.getParentThreadMessages(auth.user, studentId, teacherId);
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await parentHub.getParentThreadMessages(auth.user, studentId, teacherId);
+    return c.json(result);
   });
 
   // -------------------- Parent Student Leave Requests --------------------
@@ -3418,23 +2570,18 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const leaveRequests = await parentHub.listParentLeaveRequests(
-        auth.user,
-        c.req.param("studentId"),
-      );
-      return c.json({ leaveRequests });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const leaveRequests = await parentHub.listParentLeaveRequests(
+      auth.user,
+      c.req.param("studentId"),
+    );
+    return c.json({ leaveRequests });
   });
 
   app.post("/api/parent/children/:studentId/leave-requests", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       classId?: string;
       leaveType?: "sick" | "personal";
       startDate?: string;
@@ -3442,74 +2589,61 @@ export function createApp() {
       reason?: string;
       attachmentKey?: string | null;
       attachmentName?: string | null;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const leaveRequest = await parentHub.createParentLeaveRequest(
-        auth.user,
-        c.req.param("studentId"),
-        {
-          classId: body.classId,
-          leaveType: body.leaveType as "sick" | "personal",
-          startDate: body.startDate ?? "",
-          endDate: body.endDate ?? "",
-          reason: body.reason ?? "",
-          attachmentKey: body.attachmentKey ?? null,
-          attachmentName: body.attachmentName ?? null,
-        },
-      );
+    const leaveRequest = await parentHub.createParentLeaveRequest(
+      auth.user,
+      c.req.param("studentId"),
+      {
+        classId: body.classId,
+        leaveType: body.leaveType as "sick" | "personal",
+        startDate: body.startDate ?? "",
+        endDate: body.endDate ?? "",
+        reason: body.reason ?? "",
+        attachmentKey: body.attachmentKey ?? null,
+        attachmentName: body.attachmentName ?? null,
+      },
+    );
 
-      // Non-blocking notification to class homeroom / subject teachers
-      if (c.env.DB) {
-        try {
-          const teacherIds = new Set<string>();
-          const cls = await c.env.DB
-            .prepare("SELECT homeroom_teacher_id FROM grades_classes WHERE id = ? LIMIT 1")
-            .bind(leaveRequest.classId)
-            .first<{ homeroom_teacher_id: string | null }>();
-          if (cls?.homeroom_teacher_id) teacherIds.add(cls.homeroom_teacher_id);
+    // Non-blocking notification to class homeroom / subject teachers
+    if (c.env.DB) {
+      try {
+        const teacherIds = new Set<string>();
+        const cls = await c.env.DB
+          .prepare("SELECT homeroom_teacher_id FROM grades_classes WHERE id = ? LIMIT 1")
+          .bind(leaveRequest.classId)
+          .first<{ homeroom_teacher_id: string | null }>();
+        if (cls?.homeroom_teacher_id) teacherIds.add(cls.homeroom_teacher_id);
 
-          const courses = await c.env.DB
-            .prepare("SELECT DISTINCT teacher_user_id FROM subjects_courses WHERE class_id = ?")
-            .bind(leaveRequest.classId)
-            .all<{ teacher_user_id: string }>();
-          for (const row of courses.results ?? []) {
-            teacherIds.add(row.teacher_user_id);
-          }
-
-          const notifSvc = new NotificationService(c.env.DB);
-          await notifSvc.dispatchSafely(
-            Array.from(teacherIds).map((tid) => ({
-              schoolId: auth.user.schoolId,
-              userId: tid,
-              role: "teacher",
-              category: "attendance",
-              severity: "info",
-              title: `新请假申请：${leaveRequest.studentName ?? ""}`,
-              body: `${leaveRequest.startDate} 至 ${leaveRequest.endDate}（${leaveRequest.leaveType === "sick" ? "病假" : "事假"}）：${leaveRequest.reason.slice(0, 100)}`,
-              targetView: "attendance",
-              targetEntityId: leaveRequest.id,
-            })),
-          );
-        } catch (err) {
-          console.error("[Notifications] leave create hook failed:", err);
+        const courses = await c.env.DB
+          .prepare("SELECT DISTINCT teacher_user_id FROM subjects_courses WHERE class_id = ?")
+          .bind(leaveRequest.classId)
+          .all<{ teacher_user_id: string }>();
+        for (const row of courses.results ?? []) {
+          teacherIds.add(row.teacher_user_id);
         }
-      }
 
-      return c.json({ leaveRequest }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+        const notifSvc = new NotificationService(c.env.DB);
+        await notifSvc.dispatchSafely(
+          Array.from(teacherIds).map((tid) => ({
+            schoolId: auth.user.schoolId,
+            userId: tid,
+            role: "teacher",
+            category: "attendance",
+            severity: "info",
+            title: `新请假申请：${leaveRequest.studentName ?? ""}`,
+            body: `${leaveRequest.startDate} 至 ${leaveRequest.endDate}（${leaveRequest.leaveType === "sick" ? "病假" : "事假"}）：${leaveRequest.reason.slice(0, 100)}`,
+            targetView: "attendance",
+            targetEntityId: leaveRequest.id,
+          })),
+        );
+      } catch (err) {
+        console.error("[Notifications] leave create hook failed:", err);
+      }
     }
+
+    return c.json({ leaveRequest }, 201);
   });
 
   app.patch("/api/parent/children/:studentId/leave-requests/:requestId/cancel", async (c) => {
@@ -3517,24 +2651,19 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const leaveRequest = await parentHub.cancelParentLeaveRequest(
-        auth.user,
-        c.req.param("studentId"),
-        c.req.param("requestId"),
-      );
-      return c.json({ leaveRequest });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const leaveRequest = await parentHub.cancelParentLeaveRequest(
+      auth.user,
+      c.req.param("studentId"),
+      c.req.param("requestId"),
+    );
+    return c.json({ leaveRequest });
   });
 
   app.post("/api/parent/children/:studentId/threads/:teacherId/messages", async (c) => {
     const auth = await requireAuthUser(c, ["parent"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       subject?: string;
       body?: string;
       classId?: string | null;
@@ -3542,52 +2671,39 @@ export function createApp() {
       attachmentName?: string | null;
       attachmentMime?: string | null;
       attachmentSize?: number | null;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const studentId = c.req.param("studentId");
     const teacherId = c.req.param("teacherId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const message = await parentHub.sendParentThreadMessage(auth.user, studentId, teacherId, {
-        subject: body.subject,
-        body: body.body ?? "",
-        classId: body.classId,
-        attachmentKey: body.attachmentKey ?? null,
-        attachmentName: body.attachmentName ?? null,
-        attachmentMime: body.attachmentMime ?? null,
-        attachmentSize: body.attachmentSize ?? null,
-      });
+    const message = await parentHub.sendParentThreadMessage(auth.user, studentId, teacherId, {
+      subject: body.subject,
+      body: body.body ?? "",
+      classId: body.classId,
+      attachmentKey: body.attachmentKey ?? null,
+      attachmentName: body.attachmentName ?? null,
+      attachmentMime: body.attachmentMime ?? null,
+      attachmentSize: body.attachmentSize ?? null,
+    });
 
-      if (c.env.DB) {
-        const notifSvc = new NotificationService(c.env.DB);
-        await notifSvc.dispatchSafely([
-          {
-            schoolId: auth.user.schoolId,
-            userId: teacherId,
-            role: "teacher",
-            category: "message",
-            severity: "info",
-            title: `新家校私信：${auth.user.displayName}`,
-            body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
-            targetView: "messages",
-            targetEntityId: message.id,
-          },
-        ]);
-      }
-
-      return c.json({ message }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+    if (c.env.DB) {
+      const notifSvc = new NotificationService(c.env.DB);
+      await notifSvc.dispatchSafely([
+        {
+          schoolId: auth.user.schoolId,
+          userId: teacherId,
+          role: "teacher",
+          category: "message",
+          severity: "info",
+          title: `新家校私信：${auth.user.displayName}`,
+          body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
+          targetView: "messages",
+          targetEntityId: message.id,
+        },
+      ]);
     }
+
+    return c.json({ message }, 201);
   });
 
   // Teacher side of Two-Way Home-School Messaging
@@ -3597,13 +2713,8 @@ export function createApp() {
 
     const classId = c.req.query("classId") || undefined;
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const result = await parentHub.listTeacherThreads(auth.user, classId);
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await parentHub.listTeacherThreads(auth.user, classId);
+    return c.json(result);
   });
 
   app.get("/api/teacher/messages/threads/:studentId/:parentId", async (c) => {
@@ -3613,20 +2724,15 @@ export function createApp() {
     const studentId = c.req.param("studentId");
     const parentId = c.req.param("parentId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const result = await parentHub.getTeacherThreadMessages(auth.user, studentId, parentId);
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await parentHub.getTeacherThreadMessages(auth.user, studentId, parentId);
+    return c.json(result);
   });
 
   app.post("/api/teacher/messages/threads/:studentId/:parentId", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       subject?: string;
       body?: string;
       classId?: string | null;
@@ -3634,53 +2740,40 @@ export function createApp() {
       attachmentName?: string | null;
       attachmentMime?: string | null;
       attachmentSize?: number | null;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const studentId = c.req.param("studentId");
     const parentId = c.req.param("parentId");
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const message = await parentHub.sendTeacherThreadMessage(auth.user, studentId, parentId, {
-        subject: body.subject,
-        body: body.body ?? "",
-        classId: body.classId,
-        attachmentKey: body.attachmentKey ?? null,
-        attachmentName: body.attachmentName ?? null,
-        attachmentMime: body.attachmentMime ?? null,
-        attachmentSize: body.attachmentSize ?? null,
-      });
+    const message = await parentHub.sendTeacherThreadMessage(auth.user, studentId, parentId, {
+      subject: body.subject,
+      body: body.body ?? "",
+      classId: body.classId,
+      attachmentKey: body.attachmentKey ?? null,
+      attachmentName: body.attachmentName ?? null,
+      attachmentMime: body.attachmentMime ?? null,
+      attachmentSize: body.attachmentSize ?? null,
+    });
 
-      if (c.env.DB) {
-        const notifSvc = new NotificationService(c.env.DB);
-        await notifSvc.dispatchSafely([
-          {
-            schoolId: auth.user.schoolId,
-            userId: parentId,
-            role: "parent",
-            category: "message",
-            severity: "info",
-            title: `教师私信：${auth.user.displayName}`,
-            body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
-            targetView: "communication",
-            targetEntityId: message.id,
-            childStudentId: studentId,
-          },
-        ]);
-      }
-
-      return c.json({ message }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
+    if (c.env.DB) {
+      const notifSvc = new NotificationService(c.env.DB);
+      await notifSvc.dispatchSafely([
+        {
+          schoolId: auth.user.schoolId,
+          userId: parentId,
+          role: "parent",
+          category: "message",
+          severity: "info",
+          title: `教师私信：${auth.user.displayName}`,
+          body: message.body ? message.body.slice(0, 120) : `[附件] ${message.attachmentName ?? ""}`,
+          targetView: "communication",
+          targetEntityId: message.id,
+          childStudentId: studentId,
+        },
+      ]);
     }
+
+    return c.json({ message }, 201);
   });
 
   app.delete("/api/messages/:messageId/recall", async (c) => {
@@ -3688,34 +2781,21 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
-    try {
-      const result = await parentHub.recallMessage(auth.user, c.req.param("messageId"));
-      return c.json(result);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await parentHub.recallMessage(auth.user, c.req.param("messageId"));
+    return c.json(result);
   });
 
   app.post("/api/messages/:messageId/translate", async (c) => {
     const auth = await requireAuthUser(c, ["parent", "teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       targetLocale?: Locale;
       provider?: string;
       model?: string;
       apiKey?: string;
       baseUrl?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const parentHub = new ParentCompanionHubService(c.env.DB);
     try {
@@ -3734,8 +2814,7 @@ export function createApp() {
       return c.json(result);
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "Translation failed";
       return c.json(
@@ -3752,13 +2831,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const regions = await svc.listRegions();
-      return c.json({ regions });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const regions = await svc.listRegions();
+    return c.json({ regions });
   });
 
   app.get("/api/textbooks/bindings", async (c) => {
@@ -3766,50 +2840,32 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const bindings = await svc.listBindings(auth.user, {
-        classId: c.req.query("classId") || undefined,
-        studentId: c.req.query("studentId") || undefined,
-      });
-      return c.json({ bindings });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const bindings = await svc.listBindings(auth.user, {
+      classId: c.req.query("classId") || undefined,
+      studentId: c.req.query("studentId") || undefined,
+    });
+    return c.json({ bindings });
   });
 
   app.post("/api/textbooks/bindings", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       classId?: string;
       textbookId?: string;
       subjectCode?: string;
       note?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const binding = await svc.upsertBinding(auth.user, {
-        classId: body.classId ?? "",
-        textbookId: body.textbookId ?? "",
-        subjectCode: body.subjectCode,
-        note: body.note,
-      });
-      return c.json({ binding }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const binding = await svc.upsertBinding(auth.user, {
+      classId: body.classId ?? "",
+      textbookId: body.textbookId ?? "",
+      subjectCode: body.subjectCode,
+      note: body.note,
+    });
+    return c.json({ binding }, 201);
   });
 
   app.delete("/api/textbooks/bindings/:id", async (c) => {
@@ -3817,13 +2873,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      await svc.deleteBinding(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await svc.deleteBinding(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   app.get("/api/textbooks", async (c) => {
@@ -3833,28 +2884,23 @@ export function createApp() {
     const gradeParam = c.req.query("grade");
     const grade = gradeParam ? Number(gradeParam) : undefined;
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const region = c.req.query("region") || undefined;
-      const stage = c.req.query("stage") || undefined;
-      const q = c.req.query("q") || undefined;
-      const [textbooks, facets] = await Promise.all([
-        svc.listTextbooks({
-          region,
-          stage,
-          schoolSystem: c.req.query("school_system") || c.req.query("schoolSystem") || undefined,
-          grade: grade && Number.isFinite(grade) ? grade : undefined,
-          semester: c.req.query("semester") || undefined,
-          subject: c.req.query("subject") || undefined,
-          publisher: c.req.query("publisher") || undefined,
-          q,
-        }),
-        svc.getTextbookFacets({ region, stage, q }),
-      ]);
-      return c.json({ textbooks, facets });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const region = c.req.query("region") || undefined;
+    const stage = c.req.query("stage") || undefined;
+    const q = c.req.query("q") || undefined;
+    const [textbooks, facets] = await Promise.all([
+      svc.listTextbooks({
+        region,
+        stage,
+        schoolSystem: c.req.query("school_system") || c.req.query("schoolSystem") || undefined,
+        grade: grade && Number.isFinite(grade) ? grade : undefined,
+        semester: c.req.query("semester") || undefined,
+        subject: c.req.query("subject") || undefined,
+        publisher: c.req.query("publisher") || undefined,
+        q,
+      }),
+      svc.getTextbookFacets({ region, stage, q }),
+    ]);
+    return c.json({ textbooks, facets });
   });
 
   app.get("/api/textbooks/:id", async (c) => {
@@ -3862,13 +2908,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const detail = await svc.getTextbookDetail(c.req.param("id"));
-      return c.json(detail);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const detail = await svc.getTextbookDetail(c.req.param("id"));
+    return c.json(detail);
   });
 
   // Loop 8: Student Textbook Progress, Bookmarks & Direct Knowledge-Point Practice
@@ -3877,53 +2918,35 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const progress = await svc.getStudentTextbookProgress(auth.user, c.req.param("id"));
-      return c.json(progress);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const progress = await svc.getStudentTextbookProgress(auth.user, c.req.param("id"));
+    return c.json(progress);
   });
 
   app.put("/api/student/textbooks/:textbookId/chapters/:chapterId/progress", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       status?: ChapterProgressStatus;
       isBookmarked?: boolean;
       notes?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const svc = new TextbookCurriculumService(c.env.DB);
-    try {
-      const progress = await svc.upsertStudentChapterProgress(
-        auth.user,
-        c.req.param("textbookId"),
-        c.req.param("chapterId"),
-        body,
-      );
-      return c.json({ progress });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const progress = await svc.upsertStudentChapterProgress(
+      auth.user,
+      c.req.param("textbookId"),
+      c.req.param("chapterId"),
+      body,
+    );
+    return c.json({ progress });
   });
 
   app.post("/api/student/textbooks/:textbookId/chapters/:chapterId/practice", async (c) => {
     const auth = await requireAuthUser(c, ["student"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       knowledgePoint?: string;
       questionCount?: number;
       provider?: AIChatRequest["provider"];
@@ -3931,25 +2954,9 @@ export function createApp() {
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    } = {};
-    try {
-      const text = await c.req.text();
-      if (text.trim()) {
-        body = JSON.parse(text);
-      }
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c, { optional: true });
 
-    if (body.provider && !isValidProviderId(body.provider)) {
-      return c.json(
-        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
-        400,
-      );
-    }
+    assertValidProvider(body.provider);
 
     const textbookId = c.req.param("textbookId");
     const chapterId = c.req.param("chapterId");
@@ -4010,8 +3017,7 @@ export function createApp() {
       );
     } catch (error) {
       if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
-        const err = handleAuthError(error);
-        return c.json(err.body, err.status);
+        throw error;
       }
       const rawMessage = error instanceof Error ? error.message : "Chapter practice generation failed";
       return c.json(
@@ -4028,50 +3034,32 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new KnowledgeOerService(c.env.DB);
-    try {
-      const graph = await svc.getStudentKnowledgeGraph(
-        auth.user,
-        c.req.query("subject") || undefined,
-      );
-      return c.json(graph);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const graph = await svc.getStudentKnowledgeGraph(
+      auth.user,
+      c.req.query("subject") || undefined,
+    );
+    return c.json(graph);
   });
 
   app.post("/api/knowledge-graph/edges", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       sourceNodeId?: string;
       targetNodeId?: string;
       relationType?: "prerequisite" | "related" | "extends";
       weight?: number;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const svc = new KnowledgeOerService(c.env.DB);
-    try {
-      const edge = await svc.createKnowledgeEdge(auth.user, {
-        sourceNodeId: body.sourceNodeId ?? "",
-        targetNodeId: body.targetNodeId ?? "",
-        relationType: body.relationType === "related" ? "related" : "prerequisite",
-        weight: body.weight,
-      });
-      return c.json({ edge }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const edge = await svc.createKnowledgeEdge(auth.user, {
+      sourceNodeId: body.sourceNodeId ?? "",
+      targetNodeId: body.targetNodeId ?? "",
+      relationType: body.relationType === "related" ? "related" : "prerequisite",
+      weight: body.weight,
+    });
+    return c.json({ edge }, 201);
   });
 
   app.get("/api/oer/sources", async (c) => {
@@ -4079,37 +3067,19 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new KnowledgeOerService(c.env.DB);
-    try {
-      const sources = await svc.listOerSources();
-      return c.json({ sources });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const sources = await svc.listOerSources();
+    return c.json({ sources });
   });
 
   app.post("/api/oer/import", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<KnowledgeOerService["importOerSource"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<KnowledgeOerService["importOerSource"]>[1]>(c);
 
     const svc = new KnowledgeOerService(c.env.DB);
-    try {
-      const result = await svc.importOerSource(auth.user, body);
-      return c.json(result, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const result = await svc.importOerSource(auth.user, body);
+    return c.json(result, 201);
   });
 
   app.get("/api/oer/questions", async (c) => {
@@ -4117,30 +3087,15 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const svc = new KnowledgeOerService(c.env.DB);
-    try {
-      const questions = await svc.listOerQuestions({
-        subjectCode: c.req.query("subjectCode") || c.req.query("subject") || undefined,
-        difficulty: c.req.query("difficulty") || undefined,
-        knowledgeNodeId: c.req.query("knowledgeNodeId") || undefined,
-      });
-      return c.json({ questions });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const questions = await svc.listOerQuestions({
+      subjectCode: c.req.query("subjectCode") || c.req.query("subject") || undefined,
+      difficulty: c.req.query("difficulty") || undefined,
+      knowledgeNodeId: c.req.query("knowledgeNodeId") || undefined,
+    });
+    return c.json({ questions });
   });
 
   // -------------------- R2 Object Storage (Authenticated) --------------------
-
-  app.get("/api/storage/objects", async (c) => {
-    const auth = await requireAuthUser(c);
-    if ("response" in auth) return auth.response;
-
-    const prefix = c.req.query("prefix") || "schools/sch_triedu_01/";
-    const storage = new R2StorageService(c.env.STORAGE);
-    const objects = await storage.list(prefix);
-    return c.json({ objects });
-  });
 
   const ALLOWED_MULTIPART_MIME_TYPES = new Set([
     "application/pdf",
@@ -4300,21 +3255,13 @@ export function createApp() {
       }
     }
 
-    let body: {
+    const body = await parseJsonBody<{
       category?: StorageCategory;
       scopeId?: string;
       filename?: string;
       contentType?: string;
       content?: string;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const category = VALID_CATEGORIES.includes(body.category as StorageCategory)
       ? (body.category as StorageCategory)
@@ -4539,60 +3486,34 @@ export function createApp() {
       : undefined;
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const documents = await docLib.listDocuments(auth.user, {
-        textbookId,
-        chapterId,
-        sourceType,
-        r2Keys,
-      });
-      return c.json({ documents });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const documents = await docLib.listDocuments(auth.user, {
+      textbookId,
+      chapterId,
+      sourceType,
+      r2Keys,
+    });
+    return c.json({ documents });
   });
 
   app.post("/api/documents/parse", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<DocumentLibraryService["registerAndParseDocument"]>[1];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<DocumentLibraryService["registerAndParseDocument"]>[1]>(c);
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const origin = new URL(c.req.url).origin;
-      const detail = await docLib.registerAndParseDocument(auth.user, body, {
-        cMapUrl: `${origin}/pdfjs/cmaps/`,
-      });
-      return c.json(detail, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const origin = new URL(c.req.url).origin;
+    const detail = await docLib.registerAndParseDocument(auth.user, body, {
+      cMapUrl: `${origin}/pdfjs/cmaps/`,
+    });
+    return c.json(detail, 201);
   });
 
   app.post("/api/documents/reparse", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { r2Key?: string; filename?: string; mimeType?: string; textbookId?: string; chapterId?: string; classId?: string };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<{ r2Key?: string; filename?: string; mimeType?: string; textbookId?: string; chapterId?: string; classId?: string }>(c);
 
     if (!body.r2Key?.trim()) {
       return c.json(
@@ -4604,27 +3525,22 @@ export function createApp() {
     const storage = new R2StorageService(c.env.STORAGE);
     const stored = await storage.get(body.r2Key.trim());
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const origin = new URL(c.req.url).origin;
-      const detail = await docLib.registerAndParseDocument(
-        auth.user,
-        {
-          r2Key: body.r2Key.trim(),
-          filename: body.filename || stored?.filename || body.r2Key.split("/").pop() || "document",
-          mimeType: body.mimeType || stored?.contentType || "application/octet-stream",
-          fileSize: stored?.body.byteLength,
-          sourceType: body.r2Key.includes("/textbook-docs/") ? "textbook" : "courseware",
-          textbookId: body.textbookId ?? null,
-          chapterId: body.chapterId ?? null,
-          classId: body.classId ?? null,
-        },
-        { cMapUrl: `${origin}/pdfjs/cmaps/` },
-      );
-      return c.json(detail);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const origin = new URL(c.req.url).origin;
+    const detail = await docLib.registerAndParseDocument(
+      auth.user,
+      {
+        r2Key: body.r2Key.trim(),
+        filename: body.filename || stored?.filename || body.r2Key.split("/").pop() || "document",
+        mimeType: body.mimeType || stored?.contentType || "application/octet-stream",
+        fileSize: stored?.body.byteLength,
+        sourceType: body.r2Key.includes("/textbook-docs/") ? "textbook" : "courseware",
+        textbookId: body.textbookId ?? null,
+        chapterId: body.chapterId ?? null,
+        classId: body.classId ?? null,
+      },
+      { cMapUrl: `${origin}/pdfjs/cmaps/` },
+    );
+    return c.json(detail);
   });
 
   app.get("/api/documents/:id", async (c) => {
@@ -4632,13 +3548,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const detail = await docLib.getDocumentDetail(auth.user, c.req.param("id"));
-      return c.json(detail);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const detail = await docLib.getDocumentDetail(auth.user, c.req.param("id"));
+    return c.json(detail);
   });
 
   app.delete("/api/documents/:id", async (c) => {
@@ -4646,20 +3557,15 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      await docLib.deleteDocument(auth.user, c.req.param("id"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await docLib.deleteDocument(auth.user, c.req.param("id"));
+    return c.json({ deleted: true });
   });
 
   app.post("/api/documents/:id/ocr-page", async (c) => {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: {
+    const body = await parseJsonBody<{
       pageNumber?: number;
       imageDataUrl?: string;
       extractedText?: string;
@@ -4668,15 +3574,7 @@ export function createApp() {
       apiKey?: string;
       baseUrl?: string;
       locale?: Locale;
-    };
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    }>(c);
 
     const pageNumber = Math.max(1, Math.floor(Number(body.pageNumber) || 1));
     let ocrText = (body.extractedText || "").trim();
@@ -4726,37 +3624,19 @@ export function createApp() {
     }
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const detail = await docLib.saveOcrPageText(auth.user, c.req.param("id"), pageNumber, ocrText);
-      return c.json(detail);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const detail = await docLib.saveOcrPageText(auth.user, c.req.param("id"), pageNumber, ocrText);
+    return c.json(detail);
   });
 
   app.post("/api/documents/:id/annotations", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
 
-    let body: Parameters<DocumentLibraryService["createAnnotation"]>[2];
-    try {
-      body = await c.req.json();
-    } catch {
-      return c.json(
-        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
-        400,
-      );
-    }
+    const body = await parseJsonBody<Parameters<DocumentLibraryService["createAnnotation"]>[2]>(c);
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      const annotation = await docLib.createAnnotation(auth.user, c.req.param("id"), body);
-      return c.json({ annotation }, 201);
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    const annotation = await docLib.createAnnotation(auth.user, c.req.param("id"), body);
+    return c.json({ annotation }, 201);
   });
 
   app.delete("/api/documents/:id/annotations/:annotationId", async (c) => {
@@ -4764,13 +3644,8 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const docLib = new DocumentLibraryService(c.env.DB, c.env.STORAGE);
-    try {
-      await docLib.deleteAnnotation(auth.user, c.req.param("id"), c.req.param("annotationId"));
-      return c.json({ deleted: true });
-    } catch (error) {
-      const err = handleAuthError(error);
-      return c.json(err.body, err.status);
-    }
+    await docLib.deleteAnnotation(auth.user, c.req.param("id"), c.req.param("annotationId"));
+    return c.json({ deleted: true });
   });
 
   // Fallback to Cloudflare Workers Static Assets for frontend routes

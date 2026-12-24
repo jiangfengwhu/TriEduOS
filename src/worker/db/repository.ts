@@ -17,6 +17,7 @@ import type {
   WorkspaceRole,
 } from "../../shared/types";
 import { AuthService } from "../auth/service";
+import { type AnnouncementRowBase, mapAnnouncementRow } from "../services/common";
 import { buildDemoDashboard, DEMO_ANNOUNCEMENTS, DEMO_MESSAGES } from "./demo-data";
 
 export interface CreateAnnouncementInput {
@@ -649,50 +650,11 @@ export class TriEduRepository {
         noteEn: row.note_en,
       }));
 
-      type AnnouncementRow = {
-        id: string;
-        class_id: string | null;
-        author_user_id: string;
-        audience: "all" | "teachers" | "students" | "parents";
-        title_zh: string;
-        title_en: string;
-        body_zh: string;
-        body_en: string;
-        priority: "normal" | "important" | "urgent";
-        is_pinned?: number;
-        published_at: string;
-        attachment_key?: string | null;
-        attachment_name?: string | null;
-        attachment_mime?: string | null;
-        updated_at?: string | null;
-        last_reminded_at?: string | null;
-        author_name: string;
-        author_name_en: string;
-      };
       const announcements: AnnouncementItem[] = (
         announcementIdx >= 0
-          ? ((stage2Batch[announcementIdx]?.results ?? []) as AnnouncementRow[])
+          ? ((stage2Batch[announcementIdx]?.results ?? []) as AnnouncementRowBase[])
           : []
-      ).map((row) => ({
-        id: row.id,
-        classId: row.class_id,
-        audience: row.audience,
-        titleZh: row.title_zh,
-        titleEn: row.title_en,
-        bodyZh: row.body_zh,
-        bodyEn: row.body_en,
-        priority: row.priority,
-        isPinned: row.is_pinned === 1,
-        authorId: row.author_user_id,
-        authorName: row.author_name,
-        authorNameEn: row.author_name_en,
-        publishedAt: row.published_at,
-        updatedAt: row.updated_at ?? null,
-        lastRemindedAt: row.last_reminded_at ?? null,
-        attachmentKey: row.attachment_key ?? null,
-        attachmentName: row.attachment_name ?? null,
-        attachmentMime: row.attachment_mime ?? null,
-      }));
+      ).map((row) => mapAnnouncementRow(row));
 
       type MessageRow = {
         id: string;

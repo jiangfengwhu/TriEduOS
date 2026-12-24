@@ -16,7 +16,7 @@ import type {
 import { AuthService } from "../auth/service";
 import { R2StorageService } from "../storage/r2";
 import { buildSummaryFromChunks, parseDocumentBytes } from "./document-parser";
-import { WorkbenchError } from "./teacher-workbench";
+import { requireD1Database, safeParseJson, WorkbenchError } from "./common";
 
 interface DocumentRow {
   id: string;
@@ -68,15 +68,6 @@ interface AnnotationRow {
   rect_json: string | null;
   created_at: string;
   updated_at: string;
-}
-
-function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw) as T;
-  } catch {
-    return fallback;
-  }
 }
 
 function countWords(text: string): number {
@@ -158,10 +149,7 @@ export class DocumentLibraryService {
   }
 
   private requireDb(): D1Database {
-    if (!this.db) {
-      throw new WorkbenchError(503, "DB_UNAVAILABLE", "Database binding is not available");
-    }
-    return this.db;
+    return requireD1Database(this.db);
   }
 
   /**
