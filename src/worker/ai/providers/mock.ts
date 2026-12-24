@@ -1,4 +1,5 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
+import { buildMockReactPlan } from "../react-fallback";
 import type { AIProviderAdapter, AIProviderInvocationResult } from "../types";
 import { buildInvocationResult, buildProviderStatus } from "./shared";
 
@@ -12,6 +13,8 @@ export class MockAIProvider implements AIProviderAdapter {
     streaming: false,
     systemPrompt: true,
     maxContextTokens: 8192,
+    toolCalling: false,
+    structuredOutput: false,
   };
 
   isConfigured(): boolean {
@@ -27,16 +30,35 @@ export class MockAIProvider implements AIProviderAdapter {
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
-    const lastUserMessage =
-      [...request.messages].reverse().find((m) => m.role === "user")?.content?.trim() ?? "";
     const locale = request.locale ?? "zh-CN";
     const role = request.role ?? "student";
+
+    if (request.tools && request.tools.length > 0 && request.toolChoice !== "none") {
+      const plan = buildMockReactPlan({
+        messages: request.messages,
+        tools: request.tools,
+        toolChoice: request.toolChoice,
+        locale,
+      });
+      return buildInvocationResult({
+        reply: plan.reply,
+        model: request.model || this.defaultModel,
+        messages: request.messages,
+        toolCalls: plan.toolCalls,
+        finishReason: plan.finishReason,
+        usedReactFallback: true,
+      });
+    }
+
+    const lastUserMessage =
+      [...request.messages].reverse().find((m) => m.role === "user")?.content?.trim() ?? "";
 
     const reply = buildMockReply(lastUserMessage, role, locale);
     return buildInvocationResult({
       reply,
       model: request.model || this.defaultModel,
       messages: request.messages,
+      finishReason: "stop",
     });
   }
 }

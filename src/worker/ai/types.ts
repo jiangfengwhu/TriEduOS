@@ -1,9 +1,28 @@
 import type {
   AIChatRequest,
+  AIFinishReason,
   AIProviderCapabilities,
   AIProviderId,
   AIProviderStatus,
+  AIToolCall,
 } from "../../shared/types";
+
+export interface AIToolCallStreamDelta {
+  index: number;
+  id?: string;
+  name?: string;
+  argumentsDelta?: string;
+}
+
+export interface AIToolExecutionResult {
+  output: string;
+  isError?: boolean;
+}
+
+export type AIToolExecutor = (
+  toolCall: AIToolCall,
+  context: { step: number; sessionId: string },
+) => Promise<string | AIToolExecutionResult> | string | AIToolExecutionResult;
 
 export interface AIProviderInvocationResult {
   reply: string;
@@ -11,6 +30,9 @@ export interface AIProviderInvocationResult {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  toolCalls?: AIToolCall[];
+  finishReason?: AIFinishReason;
+  usedReactFallback?: boolean;
 }
 
 export interface AIProviderAdapter {
@@ -26,6 +48,7 @@ export interface AIProviderAdapter {
   chatStream?(
     request: AIChatRequest,
     onDelta: (delta: string) => void,
+    onToolCallDelta?: (delta: AIToolCallStreamDelta) => void,
   ): Promise<AIProviderInvocationResult>;
 }
 

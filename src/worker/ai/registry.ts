@@ -1,12 +1,16 @@
 import type {
   AIChatRequest,
   AIChatResponse,
+  AIFinishReason,
   AIMessage,
   AIProviderId,
   AIProvidersResponse,
   AIProviderStatus,
   AITestConnectionRequest,
   AITestConnectionResponse,
+  AIToolCall,
+  AIToolDefinition,
+  AIToolExecutionTraceStep,
   Locale,
   WorkspaceRole,
 } from "../../shared/types";
@@ -17,11 +21,17 @@ import { GeminiProvider } from "./providers/gemini";
 import { MockAIProvider } from "./providers/mock";
 import { OpenAIProvider } from "./providers/openai";
 import { WorkersAIProvider } from "./providers/workers-ai";
+import { isPlainObject, parseToolCallArguments } from "./react-fallback";
 import {
   sanitizeSecret,
   type AIProviderAdapter,
   type AIProviderInvocationResult,
+  type AIToolExecutor,
 } from "./types";
+
+const DEFAULT_MAX_TOOL_STEPS = 5;
+const MAX_ALLOWED_TOOL_STEPS = 10;
+const DEFAULT_MAX_DUPLICATE_CALLS = 2;
 
 const VALID_PROVIDER_IDS: readonly AIProviderId[] = [
   "workers-ai",
@@ -129,7 +139,11 @@ export class AIProviderRegistry {
     usedFallback: boolean;
     fallbackReason?: string;
     startedAt: number;
+    toolTrace?: AIToolExecutionTraceStep[];
+    finishReasonOverride?: AIFinishReason;
+    usageOverride?: { promptTokens: number; completionTokens: number; totalTokens: number };
   }): AIChatResponse {
+    const finishReason = params.finishReasonOverride ?? params.result.finishReason;
     return {
       id: `msg_${crypto.randomUUID().slice(0, 12)}`,
       sessionId: params.sessionId,
@@ -137,19 +151,27 @@ export class AIProviderRegistry {
       requestedProvider: params.requestedProvider,
       model: params.result.model,
       reply: params.result.reply,
+      ...(params.result.toolCalls && params.result.toolCalls.length > 0
+        ? { toolCalls: params.result.toolCalls }
+        : {}),
+      ...(finishReason !== undefined ? { finishReason } : {}),
+      ...(params.toolTrace && params.toolTrace.length > 0 ? { toolTrace: params.toolTrace } : {}),
       usedFallback: params.usedFallback,
       ...(params.fallbackReason !== undefined ? { fallbackReason: params.fallbackReason } : {}),
       usage: {
-        promptTokens: params.result.promptTokens,
-        completionTokens: params.result.completionTokens,
-        totalTokens: params.result.totalTokens,
+        promptTokens: params.usageOverride?.promptTokens ?? params.result.promptTokens,
+        completionTokens: params.usageOverride?.completionTokens ?? params.result.completionTokens,
+        totalTokens: params.usageOverride?.totalTokens ?? params.result.totalTokens,
         latencyMs: Math.max(1, Date.now() - params.startedAt),
       },
       createdAt: new Date().toISOString(),
     };
   }
 
-  async chat(request: AIChatRequest): Promise<AIChatResponse> {
+  private async invokeSingleStep(request: AIChatRequest): Promise<{
+    response: AIChatResponse;
+    usedReactFallback?: boolean;
+  }> {
     const {
       startedAt,
       requestedProvider,
@@ -168,41 +190,50 @@ export class AIProviderRegistry {
       if (requestedProvider !== "workers-ai" && workersAdapter?.isConfigured()) {
         try {
           const workersResult = await workersAdapter.chat(normalizedRequest);
-          return this.buildChatResponse({
-            sessionId,
-            provider: "workers-ai",
-            requestedProvider,
-            result: workersResult,
-            usedFallback: true,
-            fallbackReason: `Provider "${requestedProvider}" is not configured; fell back to Cloudflare Workers AI.`,
-            startedAt,
-          });
+          return {
+            response: this.buildChatResponse({
+              sessionId,
+              provider: "workers-ai",
+              requestedProvider,
+              result: workersResult,
+              usedFallback: true,
+              fallbackReason: `Provider "${requestedProvider}" is not configured; fell back to Cloudflare Workers AI.`,
+              startedAt,
+            }),
+            usedReactFallback: workersResult.usedReactFallback,
+          };
         } catch {
           // Continue to local mock fallback
         }
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
-      return this.buildChatResponse({
-        sessionId,
-        provider: "mock",
-        requestedProvider,
-        result: fallbackResult,
-        usedFallback: true,
-        fallbackReason: `Provider "${requestedProvider}" is not configured; using safe local fallback.`,
-        startedAt,
-      });
+      return {
+        response: this.buildChatResponse({
+          sessionId,
+          provider: "mock",
+          requestedProvider,
+          result: fallbackResult,
+          usedFallback: true,
+          fallbackReason: `Provider "${requestedProvider}" is not configured; using safe local fallback.`,
+          startedAt,
+        }),
+        usedReactFallback: fallbackResult.usedReactFallback,
+      };
     }
 
     try {
       const result = await adapter.chat(normalizedRequest);
-      return this.buildChatResponse({
-        sessionId,
-        provider: adapter.id,
-        requestedProvider,
-        result,
-        usedFallback: adapter.id === "mock" && requestedProvider !== "mock",
-        startedAt,
-      });
+      return {
+        response: this.buildChatResponse({
+          sessionId,
+          provider: adapter.id,
+          requestedProvider,
+          result,
+          usedFallback: adapter.id === "mock" && requestedProvider !== "mock",
+          startedAt,
+        }),
+        usedReactFallback: result.usedReactFallback,
+      };
     } catch (error) {
       const rawReason = error instanceof Error ? error.message : "Provider invocation failed";
       const safeReason = sanitizeSecret(rawReason, request.apiKey);
@@ -210,16 +241,292 @@ export class AIProviderRegistry {
         throw new Error(safeReason);
       }
       const fallbackResult = await this.mockProvider.chat(normalizedRequest);
-      return this.buildChatResponse({
-        sessionId,
-        provider: "mock",
-        requestedProvider,
-        result: fallbackResult,
-        usedFallback: true,
-        fallbackReason: `${safeReason}; switched to safe local fallback.`,
-        startedAt,
-      });
+      return {
+        response: this.buildChatResponse({
+          sessionId,
+          provider: "mock",
+          requestedProvider,
+          result: fallbackResult,
+          usedFallback: true,
+          fallbackReason: `${safeReason}; switched to safe local fallback.`,
+          startedAt,
+        }),
+        usedReactFallback: fallbackResult.usedReactFallback,
+      };
     }
+  }
+
+  async chat(request: AIChatRequest): Promise<AIChatResponse> {
+    const { response } = await this.invokeSingleStep(request);
+    return response;
+  }
+
+  async chatWithTools(request: AIChatRequest, executor: AIToolExecutor): Promise<AIChatResponse> {
+    if (!request.tools || request.tools.length === 0 || request.toolChoice === "none") {
+      return this.chat(request);
+    }
+
+    const startedAt = Date.now();
+    const locale: Locale = request.locale ?? "zh-CN";
+    const sessionId = request.sessionId || `ais_${crypto.randomUUID().slice(0, 12)}`;
+    const requestedProvider = request.provider ?? this.defaultProviderId;
+    const maxSteps = clampMaxSteps(request);
+    const maxDuplicateCalls = clampMaxDuplicateCalls(request);
+    const allowedToolsMap = new Map<string, AIToolDefinition>(
+      request.tools.map((tool) => [tool.name, tool]),
+    );
+
+    const conversationMessages: AIMessage[] = injectK12SystemPrompt(
+      request.messages,
+      request.role ?? "student",
+      locale,
+    ).map((m) => ({ ...m }));
+
+    const toolTrace: AIToolExecutionTraceStep[] = [];
+    let totalPromptTokens = 0;
+    let totalCompletionTokens = 0;
+    let totalTokens = 0;
+    let lastProvider: AIProviderId = requestedProvider;
+    let lastModel = request.model ?? "";
+    let usedFallback = false;
+    let fallbackReason: string | undefined;
+    let lastBatchSignature = "";
+    let consecutiveDuplicates = 0;
+    let lastPartialReply = "";
+
+    for (let step = 1; step <= maxSteps; step += 1) {
+      const stepToolChoice =
+        step === 1
+          ? request.toolChoice
+          : request.toolChoice === "required" ||
+              (request.toolChoice && typeof request.toolChoice === "object")
+            ? "auto"
+            : request.toolChoice;
+
+      const { response: stepResponse, usedReactFallback } = await this.invokeSingleStep({
+        ...request,
+        sessionId,
+        toolChoice: stepToolChoice,
+        messages: conversationMessages,
+      });
+
+      totalPromptTokens += stepResponse.usage.promptTokens;
+      totalCompletionTokens += stepResponse.usage.completionTokens;
+      totalTokens += stepResponse.usage.totalTokens;
+      lastProvider = stepResponse.provider;
+      lastModel = stepResponse.model;
+      if (stepResponse.usedFallback) {
+        usedFallback = true;
+        if (stepResponse.fallbackReason) {
+          fallbackReason = sanitizeSecret(stepResponse.fallbackReason, request.apiKey);
+        }
+      }
+      if (stepResponse.reply) {
+        lastPartialReply = sanitizeSecret(stepResponse.reply, request.apiKey);
+      }
+
+      const toolCalls = stepResponse.toolCalls;
+      if (!toolCalls || toolCalls.length === 0) {
+        return {
+          ...stepResponse,
+          sessionId,
+          requestedProvider,
+          reply: sanitizeSecret(stepResponse.reply, request.apiKey),
+          finishReason: stepResponse.finishReason ?? "stop",
+          ...(toolTrace.length > 0 ? { toolTrace } : {}),
+          usedFallback,
+          ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+          usage: {
+            promptTokens: totalPromptTokens,
+            completionTokens: totalCompletionTokens,
+            totalTokens,
+            latencyMs: Math.max(1, Date.now() - startedAt),
+          },
+        };
+      }
+
+      const batchSignature = buildToolBatchSignature(toolCalls);
+      if (batchSignature === lastBatchSignature) {
+        consecutiveDuplicates += 1;
+        if (consecutiveDuplicates >= maxDuplicateCalls) {
+          const repeatedNames = [...new Set(toolCalls.map((tc) => tc.name))].join(", ");
+          const summaryReply = buildConvergenceSummary({
+            reason: "loop_detected",
+            locale,
+            maxSteps,
+            repeatedTools: repeatedNames,
+            toolTrace,
+            partialReply: lastPartialReply,
+          });
+          return {
+            id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+            sessionId,
+            provider: lastProvider,
+            requestedProvider,
+            model: lastModel,
+            reply: sanitizeSecret(summaryReply, request.apiKey),
+            finishReason: "loop_detected",
+            toolTrace,
+            usedFallback,
+            ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+            usage: {
+              promptTokens: totalPromptTokens,
+              completionTokens: totalCompletionTokens,
+              totalTokens,
+              latencyMs: Math.max(1, Date.now() - startedAt),
+            },
+            createdAt: new Date().toISOString(),
+          };
+        }
+
+        // Inject corrective hint instead of re-executing identical tool call
+        conversationMessages.push({
+          role: "assistant",
+          content: stepResponse.reply,
+          toolCalls,
+        });
+        for (const tc of toolCalls) {
+          const duplicateMsg =
+            "Duplicate tool call with identical name and arguments detected. Use the existing tool results to produce a final answer, or call a different tool/arguments.";
+          toolTrace.push({
+            step,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            arguments: tc.arguments,
+            error: duplicateMsg,
+            durationMs: 0,
+            ...(usedReactFallback ? { usedReactFallback: true } : {}),
+          });
+          conversationMessages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({
+              ok: false,
+              error: "DUPLICATE_TOOL_CALL",
+              message: duplicateMsg,
+            }),
+          });
+        }
+        continue;
+      }
+
+      lastBatchSignature = batchSignature;
+      consecutiveDuplicates = 0;
+
+      conversationMessages.push({
+        role: "assistant",
+        content: stepResponse.reply,
+        toolCalls,
+      });
+
+      for (const tc of toolCalls) {
+        const callStartedAt = Date.now();
+        const validation = validateToolCall(tc, allowedToolsMap);
+        if (!validation.ok) {
+          const safeError = sanitizeSecret(validation.message, request.apiKey);
+          const errorPayload = JSON.stringify({
+            ok: false,
+            error: validation.errorType,
+            message: safeError,
+            ...(validation.details ? { details: validation.details } : {}),
+          });
+          toolTrace.push({
+            step,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            arguments: tc.arguments,
+            error: safeError,
+            durationMs: Math.max(0, Date.now() - callStartedAt),
+            ...(usedReactFallback ? { usedReactFallback: true } : {}),
+          });
+          conversationMessages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: errorPayload,
+          });
+          continue;
+        }
+
+        try {
+          const rawOutcome = await executor(tc, { step, sessionId });
+          const durationMs = Math.max(0, Date.now() - callStartedAt);
+          const normalizedOutput =
+            typeof rawOutcome === "string"
+              ? { output: rawOutcome, isError: false }
+              : { output: rawOutcome.output, isError: Boolean(rawOutcome.isError) };
+          const safeOutput = sanitizeSecret(normalizedOutput.output, request.apiKey);
+
+          toolTrace.push({
+            step,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            arguments: tc.arguments,
+            ...(normalizedOutput.isError ? { error: safeOutput } : { result: safeOutput }),
+            durationMs,
+            ...(usedReactFallback ? { usedReactFallback: true } : {}),
+          });
+          conversationMessages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: safeOutput,
+          });
+        } catch (error) {
+          const durationMs = Math.max(0, Date.now() - callStartedAt);
+          const rawMessage = error instanceof Error ? error.message : "Tool execution failed";
+          const safeError = sanitizeSecret(rawMessage, request.apiKey);
+          toolTrace.push({
+            step,
+            toolCallId: tc.id,
+            toolName: tc.name,
+            arguments: tc.arguments,
+            error: safeError,
+            durationMs,
+            ...(usedReactFallback ? { usedReactFallback: true } : {}),
+          });
+          conversationMessages.push({
+            role: "tool",
+            toolCallId: tc.id,
+            toolName: tc.name,
+            content: JSON.stringify({
+              ok: false,
+              error: "TOOL_EXECUTION_ERROR",
+              message: safeError,
+            }),
+          });
+        }
+      }
+    }
+
+    const summaryReply = buildConvergenceSummary({
+      reason: "max_steps",
+      locale,
+      maxSteps,
+      toolTrace,
+      partialReply: lastPartialReply,
+    });
+
+    return {
+      id: `msg_${crypto.randomUUID().slice(0, 12)}`,
+      sessionId,
+      provider: lastProvider,
+      requestedProvider,
+      model: lastModel,
+      reply: sanitizeSecret(summaryReply, request.apiKey),
+      finishReason: "max_steps",
+      toolTrace,
+      usedFallback,
+      ...(fallbackReason !== undefined ? { fallbackReason } : {}),
+      usage: {
+        promptTokens: totalPromptTokens,
+        completionTokens: totalCompletionTokens,
+        totalTokens,
+        latencyMs: Math.max(1, Date.now() - startedAt),
+      },
+      createdAt: new Date().toISOString(),
+    };
   }
 
   async chatStream(
@@ -336,6 +643,129 @@ export class AIProviderRegistry {
       };
     }
   }
+}
+
+function clampMaxSteps(request: AIChatRequest): number {
+  const raw = request.toolLoopConfig?.maxSteps ?? request.maxSteps ?? DEFAULT_MAX_TOOL_STEPS;
+  const numeric = typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : DEFAULT_MAX_TOOL_STEPS;
+  return Math.min(MAX_ALLOWED_TOOL_STEPS, Math.max(1, numeric));
+}
+
+function clampMaxDuplicateCalls(request: AIChatRequest): number {
+  const raw = request.toolLoopConfig?.maxDuplicateCalls ?? DEFAULT_MAX_DUPLICATE_CALLS;
+  const numeric =
+    typeof raw === "number" && Number.isFinite(raw) ? Math.floor(raw) : DEFAULT_MAX_DUPLICATE_CALLS;
+  return Math.min(5, Math.max(1, numeric));
+}
+
+function stableJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableJsonStringify(item)).join(",")}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJsonStringify(obj[k])}`).join(",")}}`;
+}
+
+function buildToolBatchSignature(toolCalls: readonly AIToolCall[]): string {
+  return toolCalls
+    .map((tc) => `${tc.name}:${stableJsonStringify(tc.arguments)}`)
+    .sort()
+    .join("|");
+}
+
+function validateToolCall(
+  toolCall: AIToolCall,
+  allowedToolsMap: Map<string, AIToolDefinition>,
+): { ok: true } | { ok: false; errorType: string; message: string; details?: Record<string, unknown> } {
+  const toolDef = allowedToolsMap.get(toolCall.name);
+  if (!toolDef) {
+    return {
+      ok: false,
+      errorType: "UNKNOWN_TOOL",
+      message: `Tool "${toolCall.name}" is not in the allowed tool list.`,
+      details: { allowedTools: [...allowedToolsMap.keys()] },
+    };
+  }
+
+  if (toolCall.rawArguments !== undefined) {
+    const parsed = parseToolCallArguments(toolCall.rawArguments);
+    if (!parsed.isValid) {
+      return {
+        ok: false,
+        errorType: "INVALID_ARGUMENTS",
+        message: parsed.error || `Tool "${toolCall.name}" received invalid JSON arguments.`,
+      };
+    }
+  }
+
+  if (!isPlainObject(toolCall.arguments)) {
+    return {
+      ok: false,
+      errorType: "INVALID_ARGUMENTS",
+      message: `Tool "${toolCall.name}" arguments must be a valid JSON object.`,
+    };
+  }
+
+  const required = toolDef.parameters.required ?? [];
+  const missing = required.filter(
+    (key) => !(key in toolCall.arguments) || toolCall.arguments[key] === undefined,
+  );
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      errorType: "MISSING_REQUIRED_PARAMETERS",
+      message: `Tool "${toolCall.name}" is missing required parameters: ${missing.join(", ")}.`,
+      details: { missing },
+    };
+  }
+
+  return { ok: true };
+}
+
+function buildConvergenceSummary(params: {
+  reason: "max_steps" | "loop_detected";
+  locale: Locale;
+  maxSteps: number;
+  repeatedTools?: string;
+  toolTrace: readonly AIToolExecutionTraceStep[];
+  partialReply?: string;
+}): string {
+  const successfulResults = params.toolTrace
+    .filter((step) => step.result)
+    .map((step) => `- ${step.toolName}: ${(step.result ?? "").slice(0, 160)}`);
+
+  if (params.locale === "en") {
+    const header =
+      params.reason === "loop_detected"
+        ? `Stopped tool execution loop because repeated identical calls were detected (${params.repeatedTools || "unknown tool"}).`
+        : `Stopped tool execution after reaching the maximum step limit (${params.maxSteps} steps).`;
+    return [
+      header,
+      params.partialReply ? `Latest model note: ${params.partialReply}` : "",
+      successfulResults.length > 0
+        ? `Collected tool results:\n${successfulResults.join("\n")}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  const header =
+    params.reason === "loop_detected"
+      ? `检测到连续重复调用相同工具与参数（${params.repeatedTools || "未知工具"}），已触发防死锁熔断并提前收敛。`
+      : `已达到最大工具执行步数上限（${params.maxSteps} 步），已安全终止循环并汇总已有结果。`;
+
+  return [
+    header,
+    params.partialReply ? `模型最新说明：${params.partialReply}` : "",
+    successfulResults.length > 0 ? `已获取的工具结果：\n${successfulResults.join("\n")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function injectK12SystemPrompt(

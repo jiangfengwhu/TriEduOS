@@ -13,6 +13,8 @@ export interface AIProviderCapabilities {
   streaming: boolean;
   systemPrompt: boolean;
   maxContextTokens: number;
+  toolCalling?: boolean;
+  structuredOutput?: boolean;
 }
 
 export interface AIProviderStatus {
@@ -27,9 +29,62 @@ export interface AIProviderStatus {
   reason?: string;
 }
 
+export interface AIToolParameterSchema {
+  type: "object";
+  properties?: Record<string, Record<string, unknown>>;
+  required?: string[];
+  additionalProperties?: boolean;
+}
+
+export interface AIToolDefinition {
+  name: string;
+  description: string;
+  parameters: AIToolParameterSchema;
+}
+
+export type AIToolChoice =
+  | "auto"
+  | "none"
+  | "required"
+  | { type: "function"; name: string };
+
+export interface AIToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  rawArguments?: string;
+}
+
+export type AIFinishReason =
+  | "stop"
+  | "tool_calls"
+  | "length"
+  | "max_steps"
+  | "loop_detected"
+  | "error";
+
+export interface AIToolExecutionTraceStep {
+  step: number;
+  toolCallId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+  result?: string;
+  error?: string;
+  durationMs: number;
+  usedReactFallback?: boolean;
+}
+
+export interface AIMultiStepConfig {
+  maxSteps?: number;
+  maxDuplicateCalls?: number;
+}
+
 export interface AIMessage {
-  role: "system" | "user" | "assistant";
+  role: "system" | "user" | "assistant" | "tool";
   content: string;
+  toolCallId?: string;
+  toolName?: string;
+  toolCalls?: AIToolCall[];
 }
 
 export interface ParentAIChatContext {
@@ -54,6 +109,10 @@ export interface AIChatRequest {
   studentId?: string;
   parentContext?: ParentAIChatContext;
   messages: AIMessage[];
+  tools?: AIToolDefinition[];
+  toolChoice?: AIToolChoice;
+  maxSteps?: number;
+  toolLoopConfig?: AIMultiStepConfig;
 }
 
 export interface AITestConnectionRequest {
@@ -97,6 +156,9 @@ export interface AIChatResponse {
   requestedProvider: AIProviderId;
   model: string;
   reply: string;
+  toolCalls?: AIToolCall[];
+  finishReason?: AIFinishReason;
+  toolTrace?: AIToolExecutionTraceStep[];
   usedFallback: boolean;
   fallbackReason?: string;
   usage: AIUsageMetrics;
