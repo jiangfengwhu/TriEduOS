@@ -1,12 +1,11 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
 import {
-  estimateTokens,
   normalizeBaseUrl,
-  sanitizeSecret,
   type AIProviderAdapter,
   type AIProviderInvocationResult,
 } from "../types";
+import { buildProviderStatus, invokeOpenAICompatibleChat } from "./shared";
 
 export class CustomOpenAIProvider implements AIProviderAdapter {
   readonly id = "custom" as const;
@@ -38,20 +37,10 @@ export class CustomOpenAIProvider implements AIProviderAdapter {
   }
 
   getStatus(isDefault: boolean): AIProviderStatus {
-    const configured = this.isConfigured();
-    return {
-      id: this.id,
-      name: this.name,
-      model: this.defaultModel,
-      configured,
-      healthy: configured,
-      isDefault,
-      mode: this.mode,
-      capabilities: this.capabilities,
-      reason: configured
-        ? "Custom OpenAI-compatible endpoint configured"
-        : "Configure Base URL & API Key in AI Settings",
-    };
+    return buildProviderStatus(this, isDefault, {
+      configured: "Custom OpenAI-compatible endpoint configured",
+      unconfigured: "Configure Base URL & API Key in AI Settings",
+    });
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
@@ -60,56 +49,13 @@ export class CustomOpenAIProvider implements AIProviderAdapter {
       throw new Error("Custom provider Base URL is not configured");
     }
 
-    const baseUrl = normalizeBaseUrl(rawBaseUrl);
-    const endpoint = baseUrl.endsWith("/chat/completions")
-      ? baseUrl
-      : `${baseUrl}/chat/completions`;
-    const apiKey = request.apiKey?.trim() || this.apiKey;
-    const model = request.model?.trim() || this.defaultModel;
-
-    const headers: Record<string, string> = {
-      "Content-Type": "application/json",
-    };
-    if (apiKey) {
-      headers.Authorization = `Bearer ${apiKey}`;
-    }
-
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: request.messages,
-        temperature: 0.4,
-      }),
+    return invokeOpenAICompatibleChat({
+      baseUrl: normalizeBaseUrl(rawBaseUrl),
+      apiKey: request.apiKey?.trim() || this.apiKey,
+      model: request.model?.trim() || this.defaultModel,
+      messages: request.messages,
+      errorLabel: "Custom LLM API error",
+      emptyReplyMessage: "Custom LLM returned an empty completion",
     });
-
-    if (!response.ok) {
-      const errorText = sanitizeSecret(await response.text(), apiKey);
-      throw new Error(`Custom LLM API error (${response.status}): ${errorText.slice(0, 200)}`);
-    }
-
-    const data = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-    };
-
-    const reply = data.choices?.[0]?.message?.content?.trim() ?? "";
-    if (!reply) {
-      throw new Error("Custom LLM returned an empty completion");
-    }
-
-    const promptTokens =
-      data.usage?.prompt_tokens ??
-      request.messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    const completionTokens = data.usage?.completion_tokens ?? estimateTokens(reply);
-
-    return {
-      reply,
-      model,
-      promptTokens,
-      completionTokens,
-      totalTokens: data.usage?.total_tokens ?? promptTokens + completionTokens,
-    };
   }
 }

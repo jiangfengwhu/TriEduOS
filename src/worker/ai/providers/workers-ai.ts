@@ -1,6 +1,7 @@
 import type { AIChatRequest, AIProviderStatus } from "../../../shared/types";
 import type { Env } from "../../env";
-import { estimateTokens, type AIProviderAdapter, type AIProviderInvocationResult } from "../types";
+import type { AIProviderAdapter, AIProviderInvocationResult } from "../types";
+import { buildInvocationResult, buildProviderStatus } from "./shared";
 
 export class WorkersAIProvider implements AIProviderAdapter {
   readonly id = "workers-ai" as const;
@@ -26,20 +27,10 @@ export class WorkersAIProvider implements AIProviderAdapter {
   }
 
   getStatus(isDefault: boolean): AIProviderStatus {
-    const configured = this.isConfigured();
-    return {
-      id: this.id,
-      name: this.name,
-      model: this.defaultModel,
-      configured,
-      healthy: configured,
-      isDefault,
-      mode: this.mode,
-      capabilities: this.capabilities,
-      reason: configured
-        ? "Cloudflare Workers AI binding detected"
-        : "Workers AI binding (env.AI) is not attached in this runtime",
-    };
+    return buildProviderStatus(this, isDefault, {
+      configured: "Cloudflare Workers AI binding detected",
+      unconfigured: "Workers AI binding (env.AI) is not attached in this runtime",
+    });
   }
 
   async chat(request: AIChatRequest): Promise<AIProviderInvocationResult> {
@@ -61,15 +52,10 @@ export class WorkersAIProvider implements AIProviderAdapter {
       throw new Error("Workers AI returned an empty response");
     }
 
-    const promptTokens = request.messages.reduce((sum, m) => sum + estimateTokens(m.content), 0);
-    const completionTokens = estimateTokens(reply);
-
-    return {
+    return buildInvocationResult({
       reply,
       model,
-      promptTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-    };
+      messages: request.messages,
+    });
   }
 }
