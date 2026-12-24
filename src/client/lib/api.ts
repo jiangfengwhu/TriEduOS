@@ -39,7 +39,6 @@ import type {
   GenerateParentWeeklyReportRequest,
   GeneratePracticeRequest,
   GradebookResponse,
-  HomeSchoolMessageItem,
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   ImportMistakeResponse,
@@ -79,7 +78,6 @@ import type {
   SendTutorMessageResponse,
   StartAssignmentResponse,
   StorageObjectSummary,
-  StudentAssignmentDetail,
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPracticeSession,
@@ -374,13 +372,6 @@ export function fetchAIProviders(): Promise<AIProvidersResponse> {
   return requestJson<AIProvidersResponse>("/ai/providers");
 }
 
-export function sendAIChat(payload: AIChatRequest): Promise<AIChatResponse> {
-  return requestJson<AIChatResponse>("/ai/chat", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-}
-
 export function streamAIChat(
   payload: AIChatRequest,
   options?: { signal?: AbortSignal; onDelta?: (delta: string) => void },
@@ -570,18 +561,6 @@ export function remindAnnouncementUnread(
       body: JSON.stringify(parentUserIds ? { parentUserIds } : {}),
     },
   );
-}
-
-export function createHomeSchoolMessage(payload: {
-  recipientId?: string;
-  studentId?: string;
-  subject: string;
-  body: string;
-}): Promise<{ message: HomeSchoolMessageItem }> {
-  return requestJson<{ message: HomeSchoolMessageItem }>("/messages", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 }
 
 export function uploadStorageMaterial(payload: {
@@ -997,10 +976,6 @@ export function fetchStudentHub(signal?: AbortSignal): Promise<StudentHubRespons
   return requestJson<StudentHubResponse>("/student/hub", { signal });
 }
 
-export function fetchStudentAssignments(): Promise<{ assignments: StudentAssignmentDetail[] }> {
-  return requestJson<{ assignments: StudentAssignmentDetail[] }>("/student/assignments");
-}
-
 export function startStudentAssignment(
   assignmentId: string,
 ): Promise<StartAssignmentResponse> {
@@ -1187,21 +1162,6 @@ export function fetchTutorSessionDetail(
   return requestJson<TutorSessionDetail>(
     `/student/tutor/sessions/${encodeURIComponent(sessionId)}`,
     { signal },
-  );
-}
-
-export function sendTutorMessage(
-  sessionId: string,
-  payload: SendTutorMessageRequest,
-  signal?: AbortSignal,
-): Promise<SendTutorMessageResponse> {
-  return requestJson<SendTutorMessageResponse>(
-    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/messages`,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-      signal,
-    },
   );
 }
 

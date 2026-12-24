@@ -7,8 +7,6 @@ export interface TranslationDictionary {
     name: string;
     subtitle: string;
     k12Badge: string;
-    phaseBadge: string;
-    domainLabel: string;
     pageTitle: string;
     engineReadyPill: string;
     highlightTeacher: string;
@@ -68,17 +66,13 @@ export interface TranslationDictionary {
     };
   };
   ai: {
-    statusButton: string;
-    activeLabel: string;
     fallbackBadge: string;
     configuredBadge: string;
     unconfiguredBadge: string;
-    defaultBadge: string;
     modalTitle: string;
     modalSubtitle: string;
     close: string;
     providerSelectLabel: string;
-    modelLabel: string;
     modeCloud: string;
     modeExternal: string;
     modeFallback: string;
@@ -90,16 +84,12 @@ export interface TranslationDictionary {
     emptyStateTeacher: string;
     emptyStateStudent: string;
     emptyStateParent: string;
-    quickPromptsTitle: string;
     quickPromptTeacher1: string;
     quickPromptTeacher2: string;
     quickPromptStudent1: string;
     quickPromptStudent2: string;
     quickPromptParent1: string;
     quickPromptParent2: string;
-    tokensMeta: string;
-    latencyMeta: string;
-    fallbackNotice: string;
     errorMessage: string;
     stopGenerating: string;
     stoppedNotice: string;
@@ -112,7 +102,6 @@ export interface TranslationDictionary {
     baseUrlPlaceholder: string;
     baseUrlOptionalHint: string;
     modelInputLabel: string;
-    modelInputPlaceholder: string;
     testConnection: string;
     testingConnection: string;
     testSuccess: string;
@@ -202,7 +191,6 @@ export interface TranslationDictionary {
   confirm: {
     cancel: string;
     confirm: string;
-    processing: string;
     deleteAssignmentTitle: string;
     deleteAssignmentDesc: string;
     deleteLessonPlanTitle: string;
@@ -234,8 +222,6 @@ export interface TranslationDictionary {
     languageGroup: string;
     radarChartAriaLabel: string;
     trendChartAriaLabel: string;
-    dataSourceD1: string;
-    dataSourceFallback: string;
     studentsUnit: string;
     avgPrefix: string;
     msgsUnit: string;
@@ -282,7 +268,6 @@ export interface TranslationDictionary {
     statAnnouncements: string;
     lessonPrepTitle: string;
     lessonPrepSubtitle: string;
-    materialsTitle: string;
     uploadMaterialTitle: string;
     filenameLabel: string;
     filenamePlaceholder: string;
@@ -295,7 +280,6 @@ export interface TranslationDictionary {
     attendanceTitle: string;
     gradingTitle: string;
     submittedProgress: string;
-    adminTitle: string;
     newAnnouncementTitle: string;
     announcementTitleLabel: string;
     announcementTitlePlaceholder: string;
@@ -379,7 +363,6 @@ export interface TranslationDictionary {
     asgInstructionsPlaceholder: string;
     asgDueDateLabel: string;
     asgMaxScoreLabel: string;
-    asgStatusLabel: string;
     asgAttachmentLabel: string;
     asgNoAttachment: string;
     asgAiTopicLabel: string;
@@ -391,11 +374,9 @@ export interface TranslationDictionary {
     asgQuestionsTitle: string;
     asgRubricTitle: string;
     asgPointsUnit: string;
-    asgInspectSubmissionsBtn: string;
     asgEmptyList: string;
     asgSavedSuccess: string;
     // Submissions & AI Grading
-    subPanelTitle: string;
     subStudentAnswerLabel: string;
     subNoContent: string;
     subAiGradeBtn: string;
@@ -452,7 +433,6 @@ export interface TranslationDictionary {
     ttRoomPlaceholder: string;
     ttNoteLabel: string;
     ttNotePlaceholder: string;
-    ttEmpty: string;
     ttDaysMon: string;
     ttDaysTue: string;
     ttDaysWed: string;
@@ -541,7 +521,6 @@ export interface TranslationDictionary {
     // Batch 2: Gradebook Heatmap, CSV, Inline Grading
     gbExportCsvBtn: string;
     gbSearchPlaceholder: string;
-    gbSortLabel: string;
     gbSortName: string;
     gbSortAvgDesc: string;
     gbSortAvgAsc: string;
@@ -570,7 +549,6 @@ export interface TranslationDictionary {
     // Batch 2: Attendance Range & Timetable 2D Grid
     attRangeFromLabel: string;
     attRangeToLabel: string;
-    attApplyRangeBtn: string;
     attClearRangeBtn: string;
     attRecordsCount: string;
     ttShowWeekendToggle: string;
@@ -596,19 +574,12 @@ export interface TranslationDictionary {
     statCourses: string;
     statPendingHomework: string;
     statAvgScore: string;
-    statCompleted: string;
-    todayScheduleTitle: string;
     homeworkTitle: string;
     homeworkSubtitle: string;
     aiTutorTitle: string;
-    aiTutorSubtitle: string;
-    progressTitle: string;
-    progressSubtitle: string;
     recentNoticesTitle: string;
     teacherFeedbackLabel: string;
-    subjectMasteryTitle: string;
     myClassesTitle: string;
-    joinClassTitle: string;
     joinClassPlaceholder: string;
     joinClassButton: string;
     joiningClass: string;
@@ -619,7 +590,6 @@ export interface TranslationDictionary {
     generateLinkCode: string;
     generatingLinkCode: string;
     activeLinkCodeLabel: string;
-    expiresLabel: string;
     // Phase 3: Student Super Learning Hub
     todayTasksTitle: string;
     todayTasksEmpty: string;
@@ -630,8 +600,6 @@ export interface TranslationDictionary {
     classMaterialsEmpty: string;
     downloadMaterial: string;
     keyPointsLabel: string;
-    difficultPointsLabel: string;
-    objectivesLabel: string;
     overdueBadge: string;
     quizBadge: string;
     homeworkBadge: string;
@@ -649,9 +617,6 @@ export interface TranslationDictionary {
     quizQuestionsTitle: string;
     quizAnswerPlaceholder: string;
     attachFileTitle: string;
-    attachFilenamePlaceholder: string;
-    attachContentPlaceholder: string;
-    uploadAttachBtn: string;
     uploadingAttach: string;
     attachedFileLabel: string;
     aiFeedbackTitle: string;
@@ -746,7 +711,6 @@ export interface TranslationDictionary {
     badgeTopSubject: string;
     badgeConsistent: string;
     startNowBtn: string;
-    viewDetailsBtn: string;
     todayScheduleAndAiTitle: string;
     todayScheduleEmpty: string;
     socraticQuickPromptsTitle: string;
@@ -785,19 +749,9 @@ export interface TranslationDictionary {
     statAvgScore: string;
     statCompletedTasks: string;
     statAttendanceRate: string;
-    statMessages: string;
-    childCardTitle: string;
     attendanceSummaryTitle: string;
     noticesTitle: string;
-    communicationTitle: string;
-    communicationSubtitle: string;
-    newMessageTitle: string;
-    messageSubjectLabel: string;
-    messageSubjectPlaceholder: string;
-    messageBodyLabel: string;
-    messageBodyPlaceholder: string;
     sendMessage: string;
-    messageSent: string;
     aiAdvisorTitle: string;
     aiAdvisorSubtitle: string;
     linkedChildrenTitle: string;
@@ -852,7 +806,6 @@ export interface TranslationDictionary {
     weeklyReportPeriodLabel: string;
     weeklyReportWeekStartLabel: string;
     weeklyReportWeekEndLabel: string;
-    weeklyReportFallbackBadge: string;
     // Two-Way Parent-Teacher Messaging
     chatTeachersTitle: string;
     chatNoTeachers: string;
@@ -932,11 +885,6 @@ export interface TranslationDictionary {
     curriculumStandardLabel: string;
     publisherLabel: string;
     editionLabel: string;
-    semesterLabel: string;
-    semesterFirst: string;
-    semesterSecond: string;
-    semesterFull: string;
-    semesterElective: string;
     chaptersTitle: string;
     emptyChapters: string;
     learningObjectivesLabel: string;
@@ -963,10 +911,8 @@ export interface TranslationDictionary {
     selectorTextbookLabel: string;
     selectorChapterLabel: string;
     selectorClear: string;
-    selectorApplyMetaHint: string;
     knowledgePointsLabel: string;
     knowledgePointsPlaceholder: string;
-    alignedBadge: string;
     curriculumBannerBadge: string;
     bindFailed: string;
     unbindFailed: string;
@@ -992,7 +938,6 @@ export interface TranslationDictionary {
     qrFullscreenHint: string;
     inviteSettingsBtn: string;
     inviteActiveLabel: string;
-    invitePausedBadge: string;
     inviteMaxUsesLabel: string;
     inviteMaxUsesPlaceholder: string;
     inviteExpiresAtLabel: string;
@@ -1012,7 +957,6 @@ export interface TranslationDictionary {
     csvResultEnrolled: string;
     csvResultAlready: string;
     csvResultNotFound: string;
-    csvResultCrossSchool: string;
     csvEmptyError: string;
     joinCodeBannerTitle: string;
     joinCodeBannerDesc: string;
@@ -1056,7 +1000,6 @@ export interface TranslationDictionary {
     remindingMissing: string;
     remindMissingSuccess: string;
     remindMissingNone: string;
-    missingBadge: string;
 
     // 4. Announcement Enhancements & Attachments
     announcementAttachmentLabel: string;
@@ -1073,7 +1016,6 @@ export interface TranslationDictionary {
     remindAllUnreadBtn: string;
     remindSingleUnreadBtn: string;
     remindUnreadSuccess: string;
-    remindCooldownHint: string;
 
     // 5. Smart Timetable & 3D Conflict Detection Engine
     viewByClass: string;
@@ -1086,7 +1028,6 @@ export interface TranslationDictionary {
     conflictTeacherOverlap: string;
     conflictRoomOverlap: string;
     recommendedFreeSlots: string;
-    applyRecommendedSlot: string;
     timetableCsvImportBtn: string;
     timetableCsvTitle: string;
     timetableCsvSubtitle: string;

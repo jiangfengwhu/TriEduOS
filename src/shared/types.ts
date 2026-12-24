@@ -1069,10 +1069,6 @@ export interface GeneratePracticeRequest extends AIRequestProviderConfig {
   questionCount?: number;
 }
 
-export interface SubmitPracticeRequest {
-  answers: QuizAnswerItem[];
-}
-
 export interface TutorSessionItem {
   id: string;
   studentUserId: string;

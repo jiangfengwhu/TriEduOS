@@ -9,7 +9,6 @@ import type {
 } from "./types";
 
 export const SCHOOL_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri"];
-export const ALL_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 export interface PeriodTemplate {
   index: number;
