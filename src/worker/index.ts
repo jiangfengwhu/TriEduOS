@@ -10,6 +10,7 @@ import type {
 } from "../shared/types";
 import { createAIRegistry, isValidProviderId } from "./ai/registry";
 import {
+  generateParentWeeklyReport,
   generateSocraticTutorReply,
   generateStructuredAssignmentContent,
   generateStructuredLessonPlan,
@@ -27,6 +28,7 @@ import {
 import { AuthService, AuthServiceError } from "./auth/service";
 import { TriEduRepository } from "./db/repository";
 import type { Env } from "./env";
+import { ParentCompanionHubService } from "./services/parent-companion-hub";
 import { StudentLearningHubService } from "./services/student-learning-hub";
 import { TeacherWorkbenchService, WorkbenchError } from "./services/teacher-workbench";
 import { R2StorageService, type StorageCategory } from "./storage/r2";
@@ -1743,6 +1745,255 @@ export function createApp() {
     try {
       const progress = await studentHub.getStudentProgress(auth.user);
       return c.json(progress);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // -------------------- Phase 4: Parent Companion & Home-School Communication Hub --------------------
+
+  app.get("/api/parent/children/:studentId/hub", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const hub = await parentHub.getChildHub(auth.user, studentId);
+      return c.json(hub);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/parent/children/:studentId/reports", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const reports = await parentHub.listWeeklyReports(auth.user, studentId);
+      return c.json({ reports });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/parent/children/:studentId/reports/:reportId", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const reportId = c.req.param("reportId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const report = await parentHub.getWeeklyReport(auth.user, studentId, reportId);
+      return c.json({ report });
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/parent/children/:studentId/reports/generate", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    let body: {
+      provider?: string;
+      model?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      locale?: Locale;
+      weekStart?: string;
+      weekEnd?: string;
+    } = {};
+    try {
+      const text = await c.req.text();
+      if (text.trim()) {
+        body = JSON.parse(text) as typeof body;
+      }
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    if (body.provider && !isValidProviderId(body.provider)) {
+      return c.json(
+        { error: { code: "INVALID_PROVIDER", message: `Unsupported provider: ${body.provider}` } },
+        400,
+      );
+    }
+
+    const studentId = c.req.param("studentId");
+    const locale: Locale = body.locale === "en" ? "en" : "zh-CN";
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    const registry = createAIRegistry(c.env);
+
+    try {
+      const { schoolId, context } = await parentHub.buildWeeklyReportAIContext(
+        auth.user,
+        studentId,
+        body.weekStart,
+        body.weekEnd,
+      );
+      const aiResult = await generateParentWeeklyReport(registry, {
+        ...context,
+        provider: body.provider as Parameters<typeof generateParentWeeklyReport>[1]["provider"],
+        model: body.model,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        locale,
+      });
+
+      const report = await parentHub.saveWeeklyReport({
+        schoolId,
+        studentId,
+        parentId: auth.user.id,
+        locale,
+        weekStart: context.weekStart,
+        weekEnd: context.weekEnd,
+        metrics: context.metrics,
+        aiResult,
+      });
+
+      return c.json({ report }, 201);
+    } catch (error) {
+      if (error instanceof WorkbenchError || error instanceof AuthServiceError) {
+        const err = handleAuthError(error);
+        return c.json(err.body, err.status);
+      }
+      const rawMessage = error instanceof Error ? error.message : "Weekly report generation failed";
+      return c.json(
+        { error: { code: "AI_ERROR", message: sanitizeSecret(rawMessage, body.apiKey) } },
+        502,
+      );
+    }
+  });
+
+  app.get("/api/parent/children/:studentId/threads", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const threads = await parentHub.listParentThreads(auth.user, studentId);
+      return c.json(threads);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/parent/children/:studentId/threads/:teacherId/messages", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const teacherId = c.req.param("teacherId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const result = await parentHub.getParentThreadMessages(auth.user, studentId, teacherId);
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/parent/children/:studentId/threads/:teacherId/messages", async (c) => {
+    const auth = await requireAuthUser(c, ["parent"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { subject?: string; body?: string; classId?: string | null };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentId = c.req.param("studentId");
+    const teacherId = c.req.param("teacherId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const message = await parentHub.sendParentThreadMessage(auth.user, studentId, teacherId, {
+        subject: body.subject,
+        body: body.body ?? "",
+        classId: body.classId,
+      });
+      return c.json({ message }, 201);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  // Teacher side of Two-Way Home-School Messaging
+  app.get("/api/teacher/messages/threads", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const classId = c.req.query("classId") || undefined;
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const result = await parentHub.listTeacherThreads(auth.user, classId);
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/teacher/messages/threads/:studentId/:parentId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const studentId = c.req.param("studentId");
+    const parentId = c.req.param("parentId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const result = await parentHub.getTeacherThreadMessages(auth.user, studentId, parentId);
+      return c.json(result);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.post("/api/teacher/messages/threads/:studentId/:parentId", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    let body: { subject?: string; body?: string; classId?: string | null };
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json(
+        { error: { code: "INVALID_JSON", message: "Request body must be valid JSON" } },
+        400,
+      );
+    }
+
+    const studentId = c.req.param("studentId");
+    const parentId = c.req.param("parentId");
+    const parentHub = new ParentCompanionHubService(c.env.DB);
+    try {
+      const message = await parentHub.sendTeacherThreadMessage(auth.user, studentId, parentId, {
+        subject: body.subject,
+        body: body.body ?? "",
+        classId: body.classId,
+      });
+      return c.json({ message }, 201);
     } catch (error) {
       const err = handleAuthError(error);
       return c.json(err.body, err.status);

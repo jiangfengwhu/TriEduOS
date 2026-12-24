@@ -17,6 +17,7 @@ import { AssignmentsGradingPanel } from "../components/teacher/AssignmentsGradin
 import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimetablePanel";
 import { GradebookPanel } from "../components/teacher/GradebookPanel";
 import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
+import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
 import { useI18n } from "../i18n/context";
 import { createClass, rotateClassInviteCode } from "../lib/api";
 
@@ -490,6 +491,14 @@ export function TeacherWorkspace({
           classes={dashboard.classes}
           initialAnnouncements={dashboard.announcements}
           onRefreshDashboard={onRefresh}
+        />
+      )}
+
+      {/* Home-School Messages (Phase 4) */}
+      {activeTab === "messages" && (
+        <TeacherMessagesPanel
+          classes={dashboard.classes}
+          currentUserId={dashboard.currentUser.id}
         />
       )}
     </div>

@@ -33,6 +33,7 @@ export interface TranslationDictionary {
       classes: string;
       grading: string;
       admin: string;
+      messages: string;
     };
     student: {
       overview: string;
@@ -43,6 +44,7 @@ export interface TranslationDictionary {
     };
     parent: {
       overview: string;
+      weeklyReports: string;
       attendanceNotices: string;
       communication: string;
     };
@@ -352,6 +354,19 @@ export interface TranslationDictionary {
     annDeleteBtn: string;
     annDeletedSuccess: string;
     annEmpty: string;
+    // Phase 4: Teacher Home-School Messages
+    messagesTitle: string;
+    messagesSubtitle: string;
+    messagesFilterClass: string;
+    messagesUnreadBadge: string;
+    messagesNoContacts: string;
+    messagesSelectPrompt: string;
+    messagesEmptyThread: string;
+    messagesSubjectPlaceholder: string;
+    messagesBodyPlaceholder: string;
+    messagesSendBtn: string;
+    messagesSendingBtn: string;
+    messagesStudentLabel: string;
   };
   student: {
     welcomeTitle: string;
@@ -525,5 +540,56 @@ export interface TranslationDictionary {
     redeemingLink: string;
     linkChildSuccess: string;
     noLinkedChildren: string;
+    // Phase 4: Parent Companion Hub
+    statMistakeMastery: string;
+    timelineTitle: string;
+    timelineSubtitle: string;
+    timelineFilterAll: string;
+    timelineFilterAttendance: string;
+    timelineFilterGrades: string;
+    timelineFilterAnnouncements: string;
+    timelineEmpty: string;
+    gradesFeedbackTitle: string;
+    gradesTeacherFeedback: string;
+    gradesAiFeedback: string;
+    gradesNoAssignments: string;
+    mistakesSummaryTitle: string;
+    mistakesMasteredLabel: string;
+    mistakesReviewingLabel: string;
+    mistakesUnmasteredLabel: string;
+    mistakesEmpty: string;
+    timetableTitle: string;
+    timetableEmpty: string;
+    attendanceCountsPresent: string;
+    attendanceCountsLate: string;
+    attendanceCountsAbsent: string;
+    attendanceCountsExcused: string;
+    // AI Weekly Reports
+    weeklyReportTitle: string;
+    weeklyReportSubtitle: string;
+    weeklyReportGenerateBtn: string;
+    weeklyReportGeneratingBtn: string;
+    weeklyReportGeneratedSuccess: string;
+    weeklyReportHistoryTitle: string;
+    weeklyReportEmpty: string;
+    weeklyReportSummaryTitle: string;
+    weeklyReportHighlightsTitle: string;
+    weeklyReportWeakPointsTitle: string;
+    weeklyReportHabitsTitle: string;
+    weeklyReportTipsTitle: string;
+    weeklyReportPeriodLabel: string;
+    weeklyReportWeekStartLabel: string;
+    weeklyReportWeekEndLabel: string;
+    weeklyReportFallbackBadge: string;
+    // Two-Way Parent-Teacher Messaging
+    chatTeachersTitle: string;
+    chatNoTeachers: string;
+    chatSelectTeacher: string;
+    chatUnreadBadge: string;
+    chatEmptyThread: string;
+    chatReplyPlaceholder: string;
+    chatSubjectOptional: string;
+    chatReadStatus: string;
+    chatUnreadStatus: string;
   };
 }
