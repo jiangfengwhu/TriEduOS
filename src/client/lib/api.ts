@@ -13,11 +13,13 @@ import type {
   ClassAttendanceResponse,
   ClassInviteCodeInfo,
   ClassStudentSummary,
+  ClassTextbookBindingItem,
   CreateAssignmentRequest,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
+  CurriculumRegionItem,
   GenerateAssignmentAIRequest,
   GenerateAssignmentAIResponse,
   GenerateLessonPlanRequest,
@@ -39,6 +41,7 @@ import type {
   ParentWeeklyReportItem,
   QuizAnswerItem,
   SchoolClassSummary,
+  SchoolSystem,
   SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
   SendTutorMessageResponse,
@@ -50,6 +53,8 @@ import type {
   StudentSubmitAssignmentRequest,
   SubmissionItem,
   TeacherThreadsResponse,
+  TextbookDetailResponse,
+  TextbookSummary,
   ThreadMessagesResponse,
   TimetableSlot,
   TutorSessionDetail,
@@ -58,6 +63,7 @@ import type {
   UpdateLessonPlanRequest,
   UpdateMistakeRequest,
   UpdateTimetableSlotRequest,
+  UpsertClassTextbookBindingRequest,
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
@@ -746,4 +752,62 @@ export function sendTeacherThreadMessageApi(
 
 export function buildStorageDownloadUrl(key: string): string {
   return `${API_BASE}/storage/download?key=${encodeURIComponent(key)}`;
+}
+
+// -------------------- Phase 5: Built-in K12 Textbook & Curriculum Catalog --------------------
+
+export function fetchCurriculumRegions(): Promise<{ regions: CurriculumRegionItem[] }> {
+  return requestJson<{ regions: CurriculumRegionItem[] }>("/textbooks/regions");
+}
+
+export function fetchTextbooks(params?: {
+  region?: string;
+  stage?: K12Stage;
+  schoolSystem?: SchoolSystem;
+  grade?: number;
+  subject?: string;
+  publisher?: string;
+  q?: string;
+}): Promise<{ textbooks: TextbookSummary[] }> {
+  const qs = new URLSearchParams();
+  if (params?.region) qs.set("region", params.region);
+  if (params?.stage) qs.set("stage", params.stage);
+  if (params?.schoolSystem) qs.set("school_system", params.schoolSystem);
+  if (params?.grade) qs.set("grade", String(params.grade));
+  if (params?.subject) qs.set("subject", params.subject);
+  if (params?.publisher) qs.set("publisher", params.publisher);
+  if (params?.q) qs.set("q", params.q);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ textbooks: TextbookSummary[] }>(`/textbooks${suffix}`);
+}
+
+export function fetchTextbookDetail(textbookId: string): Promise<TextbookDetailResponse> {
+  return requestJson<TextbookDetailResponse>(`/textbooks/${encodeURIComponent(textbookId)}`);
+}
+
+export function fetchTextbookBindings(params?: {
+  classId?: string;
+  studentId?: string;
+}): Promise<{ bindings: ClassTextbookBindingItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.classId) qs.set("classId", params.classId);
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ bindings: ClassTextbookBindingItem[] }>(`/textbooks/bindings${suffix}`);
+}
+
+export function upsertTextbookBinding(
+  payload: UpsertClassTextbookBindingRequest,
+): Promise<{ binding: ClassTextbookBindingItem }> {
+  return requestJson<{ binding: ClassTextbookBindingItem }>("/textbooks/bindings", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteTextbookBinding(bindingId: string): Promise<{ deleted: boolean; id: string }> {
+  return requestJson<{ deleted: boolean; id: string }>(
+    `/textbooks/bindings/${encodeURIComponent(bindingId)}`,
+    { method: "DELETE" },
+  );
 }

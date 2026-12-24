@@ -12,6 +12,7 @@ import {
 import { StudentAssignmentsPanel } from "../components/student/StudentAssignmentsPanel";
 import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel";
 import { StudentProgressPanel } from "../components/student/StudentProgressPanel";
+import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { useI18n } from "../i18n/context";
 import { fetchStudentHub } from "../lib/api";
 
@@ -90,6 +91,22 @@ export function StudentWorkspace({
           onRefresh={handleRefreshAll}
           onOpenTab={(tab) => onChangeTab?.(tab)}
           onStartTutor={handleStartTutor}
+        />
+      )}
+
+      {activeTab === "textbooks" && (
+        <TextbookLibraryPanel
+          role="student"
+          onStartTutor={({ textbook, chapter, knowledgePoint }) =>
+            handleStartTutor({
+              subject: textbook.subjectZh,
+              title: `${textbook.titleZh} · ${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}`,
+              textbookId: textbook.id,
+              chapterId: chapter.id,
+              knowledgePoint: knowledgePoint ?? chapter.keyPoints[0] ?? chapter.titleZh,
+              initialPrompt: `我想学习《${textbook.titleZh}》中的「${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}」，请用苏格拉底启发式提问带我理解这一章的核心知识点。`,
+            })
+          }
         />
       )}
 

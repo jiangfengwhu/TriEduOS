@@ -188,4 +188,49 @@ describe("D1 SQLite Schema & Seed Migrations", () => {
 
     db.close();
   });
+
+  it("applies 0007_textbook_curriculum.sql cleanly on top of 0001-0006 with seed data", () => {
+    const db = new DatabaseSync(":memory:");
+    for (const file of [
+      "migrations/0001_initial_schema.sql",
+      "migrations/0002_seed_demo_data.sql",
+      "migrations/0003_auth_and_invites.sql",
+      "migrations/0004_teacher_workbench.sql",
+      "migrations/0005_student_learning_hub.sql",
+      "migrations/0006_parent_companion_hub.sql",
+      "migrations/0007_textbook_curriculum.sql",
+    ]) {
+      db.exec(readFileSync(path.resolve(process.cwd(), file), "utf-8"));
+    }
+
+    const tables = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>;
+    const tableNames = tables.map((t) => t.name);
+
+    expect(tableNames).toContain("curriculum_regions");
+    expect(tableNames).toContain("textbooks");
+    expect(tableNames).toContain("textbook_chapters");
+    expect(tableNames).toContain("class_textbooks");
+
+    const regionCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM curriculum_regions")
+      .get() as { cnt: number };
+    const textbookCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM textbooks")
+      .get() as { cnt: number };
+    const chapterCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM textbook_chapters")
+      .get() as { cnt: number };
+    const bindingCount = db
+      .prepare("SELECT COUNT(*) AS cnt FROM class_textbooks")
+      .get() as { cnt: number };
+
+    expect(regionCount.cnt).toBe(4);
+    expect(textbookCount.cnt).toBeGreaterThanOrEqual(40);
+    expect(chapterCount.cnt).toBeGreaterThanOrEqual(80);
+    expect(bindingCount.cnt).toBeGreaterThanOrEqual(2);
+
+    db.close();
+  });
 });

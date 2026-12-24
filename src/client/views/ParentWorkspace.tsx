@@ -9,6 +9,7 @@ import { ParentMessagingPanel } from "../components/parent/ParentMessagingPanel"
 import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverviewTimelinePanel";
 import { ParentTimetableNoticesPanel } from "../components/parent/ParentTimetableNoticesPanel";
 import { ParentWeeklyReportPanel } from "../components/parent/ParentWeeklyReportPanel";
+import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { useI18n } from "../i18n/context";
 import { fetchParentChildHub } from "../lib/api";
 
@@ -130,6 +131,10 @@ export function ParentWorkspace({
           loading={loadingHub}
           onChildLinked={handleChildLinked}
         />
+      )}
+
+      {activeTab === "textbooks" && (
+        <TextbookLibraryPanel role="parent" studentId={activeChildId} />
       )}
 
       {activeTab === "weekly-reports" && (

@@ -36,6 +36,7 @@ import type {
 } from "../../shared/types";
 import { AuthService } from "../auth/service";
 import { WorkbenchError } from "./teacher-workbench";
+import { TextbookCurriculumService } from "./textbook-curriculum";
 
 const VALID_DAYS: readonly DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const VALID_DIFFICULTIES: readonly MistakeDifficulty[] = ["easy", "medium", "hard"];
@@ -171,6 +172,8 @@ export class StudentLearningHubService {
         `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
                 a.due_at, a.max_score, a.status,
+                a.textbook_id, a.chapter_id, a.knowledge_points_json,
+                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
                 gc.class_name, gc.class_name_en,
                 s.id AS submission_id, s.content AS submission_content, s.answers_json AS submission_answers_json,
@@ -180,6 +183,8 @@ export class StudentLearningHubService {
          FROM assignments a
          JOIN subjects_courses sc ON sc.id = a.course_id
          JOIN grades_classes gc ON gc.id = a.class_id
+         LEFT JOIN textbooks tb ON tb.id = a.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = a.chapter_id
          LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
          WHERE a.class_id IN (${placeholders})
            AND a.status != 'draft'
@@ -228,6 +233,11 @@ export class StudentLearningHubService {
         submittedAt: row.submitted_at ?? null,
         gradedAt: row.graded_at ?? null,
         isOverdue,
+        textbookId: row.textbook_id ?? null,
+        chapterId: row.chapter_id ?? null,
+        textbookTitle: row.textbook_title ?? null,
+        chapterTitle: row.chapter_title ?? null,
+        knowledgePoints: safeParseJson<string[]>(row.knowledge_points_json, []),
       };
     });
   }
@@ -546,9 +556,12 @@ export class StudentLearningHubService {
 
     const rows = await db
       .prepare(
-        `SELECT * FROM student_mistakes
-         WHERE ${clauses.join(" AND ")}
-         ORDER BY updated_at DESC, created_at DESC`,
+        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+         FROM student_mistakes m
+         LEFT JOIN textbooks tb ON tb.id = m.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
+         WHERE ${clauses.map((c) => `m.${c}`).join(" AND ")}
+         ORDER BY m.updated_at DESC, m.created_at DESC`,
       )
       .bind(...params)
       .all<MistakeRow>();
@@ -560,7 +573,13 @@ export class StudentLearningHubService {
     this.ensureStudent(student);
     const db = this.requireDb();
     const row = await db
-      .prepare("SELECT * FROM student_mistakes WHERE id = ? LIMIT 1")
+      .prepare(
+        `SELECT m.*, tb.title_zh AS textbook_title, ch.title_zh AS chapter_title
+         FROM student_mistakes m
+         LEFT JOIN textbooks tb ON tb.id = m.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = m.chapter_id
+         WHERE m.id = ? LIMIT 1`,
+      )
       .bind(mistakeId)
       .first<MistakeRow>();
 
@@ -615,9 +634,10 @@ export class StudentLearningHubService {
       .prepare(
         `INSERT INTO student_mistakes (
           id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+          textbook_id, chapter_id,
           subject, knowledge_point, question_text, student_answer, correct_answer,
           error_reason, difficulty, mastery_status, notes, source_type, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
       )
       .bind(
         id,
@@ -627,6 +647,8 @@ export class StudentLearningHubService {
         input.courseId ?? null,
         input.assignmentId ?? null,
         input.submissionId ?? null,
+        input.textbookId ?? null,
+        input.chapterId ?? null,
         subject,
         knowledgePoint,
         questionText,
@@ -797,12 +819,15 @@ export class StudentLearningHubService {
     await db
       .prepare(
         `UPDATE student_mistakes SET
+          textbook_id = ?, chapter_id = ?,
           subject = ?, knowledge_point = ?, question_text = ?,
           student_answer = ?, correct_answer = ?, error_reason = ?,
           difficulty = ?, mastery_status = ?, notes = ?, updated_at = ?
          WHERE id = ?`,
       )
       .bind(
+        input.textbookId !== undefined ? input.textbookId : existing.textbookId ?? null,
+        input.chapterId !== undefined ? input.chapterId : existing.chapterId ?? null,
         subject,
         knowledgePoint,
         questionText,
@@ -1037,9 +1062,12 @@ export class StudentLearningHubService {
     const rows = await db
       .prepare(
         `SELECT s.*,
+                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
                 (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
                 (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
          FROM student_tutor_sessions s
+         LEFT JOIN textbooks tb ON tb.id = s.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = s.chapter_id
          WHERE s.student_user_id = ?
          ORDER BY s.updated_at DESC
          LIMIT 40`,
@@ -1107,6 +1135,25 @@ export class StudentLearningHubService {
       if (!title) title = `${mistake.knowledgePoint} · 错题苏格拉底引导`;
     }
 
+    let textbookId = input.textbookId?.trim() || null;
+    let chapterId = input.chapterId?.trim() || null;
+    const knowledgePoint = input.knowledgePoint?.trim() ?? "";
+
+    if (textbookId || chapterId) {
+      const textbookSvc = new TextbookCurriculumService(this.db);
+      const tbCtx = await textbookSvc.getTextbookChapterContext(textbookId, chapterId);
+      if (tbCtx) {
+        textbookId = tbCtx.textbookId;
+        chapterId = tbCtx.chapterId ?? chapterId;
+        if (!subject) subject = `${tbCtx.subjectZh} / ${tbCtx.subjectEn}`;
+        if (!title) {
+          title = tbCtx.chapterTitleZh
+            ? `${tbCtx.chapterTitleZh}（${tbCtx.editionName}）· 苏格拉底学伴`
+            : `${tbCtx.titleZh} · 苏格拉底学伴`;
+        }
+      }
+    }
+
     const locale: Locale = input.locale === "en" ? "en" : "zh-CN";
     const finalTitle =
       title ||
@@ -1121,8 +1168,8 @@ export class StudentLearningHubService {
       .prepare(
         `INSERT INTO student_tutor_sessions (
           id, school_id, student_user_id, title, subject, class_id, assignment_id, mistake_id,
-          locale, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          textbook_id, chapter_id, knowledge_point, locale, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         id,
@@ -1133,6 +1180,9 @@ export class StudentLearningHubService {
         classId,
         input.assignmentId ?? null,
         input.mistakeId ?? null,
+        textbookId,
+        chapterId,
+        knowledgePoint,
         locale,
         now,
         now,
@@ -1148,9 +1198,12 @@ export class StudentLearningHubService {
     const sessionRow = await db
       .prepare(
         `SELECT s.*,
+                tb.title_zh AS textbook_title, ch.title_zh AS chapter_title,
                 (SELECT COUNT(*) FROM student_tutor_messages m WHERE m.session_id = s.id) AS message_count,
                 (SELECT m2.content FROM student_tutor_messages m2 WHERE m2.session_id = s.id ORDER BY m2.created_at DESC LIMIT 1) AS last_message_preview
          FROM student_tutor_sessions s
+         LEFT JOIN textbooks tb ON tb.id = s.textbook_id
+         LEFT JOIN textbook_chapters ch ON ch.id = s.chapter_id
          WHERE s.id = ?
          LIMIT 1`,
       )
@@ -1216,6 +1269,32 @@ export class StudentLearningHubService {
           `Linked Mistake (${mst.knowledge_point}): Question="${mst.question_text}", Student's prior wrong answer="${mst.student_answer}", Error reason="${mst.error_reason}"`,
         );
       }
+    }
+
+    if (session.textbookId || session.chapterId) {
+      const textbookSvc = new TextbookCurriculumService(this.db);
+      const tbCtx = await textbookSvc.getTextbookChapterContext(
+        session.textbookId,
+        session.chapterId,
+      );
+      if (tbCtx) {
+        parts.push(
+          `Regional Textbook: ${tbCtx.regionNameZh} ${tbCtx.titleZh} (${tbCtx.editionName}, ${tbCtx.publisher}, ${tbCtx.schoolSystem})`,
+        );
+        if (tbCtx.chapterTitleZh) {
+          parts.push(`Textbook Chapter: ${tbCtx.chapterCode ?? ""} ${tbCtx.chapterTitleZh}`);
+        }
+        if (tbCtx.learningObjectives) {
+          parts.push(`Chapter Objectives: ${tbCtx.learningObjectives}`);
+        }
+        if (tbCtx.keyPoints && tbCtx.keyPoints.length > 0) {
+          parts.push(`Core Knowledge Points: ${tbCtx.keyPoints.join(" / ")}`);
+        }
+      }
+    }
+
+    if (session.knowledgePoint) {
+      parts.push(`Focus Knowledge Point: ${session.knowledgePoint}`);
     }
 
     return parts.join("\n");
@@ -1567,6 +1646,11 @@ interface StudentAssignmentRow {
   ai_feedback_json: string | null;
   submitted_at: string | null;
   graded_at: string | null;
+  textbook_id?: string | null;
+  chapter_id?: string | null;
+  textbook_title?: string | null;
+  chapter_title?: string | null;
+  knowledge_points_json?: string;
 }
 
 interface SubmissionWithAnswersRow {
@@ -1661,6 +1745,10 @@ interface MistakeRow {
   source_type: "manual" | "submission";
   practice_count: number;
   last_practiced_at: string | null;
+  textbook_id?: string | null;
+  chapter_id?: string | null;
+  textbook_title?: string | null;
+  chapter_title?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1691,6 +1779,11 @@ interface TutorSessionRow {
   class_id: string | null;
   assignment_id: string | null;
   mistake_id: string | null;
+  textbook_id?: string | null;
+  chapter_id?: string | null;
+  textbook_title?: string | null;
+  chapter_title?: string | null;
+  knowledge_point?: string;
   locale: Locale;
   ai_provider: string | null;
   ai_model: string | null;
@@ -1743,6 +1836,10 @@ function mapMistakeRow(row: MistakeRow): MistakeNotebookItem {
     sourceType: row.source_type,
     practiceCount: row.practice_count,
     lastPracticedAt: row.last_practiced_at,
+    textbookId: row.textbook_id ?? null,
+    chapterId: row.chapter_id ?? null,
+    textbookTitle: row.textbook_title ?? null,
+    chapterTitle: row.chapter_title ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -1777,6 +1874,11 @@ function mapTutorSessionRow(row: TutorSessionRow): TutorSessionItem {
     classId: row.class_id,
     assignmentId: row.assignment_id,
     mistakeId: row.mistake_id,
+    textbookId: row.textbook_id ?? null,
+    chapterId: row.chapter_id ?? null,
+    textbookTitle: row.textbook_title ?? null,
+    chapterTitle: row.chapter_title ?? null,
+    knowledgePoint: row.knowledge_point ?? "",
     locale: row.locale,
     aiProvider: row.ai_provider,
     aiModel: row.ai_model,
