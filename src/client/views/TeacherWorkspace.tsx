@@ -20,6 +20,10 @@ import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimeta
 import { GradebookPanel } from "../components/teacher/GradebookPanel";
 import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
 import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
+import {
+  TextbookLibraryPanel,
+  type TextbookPrepLaunchPayload,
+} from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { useI18n } from "../i18n/context";
 import { createClass, rotateClassInviteCode } from "../lib/api";
@@ -43,6 +47,8 @@ export function TeacherWorkspace({
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const [lessonPrepLaunchContext, setLessonPrepLaunchContext] =
+    useState<TextbookPrepLaunchPayload | null>(null);
 
   // Sub-tab state for Classes & Grading
   const [classesSubtab, setClassesSubtab] = useState<"roster" | "attendance" | "timetable">(
@@ -294,6 +300,18 @@ export function TeacherWorkspace({
         </div>
       )}
 
+      {/* Textbooks & Regional Curriculum Library */}
+      {activeTab === "textbooks" && (
+        <TextbookLibraryPanel
+          role="teacher"
+          classes={dashboard.classes}
+          onPrepLesson={(payload) => {
+            setLessonPrepLaunchContext(payload);
+            onChangeTab?.("lesson-prep");
+          }}
+        />
+      )}
+
       {/* AI Lesson Prep Studio & Assistant */}
       {activeTab === "lesson-prep" && (
         <div className="space-y-6">
@@ -302,6 +320,8 @@ export function TeacherWorkspace({
             materials={dashboard.materials}
             aiSettings={aiSettings}
             onRefreshDashboard={onRefresh}
+            launchContext={lessonPrepLaunchContext}
+            onConsumeLaunchContext={() => setLessonPrepLaunchContext(null)}
           />
           <AIChatPanel
             workspaceRole="teacher"

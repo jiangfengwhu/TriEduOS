@@ -33,6 +33,7 @@ import {
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
@@ -68,6 +69,9 @@ export function AssignmentsGradingPanel({
   const [attachmentKey, setAttachmentKey] = useState<string>("");
   const [questions, setQuestions] = useState<AssignmentQuestion[]>([]);
   const [rubric, setRubric] = useState<AssignmentRubricItem[]>([]);
+  const [textbookId, setTextbookId] = useState<string | null>(null);
+  const [chapterId, setChapterId] = useState<string | null>(null);
+  const [knowledgePointsText, setKnowledgePointsText] = useState("");
   const [aiTopic, setAiTopic] = useState("");
   const [generatingAI, setGeneratingAI] = useState(false);
   const [savingAsg, setSavingAsg] = useState(false);
@@ -138,6 +142,9 @@ export function AssignmentsGradingPanel({
     setAttachmentKey("");
     setQuestions([]);
     setRubric([]);
+    setTextbookId(null);
+    setChapterId(null);
+    setKnowledgePointsText("");
     setAiTopic("");
     setAsgError(null);
   }
@@ -152,6 +159,9 @@ export function AssignmentsGradingPanel({
     setAttachmentKey(asg.attachmentKey ?? "");
     setQuestions(asg.questions ?? []);
     setRubric(asg.rubric ?? []);
+    setTextbookId(asg.textbookId ?? null);
+    setChapterId(asg.chapterId ?? null);
+    setKnowledgePointsText((asg.knowledgePoints ?? []).join(", "));
     setAsgNotice(null);
     setAsgError(null);
   }
@@ -163,6 +173,10 @@ export function AssignmentsGradingPanel({
     setAsgError(null);
     try {
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const parsedKnowledgePoints = knowledgePointsText
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await generateAssignmentAI({
         ...providerCfg,
         locale,
@@ -170,6 +184,9 @@ export function AssignmentsGradingPanel({
         topic: topicText,
         gradeLevel: selectedClass?.gradeLevel ?? 8,
         stage: selectedClass?.stage,
+        textbookId: textbookId || undefined,
+        chapterId: chapterId || undefined,
+        knowledgePoints: parsedKnowledgePoints.length > 0 ? parsedKnowledgePoints : undefined,
         assignmentType,
         questionCount: 3,
         maxScore,
@@ -197,6 +214,10 @@ export function AssignmentsGradingPanel({
     try {
       const trimmedTitle = title.trim();
       const trimmedDesc = description.trim();
+      const parsedKnowledgePoints = knowledgePointsText
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const payload = {
         titleZh: locale === "zh-CN" ? trimmedTitle : "",
         titleEn: locale === "en" ? trimmedTitle : "",
@@ -207,6 +228,9 @@ export function AssignmentsGradingPanel({
         maxScore,
         status: targetStatus,
         attachmentKey: attachmentKey || null,
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
+        knowledgePoints: parsedKnowledgePoints,
         questions,
         rubric,
       };
@@ -415,6 +439,37 @@ export function AssignmentsGradingPanel({
           </div>
 
           <form onSubmit={(e) => void handleSaveAssignment(e, "published")} className="space-y-3">
+            <TextbookChapterSelector
+              compact
+              classId={selectedClassId || null}
+              textbookId={textbookId}
+              chapterId={chapterId}
+              onChange={({ textbookId: nextTbId, chapterId: nextChId, chapter }) => {
+                setTextbookId(nextTbId);
+                setChapterId(nextChId);
+                if (chapter) {
+                  const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
+                  if (!aiTopic.trim()) {
+                    setAiTopic(chapter.code ? `${chapter.code} ${chTitle}` : chTitle);
+                  }
+                  if (chapter.keyPoints.length > 0) {
+                    setKnowledgePointsText(chapter.keyPoints.join(", "));
+                  }
+                }
+              }}
+            />
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-600">
+                {t.textbooks.knowledgePointsLabel}
+              </label>
+              <input
+                type="text"
+                value={knowledgePointsText}
+                onChange={(e) => setKnowledgePointsText(e.target.value)}
+                placeholder={t.textbooks.knowledgePointsPlaceholder}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+              />
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -621,6 +676,25 @@ export function AssignmentsGradingPanel({
                         <p className="mt-1 text-xs text-slate-600">
                           {pick(asg.descriptionZh, asg.descriptionEn)}
                         </p>
+                        {(asg.textbookTitle ||
+                          asg.chapterTitle ||
+                          (asg.knowledgePoints && asg.knowledgePoints.length > 0)) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            {(asg.textbookTitle || asg.chapterTitle) && (
+                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                                {[asg.textbookTitle, asg.chapterTitle].filter(Boolean).join(" · ")}
+                              </span>
+                            )}
+                            {(asg.knowledgePoints ?? []).map((kp) => (
+                              <span
+                                key={kp}
+                                className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-medium text-indigo-700"
+                              >
+                                {kp}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         {asg.status === "draft" && (

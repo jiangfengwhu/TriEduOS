@@ -34,6 +34,8 @@ import {
 import { formatGradeLevel } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
+import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
@@ -42,6 +44,8 @@ interface LessonPrepStudioProps {
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
   onRefreshDashboard: () => Promise<void>;
+  launchContext?: TextbookPrepLaunchPayload | null;
+  onConsumeLaunchContext?: () => void;
 }
 
 function inferStage(grade: number): K12Stage {
@@ -55,6 +59,8 @@ export function LessonPrepStudio({
   materials,
   aiSettings,
   onRefreshDashboard,
+  launchContext,
+  onConsumeLaunchContext,
 }: LessonPrepStudioProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -66,6 +72,8 @@ export function LessonPrepStudio({
 
   // Lesson Plan Form State
   const [classId, setClassId] = useState<string>(classes[0]?.id ?? "");
+  const [textbookId, setTextbookId] = useState<string | null>(null);
+  const [chapterId, setChapterId] = useState<string | null>(null);
   const [gradeLevel, setGradeLevel] = useState<number>(classes[0]?.gradeLevel ?? 8);
   const [subject, setSubject] = useState<string>(
     classes[0]?.subject || t.common.defaultSubjectMath,
@@ -119,8 +127,30 @@ export function LessonPrepStudio({
     return () => controller.abort();
   }, [loadPlans]);
 
+  useEffect(() => {
+    if (!launchContext) return;
+    const { textbook, chapter, classId: ctxClassId } = launchContext;
+    setEditingId(null);
+    if (ctxClassId) setClassId(ctxClassId);
+    setTextbookId(textbook.id);
+    setChapterId(chapter.id);
+    setGradeLevel(textbook.gradeLevel);
+    setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
+    const chapterTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
+    setTopic(chapter.code ? `${chapter.code} ${chapterTitle}` : chapterTitle);
+    if (chapter.learningObjectives) {
+      setObjectivesText(chapter.learningObjectives);
+    }
+    if (chapter.keyPoints.length > 0) {
+      setKeyPointsText(chapter.keyPoints.join("\n"));
+    }
+    onConsumeLaunchContext?.();
+  }, [launchContext, locale, onConsumeLaunchContext]);
+
   function resetToBlank() {
     setEditingId(null);
+    setTextbookId(null);
+    setChapterId(null);
     setTopic("");
     setNotes("");
     setObjectivesText("");
@@ -137,6 +167,8 @@ export function LessonPrepStudio({
   function loadPlanIntoEditor(plan: LessonPlanItem) {
     setEditingId(plan.id);
     setClassId(plan.classId ?? "");
+    setTextbookId(plan.textbookId ?? null);
+    setChapterId(plan.chapterId ?? null);
     setGradeLevel(plan.gradeLevel);
     setSubject(plan.subject);
     setTopic(plan.topic);
@@ -164,6 +196,8 @@ export function LessonPrepStudio({
         ...providerCfg,
         locale,
         classId: classId || undefined,
+        textbookId: textbookId || undefined,
+        chapterId: chapterId || undefined,
         stage: inferStage(gradeLevel),
         gradeLevel,
         subject: subject.trim(),
@@ -193,6 +227,8 @@ export function LessonPrepStudio({
     try {
       const payload = {
         classId: classId || null,
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
         stage: inferStage(gradeLevel),
         gradeLevel,
         subject: subject.trim(),
@@ -330,6 +366,29 @@ export function LessonPrepStudio({
           </div>
 
           <form onSubmit={handleSavePlan} className="space-y-4">
+            <TextbookChapterSelector
+              classId={classId || null}
+              textbookId={textbookId}
+              chapterId={chapterId}
+              onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
+                setTextbookId(nextTbId);
+                setChapterId(nextChId);
+                if (textbook) {
+                  setGradeLevel(textbook.gradeLevel);
+                  setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
+                }
+                if (chapter) {
+                  const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
+                  setTopic(chapter.code ? `${chapter.code} ${chTitle}` : chTitle);
+                  if (chapter.learningObjectives && !objectivesText.trim()) {
+                    setObjectivesText(chapter.learningObjectives);
+                  }
+                  if (chapter.keyPoints.length > 0 && !keyPointsText.trim()) {
+                    setKeyPointsText(chapter.keyPoints.join("\n"));
+                  }
+                }
+              }}
+            />
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -626,6 +685,14 @@ export function LessonPrepStudio({
                           </span>
                         </div>
                         <p className="mt-1.5 text-sm font-semibold text-slate-900">{plan.topic}</p>
+                        {(plan.textbookTitle || plan.chapterTitle) && (
+                          <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                            <BookOpen className="h-3 w-3" />
+                            <span>
+                              {[plan.textbookTitle, plan.chapterTitle].filter(Boolean).join(" · ")}
+                            </span>
+                          </p>
+                        )}
                         {plan.attachmentKeys.length > 0 && (
                           <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-600 tabular-nums">
                             <Paperclip className="h-3 w-3" />

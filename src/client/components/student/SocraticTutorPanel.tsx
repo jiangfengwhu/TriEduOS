@@ -28,12 +28,18 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 
 export interface TutorLaunchContext {
+  title?: string;
   subject?: string;
   assignmentId?: string;
   mistakeId?: string;
+  textbookId?: string;
+  chapterId?: string;
+  knowledgePoint?: string;
+  initialPrompt?: string;
 }
 
 interface SocraticTutorPanelProps {
@@ -61,8 +67,12 @@ export function SocraticTutorPanel({
   // New session form
   const [showNewForm, setShowNewForm] = useState(false);
   const [subject, setSubject] = useState("");
+  const [customTitle, setCustomTitle] = useState("");
   const [assignmentId, setAssignmentId] = useState("");
   const [mistakeId, setMistakeId] = useState("");
+  const [textbookId, setTextbookId] = useState<string | null>(null);
+  const [chapterId, setChapterId] = useState<string | null>(null);
+  const [knowledgePoint, setKnowledgePoint] = useState("");
   const [creating, setCreating] = useState(false);
 
   // Chat input
@@ -95,13 +105,20 @@ export function SocraticTutorPanel({
     void loadSessions();
   }, [loadSessions]);
 
-  // Handle deep-link launch context from Homework or Mistake Notebook
+  // Handle deep-link launch context from Homework, Mistake Notebook, or Textbook Library
   useEffect(() => {
     if (!launchContext) return;
     setShowNewForm(true);
     setSubject(launchContext.subject || "");
+    setCustomTitle(launchContext.title || "");
     setAssignmentId(launchContext.assignmentId || "");
     setMistakeId(launchContext.mistakeId || "");
+    setTextbookId(launchContext.textbookId ?? null);
+    setChapterId(launchContext.chapterId ?? null);
+    setKnowledgePoint(launchContext.knowledgePoint || "");
+    if (launchContext.initialPrompt) {
+      setInput(launchContext.initialPrompt);
+    }
     onConsumeLaunchContext?.();
   }, [launchContext, onConsumeLaunchContext]);
 
@@ -122,16 +139,24 @@ export function SocraticTutorPanel({
     setError(null);
     try {
       const detail = await createTutorSession({
+        title: customTitle.trim() || undefined,
         subject: subject.trim() || undefined,
         assignmentId: assignmentId || null,
         mistakeId: mistakeId || null,
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
+        knowledgePoint: knowledgePoint.trim() || undefined,
         locale,
       });
       setActiveDetail(detail);
       setShowNewForm(false);
       setSubject("");
+      setCustomTitle("");
       setAssignmentId("");
       setMistakeId("");
+      setTextbookId(null);
+      setChapterId(null);
+      setKnowledgePoint("");
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
     } catch (err) {
@@ -218,6 +243,27 @@ export function SocraticTutorPanel({
             onSubmit={handleCreateSession}
             className="mb-4 space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3"
           >
+            <TextbookChapterSelector
+              compact
+              textbookId={textbookId}
+              chapterId={chapterId}
+              onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
+                setTextbookId(nextTbId);
+                setChapterId(nextChId);
+                if (textbook) {
+                  setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
+                }
+                if (chapter) {
+                  const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
+                  setKnowledgePoint(chapter.keyPoints[0] ?? chTitle);
+                  if (textbook) {
+                    setCustomTitle(
+                      `${locale === "en" ? textbook.titleEn : textbook.titleZh} · ${chTitle}`,
+                    );
+                  }
+                }
+              }}
+            />
             <div>
               <label className="block text-[11px] font-semibold text-slate-700">
                 {t.student.tutorContextSubject}
@@ -343,6 +389,15 @@ export function SocraticTutorPanel({
                   {activeDetail?.session.title || t.student.aiTutorTitle}
                 </h2>
                 <p className="text-xs text-slate-500">{t.student.tutorSocraticNotice}</p>
+                {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
+                  <p className="mt-1 inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                    <span>
+                      {[activeDetail.session.textbookTitle, activeDetail.session.chapterTitle]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
             <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">

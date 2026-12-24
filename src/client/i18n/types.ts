@@ -40,6 +40,7 @@ export interface TranslationDictionary {
   nav: {
     teacher: {
       overview: string;
+      textbooks: string;
       lessonPrep: string;
       classes: string;
       grading: string;
@@ -48,6 +49,7 @@ export interface TranslationDictionary {
     };
     student: {
       overview: string;
+      textbooks: string;
       homework: string;
       mistakes: string;
       aiTutor: string;
@@ -55,6 +57,7 @@ export interface TranslationDictionary {
     };
     parent: {
       overview: string;
+      textbooks: string;
       weeklyReports: string;
       attendanceNotices: string;
       communication: string;
@@ -702,5 +705,67 @@ export interface TranslationDictionary {
     hubLoadError: string;
     studentOnboardingTitle: string;
     studentOnboardingSubtitle: string;
+  };
+  textbooks: {
+    title: string;
+    subtitle: string;
+    copyrightNotice: string;
+    regionsTitle: string;
+    allRegions: string;
+    stageLabel: string;
+    allStages: string;
+    schoolSystemLabel: string;
+    allSchoolSystems: string;
+    schoolSystem63: string;
+    schoolSystem54: string;
+    schoolSystemBoth: string;
+    gradeLabel: string;
+    allGrades: string;
+    gradeFormat: string;
+    subjectLabel: string;
+    allSubjects: string;
+    searchPlaceholder: string;
+    catalogTitle: string;
+    catalogCount: string;
+    emptyCatalog: string;
+    selectTextbookPrompt: string;
+    curriculumStandardLabel: string;
+    publisherLabel: string;
+    editionLabel: string;
+    semesterLabel: string;
+    semesterFirst: string;
+    semesterSecond: string;
+    semesterFull: string;
+    semesterElective: string;
+    chaptersTitle: string;
+    emptyChapters: string;
+    learningObjectivesLabel: string;
+    keyPointsLabel: string;
+    boundBannerTitleTeacher: string;
+    boundBannerTitleStudent: string;
+    boundBannerTitleParent: string;
+    boundBannerEmpty: string;
+    bindToClassTitle: string;
+    selectClassToBind: string;
+    bindBtn: string;
+    bindingBtn: string;
+    boundSuccess: string;
+    unbindBtn: string;
+    unboundSuccess: string;
+    alreadyBoundBadge: string;
+    ctaPrepLesson: string;
+    ctaStartTutor: string;
+    selectorTitle: string;
+    selectorSubtitle: string;
+    selectorNone: string;
+    selectorBoundGroup: string;
+    selectorCatalogGroup: string;
+    selectorTextbookLabel: string;
+    selectorChapterLabel: string;
+    selectorClear: string;
+    selectorApplyMetaHint: string;
+    knowledgePointsLabel: string;
+    knowledgePointsPlaceholder: string;
+    alignedBadge: string;
   };
 }

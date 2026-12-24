@@ -8,6 +8,7 @@ import {
   HeartHandshake,
   KeyRound,
   LayoutDashboard,
+  Library,
   LogOut,
   Megaphone,
   Menu,
@@ -105,6 +106,7 @@ export function AppShell({
     role === "teacher"
       ? [
           { id: "overview", label: t.nav.teacher.overview, icon: <LayoutDashboard className="h-4 w-4 shrink-0" /> },
+          { id: "textbooks", label: t.nav.teacher.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
           { id: "lesson-prep", label: t.nav.teacher.lessonPrep, icon: <BookOpen className="h-4 w-4 shrink-0" /> },
           { id: "classes", label: t.nav.teacher.classes, icon: <Users className="h-4 w-4 shrink-0" /> },
           { id: "grading", label: t.nav.teacher.grading, icon: <ClipboardCheck className="h-4 w-4 shrink-0" /> },
@@ -114,6 +116,7 @@ export function AppShell({
       : role === "student"
         ? [
             { id: "overview", label: t.nav.student.overview, icon: <Calendar className="h-4 w-4 shrink-0" /> },
+            { id: "textbooks", label: t.nav.student.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
             { id: "homework", label: t.nav.student.homework, icon: <ClipboardCheck className="h-4 w-4 shrink-0" /> },
             { id: "mistakes", label: t.nav.student.mistakes, icon: <BookOpen className="h-4 w-4 shrink-0" /> },
             { id: "ai-tutor", label: t.nav.student.aiTutor, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
@@ -121,6 +124,7 @@ export function AppShell({
           ]
         : [
             { id: "overview", label: t.nav.parent.overview, icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
+            { id: "textbooks", label: t.nav.parent.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
             { id: "weekly-reports", label: t.nav.parent.weeklyReports, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
             { id: "attendance", label: t.nav.parent.attendanceNotices, icon: <Calendar className="h-4 w-4 shrink-0" /> },
             { id: "communication", label: t.nav.parent.communication, icon: <MessageSquareHeart className="h-4 w-4 shrink-0" /> },

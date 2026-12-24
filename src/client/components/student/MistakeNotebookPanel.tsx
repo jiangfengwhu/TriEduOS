@@ -29,6 +29,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 
 interface MistakeNotebookPanelProps {
@@ -53,6 +54,8 @@ export function MistakeNotebookPanel({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [subject, setSubject] = useState("");
   const [knowledgePoint, setKnowledgePoint] = useState("");
+  const [textbookId, setTextbookId] = useState<string | null>(null);
+  const [chapterId, setChapterId] = useState<string | null>(null);
   const [questionText, setQuestionText] = useState("");
   const [studentAnswer, setStudentAnswer] = useState("");
   const [correctAnswer, setCorrectAnswer] = useState("");
@@ -101,6 +104,8 @@ export function MistakeNotebookPanel({
     setNotice(null);
     try {
       await createStudentMistake({
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
         subject: subject.trim(),
         knowledgePoint: knowledgePoint.trim(),
         questionText: questionText.trim(),
@@ -112,6 +117,8 @@ export function MistakeNotebookPanel({
       });
       setSubject("");
       setKnowledgePoint("");
+      setTextbookId(null);
+      setChapterId(null);
       setQuestionText("");
       setStudentAnswer("");
       setCorrectAnswer("");
@@ -307,6 +314,26 @@ export function MistakeNotebookPanel({
             onSubmit={handleCreateMistake}
             className="mt-4 grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4 sm:grid-cols-2"
           >
+            <div className="sm:col-span-2">
+              <TextbookChapterSelector
+                compact
+                textbookId={textbookId}
+                chapterId={chapterId}
+                onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
+                  setTextbookId(nextTbId);
+                  setChapterId(nextChId);
+                  if (textbook) {
+                    setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
+                  }
+                  if (chapter) {
+                    setKnowledgePoint(
+                      chapter.keyPoints[0] ??
+                        (locale === "en" ? chapter.titleEn : chapter.titleZh),
+                    );
+                  }
+                }}
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold text-slate-700">
                 {t.student.mistakeSubjectLabel}
@@ -583,6 +610,11 @@ export function MistakeNotebookPanel({
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
                       {mst.knowledgePoint}
                     </span>
+                    {(mst.textbookTitle || mst.chapterTitle) && (
+                      <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                        {[mst.textbookTitle, mst.chapterTitle].filter(Boolean).join(" · ")}
+                      </span>
+                    )}
                   </div>
                   <select
                     value={mst.masteryStatus}

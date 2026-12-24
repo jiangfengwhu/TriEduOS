@@ -14,6 +14,7 @@ import type {
   Locale,
   ParentWeeklyReportMetrics,
   PracticeQuestionItem,
+  TextbookContextSummary,
 } from "../../shared/types";
 import type { AIProviderRegistry } from "./registry";
 
@@ -52,7 +53,7 @@ function stageName(stage: K12Stage, locale: Locale): string {
 }
 
 function buildFallbackLessonPlan(
-  req: GenerateLessonPlanRequest,
+  req: GenerateLessonPlanRequest & { textbookContext?: TextbookContextSummary | null },
   locale: Locale,
 ): Omit<GenerateLessonPlanResponse["draft"], "aiProvider" | "aiModel"> {
   const duration = Math.min(240, Math.max(15, Number(req.durationMinutes) || 45));
@@ -61,6 +62,14 @@ function buildFallbackLessonPlan(
   const practice = Math.max(10, Math.round(duration * 0.33));
   const summary = Math.max(5, duration - warmup - explore - practice);
   const stageLabel = stageName(req.stage, locale);
+  const tb = req.textbookContext ?? null;
+  const tbTagEn = tb
+    ? ` [${tb.regionNameEn} · ${tb.editionName} (${tb.publisher})]`
+    : "";
+  const tbTagZh = tb
+    ? `【${tb.regionNameZh} · ${tb.editionName}（${tb.publisher}）】`
+    : "";
+  const tbKeyPoints = tb?.keyPoints && tb.keyPoints.length > 0 ? tb.keyPoints : null;
 
   if (locale === "en") {
     return {
@@ -70,15 +79,22 @@ function buildFallbackLessonPlan(
       subject: req.subject.trim(),
       topic: req.topic.trim(),
       durationMinutes: duration,
+      textbookId: tb?.textbookId ?? req.textbookId ?? null,
+      chapterId: tb?.chapterId ?? req.chapterId ?? null,
+      textbookTitle: tb ? tb.titleEn : null,
+      chapterTitle: tb?.chapterTitleEn ? `${tb.chapterCode ? `${tb.chapterCode} ` : ""}${tb.chapterTitleEn}` : null,
       objectives: [
-        `Understand the core concepts and principles of "${req.topic}" aligned with ${stageLabel} Grade ${req.gradeLevel} ${req.subject} standards.`,
+        ...(tb?.learningObjectives ? [`Aligned with ${tb.titleEn}: ${tb.learningObjectives}`] : []),
+        `Understand the core concepts and principles of "${req.topic}"${tbTagEn} aligned with ${stageLabel} Grade ${req.gradeLevel} ${req.subject} standards.`,
         `Apply structured reasoning and step-by-step methods to solve representative ${req.subject} tasks.`,
         `Transfer concepts of "${req.topic}" to real-world problem scenarios and reflect on common misconceptions.`,
-      ],
-      keyPoints: [
-        `Core definition, structure, and representation of ${req.topic}`,
-        `Standard problem-solving workflow and verification steps`,
-      ],
+      ].slice(0, 3),
+      keyPoints: tbKeyPoints
+        ? tbKeyPoints
+        : [
+            `Core definition, structure, and representation of ${req.topic}`,
+            `Standard problem-solving workflow and verification steps`,
+          ],
       difficultPoints: [
         `Distinguishing edge cases and avoiding common conceptual traps in ${req.topic}`,
         `Synthesizing multiple concepts to tackle open-ended application prompts`,
@@ -134,15 +150,22 @@ function buildFallbackLessonPlan(
     subject: req.subject.trim(),
     topic: req.topic.trim(),
     durationMinutes: duration,
+    textbookId: tb?.textbookId ?? req.textbookId ?? null,
+    chapterId: tb?.chapterId ?? req.chapterId ?? null,
+    textbookTitle: tb ? tb.titleZh : null,
+    chapterTitle: tb?.chapterTitleZh ? `${tb.chapterCode ? `${tb.chapterCode} ` : ""}${tb.chapterTitleZh}` : null,
     objectives: [
-      `理解${stageLabel}${req.gradeLevel}年级${req.subject}「${req.topic}」的核心概念与基本规律。`,
+      ...(tb?.learningObjectives ? [`紧扣${tbTagZh}课标目标：${tb.learningObjectives}`] : []),
+      `理解${tbTagZh}${stageLabel}${req.gradeLevel}年级${req.subject}「${req.topic}」的核心概念与基本规律。`,
       `掌握「${req.topic}」的典型解题思路与规范表达，能够独立完成基础及变式训练。`,
       `结合生活或跨学科情境运用「${req.topic}」进行建模分析，提升核心素养与迁移能力。`,
-    ],
-    keyPoints: [
-      `「${req.topic}」的核心定义、内在逻辑与典型表示方法`,
-      `标准解题步骤拆解与结果检验方法`,
-    ],
+    ].slice(0, 3),
+    keyPoints: tbKeyPoints
+      ? tbKeyPoints
+      : [
+          `「${req.topic}」的核心定义、内在逻辑与典型表示方法`,
+          `标准解题步骤拆解与结果检验方法`,
+        ],
     difficultPoints: [
       `在变式情境中准确识别「${req.topic}」的隐含条件与易错点`,
       `综合运用多个知识点解决开放性探究问题`,
@@ -193,11 +216,12 @@ function buildFallbackLessonPlan(
 
 export async function generateStructuredLessonPlan(
   registry: AIProviderRegistry,
-  req: GenerateLessonPlanRequest,
+  req: GenerateLessonPlanRequest & { textbookContext?: TextbookContextSummary | null },
 ): Promise<GenerateLessonPlanResponse> {
   const locale: Locale = req.locale === "en" ? "en" : "zh-CN";
   const duration = Math.min(240, Math.max(15, Number(req.durationMinutes) || 45));
   const fallback = buildFallbackLessonPlan(req, locale);
+  const tb = req.textbookContext ?? null;
 
   const systemPrompt =
     locale === "en"
@@ -207,6 +231,17 @@ export async function generateStructuredLessonPlan(
   const userPrompt = [
     `Create a structured K12 lesson plan as JSON:`,
     `- Stage: ${req.stage}, Grade: ${req.gradeLevel}, Subject: ${req.subject}, Topic: ${req.topic}, Duration: ${duration} minutes.`,
+    tb
+      ? `- Regional Textbook: ${tb.regionNameZh} (${tb.regionNameEn}), ${tb.titleZh} [${tb.editionName}, ${tb.publisher}, ${tb.revisionYear} rev., school system: ${tb.schoolSystem}]`
+      : "",
+    tb?.chapterTitleZh
+      ? `- Textbook Chapter: ${tb.chapterCode ?? ""} ${tb.chapterTitleZh} (${tb.chapterTitleEn ?? ""})`
+      : "",
+    tb?.learningObjectives ? `- Chapter Learning Objectives: ${tb.learningObjectives}` : "",
+    tb?.keyPoints?.length ? `- Core Knowledge Points: ${tb.keyPoints.join(" / ")}` : "",
+    tb?.chapterCurriculumStandard || tb?.curriculumStandardZh
+      ? `- Curriculum Standard: ${tb.chapterCurriculumStandard || tb.curriculumStandardZh}`
+      : "",
     req.additionalContext ? `- Teacher notes / context: ${req.additionalContext}` : "",
     `JSON schema:`,
     `{`,
@@ -400,10 +435,11 @@ function buildFallbackAssignment(
 
 export async function generateStructuredAssignmentContent(
   registry: AIProviderRegistry,
-  req: GenerateAssignmentAIRequest,
+  req: GenerateAssignmentAIRequest & { textbookContext?: TextbookContextSummary | null },
 ): Promise<GenerateAssignmentAIResponse> {
   const locale: Locale = req.locale === "en" ? "en" : "zh-CN";
   const fallback = buildFallbackAssignment(req, locale);
+  const tb = req.textbookContext ?? null;
 
   const systemPrompt =
     locale === "en"
@@ -413,8 +449,18 @@ export async function generateStructuredAssignmentContent(
   const userPrompt = [
     `Generate a K12 ${req.assignmentType === "quiz" ? "quiz" : "homework assignment"} as JSON:`,
     `- Grade: ${req.gradeLevel}, Subject: ${req.subject}, Topic: ${req.topic}, Questions: ${req.questionCount ?? 3}, Max Score: ${req.maxScore ?? 100}.`,
+    tb
+      ? `- Regional Textbook Alignment: ${tb.regionNameZh} ${tb.titleZh} (${tb.editionName}, ${tb.publisher})${tb.chapterTitleZh ? ` — ${tb.chapterCode ?? ""} ${tb.chapterTitleZh}` : ""}`
+      : "",
+    tb?.keyPoints?.length
+      ? `- Target Knowledge Points: ${tb.keyPoints.join(" / ")}`
+      : req.knowledgePoints?.length
+        ? `- Target Knowledge Points: ${req.knowledgePoints.join(" / ")}`
+        : "",
     `Schema: {"titleZh":"string","titleEn":"string","descriptionZh":"string","descriptionEn":"string","questions":[{"id":"q_1","prompt":"string","points":number,"type":"short-answer"|"multiple-choice"|"problem-solving","answerKey":"string"}],"rubric":[{"criterion":"string","maxPoints":number,"description":"string"}]}`,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const aiResponse = await registry.chat({
     provider: req.provider,
@@ -645,6 +691,7 @@ export interface TargetedPracticeAIContext {
   correctAnswer?: string;
   errorReason?: string;
   questionCount?: number;
+  textbookContext?: TextbookContextSummary | null;
   provider?: AIProviderId;
   model?: string;
   apiKey?: string;
@@ -784,6 +831,9 @@ export async function generateTargetedPracticeQuestions(
     ctx.studentAnswer ? `- Student's Wrong Answer: ${ctx.studentAnswer}` : "",
     ctx.correctAnswer ? `- Correct Answer: ${ctx.correctAnswer}` : "",
     ctx.errorReason ? `- Error Reason: ${ctx.errorReason}` : "",
+    ctx.textbookContext
+      ? `- Regional Curriculum Alignment: ${ctx.textbookContext.regionNameZh} ${ctx.textbookContext.titleZh} (${ctx.textbookContext.editionName})${ctx.textbookContext.chapterTitleZh ? ` — ${ctx.textbookContext.chapterTitleZh}` : ""}`
+      : "",
     `JSON schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`,
   ]
     .filter(Boolean)
@@ -888,12 +938,16 @@ export interface SocraticTutorAIResult {
 
 function buildFallbackSocraticReply(ctx: SocraticTutorAIContext, locale: Locale): string {
   const topic = ctx.subject || (locale === "en" ? "this topic" : "当前知识点");
+  const curriculumLine = ctx.contextSummary
+    .split("\n")
+    .find((line) => line.startsWith("Regional Textbook:") || line.startsWith("Textbook Chapter:"));
   if (locale === "en") {
     const stepText = ctx.requestHint
       ? `Here is a Level-${ctx.hintLevel} Socratic hint to nudge you forward without giving away the final answer:`
       : `Great question! Let's work through ${topic} together step by step instead of jumping straight to the final answer:`;
     return [
       stepText,
+      ...(curriculumLine ? [`> ${curriculumLine}`] : []),
       "",
       `1. **Spot the Knowns**: From your message ("${ctx.studentMessage.slice(0, 70)}"), what key condition or quantity is already given?`,
       `2. **Connect the Rule**: Which core definition or formula in ${topic} links the knowns to what you need to find?`,
@@ -907,6 +961,7 @@ function buildFallbackSocraticReply(ctx: SocraticTutorAIContext, locale: Locale)
 
   return [
     stepText,
+    ...(curriculumLine ? [`> 已对齐教材上下文：${curriculumLine}`] : []),
     "",
     `1. **圈出已知条件**：结合你刚才提到的「${ctx.studentMessage.slice(0, 48)}」，题目里最关键的已知条件或限制是什么？`,
     `2. **联想核心规律**：在「${topic}」中，哪一条定义、性质或公式正好把已知条件和目标联系起来？`,

@@ -205,6 +205,11 @@ export interface AssignmentItem {
   feedback?: string | null;
   submittedCount?: number;
   totalStudents?: number;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  textbookTitle?: string | null;
+  chapterTitle?: string | null;
+  knowledgePoints?: string[];
 }
 
 export interface AttendanceItem {
@@ -298,6 +303,10 @@ export interface LessonPlanItem {
   notes: string;
   aiProvider?: string | null;
   aiModel?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  textbookTitle?: string | null;
+  chapterTitle?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -310,6 +319,8 @@ export interface GenerateLessonPlanRequest extends AIRequestProviderConfig {
   topic: string;
   durationMinutes?: number;
   additionalContext?: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
 }
 
 export interface GenerateLessonPlanResponse {
@@ -335,6 +346,8 @@ export interface CreateLessonPlanRequest {
   notes?: string;
   aiProvider?: string | null;
   aiModel?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
 }
 
 export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
@@ -352,6 +365,9 @@ export interface CreateAssignmentRequest {
   attachmentKey?: string | null;
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
+  textbookId?: string | null;
+  chapterId?: string | null;
+  knowledgePoints?: string[];
 }
 
 export type UpdateAssignmentRequest = Partial<CreateAssignmentRequest>;
@@ -364,6 +380,9 @@ export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
   assignmentType?: "homework" | "quiz";
   questionCount?: number;
   maxScore?: number;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  knowledgePoints?: string[];
 }
 
 export interface GenerateAssignmentAIResponse {
@@ -646,6 +665,10 @@ export interface MistakeNotebookItem {
   sourceType: "manual" | "submission";
   practiceCount: number;
   lastPracticedAt: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  textbookTitle?: string | null;
+  chapterTitle?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -655,6 +678,8 @@ export interface CreateMistakeRequest {
   courseId?: string | null;
   assignmentId?: string | null;
   submissionId?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
   subject: string;
   knowledgePoint: string;
   questionText: string;
@@ -667,6 +692,8 @@ export interface CreateMistakeRequest {
 }
 
 export interface UpdateMistakeRequest {
+  textbookId?: string | null;
+  chapterId?: string | null;
   subject?: string;
   knowledgePoint?: string;
   questionText?: string;
@@ -739,6 +766,11 @@ export interface TutorSessionItem {
   classId: string | null;
   assignmentId: string | null;
   mistakeId: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  textbookTitle?: string | null;
+  chapterTitle?: string | null;
+  knowledgePoint?: string;
   locale: Locale;
   aiProvider: string | null;
   aiModel: string | null;
@@ -770,6 +802,9 @@ export interface CreateTutorSessionRequest {
   classId?: string | null;
   assignmentId?: string | null;
   mistakeId?: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  knowledgePoint?: string;
   locale?: Locale;
 }
 
@@ -1057,4 +1092,115 @@ export interface SendHomeSchoolThreadMessageRequest {
   body: string;
   classId?: string | null;
 }
+
+// -------------------- Phase 5: Built-in K12 Textbook & Regional Curriculum System --------------------
+
+export type SchoolSystem = "6-3" | "5-4" | "unified";
+
+export interface CurriculumRegionItem {
+  code: string;
+  nameZh: string;
+  nameEn: string;
+  defaultSchoolSystem: string;
+  stageNoteZh: string;
+  stageNoteEn: string;
+  descriptionZh: string;
+  descriptionEn: string;
+  textbookCount: number;
+  subjectCount: number;
+}
+
+export interface TextbookSummary {
+  id: string;
+  regionCode: string;
+  regionNameZh: string;
+  regionNameEn: string;
+  stage: K12Stage;
+  schoolSystem: SchoolSystem;
+  gradeLevel: number;
+  semester: string;
+  semesterEn: string;
+  subjectCode: string;
+  subjectZh: string;
+  subjectEn: string;
+  titleZh: string;
+  titleEn: string;
+  editionName: string;
+  publisher: string;
+  revisionYear: number;
+  curriculumStandardZh: string;
+  curriculumStandardEn: string;
+  chapterCount: number;
+}
+
+export interface TextbookChapterNode {
+  id: string;
+  textbookId: string;
+  parentId: string | null;
+  sortOrder: number;
+  nodeType: "unit" | "section";
+  code: string;
+  titleZh: string;
+  titleEn: string;
+  learningObjectives: string;
+  keyPoints: string[];
+  curriculumStandard: string;
+  children: TextbookChapterNode[];
+}
+
+export interface TextbookDetailResponse {
+  textbook: TextbookSummary;
+  chapters: TextbookChapterNode[];
+}
+
+export interface ClassTextbookBindingItem {
+  id: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  gradeLevel: number;
+  stage: K12Stage;
+  subjectCode: string;
+  subjectZh: string;
+  textbookId: string;
+  note: string;
+  updatedAt: string;
+  textbook: TextbookSummary;
+}
+
+export interface UpsertClassTextbookBindingRequest {
+  classId: string;
+  textbookId: string;
+  subjectCode?: string;
+  note?: string;
+}
+
+export interface TextbookContextSummary {
+  textbookId: string;
+  regionCode: string;
+  regionNameZh: string;
+  regionNameEn: string;
+  schoolSystem: SchoolSystem;
+  stage: K12Stage;
+  gradeLevel: number;
+  semester: string;
+  subjectCode: string;
+  subjectZh: string;
+  subjectEn: string;
+  titleZh: string;
+  titleEn: string;
+  editionName: string;
+  publisher: string;
+  revisionYear: number;
+  curriculumStandardZh: string;
+  curriculumStandardEn: string;
+  chapterId?: string | null;
+  chapterCode?: string;
+  chapterTitleZh?: string;
+  chapterTitleEn?: string;
+  learningObjectives?: string;
+  keyPoints?: string[];
+  chapterCurriculumStandard?: string;
+}
+
 
