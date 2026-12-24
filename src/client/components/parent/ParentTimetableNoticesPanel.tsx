@@ -1,8 +1,8 @@
-import { Calendar, CalendarCheck, CheckCircle2, Megaphone, Pin } from "lucide-react";
+import { Calendar, CalendarCheck, CheckCircle2, Download, Megaphone, Pin } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { DayOfWeek, ParentChildHubResponse } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { acknowledgeAnnouncement } from "../../lib/api";
+import { acknowledgeAnnouncement, buildStorageDownloadUrl } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -314,16 +314,36 @@ export function ParentTimetableNoticesPanel({
                       <h3 className="text-sm font-semibold text-slate-900">
                         {pick(ann.titleZh, ann.titleEn)}
                       </h3>
-                      {ann.isPinned && (
-                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
-                          <Pin className="h-3 w-3" />
-                          {t.teacher.annPinnedBadge}
-                        </span>
-                      )}
+                      <div className="flex shrink-0 items-center gap-1">
+                        {ann.updatedAt && (
+                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                            {t.loop7.announcementUpdatedBadge}
+                          </span>
+                        )}
+                        {ann.isPinned && (
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                            <Pin className="h-3 w-3" />
+                            {t.teacher.annPinnedBadge}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <p className="mt-1 text-xs leading-relaxed text-slate-600">
                       {pick(ann.bodyZh, ann.bodyEn)}
                     </p>
+                    {ann.attachmentKey && (
+                      <div className="mt-2">
+                        <a
+                          href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-50"
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
+                        </a>
+                      </div>
+                    )}
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[11px] text-slate-400 tabular-nums">
                         {pick(ann.authorName, ann.authorNameEn)} ·{" "}

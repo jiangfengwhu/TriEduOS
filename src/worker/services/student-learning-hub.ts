@@ -382,11 +382,12 @@ export class StudentLearningHubService {
     if (classIds.length === 0) return [];
 
     const placeholders = classIds.map(() => "?").join(", ");
+    const nowIso = new Date().toISOString();
     const rows = await db
       .prepare(
         `SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
                 a.assignment_type, a.attachment_key, a.questions_json, a.rubric_json,
-                a.due_at, a.max_score, a.status,
+                a.due_at, a.publish_at, a.max_score, a.status,
                 a.textbook_id, a.chapter_id, a.knowledge_points_json,
                 tb.title_zh AS textbook_title, tb.title_en AS textbook_title_en, ch.title_zh AS chapter_title, ch.title_en AS chapter_title_en,
                 sc.name_zh AS course_name_zh, sc.name_en AS course_name_en,
@@ -395,7 +396,7 @@ export class StudentLearningHubService {
                 s.rubric_scores_json AS submission_rubric_scores_json,
                 s.attachment_key AS submission_attachment_key, s.status AS submission_status,
                 s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
-                s.submitted_at, s.graded_at
+                s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count
          FROM assignments a
          JOIN subjects_courses sc ON sc.id = a.course_id
          JOIN grades_classes gc ON gc.id = a.class_id
@@ -404,12 +405,11 @@ export class StudentLearningHubService {
          LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ?
          WHERE a.class_id IN (${placeholders})
            AND a.status != 'draft'
+           AND (a.publish_at IS NULL OR a.publish_at <= ?)
          ORDER BY a.due_at ASC, a.created_at DESC`,
       )
-      .bind(student.id, ...classIds)
+      .bind(student.id, ...classIds, nowIso)
       .all<StudentAssignmentRow>();
-
-    const nowIso = new Date().toISOString();
 
     const importedCountsRows = await db
       .prepare(
@@ -450,6 +450,7 @@ export class StudentLearningHubService {
         questions: safeParseJson<AssignmentQuestion[]>(row.questions_json, []),
         rubric: safeParseJson<AssignmentRubricItem[]>(row.rubric_json, []),
         dueAt: row.due_at,
+        publishAt: row.publish_at ?? null,
         maxScore: row.max_score,
         status: row.status,
         submissionId: row.submission_id ?? null,
@@ -460,6 +461,9 @@ export class StudentLearningHubService {
         submissionStatus: subStatus,
         score: row.score ?? null,
         feedback: row.feedback ?? null,
+        returnedAt: row.returned_at ?? null,
+        returnReason: row.return_reason ?? null,
+        revisionCount: row.revision_count ?? 0,
         aiSuggestedScore: row.ai_suggested_score ?? null,
         aiFeedback: safeParseJson<AIGradeSuggestion | null>(row.ai_feedback_json, null),
         submittedAt: row.submitted_at ?? null,
@@ -507,9 +511,9 @@ export class StudentLearningHubService {
 
     const db = this.requireDb();
     const asg = await db
-      .prepare("SELECT id, class_id, status, due_at FROM assignments WHERE id = ? LIMIT 1")
+      .prepare("SELECT id, class_id, status, due_at, publish_at FROM assignments WHERE id = ? LIMIT 1")
       .bind(assignmentId)
-      .first<{ id: string; class_id: string; status: string; due_at: string }>();
+      .first<{ id: string; class_id: string; status: string; due_at: string; publish_at: string | null }>();
 
     if (!asg) {
       throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
@@ -520,16 +524,17 @@ export class StudentLearningHubService {
       throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
     }
 
-    if (asg.status !== "published") {
+    const now = new Date().toISOString();
+    if (asg.status !== "published" || (asg.publish_at && asg.publish_at > now)) {
       throw new WorkbenchError(400, "ASSIGNMENT_NOT_OPEN", "Assignment is not open for submission");
     }
 
     const existing = await db
       .prepare(
-        "SELECT id, status, attachment_key FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+        "SELECT id, status, attachment_key, revision_count FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
       )
       .bind(assignmentId, student.id)
-      .first<{ id: string; status: string; attachment_key: string | null }>();
+      .first<{ id: string; status: string; attachment_key: string | null; revision_count: number }>();
 
     if (existing && existing.status === "graded") {
       throw new WorkbenchError(
@@ -539,23 +544,28 @@ export class StudentLearningHubService {
       );
     }
 
-    const now = new Date().toISOString();
     const isLate = Boolean(asg.due_at && now > asg.due_at);
     const status = isLate ? "late" : "submitted";
     const id = existing?.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
     const nextAttachmentKey =
       input.attachmentKey === undefined ? (existing?.attachment_key ?? null) : input.attachmentKey;
+    const nextRevisionCount =
+      existing && existing.status === "returned"
+        ? (existing.revision_count ?? 0) + 1
+        : (existing?.revision_count ?? 0);
 
     await db
       .prepare(
-        `INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, attachment_key, status, submitted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO submissions (id, assignment_id, student_user_id, content, answers_json, attachment_key, status, submitted_at, revision_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
            content = excluded.content,
            answers_json = excluded.answers_json,
            attachment_key = excluded.attachment_key,
            status = excluded.status,
-           submitted_at = excluded.submitted_at`,
+           submitted_at = excluded.submitted_at,
+           returned_at = NULL,
+           revision_count = excluded.revision_count`,
       )
       .bind(
         id,
@@ -566,6 +576,7 @@ export class StudentLearningHubService {
         nextAttachmentKey,
         status,
         now,
+        nextRevisionCount,
       )
       .run();
 
@@ -573,6 +584,7 @@ export class StudentLearningHubService {
       .prepare(
         `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.attachment_key,
                 s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+                s.returned_at, s.return_reason, s.revision_count,
                 s.ai_suggested_score, s.ai_feedback_json,
                 u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
          FROM submissions s
@@ -598,6 +610,99 @@ export class StudentLearningHubService {
       status: row!.status,
       submittedAt: row!.submitted_at,
       gradedAt: row!.graded_at,
+      returnedAt: row!.returned_at ?? null,
+      returnReason: row!.return_reason ?? null,
+      revisionCount: row!.revision_count ?? 0,
+      aiSuggestedScore: row!.ai_suggested_score ?? null,
+      aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
+    };
+  }
+
+  async unsubmitAssignment(
+    student: AuthUser,
+    assignmentId: string,
+  ): Promise<SubmissionItem & { quizAnswers: QuizAnswerItem[] }> {
+    this.ensureStudent(student);
+    const db = this.requireDb();
+
+    const asg = await db
+      .prepare("SELECT id, class_id, status FROM assignments WHERE id = ? LIMIT 1")
+      .bind(assignmentId)
+      .first<{ id: string; class_id: string; status: string }>();
+
+    if (!asg) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
+    }
+
+    const enrolled = await this.isEnrolledInClass(student.id, asg.class_id);
+    if (!enrolled) {
+      throw new WorkbenchError(403, "FORBIDDEN", "You are not enrolled in this class");
+    }
+
+    const existing = await db
+      .prepare(
+        "SELECT id, status FROM submissions WHERE assignment_id = ? AND student_user_id = ? LIMIT 1",
+      )
+      .bind(assignmentId, student.id)
+      .first<{ id: string; status: string }>();
+
+    if (!existing) {
+      throw new WorkbenchError(404, "NOT_FOUND", "Submission not found");
+    }
+    if (existing.status === "graded") {
+      throw new WorkbenchError(
+        409,
+        "ALREADY_GRADED",
+        "Graded submissions cannot be unsubmitted",
+      );
+    }
+    if (existing.status !== "submitted" && existing.status !== "late") {
+      throw new WorkbenchError(
+        400,
+        "CANNOT_UNSUBMIT",
+        "Only submitted or late submissions can be unsubmitted",
+      );
+    }
+
+    await db
+      .prepare(
+        "UPDATE submissions SET status = 'pending', submitted_at = NULL WHERE id = ?",
+      )
+      .bind(existing.id)
+      .run();
+
+    const row = await db
+      .prepare(
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.content, s.answers_json, s.attachment_key,
+                s.score, s.feedback, s.status, s.submitted_at, s.graded_at,
+                s.returned_at, s.return_reason, s.revision_count,
+                s.ai_suggested_score, s.ai_feedback_json,
+                u.display_name AS student_name, u.display_name_en AS student_name_en, u.email AS student_email
+         FROM submissions s
+         JOIN users u ON u.id = s.student_user_id
+         WHERE s.id = ? LIMIT 1`,
+      )
+      .bind(existing.id)
+      .first<SubmissionWithAnswersRow>();
+
+    return {
+      id: row!.id,
+      assignmentId: row!.assignment_id,
+      studentUserId: row!.student_user_id,
+      studentName: row!.student_name,
+      studentNameEn: row!.student_name_en,
+      studentEmail: row!.student_email,
+      content: row!.content,
+      quizAnswers: safeParseJson<QuizAnswerItem[]>(row!.answers_json, []),
+      attachmentKey: row!.attachment_key ?? null,
+      score: row!.score,
+      feedback: row!.feedback,
+      status: row!.status,
+      submittedAt: row!.submitted_at,
+      gradedAt: row!.graded_at,
+      returnedAt: row!.returned_at ?? null,
+      returnReason: row!.return_reason ?? null,
+      revisionCount: row!.revision_count ?? 0,
       aiSuggestedScore: row!.ai_suggested_score ?? null,
       aiFeedback: safeParseJson<AIGradeSuggestion | null>(row!.ai_feedback_json, null),
     };
@@ -703,6 +808,7 @@ export class StudentLearningHubService {
       .prepare(
         `SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
                 an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
+                an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
                 u.display_name AS author_name, u.display_name_en AS author_name_en
          FROM announcements an
          JOIN users u ON u.id = an.author_user_id
@@ -731,6 +837,11 @@ export class StudentLearningHubService {
         authorName: row.author_name,
         authorNameEn: row.author_name_en,
         publishedAt: row.published_at,
+        updatedAt: row.updated_at ?? null,
+        lastRemindedAt: row.last_reminded_at ?? null,
+        attachmentKey: row.attachment_key ?? null,
+        attachmentName: row.attachment_name ?? null,
+        attachmentMime: row.attachment_mime ?? null,
       }));
   }
 
@@ -1512,7 +1623,7 @@ export class StudentLearningHubService {
     if (input.assignmentId) {
       const asg = await db
         .prepare(
-          `SELECT a.id, a.class_id, a.title_zh, a.status, a.textbook_id, a.chapter_id, sc.name_zh AS course_name_zh
+          `SELECT a.id, a.class_id, a.title_zh, a.status, a.publish_at, a.textbook_id, a.chapter_id, sc.name_zh AS course_name_zh
            FROM assignments a
            JOIN subjects_courses sc ON sc.id = a.course_id
            WHERE a.id = ? LIMIT 1`,
@@ -1523,11 +1634,13 @@ export class StudentLearningHubService {
           class_id: string;
           title_zh: string;
           status: string;
+          publish_at: string | null;
           textbook_id: string | null;
           chapter_id: string | null;
           course_name_zh: string;
         }>();
-      if (!asg || asg.status === "draft") {
+      const nowIso = new Date().toISOString();
+      if (!asg || asg.status === "draft" || (asg.publish_at && asg.publish_at > nowIso)) {
         throw new WorkbenchError(404, "NOT_FOUND", "Assignment not found");
       }
       const enrolled = await this.isEnrolledInClass(student.id, asg.class_id);
@@ -2057,13 +2170,17 @@ interface StudentAssignmentRow {
   submission_answers_json: string | null;
   submission_rubric_scores_json?: string | null;
   submission_attachment_key: string | null;
-  submission_status: "pending" | "submitted" | "graded" | "late" | null;
+  submission_status: "pending" | "submitted" | "graded" | "late" | "returned" | null;
   score: number | null;
   feedback: string | null;
   ai_suggested_score: number | null;
   ai_feedback_json: string | null;
   submitted_at: string | null;
   graded_at: string | null;
+  returned_at?: string | null;
+  return_reason?: string | null;
+  revision_count?: number | null;
+  publish_at?: string | null;
   textbook_id?: string | null;
   chapter_id?: string | null;
   textbook_title?: string | null;
@@ -2085,9 +2202,12 @@ interface SubmissionWithAnswersRow {
   attachment_key: string | null;
   score: number | null;
   feedback: string | null;
-  status: "pending" | "submitted" | "graded" | "late";
+  status: "pending" | "submitted" | "graded" | "late" | "returned";
   submitted_at: string | null;
   graded_at: string | null;
+  returned_at?: string | null;
+  return_reason?: string | null;
+  revision_count?: number | null;
   ai_suggested_score: number | null;
   ai_feedback_json: string | null;
 }
@@ -2142,6 +2262,11 @@ interface AnnouncementRow {
   priority: "normal" | "important" | "urgent";
   is_pinned: number;
   published_at: string;
+  attachment_key?: string | null;
+  attachment_name?: string | null;
+  attachment_mime?: string | null;
+  updated_at?: string | null;
+  last_reminded_at?: string | null;
   author_name: string;
   author_name_en: string;
 }

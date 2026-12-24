@@ -1,10 +1,13 @@
 import {
+  AlertTriangle,
   BookMarked,
   Camera,
   CheckCircle2,
   ClipboardCheck,
   Download,
   Paperclip,
+  RotateCcw,
+  Save,
   Send,
   Sparkles,
   Trash2,
@@ -17,6 +20,7 @@ import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
   submitStudentAssignment,
+  unsubmitStudentAssignment,
   uploadStorageFile,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
@@ -42,6 +46,7 @@ function buildQuizAnswerMap(asg: StudentAssignmentDetail): Record<string, string
 }
 
 interface StudentAssignmentsPanelProps {
+  currentUserId: string;
   assignments: StudentAssignmentDetail[];
   loading: boolean;
   initialAssignmentId?: string | null;
@@ -57,7 +62,19 @@ interface StudentAssignmentsPanelProps {
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded";
 
+interface LocalDraftPayload {
+  answerText: string;
+  quizAnswers: Record<string, string>;
+  attachmentKey: string | null;
+  savedAt: string;
+}
+
+function draftStorageKey(userId: string, assignmentId: string): string {
+  return `triedu:draft:${userId}:${assignmentId}`;
+}
+
 export function StudentAssignmentsPanel({
+  currentUserId,
   assignments,
   loading,
   initialAssignmentId,
@@ -82,6 +99,9 @@ export function StudentAssignmentsPanel({
   const [uploading, setUploading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
+  const [unsubmitting, setUnsubmitting] = useState(false);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [importingKey, setImportingKey] = useState<string | null>(null);
@@ -90,7 +110,8 @@ export function StudentAssignmentsPanel({
     () =>
       assignments.filter((a) => {
         if (filter === "all") return true;
-        if (filter === "pending") return a.submissionStatus === "pending";
+        if (filter === "pending")
+          return a.submissionStatus === "pending" || a.submissionStatus === "returned";
         if (filter === "submitted")
           return a.submissionStatus === "submitted" || a.submissionStatus === "late";
         return a.submissionStatus === "graded";
@@ -104,16 +125,74 @@ export function StudentAssignmentsPanel({
     filtered[0] ??
     null;
 
-  const hydrateDraftFromAssignment = useCallback((asg: StudentAssignmentDetail) => {
-    setSelectedId(asg.id);
-    setAnswerText(asg.submissionContent || "");
-    setQuizAnswers(buildQuizAnswerMap(asg));
-    setAttachmentKey(asg.submissionAttachmentKey ?? null);
-    setAttachmentSize(null);
-    setAttachmentTouched(false);
-    setNotice(null);
-    setError(null);
-  }, []);
+  const clearLocalDraft = useCallback(
+    (assignmentId: string) => {
+      try {
+        window.localStorage.removeItem(draftStorageKey(currentUserId, assignmentId));
+      } catch {
+        // ignore storage errors
+      }
+      setDraftRestored(false);
+      setDraftSavedAt(null);
+    },
+    [currentUserId],
+  );
+
+  const hydrateDraftFromAssignment = useCallback(
+    (asg: StudentAssignmentDetail) => {
+      setSelectedId(asg.id);
+      let restored = false;
+      if (asg.submissionStatus !== "graded" && typeof window !== "undefined") {
+        try {
+          const raw = window.localStorage.getItem(draftStorageKey(currentUserId, asg.id));
+          if (raw) {
+            const parsed = JSON.parse(raw) as Partial<LocalDraftPayload>;
+            const hasDraftText =
+              typeof parsed.answerText === "string" &&
+              parsed.answerText !== (asg.submissionContent || "");
+            const hasDraftQuiz =
+              parsed.quizAnswers &&
+              typeof parsed.quizAnswers === "object" &&
+              Object.keys(parsed.quizAnswers).length > 0;
+            if (hasDraftText || hasDraftQuiz) {
+              setAnswerText(typeof parsed.answerText === "string" ? parsed.answerText : asg.submissionContent || "");
+              setQuizAnswers(
+                parsed.quizAnswers && typeof parsed.quizAnswers === "object"
+                  ? parsed.quizAnswers
+                  : buildQuizAnswerMap(asg),
+              );
+              setAttachmentKey(
+                parsed.attachmentKey !== undefined
+                  ? parsed.attachmentKey
+                  : (asg.submissionAttachmentKey ?? null),
+              );
+              setAttachmentSize(null);
+              setAttachmentTouched(false);
+              setDraftRestored(true);
+              setDraftSavedAt(typeof parsed.savedAt === "string" ? parsed.savedAt : null);
+              setNotice(null);
+              setError(null);
+              restored = true;
+            }
+          }
+        } catch {
+          // ignore corrupted or unavailable localStorage
+        }
+      }
+      if (!restored) {
+        setAnswerText(asg.submissionContent || "");
+        setQuizAnswers(buildQuizAnswerMap(asg));
+        setAttachmentKey(asg.submissionAttachmentKey ?? null);
+        setAttachmentSize(null);
+        setAttachmentTouched(false);
+        setDraftRestored(false);
+        setDraftSavedAt(null);
+        setNotice(null);
+        setError(null);
+      }
+    },
+    [currentUserId],
+  );
 
   const isDirty = useMemo(() => {
     if (!effectiveSelected || selectedId !== effectiveSelected.id) return false;
@@ -136,6 +215,41 @@ export function StudentAssignmentsPanel({
     attachmentTouched,
     attachmentKey,
     quizAnswers,
+  ]);
+
+  // 500ms debounced anti-loss draft auto-save to localStorage
+  useEffect(() => {
+    if (!effectiveSelected || selectedId !== effectiveSelected.id) return;
+    if (effectiveSelected.submissionStatus === "graded") return;
+    if (!isDirty) return;
+
+    const timer = window.setTimeout(() => {
+      try {
+        const payload: LocalDraftPayload = {
+          answerText,
+          quizAnswers,
+          attachmentKey,
+          savedAt: new Date().toISOString(),
+        };
+        window.localStorage.setItem(
+          draftStorageKey(currentUserId, effectiveSelected.id),
+          JSON.stringify(payload),
+        );
+        setDraftSavedAt(payload.savedAt);
+      } catch {
+        // Silently degrade on QuotaExceededError or private browsing
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    effectiveSelected,
+    selectedId,
+    isDirty,
+    answerText,
+    quizAnswers,
+    attachmentKey,
+    currentUserId,
   ]);
 
   // Handle deep-link from Overview / other panels
@@ -288,6 +402,7 @@ export function StudentAssignmentsPanel({
           ? attachmentKey
           : (effectiveSelected.submissionAttachmentKey ?? undefined),
       });
+      clearLocalDraft(effectiveSelected.id);
       setAttachmentTouched(false);
       setNotice(t.student.submitSuccess);
       await onRefresh();
@@ -295,6 +410,28 @@ export function StudentAssignmentsPanel({
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function handleUnsubmit() {
+    if (!effectiveSelected || unsubmitting) return;
+    const ok = await confirm({
+      title: t.loop7.unsubmitTitle,
+      description: t.loop7.unsubmitDesc,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setUnsubmitting(true);
+    setNotice(null);
+    setError(null);
+    try {
+      await unsubmitStudentAssignment(effectiveSelected.id);
+      setNotice(t.loop7.unsubmitSuccess);
+      await onRefresh();
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUnsubmitting(false);
     }
   }
 
@@ -332,6 +469,9 @@ export function StudentAssignmentsPanel({
     }
     if (status === "late") {
       return { label: t.common.submissionLate, cls: "bg-rose-100 text-rose-700" };
+    }
+    if (status === "returned") {
+      return { label: t.loop7.submissionReturned, cls: "bg-orange-100 text-orange-800" };
     }
     return { label: t.common.submissionPending, cls: "bg-amber-100 text-amber-800" };
   };
@@ -478,6 +618,51 @@ export function StudentAssignmentsPanel({
           {/* Right Detail & Submission Panel */}
           {effectiveSelected && (
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-7">
+              {effectiveSelected.submissionStatus === "returned" && (
+                <div className="mb-4 rounded-xl border border-orange-200 bg-orange-50 p-3.5 text-xs text-orange-900">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold">
+                      <AlertTriangle className="h-4 w-4 text-orange-600" />
+                      {t.loop7.returnedBannerTitle}
+                    </span>
+                    {(effectiveSelected.revisionCount ?? 0) > 0 && (
+                      <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[11px] font-semibold text-orange-800">
+                        {t.loop7.returnedRevisionCount.replace(
+                          "{count}",
+                          String(effectiveSelected.revisionCount),
+                        )}
+                      </span>
+                    )}
+                  </div>
+                  {effectiveSelected.returnReason && (
+                    <p className="mt-1.5 whitespace-pre-wrap rounded-lg bg-white/80 p-2.5 text-orange-950">
+                      {effectiveSelected.returnReason}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {draftRestored && effectiveSelected.submissionStatus !== "graded" && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs text-sky-900">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <Save className="h-3.5 w-3.5 text-sky-600" />
+                    {t.loop7.draftRestoredBanner}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearLocalDraft(effectiveSelected.id);
+                      setAnswerText(effectiveSelected.submissionContent || "");
+                      setQuizAnswers(buildQuizAnswerMap(effectiveSelected));
+                      setAttachmentKey(effectiveSelected.submissionAttachmentKey ?? null);
+                    }}
+                    className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-100"
+                  >
+                    {t.loop7.draftClearBtn}
+                  </button>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
                 <div className="min-w-0 flex-1">
                   <span className="text-xs font-semibold text-emerald-700">
@@ -897,22 +1082,46 @@ export function StudentAssignmentsPanel({
 
               {effectiveSelected.submissionStatus !== "graded" &&
                 effectiveSelected.status === "published" && (
-                  <div className="mt-4 flex justify-end">
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void handleSubmit()}
-                      className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
-                    >
-                      <Send className="h-3.5 w-3.5" />
-                      <span>
-                        {submitting
-                          ? t.student.submittingWork
-                          : effectiveSelected.submissionStatus === "pending"
-                            ? t.student.submitWorkBtn
-                            : t.student.resubmitWorkBtn}
-                      </span>
-                    </button>
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      {draftSavedAt && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+                          <Save className="h-3 w-3 text-emerald-600" />
+                          {t.loop7.draftSavedIndicator}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(effectiveSelected.submissionStatus === "submitted" ||
+                        effectiveSelected.submissionStatus === "late") && (
+                        <button
+                          type="button"
+                          disabled={unsubmitting}
+                          onClick={() => void handleUnsubmit()}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>{t.loop7.unsubmitBtn}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() => void handleSubmit()}
+                        className="btn-3d-emerald inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold text-white disabled:opacity-50"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                        <span>
+                          {submitting
+                            ? t.student.submittingWork
+                            : effectiveSelected.submissionStatus === "returned"
+                              ? t.loop7.resubmitBtn
+                              : effectiveSelected.submissionStatus === "pending"
+                                ? t.student.submitWorkBtn
+                                : t.student.resubmitWorkBtn}
+                        </span>
+                      </button>
+                    </div>
                   </div>
                 )}
             </div>

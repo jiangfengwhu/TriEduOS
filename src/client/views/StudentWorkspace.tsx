@@ -1,4 +1,4 @@
-import { Flame, Sparkles } from "lucide-react";
+import { CheckCircle2, Flame, Link2, Sparkles, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   ClientAISettings,
@@ -16,7 +16,7 @@ import { StudentProgressPanel } from "../components/student/StudentProgressPanel
 import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
 import { useI18n } from "../i18n/context";
-import { fetchStudentHub } from "../lib/api";
+import { fetchStudentHub, joinClassByCode } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { isAbortError } from "../lib/useAsyncResource";
 
@@ -26,6 +26,8 @@ interface StudentWorkspaceProps {
   aiSettings: ClientAISettings;
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
+  pendingJoinCode?: string | null;
+  onConsumeJoinCode?: () => void;
 }
 
 export function StudentWorkspace({
@@ -34,6 +36,8 @@ export function StudentWorkspace({
   aiSettings,
   onRefresh,
   onChangeTab,
+  pendingJoinCode,
+  onConsumeJoinCode,
 }: StudentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
@@ -41,6 +45,36 @@ export function StudentWorkspace({
   const [hubError, setHubError] = useState<string | null>(null);
   const [tutorLaunchContext, setTutorLaunchContext] = useState<TutorLaunchContext | null>(null);
   const [targetAssignmentId, setTargetAssignmentId] = useState<string | null>(null);
+  const [joinCodeInput, setJoinCodeInput] = useState<string>(pendingJoinCode ?? "");
+  const [joiningByLink, setJoiningByLink] = useState(false);
+  const [joinLinkNotice, setJoinLinkNotice] = useState<string | null>(null);
+  const [joinLinkError, setJoinLinkError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (pendingJoinCode) {
+      setJoinCodeInput(pendingJoinCode);
+    }
+  }, [pendingJoinCode]);
+
+  async function handleJoinByLinkCode() {
+    const code = joinCodeInput.trim();
+    if (!code) return;
+    setJoiningByLink(true);
+    setJoinLinkError(null);
+    setJoinLinkNotice(null);
+    try {
+      const res = await joinClassByCode(code);
+      setJoinLinkNotice(
+        `${t.loop7.joinCodeBannerTitle}: ${pick(res.class.className, res.class.classNameEn)}`,
+      );
+      onConsumeJoinCode?.();
+      await handleRefreshAll();
+    } catch (err) {
+      setJoinLinkError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setJoiningByLink(false);
+    }
+  }
 
   const loadHub = useCallback(
     async (signal?: AbortSignal) => {
@@ -154,6 +188,64 @@ export function StudentWorkspace({
 
   return (
     <div className="space-y-5">
+      {/* URL ?joinCode= Auto-Prefill Banner */}
+      {(pendingJoinCode || joinLinkNotice) && (
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3.5 shadow-2xs">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+              <Link2 className="h-4 w-4" />
+            </span>
+            <div>
+              <p className="text-sm font-semibold text-emerald-950">
+                {t.loop7.joinCodeBannerTitle}
+              </p>
+              <p className="text-xs text-emerald-800">{t.loop7.joinCodeBannerDesc}</p>
+              {joinLinkNotice && (
+                <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {joinLinkNotice}
+                </p>
+              )}
+              {joinLinkError && (
+                <p className="mt-1 text-xs font-medium text-rose-600">{joinLinkError}</p>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {pendingJoinCode && (
+              <>
+                <input
+                  type="text"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value)}
+                  className="w-36 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-emerald-900"
+                />
+                <button
+                  type="button"
+                  disabled={joiningByLink || !joinCodeInput.trim()}
+                  onClick={() => void handleJoinByLinkCode()}
+                  className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {joiningByLink ? t.student.joiningClass : t.loop7.joinCodeConfirmBtn}
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setJoinLinkNotice(null);
+                setJoinLinkError(null);
+                onConsumeJoinCode?.();
+              }}
+              className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+              aria-label={t.common.dismiss}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* Compact Motivational Header (Overview only) vs Lightweight Sub-Page Header */}
       {isOverview ? (
         <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--student-soft-border)] bg-white px-5 py-4 shadow-2xs sm:px-6">
@@ -307,6 +399,7 @@ export function StudentWorkspace({
 
       {activeTab === "homework" && (
         <StudentAssignmentsPanel
+          currentUserId={dashboard.currentUser.id}
           assignments={assignments}
           loading={loadingHub}
           initialAssignmentId={targetAssignmentId}

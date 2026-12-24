@@ -1,8 +1,11 @@
 import {
   AlertTriangle,
+  BellRing,
   BookOpen,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
+  CopyPlus,
   Download,
   ExternalLink,
   FileText,
@@ -10,6 +13,7 @@ import {
   Paperclip,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Send,
   Sparkles,
@@ -32,13 +36,16 @@ import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
+  cloneAssignment,
   createClassAssignment,
   deleteAssignment,
   generateAssignmentAI,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
+  remindMissingSubmissions,
   requestAIGradeSuggestion,
+  returnSubmissionForRevision,
   updateAssignment,
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
@@ -66,7 +73,7 @@ interface AssignmentsGradingPanelProps {
   onConsumeLaunchContext?: () => void;
 }
 
-type SubmissionFilter = "all" | "pending" | "graded" | "late";
+type SubmissionFilter = "all" | "pending" | "missing" | "returned" | "graded" | "late";
 
 function defaultDueDateString(daysAhead = 3): string {
   const target = new Date();
@@ -143,6 +150,8 @@ export function AssignmentsGradingPanel({
   const [showBilingualFields, setShowBilingualFields] = useState(false);
   const autoFilledAiTopicRef = useRef("");
   const [dueDate, setDueDate] = useState(() => defaultDueDateString(3));
+  const [publishAtInput, setPublishAtInput] = useState("");
+  const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
   const [maxScore, setMaxScore] = useState(100);
   const [attachmentKey, setAttachmentKey] = useState<string>("");
   const [questions, setQuestions] = useState<AssignmentQuestion[]>([]);
@@ -175,6 +184,15 @@ export function AssignmentsGradingPanel({
   const [gradeNotice, setGradeNotice] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
+  // Loop 7: Clone Modal, Return for Revision Modal, Remind Missing
+  const [cloneSourceAsg, setCloneSourceAsg] = useState<AssignmentItem | null>(null);
+  const [cloneClassIds, setCloneClassIds] = useState<string[]>([]);
+  const [cloningAsg, setCloningAsg] = useState(false);
+  const [returnTargetSub, setReturnTargetSub] = useState<SubmissionItem | null>(null);
+  const [returnReasonInput, setReturnReasonInput] = useState("");
+  const [returningSub, setReturningSub] = useState(false);
+  const [remindingMissing, setRemindingMissing] = useState(false);
+
   // Batch AI Pre-Grade & Batch Confirm State
   const [batchAiProgress, setBatchAiProgress] = useState<{ done: number; total: number } | null>(
     null,
@@ -206,6 +224,8 @@ export function AssignmentsGradingPanel({
     setShowBilingualFields(false);
     autoFilledAiTopicRef.current = "";
     setDueDate(defaultDueDateString(3));
+    setPublishAtInput("");
+    setTargetClassIds([]);
     setMaxScore(100);
     setAttachmentKey("");
     setQuestions([]);
@@ -372,6 +392,8 @@ export function AssignmentsGradingPanel({
     setShowBilingualFields(false);
     autoFilledAiTopicRef.current = "";
     setDueDate(asg.dueAt.slice(0, 10));
+    setPublishAtInput(asg.publishAt ? asg.publishAt.slice(0, 16) : "");
+    setTargetClassIds([]);
     setMaxScore(asg.maxScore);
     setAttachmentKey(asg.attachmentKey ?? "");
     setQuestions(asg.questions ?? []);
@@ -440,9 +462,13 @@ export function AssignmentsGradingPanel({
         .split(/[,，\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const publishAtIso = publishAtInput.trim()
+        ? new Date(publishAtInput.trim()).toISOString()
+        : null;
       const commonPayload = {
         assignmentType,
         dueAt: `${dueDate}T12:00:00Z`,
+        publishAt: publishAtIso,
         maxScore,
         status: targetStatus,
         attachmentKey: attachmentKey || null,
@@ -464,12 +490,16 @@ export function AssignmentsGradingPanel({
         };
         await updateAssignment(editingId, updatePayload);
       } else {
+        const extraClassIds = targetClassIds.filter((cid) => cid !== selectedClassId);
         await createClassAssignment(selectedClassId, {
           ...commonPayload,
           titleZh: trimmedZh || undefined,
           titleEn: trimmedEn || undefined,
           descriptionZh: trimmedDescZh || undefined,
           descriptionEn: trimmedDescEn || undefined,
+          ...(extraClassIds.length > 0
+            ? { targetClassIds: [selectedClassId, ...extraClassIds] }
+            : {}),
         });
       }
       setAsgNotice(t.teacher.asgSavedSuccess);
@@ -498,6 +528,90 @@ export function AssignmentsGradingPanel({
       setActionError(getLocalizedErrorMessage(err, t));
     } finally {
       setBusyAssignmentId(null);
+    }
+  }
+
+  async function handlePublishNow(asg: AssignmentItem) {
+    setBusyAssignmentId(asg.id);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      await updateAssignment(asg.id, { status: "published", publishAt: null });
+      setGradeNotice(t.loop7.publishNowSuccess);
+      await loadAssignments(selectedClassId);
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setBusyAssignmentId(null);
+    }
+  }
+
+  async function handleCloneSubmit() {
+    if (!cloneSourceAsg || cloneClassIds.length === 0) return;
+    setCloningAsg(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await cloneAssignment(cloneSourceAsg.id, { targetClassIds: cloneClassIds });
+      setGradeNotice(t.loop7.cloneSuccess.replace("{count}", String(res.assignments.length)));
+      setCloneSourceAsg(null);
+      setCloneClassIds([]);
+      await loadAssignments(selectedClassId);
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setCloningAsg(false);
+    }
+  }
+
+  async function handleRemindMissing() {
+    if (!activeAssignment || remindingMissing) return;
+    setRemindingMissing(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await remindMissingSubmissions(activeAssignment.id);
+      if (res.remindedStudents === 0 && res.alreadyRemindedCount === 0) {
+        setGradeNotice(t.loop7.remindMissingNone);
+      } else {
+        setGradeNotice(
+          t.loop7.remindMissingSuccess
+            .replace("{reminded}", String(res.remindedStudents))
+            .replace("{skipped}", String(res.alreadyRemindedCount)),
+        );
+      }
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setRemindingMissing(false);
+    }
+  }
+
+  async function handleReturnSubmissionSubmit() {
+    if (!returnTargetSub || returningSub) return;
+    setReturningSub(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      const res = await returnSubmissionForRevision(
+        returnTargetSub.id,
+        returnReasonInput.trim() || t.loop7.returnedBannerTitle,
+      );
+      setSubmissions((prev) =>
+        prev.map((item) =>
+          item.id === returnTargetSub.id ? { ...item, ...res.submission } : item,
+        ),
+      );
+      setReturnTargetSub(null);
+      setReturnReasonInput("");
+      setGradeNotice(t.loop7.returnSuccess);
+      await onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setReturningSub(false);
     }
   }
 
@@ -553,6 +667,8 @@ export function AssignmentsGradingPanel({
       if (subFilter === "pending" && sub.status !== "submitted" && sub.status !== "late") {
         return false;
       }
+      if (subFilter === "missing" && !isUnsubmittedSubmission(sub)) return false;
+      if (subFilter === "returned" && sub.status !== "returned") return false;
       if (subFilter === "graded" && sub.status !== "graded") return false;
       if (subFilter === "late" && sub.status !== "late") return false;
       if (!q) return true;
@@ -881,6 +997,16 @@ export function AssignmentsGradingPanel({
     [submissions],
   );
 
+  const missingCount = useMemo(
+    () => submissions.filter((s) => isUnsubmittedSubmission(s)).length,
+    [submissions],
+  );
+
+  const returnedCount = useMemo(
+    () => submissions.filter((s) => s.status === "returned").length,
+    [submissions],
+  );
+
   const statusBadge = (status: AssignmentItem["status"]) => {
     if (status === "published") {
       return (
@@ -1061,11 +1187,27 @@ export function AssignmentsGradingPanel({
                             ? t.teacher.asgTypeQuiz
                             : t.teacher.asgTypeHomework}
                         </span>
+                        {asg.isScheduled && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
+                            <Clock className="h-2.5 w-2.5" />
+                            {t.loop7.scheduledBadge}
+                          </span>
+                        )}
                       </div>
                       <div
                         className="flex items-center gap-0.5"
                         onClick={(e) => e.stopPropagation()}
                       >
+                        {asg.isScheduled && (
+                          <button
+                            type="button"
+                            disabled={busyAssignmentId === asg.id}
+                            onClick={() => void handlePublishNow(asg)}
+                            className="rounded bg-violet-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-violet-700"
+                          >
+                            {t.loop7.publishNowBtn}
+                          </button>
+                        )}
                         {asg.status === "draft" && (
                           <button
                             type="button"
@@ -1076,7 +1218,7 @@ export function AssignmentsGradingPanel({
                             {t.teacher.asgPublishBtn}
                           </button>
                         )}
-                        {asg.status === "published" && (
+                        {asg.status === "published" && !asg.isScheduled && (
                           <button
                             type="button"
                             disabled={busyAssignmentId === asg.id}
@@ -1084,6 +1226,19 @@ export function AssignmentsGradingPanel({
                             className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100"
                           >
                             {t.teacher.asgCloseBtn}
+                          </button>
+                        )}
+                        {classes.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCloneSourceAsg(asg);
+                              setCloneClassIds([]);
+                            }}
+                            title={t.loop7.cloneAssignmentBtn}
+                            className="rounded p-1 text-slate-400 hover:bg-white hover:text-indigo-600"
+                          >
+                            <CopyPlus className="h-3 w-3" />
                           </button>
                         )}
                         <button
@@ -1192,11 +1347,13 @@ export function AssignmentsGradingPanel({
             </div>
 
             {/* Filter Tabs */}
-            <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
+            <div className="mb-2.5 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 text-[11px] font-semibold">
               {(
                 [
                   ["all", t.teacher.subFilterAll, submissions.length],
                   ["pending", t.teacher.subFilterPending, pendingToGradeCount],
+                  ["missing", t.loop7.filterMissing, missingCount],
+                  ["returned", t.loop7.filterReturned, returnedCount],
                   ["graded", t.teacher.subFilterGraded, gradedCount],
                   ["late", t.teacher.subFilterLate, lateCount],
                 ] as const
@@ -1215,6 +1372,22 @@ export function AssignmentsGradingPanel({
                 </button>
               ))}
             </div>
+
+            {missingCount > 0 && (
+              <button
+                type="button"
+                disabled={remindingMissing}
+                onClick={() => void handleRemindMissing()}
+                className="mb-2.5 inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+              >
+                <BellRing className="h-3.5 w-3.5" />
+                <span>
+                  {remindingMissing
+                    ? t.loop7.remindingMissing
+                    : `${t.loop7.remindMissingBtn} (${missingCount})`}
+                </span>
+              </button>
+            )}
 
             {/* Search */}
             <div className="relative mb-2.5">
@@ -1617,34 +1790,47 @@ export function AssignmentsGradingPanel({
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-end gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <button
                             type="button"
-                            disabled={
-                              savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
-                            }
-                            onClick={() => void handleConfirmGrade(sub, false)}
-                            className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                            onClick={() => {
+                              setReturnTargetSub(sub);
+                              setReturnReasonInput(sub.returnReason ?? "");
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-800 transition hover:bg-orange-100"
                           >
-                            {savingGradeSubId === sub.id
-                              ? t.common.saving
-                              : t.teacher.subConfirmGradeBtn}
+                            <RotateCcw className="h-3.5 w-3.5" />
+                            <span>{t.loop7.returnForRevisionBtn}</span>
                           </button>
-                          <button
-                            type="button"
-                            disabled={
-                              savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
-                            }
-                            onClick={() => void handleConfirmGrade(sub, true)}
-                            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
-                            <span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={
+                                savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
+                              }
+                              onClick={() => void handleConfirmGrade(sub, false)}
+                              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                            >
                               {savingGradeSubId === sub.id
                                 ? t.common.saving
-                                : t.teacher.subSaveAndNextBtn}
-                            </span>
-                          </button>
+                                : t.teacher.subConfirmGradeBtn}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={
+                                savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
+                              }
+                              onClick={() => void handleConfirmGrade(sub, true)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>
+                                {savingGradeSubId === sub.id
+                                  ? t.common.saving
+                                  : t.teacher.subSaveAndNextBtn}
+                              </span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1910,22 +2096,75 @@ export function AssignmentsGradingPanel({
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600">
-                      {t.teacher.asgAttachmentLabel}
+                      {t.loop7.publishAtLabel}
                     </label>
-                    <select
-                      value={attachmentKey}
-                      onChange={(e) => setAttachmentKey(e.target.value)}
+                    <input
+                      type="datetime-local"
+                      value={publishAtInput}
+                      onChange={(e) => setPublishAtInput(e.target.value)}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
-                    >
-                      <option value="">{t.teacher.asgNoAttachment}</option>
-                      {materials.map((m) => (
-                        <option key={m.key} value={m.key}>
-                          {m.filename}
-                        </option>
-                      ))}
-                    </select>
+                    />
+                    <p className="mt-0.5 text-[10px] text-slate-400">{t.loop7.publishAtHint}</p>
                   </div>
                 </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.asgAttachmentLabel}
+                  </label>
+                  <select
+                    value={attachmentKey}
+                    onChange={(e) => setAttachmentKey(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  >
+                    <option value="">{t.teacher.asgNoAttachment}</option>
+                    {materials.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.filename}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {!editingId && classes.length > 1 && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <p className="text-xs font-semibold text-slate-700">
+                      {t.loop7.multiClassLabel}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{t.loop7.multiClassHint}</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {classes
+                        .filter((c) => c.id !== selectedClassId)
+                        .map((cls) => {
+                          const checked = targetClassIds.includes(cls.id);
+                          return (
+                            <label
+                              key={cls.id}
+                              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                                checked
+                                  ? "border-indigo-400 bg-indigo-50 text-indigo-800"
+                                  : "border-slate-200 bg-white text-slate-700"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setTargetClassIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, cls.id]
+                                      : prev.filter((id) => id !== cls.id),
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                              />
+                              <span>{pick(cls.className, cls.classNameEn)}</span>
+                            </label>
+                          );
+                        })}
+                    </div>
+                  </div>
+                )}
 
                 {/* Visual Questions Editor */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
@@ -2187,6 +2426,147 @@ export function AssignmentsGradingPanel({
               alt={t.common.imagePreviewAlt}
               className="max-h-[88vh] max-w-[92vw] rounded-xl object-contain shadow-2xl"
             />
+          </div>
+        )}
+      </Dialog>
+
+      {/* Loop 7: Clone Assignment Modal */}
+      <Dialog
+        open={Boolean(cloneSourceAsg)}
+        onClose={() => setCloneSourceAsg(null)}
+        variant="modal"
+        ariaLabel={t.loop7.cloneModalTitle}
+        panelClassName="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+      >
+        {cloneSourceAsg && (
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">{t.loop7.cloneModalTitle}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {t.loop7.cloneSelectClasses} ({pick(cloneSourceAsg.titleZh, cloneSourceAsg.titleEn)})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCloneSourceAsg(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-slate-200 p-3">
+              {classes
+                .filter((cls) => cls.id !== cloneSourceAsg.classId)
+                .map((cls) => {
+                  const checked = cloneClassIds.includes(cls.id);
+                  return (
+                    <label
+                      key={cls.id}
+                      className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setCloneClassIds((prev) =>
+                            e.target.checked
+                              ? [...prev, cls.id]
+                              : prev.filter((id) => id !== cls.id),
+                          )
+                        }
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                      />
+                      <span className="font-medium text-slate-800">
+                        {pick(cls.className, cls.classNameEn)}
+                      </span>
+                      <span className="text-[11px] text-slate-400">({cls.subject})</span>
+                    </label>
+                  );
+                })}
+              {classes.filter((cls) => cls.id !== cloneSourceAsg.classId).length === 0 && (
+                <p className="text-xs text-slate-400">{t.teacher.noClassesYet}</p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCloneSourceAsg(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                {t.confirm.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={cloningAsg || cloneClassIds.length === 0}
+                onClick={() => void handleCloneSubmit()}
+                className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {cloningAsg ? t.common.loading : t.loop7.cloneConfirmBtn}
+              </button>
+            </div>
+          </div>
+        )}
+      </Dialog>
+
+      {/* Loop 7: Return Submission for Revision Modal */}
+      <Dialog
+        open={Boolean(returnTargetSub)}
+        onClose={() => setReturnTargetSub(null)}
+        variant="modal"
+        ariaLabel={t.loop7.returnModalTitle}
+        panelClassName="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl"
+      >
+        {returnTargetSub && (
+          <div className="space-y-4">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">{t.loop7.returnModalTitle}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {returnTargetSub.studentName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnTargetSub(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700">
+                {t.loop7.returnReasonLabel}
+              </label>
+              <textarea
+                rows={4}
+                value={returnReasonInput}
+                onChange={(e) => setReturnReasonInput(e.target.value)}
+                placeholder={t.loop7.returnReasonPlaceholder}
+                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReturnTargetSub(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                {t.confirm.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={returningSub || !returnReasonInput.trim()}
+                onClick={() => void handleReturnSubmissionSubmit()}
+                className="rounded-xl bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                {returningSub ? t.common.loading : t.loop7.returnConfirmBtn}
+              </button>
+            </div>
           </div>
         )}
       </Dialog>

@@ -1,7 +1,7 @@
 import type { StorageObjectSummary } from "../../shared/types";
 import { DEMO_MATERIALS } from "../db/demo-data";
 
-export type StorageCategory = "homework" | "lesson-materials" | "avatars";
+export type StorageCategory = "homework" | "lesson-materials" | "avatars" | "announcements";
 
 export interface BuildObjectKeyParams {
   schoolId?: string;
@@ -45,6 +45,7 @@ export function buildStorageKey(params: BuildObjectKeyParams): string {
 export function parseCategoryFromKey(key: string): StorageCategory {
   if (key.includes("/homework/")) return "homework";
   if (key.includes("/avatars/")) return "avatars";
+  if (key.includes("/announcements/")) return "announcements";
   return "lesson-materials";
 }
 

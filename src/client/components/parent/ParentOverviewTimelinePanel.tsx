@@ -142,10 +142,13 @@ export function ParentOverviewTimelinePanel({
     return <Megaphone className="h-3.5 w-3.5 text-amber-600" />;
   };
 
-  const submissionStatusLabel = (status: "pending" | "submitted" | "graded" | "late") => {
+  const submissionStatusLabel = (
+    status: "pending" | "submitted" | "graded" | "late" | "returned",
+  ) => {
     if (status === "graded") return t.common.submissionGraded;
     if (status === "submitted") return t.common.submissionSubmitted;
     if (status === "late") return t.common.submissionLate;
+    if (status === "returned") return t.loop7.submissionReturned;
     return t.common.submissionPending;
   };
 

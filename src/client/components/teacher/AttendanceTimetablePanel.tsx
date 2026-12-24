@@ -1,6 +1,9 @@
 import {
+  AlertTriangle,
+  Building2,
   Calendar,
   CalendarClock,
+  Check,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -10,28 +13,48 @@ import {
   Plus,
   PlusCircle,
   Save,
+  Sparkles,
   Trash2,
+  Upload,
+  Users,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  DEFAULT_PERIOD_TEMPLATES,
+  detectTimetableSlotConflicts,
+  recommendAvailableSlots,
+  type AutoScheduleInput,
+  type AutoScheduleProgress,
+  type AutoScheduleResult,
+} from "../../../shared/timetable-engine";
 import type {
   AttendanceItem,
   BulkAttendanceEntry,
   ClassStudentSummary,
   DayOfWeek,
   SchoolClassSummary,
+  TeacherQuotaAllocationResult,
+  TimetableConflict,
   TimetableSlot,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
+  allocateTeacherQuotas,
+  ApiError,
   bulkMarkAttendance,
+  bulkSaveSchoolTimetable,
   createTimetableSlot,
   deleteTimetableSlot,
   fetchClassAttendance,
   listClassTimetable,
+  listSchoolTimetable,
   updateTimetableSlot,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import type { TimetableWorkerResponse } from "../../workers/timetable-solver.worker";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 
 interface AttendanceTimetablePanelProps {
@@ -239,9 +262,16 @@ export function AttendanceTimetablePanel({
 
   // ---------------- Timetable State ----------------
   const [slots, setSlots] = useState<TimetableSlot[]>([]);
+  const [schoolSlots, setSchoolSlots] = useState<TimetableSlot[]>([]);
+  const [schoolTeachers, setSchoolTeachers] = useState<string[]>([]);
+  const [schoolRooms, setSchoolRooms] = useState<string[]>([]);
+  const [timetableViewMode, setTimetableViewMode] = useState<"class" | "teacher" | "room">("class");
+  const [selectedTeacherView, setSelectedTeacherView] = useState<string>("");
+  const [selectedRoomView, setSelectedRoomView] = useState<string>("");
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [savingSlot, setSavingSlot] = useState(false);
   const [ttError, setTtError] = useState<string | null>(null);
+  const [serverConflicts, setServerConflicts] = useState<TimetableConflict[]>([]);
   const [showWeekend, setShowWeekend] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   const [dayOfWeek, setDayOfWeek] = useState<DayOfWeek>("Mon");
@@ -252,10 +282,38 @@ export function AttendanceTimetablePanel({
   const [room, setRoom] = useState("");
   const [note, setNote] = useState("");
 
+  // Loop 7: CSV Import Modal State
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [csvText, setCsvText] = useState("");
+  const [csvImporting, setCsvImporting] = useState(false);
+  const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
+  const [csvError, setCsvError] = useState<string | null>(null);
+
+  // Loop 7: Smart Auto-Schedule Web Worker & YALPS Modal State
+  const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [autoPeriodsPerDay, setAutoPeriodsPerDay] = useState<number>(6);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoProgress, setAutoProgress] = useState<AutoScheduleProgress | null>(null);
+  const [autoResult, setAutoResult] = useState<AutoScheduleResult | null>(null);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [autoSavedMsg, setAutoSavedMsg] = useState<string | null>(null);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [yalpsLoading, setYalpsLoading] = useState(false);
+  const [yalpsResult, setYalpsResult] = useState<TeacherQuotaAllocationResult | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+
+  useEffect(() => {
+    return () => {
+      workerRef.current?.terminate();
+      workerRef.current = null;
+    };
+  }, []);
+
   useEffect(() => {
     // Reset editing state when switching classes to avoid editing a slot from another class
     setEditingSlotId(null);
     setTtError(null);
+    setServerConflicts([]);
   }, [selectedClassId]);
 
   useEffect(() => {
@@ -265,24 +323,87 @@ export function AttendanceTimetablePanel({
   }, [activeClass, editingSlotId, subject]);
 
   const loadTimetable = useCallback(async () => {
-    if (!selectedClassId) return;
+    if (!selectedClassId && classes.length === 0) return;
     setLoadingSlots(true);
     setTtError(null);
     try {
-      const res = await listClassTimetable(selectedClassId);
-      setSlots(res.slots);
+      const [classRes, schoolRes] = await Promise.all([
+        selectedClassId ? listClassTimetable(selectedClassId) : Promise.resolve({ slots: [] }),
+        listSchoolTimetable().catch(() => ({ slots: [] as TimetableSlot[], teachers: [] as string[], rooms: [] as string[] })),
+      ]);
+      setSlots(classRes.slots);
+      setSchoolSlots(schoolRes.slots.length > 0 ? schoolRes.slots : classRes.slots);
+      setSchoolTeachers(schoolRes.teachers);
+      setSchoolRooms(schoolRes.rooms);
+      if (schoolRes.teachers.length > 0) {
+        setSelectedTeacherView((prev) => (prev && schoolRes.teachers.includes(prev) ? prev : schoolRes.teachers[0]));
+      }
+      if (schoolRes.rooms.length > 0) {
+        setSelectedRoomView((prev) => (prev && schoolRes.rooms.includes(prev) ? prev : schoolRes.rooms[0]));
+      }
     } catch (err) {
       setTtError(getLocalizedErrorMessage(err, t));
     } finally {
       setLoadingSlots(false);
     }
-  }, [selectedClassId, t]);
+  }, [selectedClassId, classes.length, t]);
 
   useEffect(() => {
-    if (mode === "timetable" && selectedClassId) {
+    if (mode === "timetable" && (selectedClassId || classes.length > 0)) {
       void loadTimetable();
     }
-  }, [mode, selectedClassId, loadTimetable]);
+  }, [mode, selectedClassId, classes.length, loadTimetable]);
+
+  // Real-time 3D conflict detection on the client using shared timetable-engine
+  const liveConflicts = useMemo<TimetableConflict[]>(() => {
+    if (!selectedClassId || !startTime || !endTime || startTime >= endTime) return [];
+    const teacherId = activeClass?.homeroomTeacherId ?? "";
+    return detectTimetableSlotConflicts(
+      {
+        id: editingSlotId ?? undefined,
+        classId: selectedClassId,
+        className: activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined,
+        teacherUserId: teacherId,
+        dayOfWeek,
+        periodLabel,
+        startTime,
+        endTime,
+        subject: subject.trim() || activeClass?.subject || "",
+        room: room.trim(),
+      },
+      schoolSlots,
+      { ignoreSlotId: editingSlotId ?? undefined },
+    );
+  }, [
+    selectedClassId,
+    activeClass,
+    pick,
+    editingSlotId,
+    dayOfWeek,
+    periodLabel,
+    startTime,
+    endTime,
+    subject,
+    room,
+    schoolSlots,
+  ]);
+
+  const activeConflicts = serverConflicts.length > 0 ? serverConflicts : liveConflicts;
+
+  const recommendedSlots = useMemo(() => {
+    if (activeConflicts.length === 0 || !selectedClassId) return [];
+    return recommendAvailableSlots(
+      {
+        classId: selectedClassId,
+        teacherUserId: activeClass?.homeroomTeacherId ?? "",
+        room: room.trim(),
+        ignoreSlotId: editingSlotId ?? undefined,
+      },
+      schoolSlots,
+      DEFAULT_PERIOD_TEMPLATES,
+      4,
+    );
+  }, [activeConflicts.length, selectedClassId, activeClass?.homeroomTeacherId, room, editingSlotId, schoolSlots]);
 
   function resetSlotForm() {
     setEditingSlotId(null);
@@ -293,6 +414,7 @@ export function AttendanceTimetablePanel({
     setSubject(activeClass?.subject ?? "");
     setRoom("");
     setNote("");
+    setServerConflicts([]);
   }
 
   function startEditSlot(slot: TimetableSlot) {
@@ -304,6 +426,7 @@ export function AttendanceTimetablePanel({
     setSubject(slot.subject);
     setRoom(slot.room);
     setNote(slot.note);
+    setServerConflicts([]);
   }
 
   async function handleSubmitSlot(e: FormEvent) {
@@ -315,6 +438,7 @@ export function AttendanceTimetablePanel({
     }
     setSavingSlot(true);
     setTtError(null);
+    setServerConflicts([]);
     try {
       if (editingSlotId) {
         await updateTimetableSlot(editingSlotId, {
@@ -340,9 +464,191 @@ export function AttendanceTimetablePanel({
       resetSlotForm();
       await loadTimetable();
     } catch (err) {
+      if (err instanceof ApiError && err.code === "TIMETABLE_CONFLICT") {
+        const detailConflicts = err.details?.conflicts;
+        if (Array.isArray(detailConflicts)) {
+          setServerConflicts(detailConflicts as TimetableConflict[]);
+        }
+      }
       setTtError(getLocalizedErrorMessage(err, t));
     } finally {
       setSavingSlot(false);
+    }
+  }
+
+  async function handleImportTimetableCsv() {
+    const lines = csvText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.toLowerCase().startsWith("classid,"));
+    if (lines.length === 0) {
+      setCsvError(t.loop7.csvEmptyError);
+      return;
+    }
+    setCsvImporting(true);
+    setCsvError(null);
+    setCsvFeedback(null);
+    try {
+      const parsedSlots = lines.map((line) => {
+        const cols = line.split(",").map((c) => c.trim());
+        const [rawClassId, rawDay, rawPeriod, rawStart, rawEnd, rawSubject, rawRoom] = cols;
+        return {
+          classId: rawClassId || selectedClassId,
+          dayOfWeek: (DAYS_ORDER.includes(rawDay as DayOfWeek) ? rawDay : "Mon") as DayOfWeek,
+          periodLabel: rawPeriod || "",
+          startTime: rawStart || "08:00",
+          endTime: rawEnd || "08:45",
+          subject: rawSubject || activeClass?.subject || "General",
+          room: rawRoom || "",
+          note: "",
+        };
+      });
+      const res = await bulkSaveSchoolTimetable({
+        replaceClassIds: Array.from(new Set(parsedSlots.map((s) => s.classId))),
+        slots: parsedSlots,
+      });
+      setCsvFeedback(t.loop7.timetableCsvImportSuccess.replace("{count}", String(res.savedCount)));
+      await loadTimetable();
+    } catch (err) {
+      setCsvError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setCsvImporting(false);
+    }
+  }
+
+  function handleRunAutoSchedule() {
+    if (classes.length === 0) return;
+    workerRef.current?.terminate();
+    setAutoRunning(true);
+    setAutoResult(null);
+    setAutoProgress(null);
+    setAutoSavedMsg(null);
+    setAutoError(null);
+
+    const periods = DEFAULT_PERIOD_TEMPLATES.slice(0, Math.max(4, Math.min(6, autoPeriodsPerDay)));
+    const demands = classes.map((cls, idx) => ({
+      classId: cls.id,
+      className: pick(cls.className, cls.classNameEn),
+      subject: cls.subject || "Math",
+      teacherUserId: cls.homeroomTeacherId ?? `teacher-${idx}`,
+      room: `Room-${101 + idx}`,
+      weeklyPeriods: Math.min(5, Math.max(2, Math.floor(periods.length / 2) + 1)),
+    }));
+
+    const input: AutoScheduleInput = {
+      demands,
+      days: ["Mon", "Tue", "Wed", "Thu", "Fri"],
+      periods,
+      maxLocalSearchIterations: 800,
+      seed: 42,
+    };
+
+    try {
+      const worker = new Worker(
+        new URL("../../workers/timetable-solver.worker.ts", import.meta.url),
+        { type: "module" },
+      );
+      workerRef.current = worker;
+      worker.onmessage = (event: MessageEvent<TimetableWorkerResponse>) => {
+        const msg = event.data;
+        if (msg.type === "progress") {
+          setAutoProgress(msg.progress);
+        } else if (msg.type === "done") {
+          setAutoResult(msg.result);
+          setAutoRunning(false);
+          worker.terminate();
+          workerRef.current = null;
+        } else if (msg.type === "error") {
+          setAutoError(msg.message);
+          setAutoRunning(false);
+          worker.terminate();
+          workerRef.current = null;
+        }
+      };
+      worker.onerror = (err) => {
+        setAutoError(err.message || "Worker error");
+        setAutoRunning(false);
+        worker.terminate();
+        workerRef.current = null;
+      };
+      worker.postMessage({ type: "solve", input });
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : "Failed to start solver worker");
+      setAutoRunning(false);
+    }
+  }
+
+  async function handleRunYalpsQuota() {
+    if (classes.length === 0) return;
+    setYalpsLoading(true);
+    setAutoError(null);
+    try {
+      const uniqueTeachers = Array.from(
+        new Map(
+          classes.map((cls, idx) => {
+            const tid = cls.homeroomTeacherId ?? `teacher-${idx}`;
+            return [
+              tid,
+              {
+                teacherId: tid,
+                teacherName: tid,
+                preferredSubjects: Array.from(
+                  new Set(
+                    classes
+                      .filter((c) => (c.homeroomTeacherId ?? `teacher-${idx}`) === tid)
+                      .map((c) => c.subject || "General"),
+                  ),
+                ),
+                maxWeeklyPeriods: 20,
+              },
+            ];
+          }),
+        ).values(),
+      );
+      const allTeacherIds = uniqueTeachers.map((item) => item.teacherId);
+      const res = await allocateTeacherQuotas({
+        teachers: uniqueTeachers,
+        requirements: classes.map((cls) => ({
+          classId: cls.id,
+          subject: cls.subject || "General",
+          weeklyPeriods: 4,
+          eligibleTeacherIds: cls.homeroomTeacherId ? [cls.homeroomTeacherId] : allTeacherIds,
+        })),
+      });
+      setYalpsResult(res);
+    } catch (err) {
+      setAutoError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setYalpsLoading(false);
+    }
+  }
+
+  async function handleSaveAutoSchedule() {
+    if (!autoResult || autoResult.slots.length === 0) return;
+    setAutoSaving(true);
+    setAutoError(null);
+    setAutoSavedMsg(null);
+    try {
+      const replaceClassIds = Array.from(new Set(autoResult.slots.map((s) => s.classId)));
+      const res = await bulkSaveSchoolTimetable({
+        replaceClassIds,
+        slots: autoResult.slots.map((s) => ({
+          classId: s.classId,
+          dayOfWeek: s.dayOfWeek,
+          periodLabel: s.periodLabel || "",
+          startTime: s.startTime,
+          endTime: s.endTime,
+          subject: s.subject,
+          room: s.room || "",
+          note: s.note || "",
+        })),
+      });
+      setAutoSavedMsg(t.loop7.autoScheduleSaved.replace("{count}", String(res.savedCount)));
+      await loadTimetable();
+    } catch (err) {
+      setAutoError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setAutoSaving(false);
     }
   }
 
@@ -401,14 +707,28 @@ export function AttendanceTimetablePanel({
     return Array.from(groups.entries()).sort((a, b) => b[0].localeCompare(a[0]));
   }, [historyRecords]);
 
+  const displayedSlots = useMemo(() => {
+    if (timetableViewMode === "teacher") {
+      if (!selectedTeacherView) return schoolSlots;
+      return schoolSlots.filter((s) => (s.teacherName || s.teacherUserId) === selectedTeacherView);
+    }
+    if (timetableViewMode === "room") {
+      if (!selectedRoomView) return schoolSlots;
+      return schoolSlots.filter((s) => s.room === selectedRoomView);
+    }
+    return slots;
+  }, [timetableViewMode, selectedTeacherView, selectedRoomView, schoolSlots, slots]);
+
   const visibleDays = useMemo(() => {
-    const hasWeekendSlots = slots.some((s) => s.dayOfWeek === "Sat" || s.dayOfWeek === "Sun");
+    const hasWeekendSlots = displayedSlots.some(
+      (s) => s.dayOfWeek === "Sat" || s.dayOfWeek === "Sun",
+    );
     return showWeekend || hasWeekendSlots ? DAYS_ORDER : WEEKDAYS_ORDER;
-  }, [showWeekend, slots]);
+  }, [showWeekend, displayedSlots]);
 
   const timeRows = useMemo(() => {
     const rowMap = new Map<string, { startTime: string; endTime: string; periodLabel: string }>();
-    for (const slot of slots) {
+    for (const slot of displayedSlots) {
       const key = `${slot.startTime}-${slot.endTime}`;
       if (!rowMap.has(key)) {
         rowMap.set(key, {
@@ -427,7 +747,7 @@ export function AttendanceTimetablePanel({
       ];
     }
     return Array.from(rowMap.values()).sort((a, b) => a.startTime.localeCompare(b.startTime));
-  }, [slots]);
+  }, [displayedSlots]);
 
   if (classes.length === 0) {
     return (
@@ -737,9 +1057,111 @@ export function AttendanceTimetablePanel({
 
       {/* Timetable Mode */}
       {mode === "timetable" && (
-        <div className="grid gap-6 xl:grid-cols-3">
-          {/* Add / Edit Slot Form */}
-          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div className="space-y-4">
+          {/* Loop 7: School-wide 3-View Switcher + CSV Import + Smart Auto-Schedule Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTimetableViewMode("class")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+                    timetableViewMode === "class"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Calendar className="h-3.5 w-3.5" />
+                  <span>{t.loop7.viewByClass}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimetableViewMode("teacher")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+                    timetableViewMode === "teacher"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>{t.loop7.viewByTeacher}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTimetableViewMode("room")}
+                  className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
+                    timetableViewMode === "room"
+                      ? "bg-white text-indigo-700 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Building2 className="h-3.5 w-3.5" />
+                  <span>{t.loop7.viewByRoom}</span>
+                </button>
+              </div>
+
+              {timetableViewMode === "teacher" && schoolTeachers.length > 0 && (
+                <select
+                  value={selectedTeacherView}
+                  onChange={(e) => setSelectedTeacherView(e.target.value)}
+                  aria-label={t.loop7.selectTeacherView}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  {schoolTeachers.map((teacher) => (
+                    <option key={teacher} value={teacher}>
+                      {teacher}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {timetableViewMode === "room" && schoolRooms.length > 0 && (
+                <select
+                  value={selectedRoomView}
+                  onChange={(e) => setSelectedRoomView(e.target.value)}
+                  aria-label={t.loop7.selectRoomView}
+                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+                >
+                  {schoolRooms.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCsvError(null);
+                  setCsvFeedback(null);
+                  setCsvModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{t.loop7.timetableCsvImportBtn}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoError(null);
+                  setAutoSavedMsg(null);
+                  setAutoModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>{t.loop7.autoScheduleBtn}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid gap-6 xl:grid-cols-3">
+            {/* Add / Edit Slot Form */}
+            <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-4 flex items-center gap-2">
               <PlusCircle className="h-4 w-4 text-indigo-600" />
               <h3 className="text-sm font-semibold text-slate-900">
@@ -846,6 +1268,59 @@ export function AttendanceTimetablePanel({
                 />
               </div>
 
+              {/* Loop 7: Real-time 3D Conflict Detection Alert & Recommended Free Slots */}
+              {activeConflicts.length > 0 && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50/90 p-3 text-xs text-rose-800">
+                  <div className="flex items-center gap-1.5 font-semibold text-rose-700">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>{t.loop7.conflictDetectedTitle}</span>
+                  </div>
+                  <ul className="mt-1.5 space-y-1 text-[11px]">
+                    {activeConflicts.map((c, idx) => (
+                      <li key={`${c.type}-${idx}`} className="flex items-start gap-1.5">
+                        <span className="mt-0.5 shrink-0 rounded bg-rose-200/80 px-1 py-0.5 text-[10px] font-semibold text-rose-900">
+                          {c.type === "class"
+                            ? t.loop7.conflictClassOverlap
+                            : c.type === "teacher"
+                              ? t.loop7.conflictTeacherOverlap
+                              : t.loop7.conflictRoomOverlap}
+                        </span>
+                        <span>{c.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {recommendedSlots.length > 0 && (
+                    <div className="mt-2.5 border-t border-rose-200/70 pt-2">
+                      <p className="mb-1.5 text-[11px] font-semibold text-rose-900">
+                        {t.loop7.recommendedFreeSlots}
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {recommendedSlots.map((rec, idx) => (
+                          <button
+                            key={`${rec.dayOfWeek}-${rec.startTime}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              setDayOfWeek(rec.dayOfWeek);
+                              setStartTime(rec.startTime);
+                              setEndTime(rec.endTime);
+                              setPeriodLabel(rec.periodLabel);
+                              setServerConflicts([]);
+                              setTtError(null);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2 py-1 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>
+                              {dayLabel(rec.dayOfWeek)} {rec.startTime}-{rec.endTime}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {ttError && <p className="text-xs font-medium text-rose-600">{ttError}</p>}
 
               <div className="flex items-center gap-2 pt-1">
@@ -919,7 +1394,7 @@ export function AttendanceTimetablePanel({
                           </p>
                         </td>
                         {visibleDays.map((day) => {
-                          const cellSlots = slots.filter(
+                          const cellSlots = displayedSlots.filter(
                             (s) =>
                               s.dayOfWeek === day &&
                               s.startTime === row.startTime &&
@@ -966,6 +1441,11 @@ export function AttendanceTimetablePanel({
                                           <p className="truncate text-xs font-semibold text-slate-900">
                                             {slot.subject}
                                           </p>
+                                          {timetableViewMode !== "class" && slot.className && (
+                                            <p className="mt-0.5 truncate text-[10px] font-medium text-indigo-600">
+                                              {slot.className}
+                                            </p>
+                                          )}
                                           {slot.room && (
                                             <p className="mt-0.5 truncate text-[10px] text-slate-500">
                                               {slot.room}
@@ -1005,6 +1485,246 @@ export function AttendanceTimetablePanel({
               </div>
             )}
           </section>
+        </div>
+
+          {/* Loop 7: Timetable CSV Batch Import Modal */}
+          <Dialog
+            open={csvModalOpen}
+            onClose={() => setCsvModalOpen(false)}
+            variant="modal"
+            ariaLabel={t.loop7.timetableCsvTitle}
+            panelClassName="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">
+                    {t.loop7.timetableCsvTitle}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">{t.loop7.timetableCsvSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCsvModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-mono text-slate-500">
+                  classId,dayOfWeek,periodLabel,startTime,endTime,subject,room
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const sampleClassId = selectedClassId || classes[0]?.id || "class-1";
+                    setCsvText(
+                      `classId,dayOfWeek,periodLabel,startTime,endTime,subject,room\n${sampleClassId},Mon,P1,08:00,08:45,Math,Room-101\n${sampleClassId},Tue,P2,08:55,09:40,English,Room-101`,
+                    );
+                  }}
+                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                >
+                  {t.loop7.timetableCsvTemplate}
+                </button>
+              </div>
+
+              <textarea
+                rows={6}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                placeholder={`classId,dayOfWeek,periodLabel,startTime,endTime,subject,room`}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-[var(--surface-input-focus)]"
+              />
+
+              {csvError && <p className="text-xs font-medium text-rose-600">{csvError}</p>}
+              {csvFeedback && (
+                <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                  {csvFeedback}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setCsvModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  {t.confirm.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={csvImporting || !csvText.trim()}
+                  onClick={() => void handleImportTimetableCsv()}
+                  className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {csvImporting ? t.common.loading : t.loop7.timetableCsvImportConfirm}
+                </button>
+              </div>
+            </div>
+          </Dialog>
+
+          {/* Loop 7: Smart Auto-Schedule (Web Worker + HardSoftScore + YALPS) Modal */}
+          <Dialog
+            open={autoModalOpen}
+            onClose={() => setAutoModalOpen(false)}
+            variant="modal"
+            ariaLabel={t.loop7.autoScheduleTitle}
+            panelClassName="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
+                    <Sparkles className="h-4 w-4 text-indigo-600" />
+                    <span>{t.loop7.autoScheduleTitle}</span>
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">{t.loop7.autoScheduleSubtitle}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAutoModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div>
+                  <span className="text-slate-500">{t.loop7.autoScheduleClassCount}</span>
+                  <p className="mt-0.5 text-sm font-bold text-slate-900">{classes.length}</p>
+                </div>
+                <div>
+                  <label className="block text-slate-500">
+                    {t.loop7.autoSchedulePeriodsPerDay}
+                  </label>
+                  <select
+                    value={autoPeriodsPerDay}
+                    onChange={(e) => setAutoPeriodsPerDay(Number(e.target.value))}
+                    className="mt-0.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-semibold text-slate-800"
+                  >
+                    <option value={4}>4</option>
+                    <option value={5}>5</option>
+                    <option value={6}>6</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={autoRunning || classes.length === 0}
+                  onClick={handleRunAutoSchedule}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>
+                    {autoRunning ? t.loop7.autoScheduleRunning : t.loop7.autoScheduleRunBtn}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={yalpsLoading || classes.length === 0}
+                  onClick={() => void handleRunYalpsQuota()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <span>{yalpsLoading ? t.common.loading : t.loop7.yalpsQuotaBtn}</span>
+                </button>
+              </div>
+
+              {yalpsResult && (
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900">
+                  <span className="font-semibold">{t.loop7.yalpsQuotaResult}: </span>
+                  <span>
+                    {yalpsResult.status} ({yalpsResult.assignments.length})
+                  </span>
+                </div>
+              )}
+
+              {autoProgress && autoRunning && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                  <p className="font-semibold text-indigo-700">
+                    {autoProgress.phase === "construction"
+                      ? t.loop7.autoSchedulePhaseConstruct
+                      : t.loop7.autoSchedulePhaseOptimize}{" "}
+                    (#{autoProgress.iteration})
+                  </p>
+                  <div className="mt-1 flex gap-4 text-slate-600">
+                    <span>
+                      {t.loop7.autoScheduleHardScore}:{" "}
+                      <strong>{autoProgress.score.hardScore}</strong>
+                    </span>
+                    <span>
+                      {t.loop7.autoScheduleSoftScore}:{" "}
+                      <strong>{autoProgress.score.softScore}</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {autoResult && (
+                <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      {autoResult.finalScore.hardScore === 0 && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                          <CheckCircle2 className="h-3 w-3" />
+                          {t.loop7.autoScheduleZeroConflictBadge}
+                        </span>
+                      )}
+                      <span className="font-semibold text-slate-800">
+                        {autoResult.slots.length} slots
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">
+                      {t.loop7.autoScheduleElapsed}: {autoResult.durationMs}ms
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-4 text-slate-700">
+                    <span>
+                      {t.loop7.autoScheduleHardScore}:{" "}
+                      <strong>{autoResult.finalScore.hardScore}</strong>
+                    </span>
+                    <span>
+                      {t.loop7.autoScheduleSoftScore}:{" "}
+                      <strong>
+                        {autoResult.initialScore.softScore} → {autoResult.finalScore.softScore}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {autoError && <p className="text-xs font-medium text-rose-600">{autoError}</p>}
+              {autoSavedMsg && (
+                <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                  {autoSavedMsg}
+                </p>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAutoModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  {t.confirm.cancel}
+                </button>
+                {autoResult && autoResult.finalScore.hardScore === 0 && (
+                  <button
+                    type="button"
+                    disabled={autoSaving}
+                    onClick={() => void handleSaveAutoSchedule()}
+                    className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {autoSaving ? t.loop7.autoScheduleSaving : t.loop7.autoScheduleSaveToDb}
+                  </button>
+                )}
+              </div>
+            </div>
+          </Dialog>
         </div>
       )}
     </div>

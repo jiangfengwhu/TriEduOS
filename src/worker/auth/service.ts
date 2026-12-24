@@ -1178,9 +1178,9 @@ export class AuthService {
     }
 
     if (!this.db) {
-      const existing = Array.from(memInviteCodes.values()).find(
-        (inv) => inv.classId === classId && inv.isActive,
-      );
+      const existing = Array.from(memInviteCodes.values())
+        .filter((inv) => inv.classId === classId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
       if (existing) return existing;
       const created: ClassInviteCodeInfo = {
         id: `inv_${crypto.randomUUID().slice(0, 10)}`,
@@ -1188,6 +1188,8 @@ export class AuthService {
         code: generateShareCode("CLS"),
         isActive: true,
         useCount: 0,
+        maxUses: null,
+        expiresAt: null,
         createdAt: new Date().toISOString(),
       };
       memInviteCodes.set(created.code, created);
@@ -1196,10 +1198,10 @@ export class AuthService {
 
     const existing = await this.db
       .prepare(
-        `SELECT id, class_id, code, is_active, use_count, created_at
+        `SELECT id, class_id, code, is_active, use_count, max_uses, expires_at, created_at
          FROM class_invite_codes
-         WHERE class_id = ? AND is_active = 1
-         ORDER BY created_at DESC
+         WHERE class_id = ?
+         ORDER BY is_active DESC, created_at DESC
          LIMIT 1`,
       )
       .bind(classId)
@@ -1209,6 +1211,8 @@ export class AuthService {
         code: string;
         is_active: number;
         use_count: number;
+        max_uses: number | null;
+        expires_at: string | null;
         created_at: string;
       }>();
 
@@ -1219,11 +1223,114 @@ export class AuthService {
         code: existing.code,
         isActive: existing.is_active === 1,
         useCount: existing.use_count,
+        maxUses: existing.max_uses ?? null,
+        expiresAt: existing.expires_at ?? null,
         createdAt: existing.created_at,
       };
     }
 
     return this.rotateClassInviteCode(teacher, classId);
+  }
+
+  async updateClassInviteCode(
+    teacher: AuthUser,
+    classId: string,
+    input: { isActive?: boolean; maxUses?: number | null; expiresAt?: string | null },
+  ): Promise<ClassInviteCodeInfo> {
+    const owns = await this.isTeacherOfClass(teacher, classId);
+    if (!owns) {
+      throw new AuthServiceError(403, "FORBIDDEN", "You do not manage this class");
+    }
+
+    if (input.maxUses !== undefined && input.maxUses !== null) {
+      if (!Number.isInteger(input.maxUses) || input.maxUses < 1 || input.maxUses > 10000) {
+        throw new AuthServiceError(
+          400,
+          "VALIDATION_ERROR",
+          "maxUses must be a positive integer (1..10000) or null",
+        );
+      }
+    }
+
+    let normalizedExpiresAt: string | null | undefined = undefined;
+    if (input.expiresAt !== undefined) {
+      if (input.expiresAt === null || input.expiresAt === "") {
+        normalizedExpiresAt = null;
+      } else {
+        const parsed = Date.parse(input.expiresAt);
+        if (Number.isNaN(parsed)) {
+          throw new AuthServiceError(
+            400,
+            "VALIDATION_ERROR",
+            "expiresAt must be a valid ISO-8601 timestamp or null",
+          );
+        }
+        normalizedExpiresAt = new Date(parsed).toISOString();
+      }
+    }
+
+    const current = await this.getOrCreateClassInviteCode(teacher, classId);
+    const nextIsActive = input.isActive !== undefined ? Boolean(input.isActive) : current.isActive;
+    const nextMaxUses = input.maxUses !== undefined ? input.maxUses : (current.maxUses ?? null);
+    const nextExpiresAt =
+      normalizedExpiresAt !== undefined ? normalizedExpiresAt : (current.expiresAt ?? null);
+
+    if (!this.db) {
+      const mem = memInviteCodes.get(current.code);
+      if (mem) {
+        mem.isActive = nextIsActive;
+        mem.maxUses = nextMaxUses;
+        mem.expiresAt = nextExpiresAt;
+        return mem;
+      }
+      return {
+        ...current,
+        isActive: nextIsActive,
+        maxUses: nextMaxUses,
+        expiresAt: nextExpiresAt,
+      };
+    }
+
+    await this.db
+      .prepare(
+        `UPDATE class_invite_codes
+         SET is_active = ?, max_uses = ?, expires_at = ?
+         WHERE id = ?`,
+      )
+      .bind(nextIsActive ? 1 : 0, nextMaxUses, nextExpiresAt, current.id)
+      .run();
+
+    try {
+      await this.db
+        .prepare(
+          `INSERT INTO class_roster_audit_logs
+             (id, school_id, class_id, actor_user_id, target_student_id, action, metadata_json)
+           VALUES (?, ?, ?, ?, NULL, 'invite_updated', ?)`,
+        )
+        .bind(
+          `cra_${crypto.randomUUID().slice(0, 10)}`,
+          teacher.schoolId,
+          classId,
+          teacher.id,
+          JSON.stringify({
+            inviteId: current.id,
+            code: current.code,
+            isActive: nextIsActive,
+            maxUses: nextMaxUses,
+            expiresAt: nextExpiresAt,
+          }),
+        )
+        .run();
+    } catch {
+      // Ignore if audit table unavailable
+    }
+
+    return {
+      ...current,
+      isActive: nextIsActive,
+      maxUses: nextMaxUses,
+      expiresAt: nextExpiresAt,
+    };
   }
 
   async rotateClassInviteCode(
