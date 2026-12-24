@@ -4,6 +4,7 @@ import type {
   CurriculumRegionItem,
   K12Stage,
   SchoolSystem,
+  TextbookCatalogFacets,
   TextbookChapterNode,
   TextbookContextSummary,
   TextbookDetailResponse,
@@ -105,10 +106,12 @@ export class TextbookCurriculumService {
       params.push(semLike, semLike);
     }
     if (filters.subject?.trim()) {
-      const sub = filters.subject.trim();
-      const subLike = `%${sub}%`;
+      const rawSub = filters.subject.trim();
+      const lowerSub = rawSub.toLowerCase();
+      const canonicalCode = lowerSub === "morality_law" ? "morality_politics" : lowerSub;
+      const subLike = `%${rawSub}%`;
       clauses.push("(t.subject_code = ? OR t.subject_zh LIKE ? OR t.subject_en LIKE ?)");
-      params.push(sub.toLowerCase(), subLike, subLike);
+      params.push(canonicalCode, subLike, subLike);
     }
     if (filters.publisher?.trim()) {
       const pubLike = `%${filters.publisher.trim()}%`;
@@ -141,6 +144,53 @@ export class TextbookCurriculumService {
       .all<TextbookRow>();
 
     return (rows.results ?? []).map(mapTextbookRow);
+  }
+
+  async getTextbookFacets(
+    filters: Pick<TextbookSearchFilters, "region" | "stage" | "q"> = {},
+  ): Promise<TextbookCatalogFacets> {
+    const db = this.requireDb();
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (filters.region?.trim()) {
+      clauses.push("t.region_code = ?");
+      params.push(filters.region.trim().toLowerCase());
+    }
+    if (filters.stage && ["elementary", "middle", "high"].includes(filters.stage)) {
+      clauses.push("t.stage = ?");
+      params.push(filters.stage);
+    }
+    if (filters.q?.trim()) {
+      const qLike = `%${filters.q.trim()}%`;
+      clauses.push(
+        `(t.title_zh LIKE ? OR t.title_en LIKE ? OR t.edition_name LIKE ? OR t.publisher LIKE ? OR t.subject_zh LIKE ? OR t.subject_en LIKE ? OR t.curriculum_standard_zh LIKE ?)`,
+      );
+      params.push(qLike, qLike, qLike, qLike, qLike, qLike, qLike);
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = await db
+      .prepare(
+        `SELECT t.subject_code, t.grade_level, t.school_system
+         FROM textbooks t
+         ${whereSql}`,
+      )
+      .bind(...params)
+      .all<{ subject_code: string; grade_level: number; school_system: string }>();
+
+    const bySubject: Record<string, number> = {};
+    const byGrade: Record<string, number> = {};
+    const bySchoolSystem: Record<string, number> = {};
+
+    for (const r of rows.results ?? []) {
+      bySubject[r.subject_code] = (bySubject[r.subject_code] ?? 0) + 1;
+      const gKey = String(r.grade_level);
+      byGrade[gKey] = (byGrade[gKey] ?? 0) + 1;
+      bySchoolSystem[r.school_system] = (bySchoolSystem[r.school_system] ?? 0) + 1;
+    }
+
+    return { bySubject, byGrade, bySchoolSystem };
   }
 
   async getTextbookDetail(textbookId: string): Promise<TextbookDetailResponse> {

@@ -16,7 +16,7 @@ import type {
   PracticeQuestionItem,
   TextbookContextSummary,
 } from "../../shared/types";
-import type { AIProviderRegistry } from "./registry";
+import { emitTextInChunks, type AIProviderRegistry } from "./registry";
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
   const trimmed = raw.trim();
@@ -969,12 +969,7 @@ function buildFallbackSocraticReply(ctx: SocraticTutorAIContext, locale: Locale)
   ].join("\n");
 }
 
-export async function generateSocraticTutorReply(
-  registry: AIProviderRegistry,
-  ctx: SocraticTutorAIContext,
-): Promise<SocraticTutorAIResult> {
-  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
-
+function buildSocraticTutorMessages(ctx: SocraticTutorAIContext, locale: Locale): AIMessage[] {
   const systemPrompt =
     locale === "en"
       ? [
@@ -1001,11 +996,19 @@ export async function generateSocraticTutorReply(
           .join("\n");
 
   const recentHistory = ctx.history.slice(-10);
-  const messages: AIMessage[] = [
+  return [
     { role: "system", content: systemPrompt },
     ...recentHistory,
     { role: "user", content: ctx.studentMessage },
   ];
+}
+
+export async function generateSocraticTutorReply(
+  registry: AIProviderRegistry,
+  ctx: SocraticTutorAIContext,
+): Promise<SocraticTutorAIResult> {
+  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
+  const messages = buildSocraticTutorMessages(ctx, locale);
 
   const aiResponse = await registry.chat({
     provider: ctx.provider,
@@ -1026,6 +1029,55 @@ export async function generateSocraticTutorReply(
 
   return {
     reply,
+    provider: aiResponse.provider,
+    model: aiResponse.model,
+    usedFallback: aiResponse.usedFallback,
+  };
+}
+
+export async function generateSocraticTutorReplyStream(
+  registry: AIProviderRegistry,
+  ctx: SocraticTutorAIContext,
+  onDelta: (delta: string) => void,
+): Promise<SocraticTutorAIResult> {
+  const locale: Locale = ctx.locale === "en" ? "en" : "zh-CN";
+  const messages = buildSocraticTutorMessages(ctx, locale);
+
+  let streamedAny = false;
+  const aiResponse = await registry.chatStream(
+    {
+      provider: ctx.provider,
+      model: ctx.model,
+      apiKey: ctx.apiKey,
+      baseUrl: ctx.baseUrl,
+      role: "student",
+      locale,
+      allowFallback: true,
+      messages,
+    },
+    (chunk, meta) => {
+      // Suppress raw mock echo so we can emit the richer Socratic scaffold instead
+      if (meta?.provider === "mock") return;
+      streamedAny = true;
+      onDelta(chunk);
+    },
+  );
+
+  if (aiResponse.provider === "mock") {
+    const richReply = buildFallbackSocraticReply(ctx, locale);
+    if (!streamedAny) {
+      emitTextInChunks(richReply, onDelta, 18);
+    }
+    return {
+      reply: richReply,
+      provider: aiResponse.provider,
+      model: aiResponse.model,
+      usedFallback: aiResponse.usedFallback,
+    };
+  }
+
+  return {
+    reply: aiResponse.reply,
     provider: aiResponse.provider,
     model: aiResponse.model,
     usedFallback: aiResponse.usedFallback,

@@ -1,5 +1,5 @@
 import { Plus, UserCheck, Users, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClientAISettings,
   ParentChildHubResponse,
@@ -28,6 +28,8 @@ interface ParentWorkspaceProps {
   onRefresh: (studentId?: string) => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
+  unreadByChild?: Record<string, number>;
+  onRefreshUnread?: () => void;
 }
 
 export function ParentWorkspace({
@@ -39,13 +41,16 @@ export function ParentWorkspace({
   onRefresh,
   onChangeTab,
   onUnreadChange,
+  unreadByChild,
+  onRefreshUnread,
 }: ParentWorkspaceProps) {
-  const { t, pick } = useI18n();
+  const { locale, t, pick } = useI18n();
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
   const [showBindDrawer, setShowBindDrawer] = useState(false);
   const [messagingDraft, setMessagingDraft] = useState<ParentMessagingDraft | null>(null);
+  const [aiAdvisorInitialPrompt, setAiAdvisorInitialPrompt] = useState<string | null>(null);
   const reqSeqRef = useRef(0);
 
   const linkedChildren = dashboard.linkedChildren ?? [];
@@ -95,6 +100,40 @@ export function ParentWorkspace({
     setMessagingDraft(draft);
     onChangeTab?.("communication");
   }
+
+  const handleAnnouncementAcknowledged = useCallback(
+    (announcementId: string, acknowledgedAt: string) => {
+      setHub((prev) =>
+        prev
+          ? {
+              ...prev,
+              announcements: prev.announcements.map((a) =>
+                a.id === announcementId
+                  ? { ...a, acknowledgedByMe: true, acknowledgedAt }
+                  : a,
+              ),
+              timeline: prev.timeline.map((ev) =>
+                ev.announcementId === announcementId
+                  ? { ...ev, acknowledgedByMe: true, acknowledgedAt }
+                  : ev,
+              ),
+            }
+          : prev,
+      );
+    },
+    [],
+  );
+
+  const weakKnowledgePoints = useMemo(() => {
+    if (!hub) return [];
+    const points: string[] = [];
+    for (const subj of hub.mistakesSummary.bySubject) {
+      for (const item of subj.weakItems ?? []) {
+        if (item.knowledgePoint) points.push(item.knowledgePoint);
+      }
+    }
+    return points;
+  }, [hub]);
 
   const avgScoreDisplay = hub
     ? hub.assignmentSummary.averageScore !== null
@@ -158,6 +197,7 @@ export function ParentWorkspace({
               <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
                 {linkedChildren.map((child) => {
                   const isActive = child.studentId === activeChildId;
+                  const childUnread = unreadByChild?.[child.studentId] ?? 0;
                   return (
                     <button
                       key={child.studentId}
@@ -178,6 +218,11 @@ export function ParentWorkspace({
                       >
                         ({pick(child.className, child.classNameEn)})
                       </span>
+                      {childUnread > 0 && (
+                        <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                          {childUnread}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -242,11 +287,39 @@ export function ParentWorkspace({
           onChildLinked={handleChildLinked}
           onContactTeacher={handleContactTeacher}
           onOpenWeeklyReports={() => onChangeTab?.("weekly-reports")}
+          onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
         />
       )}
 
       {activeTab === "textbooks" && (
-        <TextbookLibraryPanel role="parent" studentId={activeChildId} />
+        <TextbookLibraryPanel
+          role="parent"
+          studentId={activeChildId}
+          weakKnowledgePoints={weakKnowledgePoints}
+          onParentAskAI={({ prompt }) => {
+            setAiAdvisorInitialPrompt(prompt);
+            onChangeTab?.("weekly-reports");
+          }}
+          onParentContactTeacher={({ textbook, chapter, subjectHint, subjectHintEn }) => {
+            const tbTitle = pick(textbook.titleZh, textbook.titleEn);
+            const chTitle = pick(chapter.titleZh, chapter.titleEn);
+            const childName = hub
+              ? pick(hub.child.displayName, hub.child.displayNameEn)
+              : "";
+            handleContactTeacher({
+              subjectHint,
+              subjectHintEn,
+              subject:
+                locale === "en"
+                  ? `Question about ${tbTitle} - ${chTitle}`
+                  : `关于《${tbTitle}》${chTitle}的家庭辅导咨询`,
+              body:
+                locale === "en"
+                  ? `Hello teacher, I am reviewing "${tbTitle} - ${chTitle}" with ${childName || "my child"}. Could you advise on key points to focus on at home?`
+                  : `老师您好，我正在辅导${childName || "孩子"}预习/复习《${tbTitle}》的「${chTitle}」，请问在家练习时应重点关注哪些知识点？`,
+            });
+          }}
+        />
       )}
 
       {activeTab === "weekly-reports" && (
@@ -254,6 +327,8 @@ export function ParentWorkspace({
           studentId={activeChildId}
           aiSettings={aiSettings}
           onChildLinked={handleChildLinked}
+          initialPrompt={aiAdvisorInitialPrompt}
+          onConsumeInitialPrompt={() => setAiAdvisorInitialPrompt(null)}
         />
       )}
 
@@ -265,20 +340,7 @@ export function ParentWorkspace({
           hasLinkedChild={Boolean(activeChildId)}
           onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
           onChildLinked={handleChildLinked}
-          onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
-            setHub((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    announcements: prev.announcements.map((a) =>
-                      a.id === announcementId
-                        ? { ...a, acknowledgedByMe: true, acknowledgedAt }
-                        : a,
-                    ),
-                  }
-                : prev,
-            );
-          }}
+          onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
         />
       )}
 
@@ -290,6 +352,7 @@ export function ParentWorkspace({
           draft={messagingDraft}
           onConsumeDraft={() => setMessagingDraft(null)}
           onUnreadChange={onUnreadChange}
+          onRefreshUnread={onRefreshUnread}
         />
       )}
     </div>

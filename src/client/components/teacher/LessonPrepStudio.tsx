@@ -107,6 +107,63 @@ export function LessonPrepStudio({
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [pendingChapterSync, setPendingChapterSync] = useState<{
+    objectives: string;
+    keyPoints: string;
+  } | null>(null);
+  const autoFilledObjectivesRef = useRef<string>("");
+  const autoFilledKeyPointsRef = useRef<string>("");
+  const baselineSnapshotRef = useRef<string>("");
+
+  const serializeEditorState = useCallback(
+    (override?: {
+      topic?: string;
+      notes?: string;
+      objectivesText?: string;
+      keyPointsText?: string;
+      difficultPointsText?: string;
+      teachingFlow?: LessonPlanFlowStep[];
+      exercises?: LessonPlanExercise[];
+      attachmentKeys?: string[];
+      textbookId?: string | null;
+      chapterId?: string | null;
+    }) =>
+      JSON.stringify({
+        topic: override?.topic ?? topic,
+        notes: override?.notes ?? notes,
+        objectivesText: override?.objectivesText ?? objectivesText,
+        keyPointsText: override?.keyPointsText ?? keyPointsText,
+        difficultPointsText: override?.difficultPointsText ?? difficultPointsText,
+        teachingFlow: override?.teachingFlow ?? teachingFlow,
+        exercises: override?.exercises ?? exercises,
+        attachmentKeys: override?.attachmentKeys ?? attachmentKeys,
+        textbookId: override?.textbookId !== undefined ? override.textbookId : textbookId,
+        chapterId: override?.chapterId !== undefined ? override.chapterId : chapterId,
+      }),
+    [
+      attachmentKeys,
+      chapterId,
+      difficultPointsText,
+      exercises,
+      keyPointsText,
+      notes,
+      objectivesText,
+      teachingFlow,
+      textbookId,
+      topic,
+    ],
+  );
+
+  useEffect(() => {
+    if (!baselineSnapshotRef.current) {
+      baselineSnapshotRef.current = serializeEditorState();
+    }
+  }, [serializeEditorState]);
+
+  const hasUnsavedChanges = useCallback(() => {
+    if (!baselineSnapshotRef.current) return false;
+    return serializeEditorState() !== baselineSnapshotRef.current;
+  }, [serializeEditorState]);
 
   // Material Upload State
   const [uploadMode, setUploadMode] = useState<"file" | "text">("file");
@@ -176,15 +233,28 @@ export function LessonPrepStudio({
     setGradeLevel(textbook.gradeLevel);
     setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
     const chapterTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
-    setTopic(chapter.code ? `${chapter.code} ${chapterTitle}` : chapterTitle);
-    if (chapter.learningObjectives) {
-      setObjectivesText(chapter.learningObjectives);
+    const nextTopic = chapter.code ? `${chapter.code} ${chapterTitle}` : chapterTitle;
+    const nextObjectives = chapter.learningObjectives || "";
+    const nextKeyPoints = chapter.keyPoints.length > 0 ? chapter.keyPoints.join("\n") : "";
+    setTopic(nextTopic);
+    if (nextObjectives) {
+      setObjectivesText(nextObjectives);
+      autoFilledObjectivesRef.current = nextObjectives;
     }
-    if (chapter.keyPoints.length > 0) {
-      setKeyPointsText(chapter.keyPoints.join("\n"));
+    if (nextKeyPoints) {
+      setKeyPointsText(nextKeyPoints);
+      autoFilledKeyPointsRef.current = nextKeyPoints;
     }
+    setPendingChapterSync(null);
+    baselineSnapshotRef.current = serializeEditorState({
+      topic: nextTopic,
+      objectivesText: nextObjectives || objectivesText,
+      keyPointsText: nextKeyPoints || keyPointsText,
+      textbookId: textbook.id,
+      chapterId: chapter.id,
+    });
     onConsumeLaunchContext?.();
-  }, [launchContext, locale, onConsumeLaunchContext]);
+  }, [launchContext, locale, onConsumeLaunchContext, serializeEditorState, objectivesText, keyPointsText]);
 
   function resetToBlank() {
     setEditingId(null);
@@ -201,9 +271,27 @@ export function LessonPrepStudio({
     setAiMeta({});
     setNotice(null);
     setError(null);
+    setPendingChapterSync(null);
+    autoFilledObjectivesRef.current = "";
+    autoFilledKeyPointsRef.current = "";
+    baselineSnapshotRef.current = serializeEditorState({
+      topic: "",
+      notes: "",
+      objectivesText: "",
+      keyPointsText: "",
+      difficultPointsText: "",
+      teachingFlow: [],
+      exercises: [],
+      attachmentKeys: [],
+      textbookId: null,
+      chapterId: null,
+    });
   }
 
   function loadPlanIntoEditor(plan: LessonPlanItem) {
+    const nextObjectives = plan.objectives.join("\n");
+    const nextKeyPoints = plan.keyPoints.join("\n");
+    const nextDifficult = plan.difficultPoints.join("\n");
     setEditingId(plan.id);
     setClassId(plan.classId ?? "");
     setTextbookId(plan.textbookId ?? null);
@@ -213,15 +301,57 @@ export function LessonPrepStudio({
     setTopic(plan.topic);
     setDurationMinutes(plan.durationMinutes);
     setNotes(plan.notes);
-    setObjectivesText(plan.objectives.join("\n"));
-    setKeyPointsText(plan.keyPoints.join("\n"));
-    setDifficultPointsText(plan.difficultPoints.join("\n"));
+    setObjectivesText(nextObjectives);
+    setKeyPointsText(nextKeyPoints);
+    setDifficultPointsText(nextDifficult);
     setTeachingFlow(plan.teachingFlow);
     setExercises(plan.differentiatedExercises);
     setAttachmentKeys(plan.attachmentKeys);
     setAiMeta({ provider: plan.aiProvider, model: plan.aiModel });
     setNotice(null);
     setError(null);
+    setPendingChapterSync(null);
+    autoFilledObjectivesRef.current = "";
+    autoFilledKeyPointsRef.current = "";
+    baselineSnapshotRef.current = serializeEditorState({
+      topic: plan.topic,
+      notes: plan.notes,
+      objectivesText: nextObjectives,
+      keyPointsText: nextKeyPoints,
+      difficultPointsText: nextDifficult,
+      teachingFlow: plan.teachingFlow,
+      exercises: plan.differentiatedExercises,
+      attachmentKeys: plan.attachmentKeys,
+      textbookId: plan.textbookId ?? null,
+      chapterId: plan.chapterId ?? null,
+    });
+  }
+
+  async function handleResetToBlankWithGuard() {
+    if (hasUnsavedChanges()) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    resetToBlank();
+  }
+
+  async function handleLoadPlanWithGuard(plan: LessonPlanItem) {
+    if (editingId === plan.id) return;
+    if (hasUnsavedChanges()) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    loadPlanIntoEditor(plan);
   }
 
   async function handleGenerateAI() {
@@ -300,6 +430,7 @@ export function LessonPrepStudio({
         setEditingId(res.lessonPlan.id);
       }
       setNotice(t.teacher.lpSavedSuccess);
+      baselineSnapshotRef.current = serializeEditorState();
       await loadPlans();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
@@ -450,7 +581,7 @@ export function LessonPrepStudio({
             </div>
             <button
               type="button"
-              onClick={resetToBlank}
+              onClick={() => void handleResetToBlankWithGuard()}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -466,6 +597,7 @@ export function LessonPrepStudio({
               onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
                 setTextbookId(nextTbId);
                 setChapterId(nextChId);
+                setPendingChapterSync(null);
                 if (textbook) {
                   setGradeLevel(textbook.gradeLevel);
                   setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
@@ -473,15 +605,62 @@ export function LessonPrepStudio({
                 if (chapter) {
                   const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
                   setTopic(chapter.code ? `${chapter.code} ${chTitle}` : chTitle);
-                  if (chapter.learningObjectives && !objectivesText.trim()) {
-                    setObjectivesText(chapter.learningObjectives);
+                  const nextObj = chapter.learningObjectives || "";
+                  const nextKp = chapter.keyPoints.length > 0 ? chapter.keyPoints.join("\n") : "";
+                  const objIsAuto =
+                    !objectivesText.trim() ||
+                    objectivesText.trim() === autoFilledObjectivesRef.current.trim();
+                  const kpIsAuto =
+                    !keyPointsText.trim() ||
+                    keyPointsText.trim() === autoFilledKeyPointsRef.current.trim();
+                  if (nextObj && objIsAuto) {
+                    setObjectivesText(nextObj);
+                    autoFilledObjectivesRef.current = nextObj;
                   }
-                  if (chapter.keyPoints.length > 0 && !keyPointsText.trim()) {
-                    setKeyPointsText(chapter.keyPoints.join("\n"));
+                  if (nextKp && kpIsAuto) {
+                    setKeyPointsText(nextKp);
+                    autoFilledKeyPointsRef.current = nextKp;
+                  }
+                  const needsPrompt =
+                    (Boolean(nextObj) && !objIsAuto && objectivesText.trim() !== nextObj.trim()) ||
+                    (Boolean(nextKp) && !kpIsAuto && keyPointsText.trim() !== nextKp.trim());
+                  if (needsPrompt) {
+                    setPendingChapterSync({ objectives: nextObj, keyPoints: nextKp });
                   }
                 }
               }}
             />
+            {pendingChapterSync && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                <span>{t.teacher.chapterSyncPrompt}</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (pendingChapterSync.objectives) {
+                        setObjectivesText(pendingChapterSync.objectives);
+                        autoFilledObjectivesRef.current = pendingChapterSync.objectives;
+                      }
+                      if (pendingChapterSync.keyPoints) {
+                        setKeyPointsText(pendingChapterSync.keyPoints);
+                        autoFilledKeyPointsRef.current = pendingChapterSync.keyPoints;
+                      }
+                      setPendingChapterSync(null);
+                    }}
+                    className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+                  >
+                    {t.teacher.chapterSyncBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingChapterSync(null)}
+                    className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                  >
+                    {t.common.dismiss}
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -933,7 +1112,7 @@ export function LessonPrepStudio({
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => loadPlanIntoEditor(plan)}
+                          onClick={() => void handleLoadPlanWithGuard(plan)}
                           title={t.teacher.lpEditBtn}
                           className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
                         >

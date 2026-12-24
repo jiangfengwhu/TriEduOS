@@ -56,6 +56,8 @@ export function TeacherMessagesPanel({
   const [error, setError] = useState<string | null>(null);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const contactsRef = useRef<HomeSchoolContactParent[]>([]);
+  contactsRef.current = contacts;
   const contactsSeqRef = useRef(0);
   const messagesSeqRef = useRef(0);
   const forceScrollNextRef = useRef(true);
@@ -145,14 +147,12 @@ export function TeacherMessagesPanel({
         if (seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
-          setContacts((prev) => {
-            const updated = prev.map((c) =>
-              c.studentId === studentId && c.parentId === parentId ? { ...c, unreadCount: 0 } : c,
-            );
-            const nextUnread = updated.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
-            onUnreadChange?.(nextUnread);
-            return updated;
-          });
+          const nextContacts = contactsRef.current.map((c) =>
+            c.studentId === studentId && c.parentId === parentId ? { ...c, unreadCount: 0 } : c,
+          );
+          setContacts(nextContacts);
+          const nextUnread = nextContacts.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+          onUnreadChange?.(nextUnread);
         }
         if (
           forceScrollNextRef.current ||

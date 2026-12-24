@@ -20,6 +20,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentLinkChildCard } from "./ParentLinkChildCard";
@@ -32,6 +33,8 @@ const LEGACY_PLACEHOLDER_SUBJECTS = new Set([
 export interface ParentMessagingDraft {
   teacherId?: string;
   classId?: string;
+  subjectHint?: string;
+  subjectHintEn?: string;
   subject: string;
   body: string;
 }
@@ -43,6 +46,7 @@ interface ParentMessagingPanelProps {
   draft?: ParentMessagingDraft | null;
   onConsumeDraft?: () => void;
   onUnreadChange?: (count: number) => void;
+  onRefreshUnread?: () => void;
 }
 
 export function ParentMessagingPanel({
@@ -52,6 +56,7 @@ export function ParentMessagingPanel({
   draft,
   onConsumeDraft,
   onUnreadChange,
+  onRefreshUnread,
 }: ParentMessagingPanelProps) {
   const { locale, t, pick } = useI18n();
   const [teachers, setTeachers] = useState<HomeSchoolContactTeacher[]>([]);
@@ -65,8 +70,11 @@ export function ParentMessagingPanel({
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fallbackNotice, setFallbackNotice] = useState(false);
 
   const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const teachersRef = useRef<HomeSchoolContactTeacher[]>([]);
+  teachersRef.current = teachers;
   const threadsSeqRef = useRef(0);
   const messagesSeqRef = useRef(0);
   const forceScrollNextRef = useRef(true);
@@ -96,7 +104,11 @@ export function ParentMessagingPanel({
         const res = await fetchParentThreads(targetStudentId, options?.signal);
         if (options?.signal?.aborted || seq !== threadsSeqRef.current) return;
         setTeachers(res.teachers);
-        onUnreadChange?.(res.totalUnread);
+        if (onRefreshUnread) {
+          onRefreshUnread();
+        } else {
+          onUnreadChange?.(res.totalUnread);
+        }
         setSelectedTeacherId((prev) =>
           prev && res.teachers.some((item) => item.teacherId === prev)
             ? prev
@@ -113,7 +125,7 @@ export function ParentMessagingPanel({
         }
       }
     },
-    [t, onUnreadChange],
+    [t, onUnreadChange, onRefreshUnread],
   );
 
   const loadMessages = useCallback(
@@ -135,14 +147,16 @@ export function ParentMessagingPanel({
         if (options?.signal?.aborted || seq !== messagesSeqRef.current) return;
         setMessages(res.messages);
         if (res.markedReadCount > 0) {
-          setTeachers((prev) => {
-            const updated = prev.map((item) =>
-              item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
-            );
-            const nextUnread = updated.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
+          const nextTeachers = teachersRef.current.map((item) =>
+            item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
+          );
+          setTeachers(nextTeachers);
+          if (onRefreshUnread) {
+            onRefreshUnread();
+          } else {
+            const nextUnread = nextTeachers.reduce((acc, item) => acc + (item.unreadCount || 0), 0);
             onUnreadChange?.(nextUnread);
-            return updated;
-          });
+          }
         }
         if (forceScrollNextRef.current || (wasNearBottom && res.messages.length > prevMsgCountRef.current)) {
           forceScrollNextRef.current = false;
@@ -160,7 +174,7 @@ export function ParentMessagingPanel({
         }
       }
     },
-    [t, isNearBottom, scrollToBottom, onUnreadChange],
+    [t, isNearBottom, scrollToBottom, onUnreadChange, onRefreshUnread],
   );
 
   // Initial load on student change
@@ -179,10 +193,41 @@ export function ParentMessagingPanel({
   // Apply incoming draft when teachers are available
   useEffect(() => {
     if (!draft || teachers.length === 0) return;
-    const matched =
-      (draft.teacherId && teachers.find((item) => item.teacherId === draft.teacherId)) ||
-      (draft.classId && teachers.find((item) => item.classId === draft.classId)) ||
-      teachers[0];
+
+    const hints = [
+      draft.subjectHint,
+      draft.subjectHintEn,
+      draft.subjectHint ? localizeSubjectName(draft.subjectHint, "zh-CN") : undefined,
+      draft.subjectHint ? localizeSubjectName(draft.subjectHint, "en") : undefined,
+    ]
+      .filter((h): h is string => Boolean(h && h.trim()))
+      .map((h) => h.trim().toLowerCase());
+
+    const matchesSubject = (teacher: HomeSchoolContactTeacher) => {
+      if (hints.length === 0) return false;
+      const teacherSubjs = [...(teacher.subjects ?? []), ...(teacher.subjectsEn ?? [])].map((s) =>
+        s.trim().toLowerCase(),
+      );
+      return teacherSubjs.some((ts) => hints.some((h) => ts.includes(h) || h.includes(ts)));
+    };
+
+    const byTeacher = draft.teacherId
+      ? teachers.find((item) => item.teacherId === draft.teacherId)
+      : undefined;
+    const byClassAndSubject =
+      draft.classId && hints.length > 0
+        ? teachers.find((item) => item.classId === draft.classId && matchesSubject(item))
+        : undefined;
+    const bySubject = hints.length > 0 ? teachers.find(matchesSubject) : undefined;
+    const byClass = draft.classId
+      ? teachers.find((item) => item.classId === draft.classId)
+      : undefined;
+
+    const matched = byTeacher || byClassAndSubject || bySubject || byClass || teachers[0];
+    const usedFallback = Boolean(
+      hints.length > 0 && !byTeacher && !byClassAndSubject && !bySubject,
+    );
+    setFallbackNotice(usedFallback);
     if (matched) {
       setSelectedTeacherId(matched.teacherId);
       setMobileThreadOpen(true);
@@ -343,6 +388,7 @@ export function ParentMessagingPanel({
                   onClick={() => {
                     setSelectedTeacherId(teacher.teacherId);
                     setMobileThreadOpen(true);
+                    setFallbackNotice(false);
                   }}
                   className={`w-full rounded-xl border p-3 text-left transition ${
                     active
@@ -399,6 +445,11 @@ export function ParentMessagingPanel({
           </div>
         ) : (
           <>
+            {fallbackNotice && (
+              <div className="border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-xs font-medium text-amber-900">
+                {t.parent.chatFallbackTeacherNotice}
+              </div>
+            )}
             {/* Thread Header */}
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5 sm:px-5">
               <div className="flex min-w-0 items-center gap-2.5">

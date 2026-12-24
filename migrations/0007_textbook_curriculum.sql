@@ -146,8 +146,8 @@ INSERT OR IGNORE INTO curriculum_regions (
   '山东省',
   'Shandong',
   '5-4 & 6-3',
-  '五四学制与六三学制并存（元数据明确标注 5-4 / 6-3 / unified）',
-  'Coexisting 5-4 & 6-3 Systems (explicitly tagged 5-4 / 6-3 / unified)',
+  '五四学制与六三学制并存（按地市自动区分学制）',
+  'Coexisting 5-4 & 6-3 Systems (auto-adapted by city)',
   '完整兼容山东多地市五四学制与六三学制并存特点，覆盖统编版文史政、青岛版小学数学、鲁教版五四学制初中数英化地、人教PEP/鲁科版小学英语、鲁科版初高中物理与高中化学、人教A版高中数学及外研版高中英语。',
   'Supports Shandong coexisting 5-4 and 6-3 districts with Unified Humanities, Qingdao Elementary Math, LuJiao 5-4 Middle Math/English/Chemistry/Geography, PEP/LuKe Elementary English, LuKe Physics/Chemistry, PEP-A High Math, and FLTRP High English.',
   4

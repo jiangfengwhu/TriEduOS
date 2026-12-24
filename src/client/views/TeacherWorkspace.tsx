@@ -69,6 +69,8 @@ export function TeacherWorkspace({
   const confirm = useConfirm();
   const [lessonPrepLaunchContext, setLessonPrepLaunchContext] =
     useState<TextbookPrepLaunchPayload | null>(null);
+  const [assignmentLaunchContext, setAssignmentLaunchContext] =
+    useState<TextbookPrepLaunchPayload | null>(null);
 
   // Unified class context across all teacher panels
   const [selectedClassId, setSelectedClassId] = useState<string>(dashboard.classes[0]?.id ?? "");
@@ -513,6 +515,12 @@ export function TeacherWorkspace({
           onPrepLesson={(payload) => {
             setLessonPrepLaunchContext(payload);
             onChangeTab?.("lesson-prep");
+          }}
+          onAssignFromChapter={(payload) => {
+            setAssignmentLaunchContext(payload);
+            if (payload.classId) setSelectedClassId(payload.classId);
+            setGradingSubtab("assignments");
+            onChangeTab?.("grading");
           }}
         />
       )}
@@ -1032,6 +1040,8 @@ export function TeacherWorkspace({
               initialStudentId={gradingTarget?.studentId}
               onConsumeInitialTarget={() => setGradingTarget(null)}
               openCreateDrawerSignal={createAssignmentSignal}
+              launchContext={assignmentLaunchContext}
+              onConsumeLaunchContext={() => setAssignmentLaunchContext(null)}
             />
           )}
 

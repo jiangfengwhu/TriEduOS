@@ -29,11 +29,12 @@ import {
   fetchTutorSessionDetail,
   listStudentMistakes,
   listTutorSessions,
-  sendTutorMessage,
+  streamTutorMessage,
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { useChatScroll } from "../chat/useChatScroll";
@@ -57,6 +58,8 @@ interface DisplayTutorMessage extends TutorMessageItem {
   optimistic?: boolean;
   failed?: boolean;
   requestHint?: boolean;
+  streaming?: boolean;
+  stopped?: boolean;
 }
 
 interface SocraticTutorPanelProps {
@@ -102,11 +105,44 @@ export function SocraticTutorPanel({
   const [error, setError] = useState<string | null>(null);
 
   const handlingLaunchRef = useRef(false);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailSeqRef = useRef(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
+
+  const lastMessageLen =
+    activeDetail?.messages[activeDetail.messages.length - 1]?.content.length ?? 0;
   const { containerRef, handleScroll, scrollToBottom } = useChatScroll([
     activeDetail?.session.id,
     activeDetail?.messages.length ?? 0,
+    lastMessageLen,
     sending,
   ]);
+
+  useEffect(() => {
+    return () => {
+      detailAbortRef.current?.abort();
+      streamAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadSessionDetailGuarded = useCallback(async (id: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailSeqRef.current;
+    try {
+      const detail = await fetchTutorSessionDetail(id, controller.signal);
+      if (seq !== detailSeqRef.current || controller.signal.aborted) {
+        return null;
+      }
+      return detail;
+    } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) {
+        return null;
+      }
+      throw err;
+    }
+  }, []);
 
   const scaffoldChips: ChatScaffoldChip[] = useMemo(
     () => [
@@ -131,8 +167,10 @@ export function SocraticTutorPanel({
 
         const targetId = selectId || sRes.sessions[0]?.id;
         if (targetId) {
-          const detail = await fetchTutorSessionDetail(targetId);
-          setActiveDetail(detail);
+          const detail = await loadSessionDetailGuarded(targetId);
+          if (detail) {
+            setActiveDetail(detail);
+          }
         } else {
           setActiveDetail(null);
         }
@@ -143,7 +181,7 @@ export function SocraticTutorPanel({
         setSessionsReady(true);
       }
     },
-    [t],
+    [t, loadSessionDetailGuarded],
   );
 
   useEffect(() => {
@@ -170,10 +208,12 @@ export function SocraticTutorPanel({
           return false;
         });
 
-        let detail: TutorSessionDetail;
+        let detail: TutorSessionDetail | null;
         if (existing) {
-          detail = await fetchTutorSessionDetail(existing.id);
+          detail = await loadSessionDetailGuarded(existing.id);
         } else {
+          detailAbortRef.current?.abort();
+          detailSeqRef.current += 1;
           detail = await createTutorSession({
             title: ctx.title?.trim() || undefined,
             subject: ctx.subject?.trim() || undefined,
@@ -188,7 +228,9 @@ export function SocraticTutorPanel({
           setSessions(listRes.sessions);
         }
 
-        setActiveDetail(detail);
+        if (detail) {
+          setActiveDetail(detail);
+        }
         if (ctx.initialPrompt) {
           setInput(ctx.initialPrompt);
         }
@@ -198,14 +240,28 @@ export function SocraticTutorPanel({
         handlingLaunchRef.current = false;
       }
     })();
-  }, [launchContext, sessionsReady, sessions, locale, t, onConsumeLaunchContext]);
+  }, [
+    launchContext,
+    sessionsReady,
+    sessions,
+    locale,
+    t,
+    onConsumeLaunchContext,
+    loadSessionDetailGuarded,
+  ]);
 
   async function handleSelectSession(id: string) {
+    if (activeDetail?.session.id === id) return;
+    streamAbortRef.current?.abort();
+    streamAbortRef.current = null;
+    setSending(false);
     setError(null);
     try {
-      const detail = await fetchTutorSessionDetail(id);
-      setActiveDetail(detail);
-      setShowNewForm(false);
+      const detail = await loadSessionDetailGuarded(id);
+      if (detail) {
+        setActiveDetail(detail);
+        setShowNewForm(false);
+      }
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     }
@@ -260,6 +316,10 @@ export function SocraticTutorPanel({
     }
   }
 
+  function handleStop() {
+    streamAbortRef.current?.abort();
+  }
+
   async function handleSend(opts?: {
     overrideText?: string;
     requestHint?: boolean;
@@ -271,9 +331,16 @@ export function SocraticTutorPanel({
       (opts?.overrideText ?? input).trim() || (requestHint ? t.student.tutorNeedHintBtn : "");
     if (!text) return;
 
+    streamAbortRef.current?.abort();
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     const optimisticId = opts?.retryMessageId ?? `opt_${Date.now()}`;
+    const streamingAssistantId = `opt_a_${Date.now()}`;
     setSending(true);
     setError(null);
+
+    let targetSessionId = activeDetail?.session.id ?? "";
 
     try {
       let currentDetail = activeDetail;
@@ -286,16 +353,31 @@ export function SocraticTutorPanel({
         setActiveDetail(created);
       }
 
-      const targetSessionId = currentDetail.session.id;
+      targetSessionId = currentDetail.session.id;
+
+      const streamingPlaceholder: DisplayTutorMessage = {
+        id: streamingAssistantId,
+        sessionId: targetSessionId,
+        role: "assistant",
+        content: "",
+        hintLevel: 0,
+        aiProvider: null,
+        aiModel: null,
+        createdAt: new Date().toISOString(),
+        streaming: true,
+      };
 
       if (opts?.retryMessageId) {
         setActiveDetail((prev) =>
           prev
             ? {
                 ...prev,
-                messages: prev.messages.map((m) =>
-                  m.id === optimisticId ? { ...m, failed: false } : m,
-                ),
+                messages: [
+                  ...prev.messages.map((m) =>
+                    m.id === optimisticId ? { ...m, failed: false } : m,
+                  ),
+                  streamingPlaceholder,
+                ],
               }
             : prev,
         );
@@ -316,7 +398,11 @@ export function SocraticTutorPanel({
           prev
             ? {
                 ...prev,
-                messages: [...prev.messages.filter((m) => !m.failed), optimisticMsg],
+                messages: [
+                  ...prev.messages.filter((m) => !m.failed),
+                  optimisticMsg,
+                  streamingPlaceholder,
+                ],
               }
             : prev,
         );
@@ -328,36 +414,79 @@ export function SocraticTutorPanel({
       scrollToBottom("smooth");
 
       const providerCfg = getActiveProviderRequestConfig(aiSettings);
-      const res = await sendTutorMessage(targetSessionId, {
-        ...providerCfg,
-        locale,
-        content: text,
-        requestHint,
-      });
+      const res = await streamTutorMessage(
+        targetSessionId,
+        {
+          ...providerCfg,
+          locale,
+          content: text,
+          requestHint,
+        },
+        {
+          signal: controller.signal,
+          onDelta: (delta) => {
+            setActiveDetail((prev) =>
+              prev && prev.session.id === targetSessionId
+                ? {
+                    ...prev,
+                    messages: prev.messages.map((m) =>
+                      m.id === streamingAssistantId ? { ...m, content: m.content + delta } : m,
+                    ),
+                  }
+                : prev,
+            );
+          },
+        },
+      );
 
-      setActiveDetail((prev) => ({
-        session: res.session,
-        messages: [
-          ...(prev?.messages ?? []).filter((m) => m.id !== optimisticId && !m.failed),
-          res.userMessage,
-          res.assistantMessage,
-        ],
-      }));
+      setActiveDetail((prev) => {
+        if (prev && prev.session.id !== targetSessionId) return prev;
+        return {
+          session: res.session,
+          messages: [
+            ...(prev?.messages ?? []).filter(
+              (m) => m.id !== optimisticId && m.id !== streamingAssistantId && !m.failed,
+            ),
+            res.userMessage,
+            res.assistantMessage,
+          ],
+        };
+      });
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
-      setActiveDetail((prev) =>
-        prev
-          ? {
-              ...prev,
-              messages: prev.messages.map((m) =>
-                m.id === optimisticId ? { ...m, failed: true } : m,
-              ),
-            }
-          : prev,
-      );
+      if (isAbortError(err) || controller.signal.aborted) {
+        setActiveDetail((prev) =>
+          prev && prev.session.id === targetSessionId
+            ? {
+                ...prev,
+                messages: prev.messages
+                  .map((m) =>
+                    m.id === streamingAssistantId
+                      ? { ...m, streaming: false, stopped: true }
+                      : m,
+                  )
+                  .filter((m) => !(m.id === streamingAssistantId && !m.content.trim())),
+              }
+            : prev,
+        );
+      } else {
+        setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+        setActiveDetail((prev) =>
+          prev && prev.session.id === targetSessionId
+            ? {
+                ...prev,
+                messages: prev.messages
+                  .filter((m) => m.id !== streamingAssistantId)
+                  .map((m) => (m.id === optimisticId ? { ...m, failed: true } : m)),
+              }
+            : prev,
+        );
+      }
     } finally {
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+      }
       setSending(false);
     }
   }
@@ -622,76 +751,86 @@ export function SocraticTutorPanel({
             </div>
           ) : (
             <>
-              {activeDetail.messages.map((msg) => {
-                const isUser = msg.role === "user";
-                return (
-                  <div
-                    key={msg.id}
-                    className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}
-                  >
+              {activeDetail.messages
+                .filter((msg) => !(msg.role === "assistant" && msg.streaming && !msg.content))
+                .map((msg) => {
+                  const isUser = msg.role === "user";
+                  return (
                     <div
-                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                        isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
-                      }`}
+                      key={msg.id}
+                      className={`flex gap-3 ${isUser ? "flex-row-reverse" : "flex-row"}`}
                     >
-                      {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
-                    </div>
-                    <div className="max-w-[82%] space-y-1.5">
                       <div
-                        className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
-                          isUser
-                            ? msg.failed
-                              ? "border border-rose-300 bg-slate-800 text-white"
-                              : "bg-slate-900 text-white"
-                            : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
+                        className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                          isUser ? "bg-slate-900 text-white" : "bg-emerald-100 text-emerald-700"
                         }`}
                       >
-                        {!isUser && msg.hintLevel > 0 && (
-                          <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                            <Lightbulb className="h-3 w-3" />
-                            {t.student.tutorHintLevelBadge} #{msg.hintLevel}
-                          </span>
-                        )}
-                        <RichContentRenderer content={msg.content} inverted={isUser} />
+                        {isUser ? <User className="h-4 w-4" /> : <Bot className="h-4 w-4" />}
                       </div>
-
-                      {msg.failed && isUser && (
-                        <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
-                          <span className="inline-flex items-center gap-1 font-medium text-rose-600">
-                            <AlertCircle className="h-3.5 w-3.5" />
-                            {t.ai.sendFailedTag}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={sending}
-                            onClick={() =>
-                              void handleSend({
-                                overrideText: msg.content,
-                                requestHint: msg.requestHint,
-                                retryMessageId: msg.id,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                          >
-                            <RotateCcw className="h-3 w-3" />
-                            {t.ai.retrySendBtn}
-                          </button>
-                          <button
-                            type="button"
-                            disabled={sending}
-                            onClick={() => handleRestoreDraft(msg)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
-                          >
-                            <Undo2 className="h-3 w-3" />
-                            {t.ai.restoreDraftBtn}
-                          </button>
+                      <div className="max-w-[82%] space-y-1.5">
+                        <div
+                          className={`rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                            isUser
+                              ? msg.failed
+                                ? "border border-rose-300 bg-slate-800 text-white"
+                                : "bg-slate-900 text-white"
+                              : "border border-emerald-100 bg-emerald-50/50 text-slate-800"
+                          }`}
+                        >
+                          {!isUser && msg.hintLevel > 0 && (
+                            <span className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                              <Lightbulb className="h-3 w-3" />
+                              {t.student.tutorHintLevelBadge} #{msg.hintLevel}
+                            </span>
+                          )}
+                          <RichContentRenderer content={msg.content} inverted={isUser} />
+                          {msg.stopped && (
+                            <p className="mt-2 text-[11px] font-medium text-slate-400">
+                              {t.ai.stoppedNotice}
+                            </p>
+                          )}
                         </div>
-                      )}
+
+                        {msg.failed && isUser && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 text-[11px]">
+                            <span className="inline-flex items-center gap-1 font-medium text-rose-600">
+                              <AlertCircle className="h-3.5 w-3.5" />
+                              {t.ai.sendFailedTag}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={sending}
+                              onClick={() =>
+                                void handleSend({
+                                  overrideText: msg.content,
+                                  requestHint: msg.requestHint,
+                                  retryMessageId: msg.id,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              {t.ai.retrySendBtn}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={sending}
+                              onClick={() => handleRestoreDraft(msg)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              <Undo2 className="h-3 w-3" />
+                              {t.ai.restoreDraftBtn}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-              {sending && <ThinkingBubble label={t.ai.thinkingLabel} accent="emerald" />}
+                  );
+                })}
+              {sending &&
+                !activeDetail.messages.some(
+                  (m) => m.role === "assistant" && m.streaming && m.content.length > 0,
+                ) && <ThinkingBubble label={t.ai.thinkingLabel} accent="emerald" />}
             </>
           )}
         </div>
@@ -707,9 +846,11 @@ export function SocraticTutorPanel({
           value={input}
           onChange={setInput}
           onSubmit={() => void handleSend({ requestHint: false })}
+          onStop={handleStop}
           placeholder={t.student.tutorInputPlaceholder}
           sendLabel={t.ai.send}
           sendingLabel={t.ai.sending}
+          stopLabel={t.ai.stopGenerating}
           hintText={t.ai.composerHint}
           sending={sending}
           accent="emerald"

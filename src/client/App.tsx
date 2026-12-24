@@ -20,7 +20,7 @@ import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
 import {
   fetchAIProviders,
   fetchCurrentUser,
-  fetchParentThreads,
+  fetchParentUnreadSummary,
   fetchTeacherMessageThreads,
   fetchWorkspace,
   loginDemoAccount,
@@ -56,6 +56,7 @@ function TriEduOSAppInner() {
   const [aiModalOpen, setAIModalOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
+  const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const unreadAbortRef = useRef<AbortController | null>(null);
@@ -148,64 +149,51 @@ function TriEduOSAppInner() {
   }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
 
   // Load & sync unread home-school message badge count for parent & teacher roles
-  const refreshUnreadCount = useCallback(
-    async (targetRole: WorkspaceRole, childId?: string) => {
-      unreadAbortRef.current?.abort();
-      const controller = new AbortController();
-      unreadAbortRef.current = controller;
-      const seq = ++unreadSeqRef.current;
+  const refreshUnreadCount = useCallback(async (targetRole: WorkspaceRole) => {
+    unreadAbortRef.current?.abort();
+    const controller = new AbortController();
+    unreadAbortRef.current = controller;
+    const seq = ++unreadSeqRef.current;
 
-      try {
-        if (targetRole === "parent") {
-          if (!childId) {
-            if (seq === unreadSeqRef.current) setUnreadMessageCount(0);
-            return;
-          }
-          const res = await fetchParentThreads(childId, controller.signal);
-          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-          setUnreadMessageCount(res.totalUnread);
-        } else if (targetRole === "teacher") {
-          const res = await fetchTeacherMessageThreads(undefined, controller.signal);
-          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-          setUnreadMessageCount(res.totalUnread);
-        } else {
-          setUnreadMessageCount(0);
-        }
-      } catch {
-        // Ignore transient unread polling errors
+    try {
+      if (targetRole === "parent") {
+        const res = await fetchParentUnreadSummary(controller.signal);
+        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
+        setUnreadMessageCount(res.totalUnread);
+        setUnreadByChild(res.unreadByChild ?? {});
+      } else if (targetRole === "teacher") {
+        const res = await fetchTeacherMessageThreads(undefined, controller.signal);
+        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
+        setUnreadMessageCount(res.totalUnread);
+      } else {
+        setUnreadMessageCount(0);
+        setUnreadByChild({});
       }
-    },
-    [],
-  );
-
-  const activeParentChildId =
-    role === "parent"
-      ? selectedChildId || dashboard?.childSummary?.studentId || dashboard?.linkedChildren?.[0]?.studentId
-      : undefined;
+    } catch {
+      // Ignore transient unread polling errors
+    }
+  }, []);
 
   useEffect(() => {
     if (!authUser || reauthRequired || (role !== "parent" && role !== "teacher")) {
       unreadAbortRef.current?.abort();
       if (!authUser || (role !== "parent" && role !== "teacher")) {
         setUnreadMessageCount(0);
+        setUnreadByChild({});
       }
       return;
     }
-    if (role === "parent" && !activeParentChildId) {
-      setUnreadMessageCount(0);
-      return;
-    }
 
-    void refreshUnreadCount(role, activeParentChildId);
+    void refreshUnreadCount(role);
 
     const intervalId = window.setInterval(() => {
       if (document.hidden) return;
-      void refreshUnreadCount(role, activeParentChildId);
+      void refreshUnreadCount(role);
     }, 30000);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === "visible") {
-        void refreshUnreadCount(role, activeParentChildId);
+        void refreshUnreadCount(role);
       }
     };
 
@@ -218,7 +206,7 @@ function TriEduOSAppInner() {
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
     };
-  }, [authUser, reauthRequired, role, activeParentChildId, refreshUnreadCount]);
+  }, [authUser, reauthRequired, role, refreshUnreadCount]);
 
   // Load server-side AI provider health only when authenticated as teacher
   useEffect(() => {
@@ -392,6 +380,8 @@ function TriEduOSAppInner() {
               onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
               onChangeTab={setActiveTab}
               onUnreadChange={setUnreadMessageCount}
+              unreadByChild={unreadByChild}
+              onRefreshUnread={() => void refreshUnreadCount("parent")}
             />
           )}
         </ErrorBoundary>

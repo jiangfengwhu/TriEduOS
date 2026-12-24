@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClientAISettings,
+  ParentAIChatContext,
   ParentWeeklyReportItem,
   ParentWeeklyReportPreviousMetrics,
 } from "../../../shared/types";
@@ -32,6 +33,8 @@ interface ParentWeeklyReportPanelProps {
   studentId?: string;
   aiSettings: ClientAISettings;
   onChildLinked?: (studentId: string) => Promise<void>;
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
 }
 
 function formatDateIso(date: Date): string {
@@ -85,6 +88,8 @@ export function ParentWeeklyReportPanel({
   studentId,
   aiSettings,
   onChildLinked,
+  initialPrompt,
+  onConsumeInitialPrompt,
 }: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
   const defaults = useMemo(() => getThisWeekRange(), []);
@@ -171,6 +176,18 @@ export function ParentWeeklyReportPanel({
   }
 
   const activeReport = reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
+
+  const parentAiContext: ParentAIChatContext | undefined = useMemo(() => {
+    if (!activeReport) return undefined;
+    return {
+      reportTitle: activeReport.title,
+      weekRange: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+      summary: activeReport.summary,
+      highlights: activeReport.highlights,
+      weakPoints: activeReport.weakPoints,
+      parentTips: activeReport.parentTips,
+    };
+  }, [activeReport]);
 
   // Resolve previous-period comparison metrics (backend previousPeriod preferred; fallback to next-older report)
   const previousMetrics: ParentWeeklyReportPreviousMetrics | null = useMemo(() => {
@@ -572,6 +589,10 @@ export function ParentWeeklyReportPanel({
           aiSettings={aiSettings}
           title={t.parent.aiAdvisorTitle}
           subtitle={t.parent.aiAdvisorSubtitle}
+          studentId={studentId}
+          parentContext={parentAiContext}
+          initialPrompt={initialPrompt}
+          onConsumeInitialPrompt={onConsumeInitialPrompt}
         />
       </div>
     </div>

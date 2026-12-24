@@ -460,10 +460,17 @@ export class TeacherWorkbenchService {
   ): Promise<AssignmentItem> {
     await this.ensureTeacherOwnsClass(user, classId);
 
-    const titleZh = input.titleZh?.trim();
-    if (!titleZh) {
-      throw new WorkbenchError(400, "VALIDATION_ERROR", "titleZh is required");
+    const rawTitleZh = input.titleZh?.trim() ?? "";
+    const rawTitleEn = input.titleEn?.trim() ?? "";
+    if (!rawTitleZh && !rawTitleEn) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "titleZh or titleEn is required");
     }
+    const titleZh = rawTitleZh || rawTitleEn;
+    const titleEn = rawTitleEn || rawTitleZh;
+    const rawDescZh = input.descriptionZh?.trim() ?? "";
+    const rawDescEn = input.descriptionEn?.trim() ?? "";
+    const descriptionZh = rawDescZh || rawDescEn;
+    const descriptionEn = rawDescEn || rawDescZh;
     const dueAt = input.dueAt?.trim();
     if (!dueAt) {
       throw new WorkbenchError(400, "VALIDATION_ERROR", "dueAt is required");
@@ -503,9 +510,9 @@ export class TeacherWorkbenchService {
         classId,
         user.id,
         titleZh,
-        input.titleEn?.trim() || titleZh,
-        input.descriptionZh?.trim() ?? "",
-        input.descriptionEn?.trim() || input.descriptionZh?.trim() || "",
+        titleEn,
+        descriptionZh,
+        descriptionEn,
         input.attachmentKey ?? null,
         dueAt,
         maxScore,
@@ -562,10 +569,15 @@ export class TeacherWorkbenchService {
     }
     await this.ensureTeacherOwnsClass(user, existing.class_id);
 
-    const titleZh = input.titleZh !== undefined ? input.titleZh.trim() : existing.title_zh;
-    if (!titleZh) {
-      throw new WorkbenchError(400, "VALIDATION_ERROR", "titleZh cannot be empty");
+    const nextTitleZh =
+      input.titleZh !== undefined ? input.titleZh.trim() : existing.title_zh;
+    const nextTitleEn =
+      input.titleEn !== undefined ? input.titleEn.trim() : existing.title_en;
+    if (!nextTitleZh && !nextTitleEn) {
+      throw new WorkbenchError(400, "VALIDATION_ERROR", "titleZh or titleEn cannot be empty");
     }
+    const finalTitleZh = nextTitleZh || nextTitleEn;
+    const finalTitleEn = nextTitleEn || nextTitleZh;
     const status =
       input.status && VALID_ASSIGNMENT_STATUSES.includes(input.status)
         ? input.status
@@ -589,8 +601,8 @@ export class TeacherWorkbenchService {
          WHERE id = ?`,
       )
       .bind(
-        titleZh,
-        input.titleEn !== undefined ? input.titleEn.trim() || titleZh : existing.title_en,
+        finalTitleZh,
+        finalTitleEn,
         input.descriptionZh !== undefined ? input.descriptionZh.trim() : existing.description_zh,
         input.descriptionEn !== undefined ? input.descriptionEn.trim() : existing.description_en,
         input.attachmentKey !== undefined ? input.attachmentKey : existing.attachment_key,
@@ -908,7 +920,8 @@ export class TeacherWorkbenchService {
 
     const db = this.requireDb();
     const now = new Date().toISOString();
-    if (normalizedRubricScores !== null) {
+    const hasExplicitFeedback = input.feedback !== undefined;
+    if (normalizedRubricScores !== null && hasExplicitFeedback) {
       await db
         .prepare(
           `UPDATE submissions
@@ -917,20 +930,38 @@ export class TeacherWorkbenchService {
         )
         .bind(
           score,
-          input.feedback?.trim() ?? "",
+          input.feedback!.trim(),
           JSON.stringify(normalizedRubricScores),
           now,
           submissionId,
         )
         .run();
-    } else {
+    } else if (normalizedRubricScores !== null) {
+      await db
+        .prepare(
+          `UPDATE submissions
+           SET score = ?, rubric_scores_json = ?, status = 'graded', graded_at = ?
+           WHERE id = ?`,
+        )
+        .bind(score, JSON.stringify(normalizedRubricScores), now, submissionId)
+        .run();
+    } else if (hasExplicitFeedback) {
       await db
         .prepare(
           `UPDATE submissions
            SET score = ?, feedback = ?, status = 'graded', graded_at = ?
            WHERE id = ?`,
         )
-        .bind(score, input.feedback?.trim() ?? "", now, submissionId)
+        .bind(score, input.feedback!.trim(), now, submissionId)
+        .run();
+    } else {
+      await db
+        .prepare(
+          `UPDATE submissions
+           SET score = ?, status = 'graded', graded_at = ?
+           WHERE id = ?`,
+        )
+        .bind(score, now, submissionId)
         .run();
     }
 
@@ -976,7 +1007,7 @@ export class TeacherWorkbenchService {
 
     const subRows = await db
       .prepare(
-        `SELECT s.id, s.assignment_id, s.student_user_id, s.score, s.status, s.ai_feedback_json
+        `SELECT s.id, s.assignment_id, s.student_user_id, s.score, s.status, s.feedback, s.rubric_scores_json, s.ai_feedback_json
          FROM submissions s
          JOIN assignments a ON a.id = s.assignment_id
          WHERE a.class_id = ? AND a.status != 'draft'`,
@@ -988,6 +1019,8 @@ export class TeacherWorkbenchService {
         student_user_id: string;
         score: number | null;
         status: "pending" | "submitted" | "graded" | "late";
+        feedback: string | null;
+        rubric_scores_json: string | null;
         ai_feedback_json: string | null;
       }>();
 
@@ -997,14 +1030,19 @@ export class TeacherWorkbenchService {
         id: string;
         score: number | null;
         status: "pending" | "submitted" | "graded" | "late";
+        feedback: string | null;
+        hasRubricScores: boolean;
         aiFeedback: AIGradeSuggestion | null;
       }
     >();
     for (const s of subRows.results ?? []) {
+      const parsedRubric = safeParseJson<RubricScoreItem[]>(s.rubric_scores_json, []);
       subByKey.set(`${s.student_user_id}:${s.assignment_id}`, {
         id: s.id,
         score: s.score,
         status: s.status,
+        feedback: s.feedback ?? null,
+        hasRubricScores: Array.isArray(parsedRubric) && parsedRubric.length > 0,
         aiFeedback: safeParseJson<AIGradeSuggestion | null>(s.ai_feedback_json, null),
       });
     }
@@ -1089,6 +1127,8 @@ export class TeacherWorkbenchService {
             submissionId: sub.id,
             score: sub.score,
             status: sub.status,
+            feedback: sub.feedback,
+            hasRubricScores: sub.hasRubricScores,
           };
           if (sub.status === "submitted" || sub.status === "graded" || sub.status === "late") {
             submittedCount += 1;

@@ -78,6 +78,8 @@ export function GradebookPanel({
     submissionId: string;
     score: string;
     feedback: string;
+    initialFeedback: string;
+    hasRubricScores: boolean;
   } | null>(null);
   const [savingInline, setSavingInline] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -198,9 +200,11 @@ export function GradebookPanel({
     setSavingInline(true);
     setInlineError(null);
     try {
+      const trimmedFeedback = inlineCell.feedback.trim();
+      const feedbackChanged = trimmedFeedback !== inlineCell.initialFeedback.trim();
       await gradeSubmission(inlineCell.submissionId, {
         score: numeric,
-        feedback: inlineCell.feedback.trim(),
+        ...(feedbackChanged ? { feedback: trimmedFeedback } : {}),
       });
       setInlineCell(null);
       await loadGradebook(selectedClassId);
@@ -439,53 +443,59 @@ export function GradebookPanel({
                                   onClick={() => {
                                     if (!cell.submissionId) return;
                                     setInlineError(null);
-                                    setInlineCell({
-                                      student: st,
-                                      assignment: asg,
-                                      submissionId: cell.submissionId,
-                                      score: String(cell.score),
-                                      feedback: "",
-                                    });
-                                  }}
-                                  className={`inline-flex min-w-[42px] items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition ${heatmapPillClass(cell.score, asg.maxScore)} ${
-                                    clickable ? "cursor-pointer hover:ring-2 hover:ring-indigo-300" : ""
-                                  }`}
-                                >
-                                  {cell.score}
-                                </button>
-                              ) : cell?.status === "late" ? (
-                                <button
-                                  type="button"
-                                  disabled={!clickable}
-                                  onClick={() => {
-                                    if (!cell.submissionId) return;
-                                    setInlineError(null);
-                                    setInlineCell({
-                                      student: st,
-                                      assignment: asg,
-                                      submissionId: cell.submissionId,
-                                      score: "",
-                                      feedback: "",
-                                    });
-                                  }}
-                                  className="rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
-                                >
-                                  {t.common.submissionLate}
-                                </button>
-                              ) : cell?.status === "submitted" ? (
-                                <button
-                                  type="button"
-                                  disabled={!clickable}
-                                  onClick={() => {
-                                    if (!cell.submissionId) return;
-                                    setInlineError(null);
-                                    setInlineCell({
-                                      student: st,
-                                      assignment: asg,
-                                      submissionId: cell.submissionId,
-                                      score: "",
-                                      feedback: "",
-                                    });
+                                      setInlineCell({
+                                        student: st,
+                                        assignment: asg,
+                                        submissionId: cell.submissionId,
+                                        score: String(cell.score),
+                                        feedback: cell.feedback ?? "",
+                                        initialFeedback: cell.feedback ?? "",
+                                        hasRubricScores: Boolean(cell.hasRubricScores),
+                                      });
+                                    }}
+                                    className={`inline-flex min-w-[42px] items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition ${heatmapPillClass(cell.score, asg.maxScore)} ${
+                                      clickable ? "cursor-pointer hover:ring-2 hover:ring-indigo-300" : ""
+                                    }`}
+                                  >
+                                    {cell.score}
+                                  </button>
+                                ) : cell?.status === "late" ? (
+                                  <button
+                                    type="button"
+                                    disabled={!clickable}
+                                    onClick={() => {
+                                      if (!cell.submissionId) return;
+                                      setInlineError(null);
+                                      setInlineCell({
+                                        student: st,
+                                        assignment: asg,
+                                        submissionId: cell.submissionId,
+                                        score: "",
+                                        feedback: cell.feedback ?? "",
+                                        initialFeedback: cell.feedback ?? "",
+                                        hasRubricScores: Boolean(cell.hasRubricScores),
+                                      });
+                                    }}
+                                    className="rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    {t.common.submissionLate}
+                                  </button>
+                                ) : cell?.status === "submitted" ? (
+                                  <button
+                                    type="button"
+                                    disabled={!clickable}
+                                    onClick={() => {
+                                      if (!cell.submissionId) return;
+                                      setInlineError(null);
+                                      setInlineCell({
+                                        student: st,
+                                        assignment: asg,
+                                        submissionId: cell.submissionId,
+                                        score: "",
+                                        feedback: cell.feedback ?? "",
+                                        initialFeedback: cell.feedback ?? "",
+                                        hasRubricScores: Boolean(cell.hasRubricScores),
+                                      });
                                   }}
                                   className="rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 hover:bg-amber-100"
                                 >
@@ -617,6 +627,31 @@ export function GradebookPanel({
               </button>
             </div>
             <form onSubmit={handleSaveInlineGrade} className="mt-3.5 space-y-3">
+              {inlineCell.hasRubricScores && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <div className="space-y-1.5">
+                      <p className="leading-relaxed">{t.teacher.gbRubricMismatchWarning}</p>
+                      {onOpenAssignmentGrading && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const asgId = inlineCell.assignment.id;
+                            const stuId = inlineCell.student.studentId;
+                            setInlineCell(null);
+                            onOpenAssignmentGrading(asgId, stuId);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                        >
+                          <span>{t.teacher.gbOpenSplitGradingBtn}</span>
+                          <ArrowUpRight className="h-3 w-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
                   {t.teacher.subScoreLabel} (0 - {inlineCell.assignment.maxScore})

@@ -105,6 +105,9 @@ export function AttendanceTimetablePanel({
   const [draftStatuses, setDraftStatuses] = useState<
     Record<string, { status: "present" | "late" | "absent" | "excused"; note: string }>
   >({});
+  const [baselineStatuses, setBaselineStatuses] = useState<
+    Record<string, { status: "present" | "late" | "absent" | "excused"; note: string }>
+  >({});
   const [loadingAttendance, setLoadingAttendance] = useState(false);
   const [savingAttendance, setSavingAttendance] = useState(false);
   const [attNotice, setAttNotice] = useState<string | null>(null);
@@ -140,6 +143,7 @@ export function AttendanceTimetablePanel({
         };
       }
       setDraftStatuses(nextDraft);
+      setBaselineStatuses(nextDraft);
     } catch (err) {
       setAttError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -152,6 +156,44 @@ export function AttendanceTimetablePanel({
       void loadAttendance();
     }
   }, [mode, selectedClassId, recordDate, loadAttendance]);
+
+  const hasUnsavedAttendance = useMemo(() => {
+    if (mode !== "attendance") return false;
+    return students.some((stu) => {
+      const current = draftStatuses[stu.studentId];
+      const base = baselineStatuses[stu.studentId];
+      if (!current || !base) return false;
+      return current.status !== base.status || current.note !== base.note;
+    });
+  }, [baselineStatuses, draftStatuses, mode, students]);
+
+  async function handleSelectClassWithGuard(nextId: string) {
+    if (nextId === selectedClassId) return;
+    if (hasUnsavedAttendance) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    setSelectedClassId(nextId);
+  }
+
+  async function handleChangeDateWithGuard(nextDate: string) {
+    if (nextDate === recordDate) return;
+    if (hasUnsavedAttendance) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    setRecordDate(nextDate);
+  }
 
   function handleMarkAllPresent() {
     setDraftStatuses((prev) => {
@@ -419,7 +461,7 @@ export function AttendanceTimetablePanel({
             </label>
             <select
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
+              onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-800"
             >
               {classes.map((cls) => (
@@ -436,7 +478,7 @@ export function AttendanceTimetablePanel({
               <input
                 type="date"
                 value={recordDate}
-                onChange={(e) => setRecordDate(e.target.value)}
+                onChange={(e) => void handleChangeDateWithGuard(e.target.value)}
                 className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-800"
               />
             </div>

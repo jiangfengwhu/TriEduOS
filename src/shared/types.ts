@@ -32,6 +32,15 @@ export interface AIMessage {
   content: string;
 }
 
+export interface ParentAIChatContext {
+  weekStart?: string;
+  weekEnd?: string;
+  summary?: string;
+  highlights?: string[];
+  weakPoints?: string[];
+  metrics?: Partial<ParentWeeklyReportMetrics>;
+}
+
 export interface AIChatRequest {
   provider?: AIProviderId;
   model?: string;
@@ -41,6 +50,9 @@ export interface AIChatRequest {
   locale?: Locale;
   sessionId?: string;
   allowFallback?: boolean;
+  stream?: boolean;
+  studentId?: string;
+  parentContext?: ParentAIChatContext;
   messages: AIMessage[];
 }
 
@@ -386,7 +398,7 @@ export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
 
 export interface CreateAssignmentRequest {
   courseId?: string;
-  titleZh: string;
+  titleZh?: string;
   titleEn?: string;
   descriptionZh?: string;
   descriptionEn?: string;
@@ -493,6 +505,8 @@ export interface GradebookStudentRow {
       submissionId?: string;
       score: number | null;
       status: "pending" | "submitted" | "graded" | "late";
+      feedback?: string | null;
+      hasRubricScores?: boolean;
     }
   >;
   averageScore: number | null;
@@ -860,6 +874,7 @@ export interface CreateTutorSessionRequest {
 export interface SendTutorMessageRequest extends AIRequestProviderConfig {
   content: string;
   requestHint?: boolean;
+  stream?: boolean;
 }
 
 export interface SendTutorMessageResponse {
@@ -1004,6 +1019,9 @@ export interface ParentTimelineEvent {
   actionHint?: ParentTimelineActionHint;
   classId?: string;
   subject?: string;
+  announcementId?: string;
+  acknowledgedByMe?: boolean;
+  acknowledgedAt?: string | null;
 }
 
 export interface ParentChildHubResponse {
@@ -1158,6 +1176,11 @@ export interface ParentThreadsResponse {
   totalUnread: number;
 }
 
+export interface ParentUnreadSummaryResponse {
+  totalUnread: number;
+  unreadByChild: Record<string, number>;
+}
+
 export interface TeacherThreadsResponse {
   contacts: HomeSchoolContactParent[];
   totalUnread: number;
@@ -1229,6 +1252,12 @@ export interface TextbookChapterNode {
   keyPoints: string[];
   curriculumStandard: string;
   children: TextbookChapterNode[];
+}
+
+export interface TextbookCatalogFacets {
+  bySubject: Record<string, number>;
+  byGrade: Record<string, number>;
+  bySchoolSystem: Record<string, number>;
 }
 
 export interface TextbookDetailResponse {

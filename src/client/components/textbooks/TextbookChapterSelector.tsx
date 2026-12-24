@@ -1,5 +1,5 @@
-import { BookMarked, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { BookMarked, Search, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   ClassTextbookBindingItem,
   TextbookChapterNode,
@@ -7,6 +7,9 @@ import type {
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { fetchTextbookBindings, fetchTextbookDetail, fetchTextbooks } from "../../lib/api";
+import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
+import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
 export interface TextbookChapterSelection {
   textbookId: string | null;
@@ -21,6 +24,24 @@ interface TextbookChapterSelectorProps {
   chapterId: string | null;
   onChange: (selection: TextbookChapterSelection) => void;
   compact?: boolean;
+}
+
+let cachedCatalog: TextbookSummary[] | null = null;
+let inflightCatalogPromise: Promise<TextbookSummary[]> | null = null;
+
+async function getCachedCatalog(): Promise<TextbookSummary[]> {
+  if (cachedCatalog) return cachedCatalog;
+  if (!inflightCatalogPromise) {
+    inflightCatalogPromise = fetchTextbooks()
+      .then((res) => {
+        cachedCatalog = res.textbooks;
+        return res.textbooks;
+      })
+      .finally(() => {
+        inflightCatalogPromise = null;
+      });
+  }
+  return inflightCatalogPromise;
 }
 
 function flattenChapters(nodes: TextbookChapterNode[]): Array<{
@@ -57,43 +78,77 @@ export function TextbookChapterSelector({
 }: TextbookChapterSelectorProps) {
   const { t, pick } = useI18n();
   const [bindings, setBindings] = useState<ClassTextbookBindingItem[]>([]);
-  const [catalog, setCatalog] = useState<TextbookSummary[]>([]);
+  const [catalog, setCatalog] = useState<TextbookSummary[]>(cachedCatalog ?? []);
   const [chapters, setChapters] = useState<TextbookChapterNode[]>([]);
   const [loadingChapters, setLoadingChapters] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
+
+  const formatSchoolSystem = useCallback(
+    (system: string): string => {
+      if (system === "5-4") return t.textbooks.schoolSystem54;
+      if (system === "6-3") return t.textbooks.schoolSystem63;
+      if (system === "unified") return t.textbooks.schoolSystemUnified;
+      if (system.includes("5-4") && system.includes("6-3")) return t.textbooks.schoolSystemBoth;
+      return system;
+    },
+    [t.textbooks],
+  );
+
+  const loadBindingsAndCatalog = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoadError(null);
+      try {
+        const [bindingsRes, catalogRes] = await Promise.all([
+          fetchTextbookBindings(classId ? { classId } : undefined, signal),
+          getCachedCatalog(),
+        ]);
+        if (signal?.aborted) return;
+        setBindings(bindingsRes.bindings);
+        setCatalog(catalogRes);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setLoadError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      }
+    },
+    [classId, t],
+  );
 
   useEffect(() => {
-    void fetchTextbookBindings(classId ? { classId } : undefined)
-      .then((res) => setBindings(res.bindings))
-      .catch(() => setBindings([]));
-  }, [classId]);
+    const controller = new AbortController();
+    void loadBindingsAndCatalog(controller.signal);
+    return () => controller.abort();
+  }, [loadBindingsAndCatalog]);
 
-  useEffect(() => {
-    void fetchTextbooks()
-      .then((res) => setCatalog(res.textbooks))
-      .catch(() => setCatalog([]));
-  }, []);
+  const loadChapters = useCallback(
+    async (tbId: string, signal?: AbortSignal) => {
+      setLoadingChapters(true);
+      setLoadError(null);
+      try {
+        const res = await fetchTextbookDetail(tbId, signal);
+        if (signal?.aborted) return;
+        setChapters(res.chapters);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setChapters([]);
+        setLoadError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
+      } finally {
+        if (!signal?.aborted) setLoadingChapters(false);
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
     if (!textbookId) {
       setChapters([]);
       return;
     }
-    let cancelled = false;
-    setLoadingChapters(true);
-    void fetchTextbookDetail(textbookId)
-      .then((res) => {
-        if (!cancelled) setChapters(res.chapters);
-      })
-      .catch(() => {
-        if (!cancelled) setChapters([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingChapters(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [textbookId]);
+    const controller = new AbortController();
+    void loadChapters(textbookId, controller.signal);
+    return () => controller.abort();
+  }, [textbookId, loadChapters]);
 
   const boundTextbooks = useMemo(() => {
     const seen = new Set<string>();
@@ -107,10 +162,49 @@ export function TextbookChapterSelector({
     return list;
   }, [bindings]);
 
+  const matchesSearch = useCallback(
+    (tb: TextbookSummary, q: string) => {
+      if (!q) return true;
+      const haystack = [
+        tb.titleZh,
+        tb.titleEn,
+        tb.subjectZh,
+        tb.subjectEn,
+        tb.editionName,
+        tb.publisher,
+        tb.regionNameZh,
+        tb.regionNameEn,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(q);
+    },
+    [],
+  );
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredBoundTextbooks = useMemo(
+    () => boundTextbooks.filter((tb) => matchesSearch(tb, normalizedQuery)),
+    [boundTextbooks, matchesSearch, normalizedQuery],
+  );
+
   const remainingCatalog = useMemo(() => {
     const boundSet = new Set(boundTextbooks.map((tb) => tb.id));
-    return catalog.filter((tb) => !boundSet.has(tb.id));
-  }, [boundTextbooks, catalog]);
+    const boundGrades = new Set(boundTextbooks.map((tb) => tb.gradeLevel));
+    const boundSubjects = new Set(boundTextbooks.map((tb) => tb.subjectCode));
+    const base = catalog.filter((tb) => !boundSet.has(tb.id));
+    const relevant =
+      !showAllCatalog && boundTextbooks.length > 0 && !normalizedQuery
+        ? base.filter(
+            (tb) =>
+              tb.id === textbookId ||
+              boundGrades.has(tb.gradeLevel) ||
+              boundSubjects.has(tb.subjectCode),
+          )
+        : base;
+    return relevant.filter((tb) => tb.id === textbookId || matchesSearch(tb, normalizedQuery));
+  }, [boundTextbooks, catalog, matchesSearch, normalizedQuery, showAllCatalog, textbookId]);
 
   const allTextbooksMap = useMemo(() => {
     const map = new Map<string, TextbookSummary>();
@@ -155,34 +249,86 @@ export function TextbookChapterSelector({
     });
   }
 
+  const hasAnyFilteredTextbook =
+    filteredBoundTextbooks.length > 0 || remainingCatalog.length > 0;
+
   return (
     <div
-      className={`rounded-xl border border-indigo-100 bg-indigo-50/40 ${
+      className={`rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 ${
         compact ? "p-3" : "p-3.5"
       }`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-800">
-          <BookMarked className="h-3.5 w-3.5 text-indigo-600" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+          <BookMarked className="h-3.5 w-3.5 text-[var(--role-primary)]" />
           <span>{t.textbooks.selectorTitle}</span>
         </div>
-        {(textbookId || chapterId) && (
-          <button
-            type="button"
-            onClick={() =>
-              onChange({ textbookId: null, chapterId: null, textbook: null, chapter: null })
-            }
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-slate-700"
-          >
-            <X className="h-3 w-3" />
-            {t.textbooks.selectorClear}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {boundTextbooks.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowAllCatalog((prev) => !prev)}
+              className="rounded-md border border-[var(--role-border)] bg-[var(--surface-elevated)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {showAllCatalog
+                ? t.textbooks.selectorOnlyRelevant
+                : t.textbooks.selectorShowAllCatalog}
+            </button>
+          )}
+          {(textbookId || chapterId) && (
+            <button
+              type="button"
+              onClick={() =>
+                onChange({ textbookId: null, chapterId: null, textbook: null, chapter: null })
+              }
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <X className="h-3 w-3" />
+              {t.textbooks.selectorClear}
+            </button>
+          )}
+        </div>
       </div>
 
       {!compact && <p className="mt-1 text-[11px] text-slate-500">{t.textbooks.selectorSubtitle}</p>}
 
-      <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+      {loadError && (
+        <div className="mt-2">
+          <InlineErrorAlert
+            message={loadError}
+            retryLabel={t.common.retry}
+            onRetry={() => {
+              cachedCatalog = null;
+              void loadBindingsAndCatalog();
+              if (textbookId) void loadChapters(textbookId);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Quick keyword search for textbooks */}
+      <div className="relative mt-2.5">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder={t.textbooks.selectorSearchPlaceholder}
+          className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            aria-label={t.textbooks.selectorClear}
+            onClick={() => setSearchQuery("")}
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <div>
           <label className="mb-1 block text-[11px] font-medium text-slate-600">
             {t.textbooks.selectorTextbookLabel}
@@ -190,14 +336,16 @@ export function TextbookChapterSelector({
           <select
             value={textbookId ?? ""}
             onChange={(e) => handleSelectTextbook(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
           >
-            <option value="">{t.textbooks.selectorNone}</option>
-            {boundTextbooks.length > 0 && (
+            <option value="">
+              {hasAnyFilteredTextbook ? t.textbooks.selectorNone : t.textbooks.selectorNoMatches}
+            </option>
+            {filteredBoundTextbooks.length > 0 && (
               <optgroup label={t.textbooks.selectorBoundGroup}>
-                {boundTextbooks.map((tb) => (
+                {filteredBoundTextbooks.map((tb) => (
                   <option key={tb.id} value={tb.id}>
-                    [{pick(tb.regionNameZh, tb.regionNameEn)} · {tb.schoolSystem}]{" "}
+                    [{pick(tb.regionNameZh, tb.regionNameEn)} · {formatSchoolSystem(tb.schoolSystem)}]{" "}
                     {pick(tb.titleZh, tb.titleEn)}
                   </option>
                 ))}
@@ -207,7 +355,7 @@ export function TextbookChapterSelector({
               <optgroup label={t.textbooks.selectorCatalogGroup}>
                 {remainingCatalog.map((tb) => (
                   <option key={tb.id} value={tb.id}>
-                    [{pick(tb.regionNameZh, tb.regionNameEn)} · {tb.schoolSystem}]{" "}
+                    [{pick(tb.regionNameZh, tb.regionNameEn)} · {formatSchoolSystem(tb.schoolSystem)}]{" "}
                     {pick(tb.titleZh, tb.titleEn)}
                   </option>
                 ))}
@@ -224,7 +372,7 @@ export function TextbookChapterSelector({
             value={chapterId ?? ""}
             disabled={!textbookId || loadingChapters}
             onChange={(e) => handleSelectChapter(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100 disabled:text-slate-400"
+            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100 disabled:text-slate-400"
           >
             <option value="">
               {loadingChapters ? t.common.loading : t.textbooks.selectorNone}

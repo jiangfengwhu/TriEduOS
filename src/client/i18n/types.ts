@@ -101,6 +101,8 @@ export interface TranslationDictionary {
     latencyMeta: string;
     fallbackNotice: string;
     errorMessage: string;
+    stopGenerating: string;
+    stoppedNotice: string;
     apiKeyLabel: string;
     apiKeyPlaceholder: string;
     showKey: string;
@@ -548,6 +550,21 @@ export interface TranslationDictionary {
     gbDraftOnlyHint: string;
     gbInlineGradeTitle: string;
     gbGoToGradingBtn: string;
+    gbRubricMismatchWarning: string;
+    gbOpenSplitGradingBtn: string;
+    asgBilingualToggle: string;
+    asgTitleZhLabel: string;
+    asgTitleEnLabel: string;
+    asgDescZhLabel: string;
+    asgDescEnLabel: string;
+    batchConfirmProgressLabel: string;
+    batchConfirmPartialSummary: string;
+    batchConfirmRetryFailedBtn: string;
+    unsavedDraftLeaveTitle: string;
+    unsavedDraftLeaveDesc: string;
+    unsavedDraftContinueBtn: string;
+    chapterSyncPrompt: string;
+    chapterSyncBtn: string;
     gbCreateRemediationBtn: string;
     gbScoreDistributionTitle: string;
     // Batch 2: Attendance Range & Timetable 2D Grid
@@ -883,6 +900,10 @@ export interface TranslationDictionary {
     chatRefreshingBtn: string;
     chatAutoSyncHint: string;
     noLinkedChildrenCompact: string;
+    chatFallbackTeacherNotice: string;
+    textbookWeakPointBadge: string;
+    textbookAskAiBtn: string;
+    textbookContactTeacherBtn: string;
   };
   textbooks: {
     title: string;
@@ -897,6 +918,7 @@ export interface TranslationDictionary {
     schoolSystem63: string;
     schoolSystem54: string;
     schoolSystemBoth: string;
+    schoolSystemUnified: string;
     gradeLabel: string;
     allGrades: string;
     gradeFormat: string;
@@ -948,5 +970,16 @@ export interface TranslationDictionary {
     curriculumBannerBadge: string;
     bindFailed: string;
     unbindFailed: string;
+    ctaAssignHomework: string;
+    boundBannerEmptyStudent: string;
+    boundBannerEmptyParent: string;
+    bindOverwriteWarning: string;
+    unbindConfirmTitle: string;
+    unbindConfirmDesc: string;
+    selectorSearchPlaceholder: string;
+    selectorShowAllCatalog: string;
+    selectorOnlyRelevant: string;
+    selectorNoMatches: string;
+    chapterCurriculumLabel: string;
   };
 }

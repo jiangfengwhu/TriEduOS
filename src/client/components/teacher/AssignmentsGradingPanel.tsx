@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   ClipboardCheck,
   Download,
@@ -44,6 +45,7 @@ import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
+import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -60,6 +62,8 @@ interface AssignmentsGradingPanelProps {
   initialStudentId?: string | null;
   onConsumeInitialTarget?: () => void;
   openCreateDrawerSignal?: number;
+  launchContext?: TextbookPrepLaunchPayload | null;
+  onConsumeLaunchContext?: () => void;
 }
 
 type SubmissionFilter = "all" | "pending" | "graded" | "late";
@@ -102,6 +106,8 @@ export function AssignmentsGradingPanel({
   initialStudentId,
   onConsumeInitialTarget,
   openCreateDrawerSignal,
+  launchContext,
+  onConsumeLaunchContext,
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -130,8 +136,12 @@ export function AssignmentsGradingPanel({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [assignmentType, setAssignmentType] = useState<"homework" | "quiz">("homework");
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [titleZh, setTitleZh] = useState("");
+  const [titleEn, setTitleEn] = useState("");
+  const [descriptionZh, setDescriptionZh] = useState("");
+  const [descriptionEn, setDescriptionEn] = useState("");
+  const [showBilingualFields, setShowBilingualFields] = useState(false);
+  const autoFilledAiTopicRef = useRef("");
   const [dueDate, setDueDate] = useState(() => defaultDueDateString(3));
   const [maxScore, setMaxScore] = useState(100);
   const [attachmentKey, setAttachmentKey] = useState<string>("");
@@ -170,16 +180,31 @@ export function AssignmentsGradingPanel({
     null,
   );
   const [batchConfirming, setBatchConfirming] = useState(false);
+  const [batchConfirmProgress, setBatchConfirmProgress] = useState<{
+    done: number;
+    total: number;
+  } | null>(null);
+  const [batchConfirmFailures, setBatchConfirmFailures] = useState<
+    Array<{ subId: string; studentName: string; reason: string }>
+  >([]);
   const batchCancelRef = useRef(false);
   const prevCreateSignalRef = useRef(openCreateDrawerSignal ?? 0);
+
+  const activeTitle = locale === "en" ? titleEn : titleZh;
+  const activeDescription = locale === "en" ? descriptionEn : descriptionZh;
+  const hasAnyTitle = Boolean(titleZh.trim() || titleEn.trim());
 
   const selectedClass = classes.find((c) => c.id === selectedClassId);
 
   const resetForm = useCallback(() => {
     setEditingId(null);
     setAssignmentType("homework");
-    setTitle("");
-    setDescription("");
+    setTitleZh("");
+    setTitleEn("");
+    setDescriptionZh("");
+    setDescriptionEn("");
+    setShowBilingualFields(false);
+    autoFilledAiTopicRef.current = "";
     setDueDate(defaultDueDateString(3));
     setMaxScore(100);
     setAttachmentKey("");
@@ -193,6 +218,30 @@ export function AssignmentsGradingPanel({
     setAsgError(null);
     setAsgNotice(null);
   }, []);
+
+  useEffect(() => {
+    if (!launchContext) return;
+    const { textbook, chapter, classId: ctxClassId } = launchContext;
+    if (ctxClassId && classes.some((c) => c.id === ctxClassId)) {
+      setLocalClassId(ctxClassId);
+      onSelectClassId?.(ctxClassId);
+    }
+    resetForm();
+    setTextbookId(textbook.id);
+    setChapterId(chapter.id);
+    const chTitleZh = chapter.code ? `${chapter.code} ${chapter.titleZh}` : chapter.titleZh;
+    const chTitleEn = chapter.code ? `${chapter.code} ${chapter.titleEn}` : chapter.titleEn;
+    const topicStr = locale === "en" ? chTitleEn : chTitleZh;
+    setAiTopic(topicStr);
+    autoFilledAiTopicRef.current = topicStr;
+    setTitleZh(chTitleZh);
+    setTitleEn(chTitleEn);
+    if (chapter.keyPoints.length > 0) {
+      setKnowledgePointsText(chapter.keyPoints.join(", "));
+    }
+    setDrawerOpen(true);
+    onConsumeLaunchContext?.();
+  }, [classes, launchContext, locale, onConsumeLaunchContext, onSelectClassId, resetForm]);
 
   useEffect(() => {
     if (
@@ -316,8 +365,12 @@ export function AssignmentsGradingPanel({
   function startEditAssignment(asg: AssignmentItem) {
     setEditingId(asg.id);
     setAssignmentType(asg.assignmentType ?? "homework");
-    setTitle(pick(asg.titleZh, asg.titleEn));
-    setDescription(pick(asg.descriptionZh, asg.descriptionEn));
+    setTitleZh(asg.titleZh ?? "");
+    setTitleEn(asg.titleEn ?? "");
+    setDescriptionZh(asg.descriptionZh ?? "");
+    setDescriptionEn(asg.descriptionEn ?? "");
+    setShowBilingualFields(false);
+    autoFilledAiTopicRef.current = "";
     setDueDate(asg.dueAt.slice(0, 10));
     setMaxScore(asg.maxScore);
     setAttachmentKey(asg.attachmentKey ?? "");
@@ -332,7 +385,7 @@ export function AssignmentsGradingPanel({
   }
 
   async function handleGenerateQuestionsAI() {
-    const topicText = aiTopic.trim() || title.trim();
+    const topicText = aiTopic.trim() || activeTitle.trim() || titleZh.trim() || titleEn.trim();
     if (!topicText) return;
     setGeneratingAI(true);
     setAsgError(null);
@@ -356,8 +409,10 @@ export function AssignmentsGradingPanel({
         questionCount: Math.max(1, Math.min(10, aiQuestionCount)),
         maxScore,
       });
-      setTitle(locale === "en" ? res.titleEn : res.titleZh);
-      setDescription(locale === "en" ? res.descriptionEn : res.descriptionZh);
+      setTitleZh(res.titleZh || res.titleEn);
+      setTitleEn(res.titleEn || res.titleZh);
+      setDescriptionZh(res.descriptionZh || res.descriptionEn);
+      setDescriptionEn(res.descriptionEn || res.descriptionZh);
       setQuestions(res.questions);
       setRubric(res.rubric);
     } catch (err) {
@@ -372,22 +427,20 @@ export function AssignmentsGradingPanel({
     targetStatus: "draft" | "published" | "closed",
   ) {
     if (e) e.preventDefault();
-    if (!selectedClassId || !title.trim()) return;
+    if (!selectedClassId || !hasAnyTitle) return;
     setSavingAsg(true);
     setAsgError(null);
     setAsgNotice(null);
     try {
-      const trimmedTitle = title.trim();
-      const trimmedDesc = description.trim();
+      const trimmedZh = titleZh.trim();
+      const trimmedEn = titleEn.trim();
+      const trimmedDescZh = descriptionZh.trim();
+      const trimmedDescEn = descriptionEn.trim();
       const parsedKnowledgePoints = knowledgePointsText
         .split(/[,，\n]/)
         .map((s) => s.trim())
         .filter(Boolean);
-      const payload = {
-        titleZh: locale === "zh-CN" ? trimmedTitle : "",
-        titleEn: locale === "en" ? trimmedTitle : "",
-        descriptionZh: locale === "zh-CN" ? trimmedDesc : "",
-        descriptionEn: locale === "en" ? trimmedDesc : "",
+      const commonPayload = {
         assignmentType,
         dueAt: `${dueDate}T12:00:00Z`,
         maxScore,
@@ -400,9 +453,24 @@ export function AssignmentsGradingPanel({
         rubric,
       };
       if (editingId) {
-        await updateAssignment(editingId, payload);
+        const updatePayload = {
+          ...commonPayload,
+          ...(showBilingualFields || locale === "zh-CN"
+            ? { titleZh: trimmedZh, descriptionZh: trimmedDescZh }
+            : {}),
+          ...(showBilingualFields || locale === "en"
+            ? { titleEn: trimmedEn, descriptionEn: trimmedDescEn }
+            : {}),
+        };
+        await updateAssignment(editingId, updatePayload);
       } else {
-        await createClassAssignment(selectedClassId, payload);
+        await createClassAssignment(selectedClassId, {
+          ...commonPayload,
+          titleZh: trimmedZh || undefined,
+          titleEn: trimmedEn || undefined,
+          descriptionZh: trimmedDescZh || undefined,
+          descriptionEn: trimmedDescEn || undefined,
+        });
       }
       setAsgNotice(t.teacher.asgSavedSuccess);
       resetForm();
@@ -508,13 +576,67 @@ export function AssignmentsGradingPanel({
     (sub: SubmissionItem) => {
       const savedScore = sub.score !== null ? String(sub.score) : "";
       const savedFb = sub.feedback ?? "";
-      return (
+      if (
         (draftScores[sub.id] ?? savedScore) !== savedScore ||
         (draftFeedbacks[sub.id] ?? savedFb) !== savedFb
-      );
+      ) {
+        return true;
+      }
+      const draftRubric = draftRubricScores[sub.id];
+      const savedRubricMap: Record<string, string> = {};
+      for (const rs of sub.rubricScores ?? []) {
+        savedRubricMap[rs.criterion] = String(rs.score);
+      }
+      if (draftRubric) {
+        const allKeys = new Set([
+          ...Object.keys(savedRubricMap),
+          ...Object.keys(draftRubric),
+        ]);
+        for (const key of allKeys) {
+          if ((draftRubric[key] ?? "") !== (savedRubricMap[key] ?? "")) {
+            return true;
+          }
+        }
+      }
+      return false;
     },
-    [draftScores, draftFeedbacks],
+    [draftScores, draftFeedbacks, draftRubricScores],
   );
+
+  const anyUnsavedGradingDraft = useMemo(
+    () => submissions.some((s) => !isUnsubmittedSubmission(s) && hasUnsavedDraft(s)),
+    [hasUnsavedDraft, submissions],
+  );
+
+  async function handleSelectAssignmentWithGuard(asg: AssignmentItem) {
+    if (activeAssignment?.id === asg.id) return;
+    if (anyUnsavedGradingDraft) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    setBatchConfirmFailures([]);
+    void handleInspectSubmissions(asg);
+  }
+
+  async function handleSelectClassWithGuard(nextId: string) {
+    if (nextId === selectedClassId) return;
+    if (anyUnsavedGradingDraft) {
+      const ok = await confirm({
+        title: t.teacher.unsavedDraftLeaveTitle,
+        description: t.teacher.unsavedDraftLeaveDesc,
+        confirmLabel: t.teacher.unsavedDraftContinueBtn,
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    setBatchConfirmFailures([]);
+    setSelectedClassId(nextId);
+  }
 
   const buildRubricScoresPayload = useCallback(
     (subId: string): RubricScoreItem[] | undefined => {
@@ -644,31 +766,63 @@ export function AssignmentsGradingPanel({
     });
   }, [submissions, draftScores, hasUnsavedDraft]);
 
-  async function handleBatchConfirmDrafts() {
-    if (draftableSubmissions.length === 0) return;
+  async function handleBatchConfirmDrafts(targetSubs?: SubmissionItem[]) {
+    const queue = targetSubs ?? draftableSubmissions;
+    if (queue.length === 0) return;
     setBatchConfirming(true);
+    setBatchConfirmProgress({ done: 0, total: queue.length });
+    setBatchConfirmFailures([]);
     setActionError(null);
     setGradeNotice(null);
+    let succeeded = 0;
+    const failures: Array<{ subId: string; studentName: string; reason: string }> = [];
     try {
-      for (const sub of draftableSubmissions) {
+      for (let i = 0; i < queue.length; i += 1) {
+        const sub = queue[i];
         const scoreNum = Number(draftScores[sub.id]);
-        if (!Number.isFinite(scoreNum)) continue;
-        const rubricScoresPayload = buildRubricScoresPayload(sub.id);
-        const res = await gradeSubmission(sub.id, {
-          score: scoreNum,
-          feedback: draftFeedbacks[sub.id] ?? "",
-          ...(rubricScoresPayload ? { rubricScores: rubricScoresPayload } : {}),
-        });
-        setSubmissions((prev) =>
-          prev.map((item) => (item.id === sub.id ? { ...item, ...res.submission } : item)),
+        if (!Number.isFinite(scoreNum)) {
+          setBatchConfirmProgress({ done: i + 1, total: queue.length });
+          continue;
+        }
+        try {
+          const rubricScoresPayload = buildRubricScoresPayload(sub.id);
+          const res = await gradeSubmission(sub.id, {
+            score: scoreNum,
+            feedback: draftFeedbacks[sub.id] ?? "",
+            ...(rubricScoresPayload ? { rubricScores: rubricScoresPayload } : {}),
+          });
+          setSubmissions((prev) =>
+            prev.map((item) => (item.id === sub.id ? { ...item, ...res.submission } : item)),
+          );
+          succeeded += 1;
+        } catch (err) {
+          failures.push({
+            subId: sub.id,
+            studentName: pick(sub.studentName, sub.studentNameEn),
+            reason: getLocalizedErrorMessage(err, t),
+          });
+        } finally {
+          setBatchConfirmProgress({ done: i + 1, total: queue.length });
+        }
+      }
+      if (failures.length === 0) {
+        setGradeNotice(t.teacher.subGradedSuccess);
+      } else {
+        setBatchConfirmFailures(failures);
+        const names = failures.map((f) => f.studentName).join(", ");
+        setActionError(
+          t.teacher.batchConfirmPartialSummary
+            .replace("{succeeded}", String(succeeded))
+            .replace("{failed}", String(failures.length))
+            .replace("{names}", names),
         );
       }
-      setGradeNotice(t.teacher.subGradedSuccess);
-      await onRefreshDashboard();
-    } catch (err) {
-      setActionError(getLocalizedErrorMessage(err, t));
+      if (succeeded > 0) {
+        await onRefreshDashboard();
+      }
     } finally {
       setBatchConfirming(false);
+      setBatchConfirmProgress(null);
     }
   }
 
@@ -758,7 +912,7 @@ export function AssignmentsGradingPanel({
             <ClipboardCheck className="h-4 w-4 text-indigo-600" />
             <select
               value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
+              onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
               className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             >
               {classes.map((cls) => (
@@ -810,10 +964,28 @@ export function AssignmentsGradingPanel({
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
             >
               <CheckCircle2 className="h-3.5 w-3.5" />
-              <span>
-                {batchConfirming
-                  ? t.common.saving
+              <span className="tabular-nums">
+                {batchConfirming && batchConfirmProgress
+                  ? t.teacher.batchConfirmProgressLabel
+                      .replace("{done}", String(batchConfirmProgress.done))
+                      .replace("{total}", String(batchConfirmProgress.total))
                   : `${t.teacher.subBatchConfirmBtn} (${draftableSubmissions.length})`}
+              </span>
+            </button>
+          )}
+          {batchConfirmFailures.length > 0 && !batchConfirming && (
+            <button
+              type="button"
+              onClick={() => {
+                const failedIds = new Set(batchConfirmFailures.map((f) => f.subId));
+                const retrySubs = submissions.filter((s) => failedIds.has(s.id));
+                void handleBatchConfirmDrafts(retrySubs);
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" />
+              <span>
+                {t.teacher.batchConfirmRetryFailedBtn} ({batchConfirmFailures.length})
               </span>
             </button>
           )}
@@ -873,7 +1045,7 @@ export function AssignmentsGradingPanel({
               return (
                 <div
                   key={asg.id}
-                  onClick={() => void handleInspectSubmissions(asg)}
+                  onClick={() => void handleSelectAssignmentWithGuard(asg)}
                   className={`group flex min-w-[240px] max-w-[300px] shrink-0 cursor-pointer flex-col justify-between rounded-xl border p-3 transition ${
                     isSelected
                       ? "border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500/20"
@@ -935,6 +1107,31 @@ export function AssignmentsGradingPanel({
                     <p className="mt-1.5 truncate text-xs font-bold text-slate-900">
                       {pick(asg.titleZh, asg.titleEn)}
                     </p>
+                    {(asg.textbookTitle || asg.chapterTitle) && (
+                      <p className="mt-1 flex items-center gap-1 truncate text-[10px] font-medium text-sky-700">
+                        <BookOpen className="h-3 w-3 shrink-0" />
+                        <span className="truncate">
+                          {[
+                            asg.textbookTitle ? pick(asg.textbookTitle, asg.textbookTitleEn) : null,
+                            asg.chapterTitle ? pick(asg.chapterTitle, asg.chapterTitleEn) : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      </p>
+                    )}
+                    {asg.knowledgePoints && asg.knowledgePoints.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {asg.knowledgePoints.slice(0, 2).map((kp, idx) => (
+                          <span
+                            key={idx}
+                            className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700"
+                          >
+                            {kp}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
                     <span>{formatLocalDate(asg.dueAt, locale)}</span>
@@ -954,13 +1151,44 @@ export function AssignmentsGradingPanel({
         <div className="grid gap-4 lg:grid-cols-12">
           {/* Left Pane: Student Submission Queue */}
           <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs lg:col-span-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <h3 className="truncate text-sm font-bold text-slate-900">
-                {pick(activeAssignment.titleZh, activeAssignment.titleEn)}
-              </h3>
-              <span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
-                {gradedCount}/{submissions.length}
-              </span>
+            <div className="mb-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="truncate text-sm font-bold text-slate-900">
+                  {pick(activeAssignment.titleZh, activeAssignment.titleEn)}
+                </h3>
+                <span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 tabular-nums">
+                  {gradedCount}/{submissions.length}
+                </span>
+              </div>
+              {(activeAssignment.textbookTitle || activeAssignment.chapterTitle) && (
+                <p className="mt-1 inline-flex max-w-full items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700">
+                  <BookOpen className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {[
+                      activeAssignment.textbookTitle
+                        ? pick(activeAssignment.textbookTitle, activeAssignment.textbookTitleEn)
+                        : null,
+                      activeAssignment.chapterTitle
+                        ? pick(activeAssignment.chapterTitle, activeAssignment.chapterTitleEn)
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </span>
+                </p>
+              )}
+              {activeAssignment.knowledgePoints && activeAssignment.knowledgePoints.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {activeAssignment.knowledgePoints.map((kp, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700"
+                    >
+                      {kp}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* Filter Tabs */}
@@ -1484,7 +1712,7 @@ export function AssignmentsGradingPanel({
                   </div>
                   <button
                     type="button"
-                    disabled={generatingAI || (!aiTopic.trim() && !title.trim())}
+                    disabled={generatingAI || (!aiTopic.trim() && !hasAnyTitle)}
                     onClick={() => void handleGenerateQuestionsAI()}
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                   >
@@ -1511,8 +1739,13 @@ export function AssignmentsGradingPanel({
                     setChapterId(nextChId);
                     if (chapter) {
                       const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
-                      if (!aiTopic.trim()) {
-                        setAiTopic(chapter.code ? `${chapter.code} ${chTitle}` : chTitle);
+                      const formattedTopic = chapter.code ? `${chapter.code} ${chTitle}` : chTitle;
+                      if (
+                        !aiTopic.trim() ||
+                        aiTopic.trim() === autoFilledAiTopicRef.current.trim()
+                      ) {
+                        setAiTopic(formattedTopic);
+                        autoFilledAiTopicRef.current = formattedTopic;
                       }
                       if (chapter.keyPoints.length > 0) {
                         setKnowledgePointsText(chapter.keyPoints.join(", "));
@@ -1563,31 +1796,104 @@ export function AssignmentsGradingPanel({
                   </div>
                 </div>
 
-                <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
-                    {t.teacher.asgTitleLabel}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder={t.teacher.asgTitlePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                  />
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-slate-600">
+                      {t.teacher.asgTitleLabel}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setShowBilingualFields((prev) => !prev)}
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                    >
+                      {t.teacher.asgBilingualToggle}
+                    </button>
+                  </div>
+                  {showBilingualFields ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                          {t.teacher.asgTitleZhLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={titleZh}
+                          onChange={(e) => setTitleZh(e.target.value)}
+                          placeholder={t.teacher.asgTitlePlaceholder}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                          {t.teacher.asgTitleEnLabel}
+                        </label>
+                        <input
+                          type="text"
+                          value={titleEn}
+                          onChange={(e) => setTitleEn(e.target.value)}
+                          placeholder={t.teacher.asgTitlePlaceholder}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={activeTitle}
+                      onChange={(e) => {
+                        if (locale === "en") setTitleEn(e.target.value);
+                        else setTitleZh(e.target.value);
+                      }}
+                      placeholder={t.teacher.asgTitlePlaceholder}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    />
+                  )}
                 </div>
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-600">
                     {t.teacher.asgInstructionsLabel}
                   </label>
-                  <textarea
-                    rows={3}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder={t.teacher.asgInstructionsPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-                  />
+                  {showBilingualFields ? (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                          {t.teacher.asgDescZhLabel}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={descriptionZh}
+                          onChange={(e) => setDescriptionZh(e.target.value)}
+                          placeholder={t.teacher.asgInstructionsPlaceholder}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-500">
+                          {t.teacher.asgDescEnLabel}
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={descriptionEn}
+                          onChange={(e) => setDescriptionEn(e.target.value)}
+                          placeholder={t.teacher.asgInstructionsPlaceholder}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <textarea
+                      rows={3}
+                      value={activeDescription}
+                      onChange={(e) => {
+                        if (locale === "en") setDescriptionEn(e.target.value);
+                        else setDescriptionZh(e.target.value);
+                      }}
+                      placeholder={t.teacher.asgInstructionsPlaceholder}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    />
+                  )}
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -1841,7 +2147,7 @@ export function AssignmentsGradingPanel({
               </button>
               <button
                 type="button"
-                disabled={savingAsg || !title.trim() || !selectedClassId}
+                disabled={savingAsg || !hasAnyTitle || !selectedClassId}
                 onClick={() => void handleSaveAssignment(null, "draft")}
                 className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
@@ -1850,7 +2156,7 @@ export function AssignmentsGradingPanel({
               <button
                 type="submit"
                 form="assignment-drawer-form"
-                disabled={savingAsg || !title.trim() || !selectedClassId}
+                disabled={savingAsg || !hasAnyTitle || !selectedClassId}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />

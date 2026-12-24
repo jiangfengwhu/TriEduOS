@@ -47,7 +47,12 @@ interface StudentAssignmentsPanelProps {
   initialAssignmentId?: string | null;
   onConsumeInitialAssignment?: () => void;
   onRefresh: () => Promise<void>;
-  onStartTutor: (opts: { subject?: string; assignmentId?: string }) => void;
+  onStartTutor: (opts: {
+    subject?: string;
+    assignmentId?: string;
+    textbookId?: string;
+    chapterId?: string;
+  }) => void;
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded";
@@ -416,6 +421,34 @@ export function StudentAssignmentsPanel({
                       <p className="text-xs text-emerald-700">
                         {pick(asg.courseNameZh, asg.courseNameEn)}
                       </p>
+                      {(asg.textbookTitle ||
+                        asg.chapterTitle ||
+                        (asg.knowledgePoints?.length ?? 0) > 0) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                          {(asg.textbookTitle || asg.chapterTitle) && (
+                            <span className="max-w-full truncate rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
+                              {[
+                                asg.textbookTitle
+                                  ? pick(asg.textbookTitle, asg.textbookTitleEn)
+                                  : null,
+                                asg.chapterTitle
+                                  ? pick(asg.chapterTitle, asg.chapterTitleEn)
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </span>
+                          )}
+                          {(asg.knowledgePoints ?? []).slice(0, 2).map((kp) => (
+                            <span
+                              key={kp}
+                              className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600"
+                            >
+                              {kp}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <span
                       className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${badge.cls}`}
@@ -454,6 +487,40 @@ export function StudentAssignmentsPanel({
                   <h3 className="mt-1 text-lg font-bold text-slate-900">
                     {pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}
                   </h3>
+                  {(effectiveSelected.textbookTitle ||
+                    effectiveSelected.chapterTitle ||
+                    (effectiveSelected.knowledgePoints?.length ?? 0) > 0) && (
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      {(effectiveSelected.textbookTitle || effectiveSelected.chapterTitle) && (
+                        <span className="inline-flex items-center rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
+                          {[
+                            effectiveSelected.textbookTitle
+                              ? pick(
+                                  effectiveSelected.textbookTitle,
+                                  effectiveSelected.textbookTitleEn,
+                                )
+                              : null,
+                            effectiveSelected.chapterTitle
+                              ? pick(
+                                  effectiveSelected.chapterTitle,
+                                  effectiveSelected.chapterTitleEn,
+                                )
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      )}
+                      {(effectiveSelected.knowledgePoints ?? []).map((kp) => (
+                        <span
+                          key={kp}
+                          className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                        >
+                          {kp}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   <div className="mt-1.5 text-sm text-slate-600">
                     <RichContentRenderer
                       content={pick(
@@ -470,6 +537,8 @@ export function StudentAssignmentsPanel({
                     onStartTutor({
                       subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
                       assignmentId: effectiveSelected.id,
+                      textbookId: effectiveSelected.textbookId ?? undefined,
+                      chapterId: effectiveSelected.chapterId ?? undefined,
                     })
                   }
                   className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
