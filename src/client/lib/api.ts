@@ -7,6 +7,7 @@ import type {
   AITestConnectionRequest,
   AITestConnectionResponse,
   AnnouncementItem,
+  AnnouncementReceiptsResponse,
   AssignmentItem,
   AuthSessionResponse,
   BulkAttendanceRequest,
@@ -40,6 +41,7 @@ import type {
   ParentThreadsResponse,
   ParentWeeklyReportItem,
   QuizAnswerItem,
+  RubricScoreItem,
   SchoolClassSummary,
   SchoolSystem,
   SendHomeSchoolThreadMessageRequest,
@@ -311,6 +313,13 @@ export function joinClassByCode(
 
 // -------------------- Parent-Student Links --------------------
 
+export function listParentLinkCodes(
+  studentId?: string,
+): Promise<{ linkCodes: ParentLinkCodeInfo[] }> {
+  const qs = studentId ? `?studentId=${encodeURIComponent(studentId)}` : "";
+  return requestJson<{ linkCodes: ParentLinkCodeInfo[] }>(`/parent-links/codes${qs}`);
+}
+
 export function createParentLinkCode(
   studentId?: string,
 ): Promise<{ linkCode: ParentLinkCodeInfo }> {
@@ -370,6 +379,44 @@ export function uploadStorageMaterial(payload: {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+export async function uploadStorageFile(payload: {
+  file: File;
+  category: "homework" | "lesson-materials" | "avatars";
+  scopeId: string;
+}): Promise<{ object: StorageObjectSummary }> {
+  const formData = new FormData();
+  formData.append("file", payload.file);
+  formData.append("category", payload.category);
+  formData.append("scopeId", payload.scopeId);
+
+  const response = await fetch(`${API_BASE}/storage/upload`, {
+    method: "POST",
+    credentials: "include",
+    body: formData,
+  });
+
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text || `Upload failed with status ${response.status}`;
+    let code: string | undefined;
+    try {
+      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      if (parsed.error?.message) {
+        message = parsed.error.message;
+        code = parsed.error.code;
+      }
+    } catch {
+      // keep raw text
+    }
+    if (response.status === 401 && unauthorizedHandler) {
+      unauthorizedHandler();
+    }
+    throw new ApiError(response.status, message, code);
+  }
+
+  return (await response.json()) as { object: StorageObjectSummary };
 }
 
 // -------------------- Phase 2: Teacher Workbench APIs --------------------
@@ -494,7 +541,7 @@ export function requestAIGradeSuggestion(
 
 export function gradeSubmission(
   submissionId: string,
-  payload: { score: number; feedback: string },
+  payload: { score: number; feedback: string; rubricScores?: RubricScoreItem[] },
 ): Promise<{ submission: SubmissionItem }> {
   return requestJson<{ submission: SubmissionItem }>(
     `/submissions/${encodeURIComponent(submissionId)}/grade`,
@@ -524,9 +571,27 @@ export function listClassStudents(
 
 export function fetchClassAttendance(
   classId: string,
-  date?: string,
+  dateOrOptions?:
+    | string
+    | {
+        date?: string;
+        fromDate?: string;
+        toDate?: string;
+        limit?: number;
+        offset?: number;
+      },
 ): Promise<ClassAttendanceResponse> {
-  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  const params = new URLSearchParams();
+  if (typeof dateOrOptions === "string") {
+    if (dateOrOptions) params.set("date", dateOrOptions);
+  } else if (dateOrOptions) {
+    if (dateOrOptions.date) params.set("date", dateOrOptions.date);
+    if (dateOrOptions.fromDate) params.set("fromDate", dateOrOptions.fromDate);
+    if (dateOrOptions.toDate) params.set("toDate", dateOrOptions.toDate);
+    if (dateOrOptions.limit !== undefined) params.set("limit", String(dateOrOptions.limit));
+    if (dateOrOptions.offset !== undefined) params.set("offset", String(dateOrOptions.offset));
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
   return requestJson<ClassAttendanceResponse>(
     `/classes/${encodeURIComponent(classId)}/attendance${qs}`,
   );
@@ -605,6 +670,21 @@ export function deleteAnnouncement(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(`/announcements/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
+}
+
+export function acknowledgeAnnouncement(
+  id: string,
+): Promise<{ announcementId: string; acknowledged: boolean; acknowledgedAt: string }> {
+  return requestJson<{ announcementId: string; acknowledged: boolean; acknowledgedAt: string }>(
+    `/announcements/${encodeURIComponent(id)}/acknowledge`,
+    { method: "POST" },
+  );
+}
+
+export function fetchAnnouncementReceipts(id: string): Promise<AnnouncementReceiptsResponse> {
+  return requestJson<AnnouncementReceiptsResponse>(
+    `/announcements/${encodeURIComponent(id)}/receipts`,
+  );
 }
 
 // -------------------- Phase 3: Student Super Learning Hub APIs --------------------
@@ -860,8 +940,15 @@ export function sendTeacherThreadMessageApi(
   );
 }
 
-export function buildStorageDownloadUrl(key: string): string {
-  return `${API_BASE}/storage/download?key=${encodeURIComponent(key)}`;
+export function buildStorageDownloadUrl(
+  key: string,
+  disposition?: "attachment" | "inline",
+): string {
+  const params = new URLSearchParams({ key });
+  if (disposition) {
+    params.set("disposition", disposition);
+  }
+  return `${API_BASE}/storage/download?${params.toString()}`;
 }
 
 // -------------------- Phase 5: Built-in K12 Textbook & Curriculum Catalog --------------------

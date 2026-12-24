@@ -1,4 +1,6 @@
 import {
+  ArrowDown,
+  ArrowUp,
   BookOpen,
   CheckCircle2,
   Clock,
@@ -11,7 +13,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from "react";
 import type {
   ClientAISettings,
   K12Stage,
@@ -29,6 +31,7 @@ import {
   generateLessonPlanAI,
   listLessonPlans,
   updateLessonPlan,
+  uploadStorageFile,
   uploadStorageMaterial,
 } from "../../lib/api";
 import { formatGradeLevel } from "../../lib/datetime";
@@ -44,9 +47,15 @@ interface LessonPrepStudioProps {
   materials: StorageObjectSummary[];
   aiSettings: ClientAISettings;
   onRefreshDashboard: () => Promise<void>;
+  selectedClassId?: string;
+  onSelectClassId?: (classId: string) => void;
   launchContext?: TextbookPrepLaunchPayload | null;
   onConsumeLaunchContext?: () => void;
+  remediationContext?: { topic: string; classId?: string } | null;
+  onConsumeRemediationContext?: () => void;
 }
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 function inferStage(grade: number): K12Stage {
   if (grade <= 6) return "elementary";
@@ -59,8 +68,12 @@ export function LessonPrepStudio({
   materials,
   aiSettings,
   onRefreshDashboard,
+  selectedClassId: controlledClassId,
+  onSelectClassId,
   launchContext,
   onConsumeLaunchContext,
+  remediationContext,
+  onConsumeRemediationContext,
 }: LessonPrepStudioProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -71,7 +84,7 @@ export function LessonPrepStudio({
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Lesson Plan Form State
-  const [classId, setClassId] = useState<string>(classes[0]?.id ?? "");
+  const [classId, setClassId] = useState<string>(controlledClassId || classes[0]?.id || "");
   const [textbookId, setTextbookId] = useState<string | null>(null);
   const [chapterId, setChapterId] = useState<string | null>(null);
   const [gradeLevel, setGradeLevel] = useState<number>(classes[0]?.gradeLevel ?? 8);
@@ -95,11 +108,36 @@ export function LessonPrepStudio({
   const [error, setError] = useState<string | null>(null);
 
   // Material Upload State
+  const [uploadMode, setUploadMode] = useState<"file" | "text">("file");
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [filename, setFilename] = useState("");
   const [fileContent, setFileContent] = useState("");
   const [uploading, setUploading] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (controlledClassId && classes.some((c) => c.id === controlledClassId) && !editingId) {
+      setClassId(controlledClassId);
+      const found = classes.find((c) => c.id === controlledClassId);
+      if (found) {
+        setGradeLevel(found.gradeLevel);
+        if (found.subject) setSubject(found.subject);
+      }
+    }
+  }, [controlledClassId, classes, editingId]);
+
+  useEffect(() => {
+    if (!remediationContext) return;
+    setEditingId(null);
+    if (remediationContext.classId) {
+      setClassId(remediationContext.classId);
+      onSelectClassId?.(remediationContext.classId);
+    }
+    setTopic(remediationContext.topic);
+    onConsumeRemediationContext?.();
+  }, [remediationContext, onConsumeRemediationContext, onSelectClassId]);
 
   const loadPlans = useCallback(
     async (signal?: AbortSignal) => {
@@ -294,6 +332,60 @@ export function LessonPrepStudio({
     );
   }
 
+  async function handleFileUpload(file: File | null | undefined) {
+    if (!file) return;
+    setUploadNotice(null);
+    setUploadError(null);
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setUploadError(t.teacher.uploadFileTooLarge);
+      return;
+    }
+    setUploading(true);
+    try {
+      const res = await uploadStorageFile({
+        file,
+        category: "lesson-materials",
+        scopeId: classId || "general",
+      });
+      setUploadNotice(t.teacher.uploadSuccess);
+      setAttachmentKeys((prev) =>
+        prev.includes(res.object.key) ? prev : [...prev, res.object.key],
+      );
+      await onRefreshDashboard();
+    } catch (err) {
+      setUploadError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  }
+
+  function handleDropFile(e: DragEvent<HTMLDivElement>) {
+    e.preventDefault();
+    setIsDragging(false);
+    const file = e.dataTransfer.files?.[0];
+    void handleFileUpload(file);
+  }
+
+  function updateFlowStep(idx: number, patch: Partial<LessonPlanFlowStep>) {
+    setTeachingFlow((prev) => prev.map((step, i) => (i === idx ? { ...step, ...patch } : step)));
+  }
+
+  function moveFlowStep(idx: number, delta: -1 | 1) {
+    setTeachingFlow((prev) => {
+      const target = idx + delta;
+      if (target < 0 || target >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(target, 0, item);
+      return copy;
+    });
+  }
+
+  function updateExercise(idx: number, patch: Partial<LessonPlanExercise>) {
+    setExercises((prev) => prev.map((ex, i) => (i === idx ? { ...ex, ...patch } : ex)));
+  }
+
   async function handleUploadMaterial(e: FormEvent) {
     e.preventDefault();
     if (!filename.trim() || !fileContent.trim()) return;
@@ -399,6 +491,7 @@ export function LessonPrepStudio({
                   onChange={(e) => {
                     const nextId = e.target.value;
                     setClassId(nextId);
+                    if (nextId) onSelectClassId?.(nextId);
                     const found = classes.find((c) => c.id === nextId);
                     if (found) {
                       setGradeLevel(found.gradeLevel);
@@ -521,49 +614,174 @@ export function LessonPrepStudio({
               </div>
             </div>
 
-            {/* Teaching Flow Preview */}
-            {teachingFlow.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
-                <h3 className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            {/* Editable Teaching Flow */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                   <Clock className="h-3.5 w-3.5 text-indigo-600" />
                   <span>{t.teacher.lpTeachingFlowTitle}</span>
                 </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setTeachingFlow((prev) => [
+                      ...prev,
+                      { phase: "", durationMinutes: 10, activity: "" },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{t.teacher.lpAddPhaseBtn}</span>
+                </button>
+              </div>
+              {teachingFlow.length === 0 ? (
+                <p className="text-[11px] text-slate-400">{t.common.noData}</p>
+              ) : (
                 <div className="space-y-2">
                   {teachingFlow.map((step, idx) => (
                     <div
-                      key={`${step.phase}-${idx}`}
-                      className="flex items-start gap-3 rounded-lg bg-white p-2.5 text-xs shadow-2xs"
+                      key={idx}
+                      className="space-y-1.5 rounded-lg border border-slate-100 bg-white p-2.5 text-xs shadow-2xs"
                     >
-                      <span className="shrink-0 rounded-md bg-indigo-50 px-2 py-0.5 font-semibold text-indigo-700">
-                        {step.durationMinutes} {t.teacher.lpMinutesUnit}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <p className="font-semibold text-slate-900">{step.phase}</p>
-                        <p className="mt-0.5 text-slate-600">{step.activity}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          value={step.phase}
+                          onChange={(e) => updateFlowStep(idx, { phase: e.target.value })}
+                          placeholder={t.teacher.lpPhaseLabel}
+                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                        />
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={1}
+                            max={180}
+                            value={step.durationMinutes}
+                            onChange={(e) =>
+                              updateFlowStep(idx, {
+                                durationMinutes: Math.max(1, Number(e.target.value) || 5),
+                              })
+                            }
+                            aria-label={t.teacher.lpDurationShortLabel}
+                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-indigo-700 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                          />
+                          <span className="text-[11px] text-slate-500">{t.teacher.lpMinutesUnit}</span>
+                        </div>
+                        <div className="flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveFlowStep(idx, -1)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                          >
+                            <ArrowUp className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === teachingFlow.length - 1}
+                            onClick={() => moveFlowStep(idx, 1)}
+                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                          >
+                            <ArrowDown className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTeachingFlow((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
+                      <textarea
+                        rows={2}
+                        value={step.activity}
+                        onChange={(e) => updateFlowStep(idx, { activity: e.target.value })}
+                        placeholder={t.teacher.lpActivityLabel}
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      />
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            {/* Differentiated Exercises Preview */}
-            {exercises.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
-                <h3 className="mb-2.5 text-xs font-semibold text-slate-800">
+            {/* Editable Differentiated Exercises */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+              <div className="mb-2.5 flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-800">
                   {t.teacher.lpExercisesTitle}
                 </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExercises((prev) => [
+                      ...prev,
+                      { level: "standard", prompt: "", hint: "" },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>{t.teacher.lpAddExerciseBtn}</span>
+                </button>
+              </div>
+              {exercises.length === 0 ? (
+                <p className="text-[11px] text-slate-400">{t.common.noData}</p>
+              ) : (
                 <div className="space-y-2">
                   {exercises.map((ex, idx) => (
-                    <div key={idx} className="rounded-lg bg-white p-2.5 text-xs shadow-2xs">
-                      <div className="mb-1 flex items-center gap-2">{levelBadge(ex.level)}</div>
-                      <p className="text-slate-800">{ex.prompt}</p>
-                      {ex.hint && <p className="mt-1 text-[11px] text-slate-500">{ex.hint}</p>}
+                    <div
+                      key={idx}
+                      className="space-y-1.5 rounded-lg border border-slate-100 bg-white p-2.5 text-xs shadow-2xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          {levelBadge(ex.level)}
+                          <select
+                            value={ex.level}
+                            onChange={(e) =>
+                              updateExercise(idx, {
+                                level: e.target.value as LessonPlanExercise["level"],
+                              })
+                            }
+                            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                          >
+                            <option value="foundation">{t.teacher.lpExerciseFoundation}</option>
+                            <option value="standard">{t.teacher.lpExerciseStandard}</option>
+                            <option value="challenge">{t.teacher.lpExerciseChallenge}</option>
+                          </select>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <textarea
+                        rows={2}
+                        value={ex.prompt}
+                        onChange={(e) => updateExercise(idx, { prompt: e.target.value })}
+                        placeholder={t.teacher.lpExercisePromptLabel}
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={ex.hint ?? ""}
+                        onChange={(e) => updateExercise(idx, { hint: e.target.value })}
+                        placeholder={t.teacher.lpExerciseHintLabel}
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                      />
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
+            </div>
 
             {/* R2 Material Attachments */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
@@ -728,52 +946,103 @@ export function LessonPrepStudio({
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-            <div className="mb-3 flex items-center gap-2">
-              <Upload className="h-5 w-5 text-indigo-600" />
-              <h2 className="text-base font-semibold text-slate-900">
-                {t.teacher.uploadMaterialTitle}
-              </h2>
-            </div>
-            <form onSubmit={handleUploadMaterial} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.teacher.filenameLabel}
-                </label>
-                <input
-                  type="text"
-                  value={filename}
-                  onChange={(e) => setFilename(e.target.value)}
-                  placeholder={t.teacher.filenamePlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
-                />
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Upload className="h-5 w-5 text-indigo-600" />
+                <h2 className="text-base font-semibold text-slate-900">
+                  {t.teacher.uploadMaterialTitle}
+                </h2>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
-                  {t.teacher.contentLabel}
-                </label>
-                <textarea
-                  rows={3}
-                  value={fileContent}
-                  onChange={(e) => setFileContent(e.target.value)}
-                  placeholder={t.teacher.contentPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
-                />
-              </div>
-              {uploadNotice && (
-                <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" />
-                  {uploadNotice}
-                </p>
-              )}
-              {uploadError && <p className="text-xs font-medium text-rose-600">{uploadError}</p>}
               <button
-                type="submit"
-                disabled={uploading || !filename.trim() || !fileContent.trim()}
-                className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+                type="button"
+                onClick={() => setUploadMode((m) => (m === "file" ? "text" : "file"))}
+                className="text-[11px] font-medium text-indigo-600 hover:underline"
               >
-                {uploading ? t.teacher.uploading : t.teacher.uploadButton}
+                {uploadMode === "file"
+                  ? t.teacher.uploadQuickTextToggle
+                  : t.teacher.uploadFileModeToggle}
               </button>
-            </form>
+            </div>
+
+            {uploadMode === "file" ? (
+              <div className="space-y-3">
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDragging(true);
+                  }}
+                  onDragLeave={() => setIsDragging(false)}
+                  onDrop={handleDropFile}
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 text-center transition ${
+                    isDragging
+                      ? "border-indigo-500 bg-indigo-50/70"
+                      : "border-slate-200 bg-slate-50/70 hover:border-indigo-300 hover:bg-indigo-50/30"
+                  }`}
+                >
+                  <Upload className="h-6 w-6 text-indigo-500" />
+                  <p className="mt-2 text-xs font-medium text-slate-700">
+                    {uploading ? t.teacher.uploading : t.teacher.uploadDropzoneHint}
+                  </p>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.doc,.docx,.ppt,.pptx,.csv,.json"
+                    disabled={uploading}
+                    onChange={(e) => void handleFileUpload(e.target.files?.[0])}
+                    className="hidden"
+                  />
+                </div>
+                {uploadNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4" />
+                    {uploadNotice}
+                  </p>
+                )}
+                {uploadError && <p className="text-xs font-medium text-rose-600">{uploadError}</p>}
+              </div>
+            ) : (
+              <form onSubmit={handleUploadMaterial} className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.filenameLabel}
+                  </label>
+                  <input
+                    type="text"
+                    value={filename}
+                    onChange={(e) => setFilename(e.target.value)}
+                    placeholder={t.teacher.filenamePlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                    {t.teacher.contentLabel}
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={fileContent}
+                    onChange={(e) => setFileContent(e.target.value)}
+                    placeholder={t.teacher.contentPlaceholder}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                {uploadNotice && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                    <CheckCircle2 className="h-4 w-4" />
+                    {uploadNotice}
+                  </p>
+                )}
+                {uploadError && <p className="text-xs font-medium text-rose-600">{uploadError}</p>}
+                <button
+                  type="submit"
+                  disabled={uploading || !filename.trim() || !fileContent.trim()}
+                  className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {uploading ? t.teacher.uploading : t.teacher.uploadButton}
+                </button>
+              </form>
+            )}
           </section>
         </div>
       </div>

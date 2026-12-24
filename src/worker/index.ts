@@ -828,6 +828,34 @@ export function createApp() {
     }
   });
 
+  app.post("/api/announcements/:id/acknowledge", async (c) => {
+    const auth = await requireAuthUser(c);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const receipt = await workbench.acknowledgeAnnouncement(auth.user, c.req.param("id"));
+      return c.json(receipt);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
+  app.get("/api/announcements/:id/receipts", async (c) => {
+    const auth = await requireAuthUser(c, ["teacher", "admin"]);
+    if ("response" in auth) return auth.response;
+
+    const workbench = new TeacherWorkbenchService(c.env.DB);
+    try {
+      const receipts = await workbench.getAnnouncementReceipts(auth.user, c.req.param("id"));
+      return c.json(receipts);
+    } catch (error) {
+      const err = handleAuthError(error);
+      return c.json(err.body, err.status);
+    }
+  });
+
   // -------------------- Phase 2: AI Lesson Prep Studio --------------------
 
   app.post("/api/teacher/lesson-plans/generate", async (c) => {
@@ -1146,7 +1174,7 @@ export function createApp() {
         {
           content: body.content ?? "",
           quizAnswers: body.quizAnswers,
-          attachmentKey: body.attachmentKey ?? null,
+          attachmentKey: "attachmentKey" in body ? body.attachmentKey : undefined,
         },
       );
       return c.json({ submission }, 201);
@@ -1223,7 +1251,11 @@ export function createApp() {
     const auth = await requireAuthUser(c, ["teacher", "admin"]);
     if ("response" in auth) return auth.response;
 
-    let body: { score?: number; feedback?: string };
+    let body: {
+      score?: number;
+      feedback?: string;
+      rubricScores?: Array<{ criterion: string; score: number; maxPoints: number }>;
+    };
     try {
       body = await c.req.json();
     } catch {
@@ -1238,6 +1270,7 @@ export function createApp() {
       const submission = await workbench.gradeSubmission(auth.user, c.req.param("submissionId"), {
         score: Number(body.score),
         feedback: body.feedback,
+        rubricScores: body.rubricScores,
       });
       return c.json({ submission });
     } catch (error) {
@@ -1281,9 +1314,21 @@ export function createApp() {
     if ("response" in auth) return auth.response;
 
     const date = c.req.query("date") || undefined;
+    const fromDate = c.req.query("fromDate") || undefined;
+    const toDate = c.req.query("toDate") || undefined;
+    const limitParam = c.req.query("limit");
+    const offsetParam = c.req.query("offset");
+    const limit = limitParam ? Number(limitParam) : undefined;
+    const offset = offsetParam ? Number(offsetParam) : undefined;
+
     const workbench = new TeacherWorkbenchService(c.env.DB);
     try {
-      const data = await workbench.getClassAttendance(auth.user, c.req.param("classId"), date);
+      const data = await workbench.getClassAttendance(auth.user, c.req.param("classId"), date, {
+        fromDate,
+        toDate,
+        limit,
+        offset,
+      });
       return c.json(data);
     } catch (error) {
       const err = handleAuthError(error);
@@ -2280,9 +2325,116 @@ export function createApp() {
     return c.json({ objects });
   });
 
+  const ALLOWED_MULTIPART_MIME_TYPES = new Set([
+    "application/pdf",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "text/markdown",
+    "text/plain",
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+  ]);
+
+  const SAFE_INLINE_MIME_TYPES = new Set([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+  ]);
+
   app.post("/api/storage/upload", async (c) => {
     const auth = await requireAuthUser(c);
     if ("response" in auth) return auth.response;
+
+    const reqContentType = (c.req.header("content-type") || "").toLowerCase();
+    const storage = new R2StorageService(c.env.STORAGE);
+
+    if (reqContentType.includes("multipart/form-data")) {
+      let formData: FormData;
+      try {
+        formData = await c.req.formData();
+      } catch {
+        return c.json(
+          { error: { code: "INVALID_FORM_DATA", message: "Invalid multipart form data" } },
+          400,
+        );
+      }
+
+      const rawCategory = String(formData.get("category") ?? "lesson-materials");
+      const category = VALID_CATEGORIES.includes(rawCategory as StorageCategory)
+        ? (rawCategory as StorageCategory)
+        : "lesson-materials";
+
+      if (
+        category === "lesson-materials" &&
+        auth.user.role !== "teacher" &&
+        auth.user.role !== "admin"
+      ) {
+        return c.json(
+          { error: { code: "FORBIDDEN", message: "Only teachers can upload lesson materials" } },
+          403,
+        );
+      }
+
+      const fileEntry = formData.get("file");
+      if (!fileEntry || typeof fileEntry === "string") {
+        return c.json(
+          { error: { code: "VALIDATION_ERROR", message: "file field is required" } },
+          400,
+        );
+      }
+
+      const file = fileEntry as File;
+      const mimeType = (file.type || "application/octet-stream").split(";")[0].trim().toLowerCase();
+      const lowerName = (file.name || "").toLowerCase();
+      const isAllowedExt =
+        lowerName.endsWith(".md") ||
+        lowerName.endsWith(".txt") ||
+        lowerName.endsWith(".pdf") ||
+        lowerName.endsWith(".ppt") ||
+        lowerName.endsWith(".pptx") ||
+        lowerName.endsWith(".doc") ||
+        lowerName.endsWith(".docx") ||
+        lowerName.endsWith(".png") ||
+        lowerName.endsWith(".jpg") ||
+        lowerName.endsWith(".jpeg") ||
+        lowerName.endsWith(".webp");
+
+      if (!ALLOWED_MULTIPART_MIME_TYPES.has(mimeType) && !(mimeType === "application/octet-stream" && isAllowedExt)) {
+        return c.json(
+          {
+            error: {
+              code: "UNSUPPORTED_MEDIA_TYPE",
+              message: `Unsupported file type: ${mimeType || file.name}`,
+            },
+          },
+          400,
+        );
+      }
+
+      const scopeId = String(formData.get("scopeId") ?? "crs_math_8a").trim() || "crs_math_8a";
+      try {
+        const buffer = await file.arrayBuffer();
+        const object = await storage.upload({
+          schoolId: auth.user.schoolId,
+          category,
+          scopeId,
+          filename: file.name || "upload",
+          contentType: mimeType === "application/octet-stream" && lowerName.endsWith(".md")
+            ? "text/markdown; charset=utf-8"
+            : mimeType || "application/octet-stream",
+          body: buffer,
+        });
+        return c.json({ object }, 201);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Upload failed";
+        return c.json({ error: { code: "UPLOAD_ERROR", message } }, 400);
+      }
+    }
 
     let body: {
       category?: StorageCategory;
@@ -2318,9 +2470,9 @@ export function createApp() {
       );
     }
 
-    const storage = new R2StorageService(c.env.STORAGE);
     try {
       const object = await storage.upload({
+        schoolId: auth.user.schoolId,
         category,
         scopeId: body.scopeId || "crs_math_8a",
         filename: body.filename.trim(),
@@ -2345,15 +2497,31 @@ export function createApp() {
         400,
       );
     }
+
+    const expectedPrefix = `schools/${auth.user.schoolId}/`;
+    if (key.startsWith("schools/") && !key.startsWith(expectedPrefix) && auth.user.role !== "admin") {
+      return c.json(
+        { error: { code: "FORBIDDEN", message: "Not authorized to access this object" } },
+        403,
+      );
+    }
+
     const storage = new R2StorageService(c.env.STORAGE);
     const file = await storage.get(key);
     if (!file) {
       return c.json({ error: { code: "NOT_FOUND", message: "Object not found" } }, 404);
     }
+
+    const requestedDisposition = c.req.query("disposition");
+    const baseMime = file.contentType.split(";")[0].trim().toLowerCase();
+    const isInline = requestedDisposition === "inline" && SAFE_INLINE_MIME_TYPES.has(baseMime);
+    const disposition = isInline ? "inline" : "attachment";
+
     return new Response(file.body.slice(), {
       headers: {
         "Content-Type": file.contentType,
-        "Content-Disposition": `attachment; filename="${file.filename}"`,
+        "Content-Disposition": `${disposition}; filename="${file.filename}"`,
+        "X-Content-Type-Options": "nosniff",
       },
     });
   });

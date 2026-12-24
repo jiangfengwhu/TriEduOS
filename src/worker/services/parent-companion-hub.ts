@@ -637,9 +637,11 @@ export class ParentCompanionHubService {
         .prepare(
           `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
                   a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                  u.display_name AS author_name, u.display_name_en AS author_name_en
+                  u.display_name AS author_name, u.display_name_en AS author_name_en,
+                  ar.acknowledged_at AS acknowledged_at
            FROM announcements a
            JOIN users u ON u.id = a.author_user_id
+           LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
            WHERE a.school_id = ?
              AND (
                a.class_id IN (${placeholders})
@@ -648,7 +650,7 @@ export class ParentCompanionHubService {
            ORDER BY a.is_pinned DESC, a.published_at DESC
            LIMIT 20`,
         )
-        .bind(childLink.schoolId, ...classIds)
+        .bind(parent.id, childLink.schoolId, ...classIds)
         .all<{
           id: string;
           class_id: string | null;
@@ -663,6 +665,7 @@ export class ParentCompanionHubService {
           published_at: string;
           author_name: string;
           author_name_en: string;
+          acknowledged_at: string | null;
         }>();
 
       announcements = (annRows.results ?? []).map((r) => ({
@@ -679,20 +682,24 @@ export class ParentCompanionHubService {
         authorName: r.author_name,
         authorNameEn: r.author_name_en,
         publishedAt: r.published_at,
+        acknowledgedByMe: Boolean(r.acknowledged_at),
+        acknowledgedAt: r.acknowledged_at ?? null,
       }));
     } else {
       const annRows = await db
         .prepare(
           `SELECT a.id, a.class_id, a.audience, a.title_zh, a.title_en, a.body_zh, a.body_en,
                   a.priority, a.is_pinned, a.author_user_id, a.published_at,
-                  u.display_name AS author_name, u.display_name_en AS author_name_en
+                  u.display_name AS author_name, u.display_name_en AS author_name_en,
+                  ar.acknowledged_at AS acknowledged_at
            FROM announcements a
            JOIN users u ON u.id = a.author_user_id
+           LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = ?
            WHERE a.school_id = ? AND a.class_id IS NULL AND a.audience IN ('all', 'parents')
            ORDER BY a.is_pinned DESC, a.published_at DESC
            LIMIT 20`,
         )
-        .bind(childLink.schoolId)
+        .bind(parent.id, childLink.schoolId)
         .all<{
           id: string;
           class_id: string | null;
@@ -707,6 +714,7 @@ export class ParentCompanionHubService {
           published_at: string;
           author_name: string;
           author_name_en: string;
+          acknowledged_at: string | null;
         }>();
 
       announcements = (annRows.results ?? []).map((r) => ({
@@ -723,6 +731,8 @@ export class ParentCompanionHubService {
         authorName: r.author_name,
         authorNameEn: r.author_name_en,
         publishedAt: r.published_at,
+        acknowledgedByMe: Boolean(r.acknowledged_at),
+        acknowledgedAt: r.acknowledged_at ?? null,
       }));
     }
 

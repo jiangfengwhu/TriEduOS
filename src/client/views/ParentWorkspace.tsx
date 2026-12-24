@@ -183,6 +183,20 @@ export function ParentWorkspace({
           hubError={hubError}
           hasLinkedChild={Boolean(activeChildId)}
           onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
+          onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
+            setHub((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    announcements: prev.announcements.map((a) =>
+                      a.id === announcementId
+                        ? { ...a, acknowledgedByMe: true, acknowledgedAt }
+                        : a,
+                    ),
+                  }
+                : prev,
+            );
+          }}
         />
       )}
 

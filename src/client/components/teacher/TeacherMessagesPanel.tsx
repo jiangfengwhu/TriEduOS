@@ -1,5 +1,5 @@
-import { Check, CheckCheck, MessageSquareHeart, Send, UserRound } from "lucide-react";
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { Check, CheckCheck, MessageSquareHeart, Search, Send, UserRound } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type {
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
@@ -15,11 +15,24 @@ import {
 interface TeacherMessagesPanelProps {
   classes: SchoolClassSummary[];
   currentUserId: string;
+  selectedClassId?: string;
+  onSelectClassId?: (classId: string) => void;
 }
 
-export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessagesPanelProps) {
+export function TeacherMessagesPanel({
+  classes,
+  currentUserId,
+  selectedClassId: controlledClassId,
+  onSelectClassId,
+}: TeacherMessagesPanelProps) {
   const { t, pick } = useI18n();
-  const [selectedClassId, setSelectedClassId] = useState<string>("");
+  const [localClassId, setLocalClassId] = useState<string>(controlledClassId ?? "");
+  const selectedClassId = controlledClassId !== undefined ? controlledClassId : localClassId;
+  const setSelectedClassId = (next: string) => {
+    setLocalClassId(next);
+    onSelectClassId?.(next);
+  };
+  const [contactSearch, setContactSearch] = useState("");
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [messages, setMessages] = useState<HomeSchoolThreadMessage[]>([]);
@@ -29,6 +42,7 @@ export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessages
   const [body, setBody] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const contactKey = (c: HomeSchoolContactParent) => `${c.studentId}::${c.parentId}`;
 
@@ -60,6 +74,21 @@ export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessages
   }, [selectedClassId, loadContacts]);
 
   const activeContact = contacts.find((c) => contactKey(c) === selectedKey) ?? null;
+  const activeStudentId = activeContact?.studentId ?? null;
+  const activeParentId = activeContact?.parentId ?? null;
+
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return contacts;
+    return contacts.filter(
+      (c) =>
+        c.parentName.toLowerCase().includes(q) ||
+        c.parentNameEn.toLowerCase().includes(q) ||
+        c.studentName.toLowerCase().includes(q) ||
+        c.studentNameEn.toLowerCase().includes(q) ||
+        c.className.toLowerCase().includes(q),
+    );
+  }, [contacts, contactSearch]);
 
   const loadMessages = useCallback(
     async (studentId: string, parentId: string) => {
@@ -85,12 +114,16 @@ export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessages
   );
 
   useEffect(() => {
-    if (!activeContact) {
+    if (!activeStudentId || !activeParentId) {
       setMessages([]);
       return;
     }
-    void loadMessages(activeContact.studentId, activeContact.parentId);
-  }, [activeContact?.studentId, activeContact?.parentId, loadMessages, activeContact]);
+    void loadMessages(activeStudentId, activeParentId);
+  }, [activeStudentId, activeParentId, loadMessages]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length]);
 
   async function handleSend(e: FormEvent) {
     e.preventDefault();
@@ -167,15 +200,25 @@ export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessages
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}
         <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
+          <div className="relative mb-3">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={contactSearch}
+              onChange={(e) => setContactSearch(e.target.value)}
+              placeholder={t.teacher.messagesSearchPlaceholder}
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-xs focus:border-indigo-500 focus:bg-white focus:outline-none"
+            />
+          </div>
           {loadingContacts ? (
             <p className="py-6 text-center text-xs text-slate-500">{t.common.loading}</p>
-          ) : contacts.length === 0 ? (
+          ) : filteredContacts.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
               {t.teacher.messagesNoContacts}
             </p>
           ) : (
             <div className="space-y-2">
-              {contacts.map((contact) => {
+              {filteredContacts.map((contact) => {
                 const key = contactKey(contact);
                 const active = key === selectedKey;
                 return (
@@ -305,6 +348,7 @@ export function TeacherMessagesPanel({ classes, currentUserId }: TeacherMessages
                     );
                   })
                 )}
+                <div ref={messagesEndRef} />
               </div>
 
               <form onSubmit={handleSend} className="space-y-2.5 border-t border-slate-100 p-4">
