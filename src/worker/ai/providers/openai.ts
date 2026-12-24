@@ -17,6 +17,8 @@ export class OpenAIProvider implements AIProviderAdapter {
     streaming: true,
     systemPrompt: true,
     maxContextTokens: 128000,
+    toolCalling: true,
+    structuredOutput: true,
   };
 
   private readonly apiKey?: string;
@@ -54,6 +56,8 @@ export class OpenAIProvider implements AIProviderAdapter {
       apiKey,
       model: request.model?.trim() || this.defaultModel,
       messages: request.messages,
+      tools: request.tools,
+      toolChoice: request.toolChoice,
       errorLabel: "OpenAI API error",
       emptyReplyMessage: "OpenAI returned an empty completion",
     });
