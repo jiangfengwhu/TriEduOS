@@ -85,7 +85,7 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 			}
 			nodes := make([]nodeInfo, 0, len(rawNodes))
 			for _, rn := range rawNodes {
-				m, ok := rn.(map[string]any)
+				m, ok := convertStructOrMap(rn)
 				if !ok {
 					continue
 				}
@@ -138,23 +138,37 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 			if weakCount > 0 {
 				weakTone = "warning"
 			}
+			uiArtifact := BuildKnowledgeGraphMiniPayload(
+				targetStudent.ID,
+				targetStudent.DisplayName,
+				subjectCode,
+				graph,
+				execCtx.User.Role,
+			)
 			return ToolHandlerResult{
-				CardType: "knowledge_graph",
-				Title:    fmt.Sprintf("%s 的知识图谱掌握情况", targetStudent.DisplayName),
-				Summary:  fmt.Sprintf("共分析 %d 个知识点，已掌握 %d 个，薄弱知识点 %d 个%s。", totalNodes, masteredCount, weakCount, oerSuffix),
+				SchemaVersion: uiArtifact.SchemaVersion,
+				CardType:      "knowledge_graph",
+				UIComponent:   uiArtifact.UIComponent,
+				UIPayload:     uiArtifact.UIPayload,
+				Title:         fmt.Sprintf("%s 的知识图谱掌握情况", targetStudent.DisplayName),
+				Summary:       fmt.Sprintf("共分析 %d 个知识点，已掌握 %d 个，薄弱知识点 %d 个%s。", totalNodes, masteredCount, weakCount, oerSuffix),
 				Metrics: []ResultCardMetric{
 					{Label: "知识点总数", Value: totalNodes},
 					{Label: "已掌握", Value: masteredCount, Tone: "success"},
 					{Label: "薄弱项", Value: weakCount, Tone: weakTone},
 					{Label: "平均掌握度", Value: fmt.Sprintf("%d%%", int(math.Round(avgPKnow*100)))},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArtifact.Actions,
+				FollowUpChips: uiArtifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
-					"summary":      map[string]any{"totalNodes": totalNodes, "masteredCount": masteredCount, "weakCount": weakCount, "avgPKnow": avgPKnow},
-					"nodes":        graph["nodes"],
-					"oerQuestions": oerQuestions,
+					"summary":           map[string]any{"totalNodes": totalNodes, "masteredCount": masteredCount, "weakCount": weakCount, "avgPKnow": avgPKnow},
+					"nodes":             graph["nodes"],
+					"edges":             graph["edges"],
+					"weakPrerequisites": graph["weakPrerequisites"],
+					"oerQuestions":      oerQuestions,
 				},
 			}, nil
 		},

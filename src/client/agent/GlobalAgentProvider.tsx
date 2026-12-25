@@ -12,6 +12,8 @@ import type {
   AgentContextPayload,
   AgentFocusedEntity,
   AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
   AgentRunItem,
   AgentRunStepItem,
   AgentSessionItem,
@@ -91,6 +93,68 @@ function createEmptyScopeSnapshot(): ScopeSnapshot {
   };
 }
 
+export interface CardActionExecutionResult {
+  ok: boolean;
+  message?: string;
+}
+
+/**
+ * Computes a deterministic deduplication key for an AgentResultCard so streamed
+ * result_card steps and reconnected sync snapshots merge idempotently.
+ */
+export function getResultCardStableKey(card: AgentResultCard, fallbackIndex?: number): string {
+  if (typeof card.cardId === "string" && card.cardId.trim()) {
+    return `id:${card.cardId.trim()}`;
+  }
+  if (typeof card.auditId === "string" && card.auditId.trim()) {
+    return `audit:${card.auditId.trim()}`;
+  }
+  const kind = String(card.uiComponent ?? card.cardType ?? card.type ?? "card").trim();
+  const title = String(card.title ?? card.name ?? "").trim();
+  const summary = String(card.summary ?? card.description ?? "").trim();
+  if (title || summary) {
+    return `sig:${kind}::${title}::${summary}`;
+  }
+  return `idx:${fallbackIndex ?? 0}`;
+}
+
+/**
+ * Idempotently merges a single incoming AgentResultCard into an existing card list.
+ */
+export function mergeResultCardIntoList(
+  existing: readonly AgentResultCard[],
+  incoming: AgentResultCard,
+): AgentResultCard[] {
+  const incomingKey = getResultCardStableKey(incoming, existing.length);
+  const idx = existing.findIndex((c, i) => getResultCardStableKey(c, i) === incomingKey);
+  if (idx === -1) {
+    return [...existing, incoming];
+  }
+  const next = [...existing];
+  next[idx] = { ...existing[idx], ...incoming };
+  return next;
+}
+
+/**
+ * Projects a streamed `result_card` step directly into `run.resultCards` without
+ * waiting for the final `sync` event at the end of the run.
+ */
+export function projectResultCardStepIntoRun(
+  run: AgentRunItem,
+  step: AgentRunStepItem,
+): AgentRunItem {
+  if (step.stepType !== "result_card") return run;
+  const rawCard = step.payload?.card;
+  if (!rawCard || typeof rawCard !== "object" || Array.isArray(rawCard)) {
+    return run;
+  }
+  const nextCards = mergeResultCardIntoList(
+    Array.isArray(run.resultCards) ? run.resultCards : [],
+    rawCard as AgentResultCard,
+  );
+  return { ...run, resultCards: nextCards };
+}
+
 export interface GlobalAgentContextValue {
   scopeKey: string;
   role: WorkspaceRole;
@@ -139,6 +203,10 @@ export interface GlobalAgentContextValue {
     editedParams?: Record<string, unknown>,
   ) => Promise<boolean>;
   cancelAction: (actionId: string, reason?: string) => Promise<boolean>;
+  executeCardAction: (
+    action: AgentResultCardAction,
+    card?: AgentResultCard,
+  ) => Promise<CardActionExecutionResult>;
   openFromNotification: (item: NotificationItem) => Promise<void>;
   clearRestoredNotice: () => void;
   clearError: () => void;
@@ -260,8 +328,24 @@ export function GlobalAgentProvider({
     setRuns((prev) => {
       const idx = prev.findIndex((r) => r.id === incoming.id);
       if (idx === -1) return [...prev, incoming];
+      const existing = prev[idx];
+      let mergedRun = incoming;
+      // While active, preserve any locally streamed cards if snapshot hasn't caught up yet
+      if (
+        isRunActiveStatus(incoming.status) &&
+        Array.isArray(existing.resultCards) &&
+        existing.resultCards.length > 0 &&
+        (!Array.isArray(incoming.resultCards) ||
+          incoming.resultCards.length < existing.resultCards.length)
+      ) {
+        let mergedCards = [...existing.resultCards];
+        for (const c of incoming.resultCards ?? []) {
+          mergedCards = mergeResultCardIntoList(mergedCards, c);
+        }
+        mergedRun = { ...incoming, resultCards: mergedCards };
+      }
       const next = [...prev];
-      next[idx] = incoming;
+      next[idx] = mergedRun;
       return next;
     });
     if (incoming.finalOutput || !isRunActiveStatus(incoming.status)) {
@@ -353,6 +437,11 @@ export function GlobalAgentProvider({
               if (scopeKeyRef.current !== capturedScope) return;
               setConnState("streaming");
               mergeSteps(runId, [step]);
+              if (step.stepType === "result_card") {
+                setRuns((prev) =>
+                  prev.map((r) => (r.id === runId ? projectResultCardStepIntoRun(r, step) : r)),
+                );
+              }
             },
             onSync: (sync) => {
               if (scopeKeyRef.current !== capturedScope) return;
@@ -863,6 +952,108 @@ export function GlobalAgentProvider({
     [mergeActions, upsertRun],
   );
 
+  const executeCardAction = useCallback(
+    async (
+      action: AgentResultCardAction,
+      card?: AgentResultCard,
+    ): Promise<CardActionExecutionResult> => {
+      const payload = action.payload ?? {};
+      switch (action.kind) {
+        case "navigate": {
+          const tab = typeof payload.tab === "string" ? payload.tab.trim() : "";
+          const sessionId =
+            typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
+          if (sessionId && (tab === "ai-tutor" || card?.cardType === "socratic_tutor")) {
+            setSharedTutorSessionId(sessionId);
+            if (role === "student") {
+              setDrawerMode("socratic");
+              return { ok: true, message: action.label };
+            }
+          }
+          if (tab) {
+            onChangeTab(tab);
+            return { ok: true, message: action.label };
+          }
+          return { ok: false, message: tRef.current.common.actionFailed };
+        }
+        case "confirm": {
+          const actionId =
+            typeof payload.actionId === "string" ? payload.actionId.trim() : "";
+          if (actionId) {
+            const editedParams =
+              payload.editedParams &&
+              typeof payload.editedParams === "object" &&
+              !Array.isArray(payload.editedParams)
+                ? (payload.editedParams as Record<string, unknown>)
+                : undefined;
+            const ok = await confirmAction(actionId, editedParams);
+            return { ok, message: ok ? action.label : tRef.current.common.actionFailed };
+          }
+          const prompt =
+            typeof payload.prompt === "string" && payload.prompt.trim()
+              ? payload.prompt.trim()
+              : action.label;
+          await sendMessage(prompt);
+          return { ok: true, message: action.label };
+        }
+        case "cancel": {
+          const actionId =
+            typeof payload.actionId === "string" ? payload.actionId.trim() : "";
+          if (actionId) {
+            const reason =
+              typeof payload.reason === "string" ? payload.reason.trim() : undefined;
+            const ok = await cancelAction(actionId, reason);
+            return { ok, message: ok ? action.label : tRef.current.common.actionFailed };
+          }
+          return { ok: true, message: action.label };
+        }
+        case "prefill_form": {
+          const tab = typeof payload.tab === "string" ? payload.tab.trim() : "";
+          if (tab) {
+            onChangeTab(tab);
+          }
+          const draft =
+            (typeof payload.prompt === "string" && payload.prompt.trim()) ||
+            (typeof payload.draft === "string" && payload.draft.trim()) ||
+            action.label;
+          setDraftInput(draft);
+          return { ok: true, message: action.label };
+        }
+        case "invoke_tool": {
+          // Always route tool invocations through the backend Agent runtime so RBAC,
+          // JSON Schema validation, multi-tenant guards, and HITL confirmation apply.
+          const toolName =
+            typeof payload.toolName === "string" ? payload.toolName.trim() : "";
+          const explicitPrompt =
+            typeof payload.prompt === "string" && payload.prompt.trim()
+              ? payload.prompt.trim()
+              : "";
+          const args =
+            payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
+              ? payload.args
+              : undefined;
+          const prompt =
+            explicitPrompt ||
+            (toolName
+              ? `请执行工具 ${toolName}${args ? `，参数：${JSON.stringify(args)}` : ""}。`
+              : action.label);
+          await sendMessage(prompt);
+          return { ok: true, message: action.label };
+        }
+        case "prompt":
+        default: {
+          const prompt =
+            typeof payload.prompt === "string" && payload.prompt.trim()
+              ? payload.prompt.trim()
+              : action.label;
+          await sendMessage(prompt);
+          return { ok: true, message: action.label };
+        }
+      }
+    },
+    [cancelAction, confirmAction, onChangeTab, role, sendMessage],
+  );
+
   const openDrawer = useCallback(
     (options?: OpenAgentDrawerOptions) => {
       setDrawerOpen(true);
@@ -1004,6 +1195,7 @@ export function GlobalAgentProvider({
       openAISettings: onOpenAISettings,
       confirmAction,
       cancelAction,
+      executeCardAction,
       openFromNotification,
       clearRestoredNotice: () => setRestoredNotice(null),
       clearError: () => setError(null),
@@ -1059,6 +1251,7 @@ export function GlobalAgentProvider({
       onOpenAISettings,
       confirmAction,
       cancelAction,
+      executeCardAction,
       openFromNotification,
       registerContextLayer,
       unregisterContextLayer,

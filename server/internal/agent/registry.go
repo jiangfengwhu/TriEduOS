@@ -156,6 +156,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	tool := r.Get(toolName)
 	if tool == nil {
 		card := ResultCard{
+			CardID:    CreateCardID(),
 			CardType:  "error",
 			Title:     "未找到对应工具",
 			Summary:   fmt.Sprintf(`工具 %q 未在注册表中注册。`, toolName),
@@ -172,6 +173,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	if err != nil {
 		_, code, msg := ExtractErrorInfo(err)
 		card := ResultCard{
+			CardID:    CreateCardID(),
 			CardType:  "error",
 			Title:     "权限校验未通过",
 			Summary:   msg,
@@ -188,6 +190,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	validation := ValidateJSONSchema(tool.InputSchema, enrichedArgs)
 	if !validation.OK {
 		card := ResultCard{
+			CardID:           CreateCardID(),
 			CardType:         "error",
 			Title:            "参数校验失败",
 			Summary:          validation.Message,
@@ -254,7 +257,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		}
 		token := fmt.Sprintf("confirm_%s_%s", tool.Name, ai.RandomHex(6))
 		card := ResultCard{
+			CardID:            CreateCardID(),
+			SchemaVersion:     DefaultResultCardSchemaVersion,
 			CardType:          "confirmation",
+			UIComponent:       "confirmation",
 			Title:             preview.Title,
 			Summary:           preview.Summary,
 			Status:            "pending_confirmation",
@@ -290,6 +296,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	if execErr != nil {
 		_, code, msg := ExtractErrorInfo(execErr)
 		card := ResultCard{
+			CardID:    CreateCardID(),
 			CardType:  "error",
 			Title:     "工具执行被拦截或失败",
 			Summary:   msg,
@@ -314,18 +321,32 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		finalTruncated = true
 	}
 
+	cardID := strings.TrimSpace(res.CardID)
+	if cardID == "" {
+		cardID = CreateCardID()
+	}
+	schemaVersion := strings.TrimSpace(res.SchemaVersion)
+	if schemaVersion == "" && strings.TrimSpace(res.UIComponent) != "" {
+		schemaVersion = DefaultResultCardSchemaVersion
+	}
+
 	card := ResultCard{
-		CardType:   res.CardType,
-		Title:      res.Title,
-		Summary:    res.Summary,
-		Status:     "ok",
-		RiskLevel:  tool.RiskLevel,
-		Metrics:    res.Metrics,
-		Items:      finalItems,
-		Actions:    res.Actions,
-		TotalCount: finalTotal,
-		Truncated:  finalTruncated,
-		AuditID:    auditID,
+		CardID:        cardID,
+		SchemaVersion: schemaVersion,
+		CardType:      res.CardType,
+		UIComponent:   strings.TrimSpace(res.UIComponent),
+		UIPayload:     SanitizeUIPayload(res.UIPayload),
+		Title:         res.Title,
+		Summary:       res.Summary,
+		Status:        "ok",
+		RiskLevel:     tool.RiskLevel,
+		Metrics:       res.Metrics,
+		Items:         finalItems,
+		Actions:       res.Actions,
+		FollowUpChips: res.FollowUpChips,
+		TotalCount:    finalTotal,
+		Truncated:     finalTruncated,
+		AuditID:       auditID,
 	}
 
 	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data)
@@ -394,6 +415,10 @@ func enrichToolArgsFromContext(
 
 func CreateAuditID() string {
 	return "audit_" + ai.RandomHex(6)
+}
+
+func CreateCardID() string {
+	return "card_" + ai.RandomHex(6)
 }
 
 func BuildCompactLLMSummary(card ResultCard) string {

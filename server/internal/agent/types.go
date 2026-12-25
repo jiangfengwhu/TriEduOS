@@ -154,27 +154,40 @@ type ResultCardItem struct {
 }
 
 type ResultCardAction struct {
-	ID      string         `json:"id"`
-	Label   string         `json:"label"`
-	Kind    string         `json:"kind"` // "confirm" | "cancel" | "navigate"
-	Payload map[string]any `json:"payload,omitempty"`
+	ID       string         `json:"id"`
+	Label    string         `json:"label"`
+	Kind     string         `json:"kind"` // "confirm" | "cancel" | "navigate" | "invoke_tool" | "prompt" | "prefill_form"
+	Variant  string         `json:"variant,omitempty"`
+	Disabled bool           `json:"disabled,omitempty"`
+	Payload  map[string]any `json:"payload,omitempty"`
+}
+
+type ResultCardFollowUpChip struct {
+	ID     string `json:"id,omitempty"`
+	Label  string `json:"label"`
+	Prompt string `json:"prompt"`
 }
 
 type ResultCard struct {
-	CardType          string             `json:"cardType"`
-	Title             string             `json:"title"`
-	Summary           string             `json:"summary"`
-	Status            string             `json:"status"` // "ok" | "pending_confirmation" | "error"
-	RiskLevel         RiskLevel          `json:"riskLevel"`
-	Metrics           []ResultCardMetric `json:"metrics,omitempty"`
-	Items             []ResultCardItem   `json:"items,omitempty"`
-	Actions           []ResultCardAction `json:"actions,omitempty"`
-	TotalCount        *int               `json:"totalCount,omitempty"`
-	Truncated         bool               `json:"truncated,omitempty"`
-	ConfirmationToken string             `json:"confirmationToken,omitempty"`
-	ErrorCode         string             `json:"errorCode,omitempty"`
-	ValidationErrors  []ValidationIssue  `json:"validationErrors,omitempty"`
-	AuditID           string             `json:"auditId"`
+	CardID            string                   `json:"cardId,omitempty"`
+	SchemaVersion     string                   `json:"schemaVersion,omitempty"`
+	CardType          string                   `json:"cardType"`
+	UIComponent       string                   `json:"uiComponent,omitempty"`
+	UIPayload         map[string]any           `json:"uiPayload,omitempty"`
+	Title             string                   `json:"title"`
+	Summary           string                   `json:"summary"`
+	Status            string                   `json:"status"` // "ok" | "pending_confirmation" | "error"
+	RiskLevel         RiskLevel                `json:"riskLevel"`
+	Metrics           []ResultCardMetric       `json:"metrics,omitempty"`
+	Items             []ResultCardItem         `json:"items,omitempty"`
+	Actions           []ResultCardAction       `json:"actions,omitempty"`
+	FollowUpChips     []ResultCardFollowUpChip `json:"followUpChips,omitempty"`
+	TotalCount        *int                     `json:"totalCount,omitempty"`
+	Truncated         bool                     `json:"truncated,omitempty"`
+	ConfirmationToken string                   `json:"confirmationToken,omitempty"`
+	ErrorCode         string                   `json:"errorCode,omitempty"`
+	ValidationErrors  []ValidationIssue        `json:"validationErrors,omitempty"`
+	AuditID           string                   `json:"auditId"`
 }
 
 type EditableField struct {
@@ -216,16 +229,21 @@ type ToolExecutionContext struct {
 }
 
 type ToolHandlerResult struct {
-	CardType   string
-	Title      string
-	Summary    string
-	Metrics    []ResultCardMetric
-	Items      []ResultCardItem
-	Actions    []ResultCardAction
-	TotalCount *int
-	Truncated  bool
-	Data       any
-	LLMSummary string
+	CardID        string
+	SchemaVersion string
+	CardType      string
+	UIComponent   string
+	UIPayload     map[string]any
+	Title         string
+	Summary       string
+	Metrics       []ResultCardMetric
+	Items         []ResultCardItem
+	Actions       []ResultCardAction
+	FollowUpChips []ResultCardFollowUpChip
+	TotalCount    *int
+	Truncated     bool
+	Data          any
+	LLMSummary    string
 }
 
 type ConfirmationPreview struct {

@@ -1,16 +1,23 @@
 import { FileText, Sparkles } from "lucide-react";
+import { Suspense } from "react";
+import type { AgentResultCard } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { AgentCardActionBar, type CardActionHandler } from "./AgentCardActionBar";
+import { AgentCardErrorBoundary } from "./AgentCardErrorBoundary";
+import { resolveAgentUIComponent } from "./AgentUIComponentRegistry";
 
 interface AgentResultCardViewProps {
-  cards: Record<string, unknown>[];
+  cards: AgentResultCard[];
+  onAction?: CardActionHandler;
+  onFollowUp?: (prompt: string) => Promise<void> | void;
 }
 
-interface NormalizedMetric {
+export interface NormalizedMetric {
   key: string;
   label: string;
   valueText: string;
-  tone: "default" | "success" | "warning" | "danger";
+  tone: "default" | "info" | "success" | "warning" | "danger";
 }
 
 export function normalizeResultMetrics(raw: unknown): NormalizedMetric[] {
@@ -31,7 +38,10 @@ export function normalizeResultMetrics(raw: unknown): NormalizedMetric[] {
       const unit = typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : "";
       const rawTone = typeof obj.tone === "string" ? obj.tone : "default";
       const tone: NormalizedMetric["tone"] =
-        rawTone === "success" || rawTone === "warning" || rawTone === "danger"
+        rawTone === "info" ||
+        rawTone === "success" ||
+        rawTone === "warning" ||
+        rawTone === "danger"
           ? rawTone
           : "default";
       list.push({
@@ -59,26 +69,132 @@ export function normalizeResultMetrics(raw: unknown): NormalizedMetric[] {
   return [];
 }
 
+/**
+ * Semantic status token mappings backed by src/client/index.css --tone-* variables
+ * (WCAG AA >= 4.5:1 across light, eyecare, and dark themes + tri-role palettes).
+ */
 const METRIC_TONE_CLASSES: Record<NormalizedMetric["tone"], { box: string; value: string }> = {
   default: {
-    box: "bg-[var(--surface-muted)]",
-    value: "text-[var(--ink-primary)]",
+    box: "border border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)]",
+    value: "text-[var(--tone-neutral-ink)]",
+  },
+  info: {
+    box: "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)]",
+    value: "text-[var(--tone-info-ink)]",
   },
   success: {
-    box: "bg-emerald-50 border border-emerald-200/70",
-    value: "text-emerald-700",
+    box: "border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)]",
+    value: "text-[var(--tone-success-ink)]",
   },
   warning: {
-    box: "bg-amber-50 border border-amber-200/70",
-    value: "text-amber-700",
+    box: "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]",
+    value: "text-[var(--tone-warning-ink)]",
   },
   danger: {
-    box: "bg-rose-50 border border-rose-200/70",
-    value: "text-rose-700",
+    box: "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]",
+    value: "text-[var(--tone-danger-ink)]",
   },
 };
 
-export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
+function GenericResultCardFallback({
+  card,
+  idx,
+  fallbackTitle,
+  onAction,
+  onFollowUp,
+}: {
+  card: AgentResultCard;
+  idx: number;
+  fallbackTitle: string;
+  onAction?: CardActionHandler;
+  onFollowUp?: (prompt: string) => Promise<void> | void;
+}) {
+  const title =
+    (typeof card.title === "string" && card.title) ||
+    (typeof card.name === "string" && card.name) ||
+    `${fallbackTitle} #${idx + 1}`;
+  const summary =
+    (typeof card.summary === "string" && card.summary) ||
+    (typeof card.description === "string" && card.description) ||
+    "";
+  const typeTag =
+    typeof card.type === "string" || typeof card.cardType === "string"
+      ? String(card.type ?? card.cardType)
+      : null;
+  const items = Array.isArray(card.items) ? card.items : [];
+  const metrics = normalizeResultMetrics(card.metrics);
+
+  return (
+    <div
+      data-testid="agent-result-card-generic"
+      className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
+          <h4 className="truncate text-xs font-semibold text-[var(--ink-primary)]">{title}</h4>
+        </div>
+        {typeTag && (
+          <span className="shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+            {typeTag}
+          </span>
+        )}
+      </div>
+      {summary && (
+        <div className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+          <RichContentRenderer content={summary} compact />
+        </div>
+      )}
+      {metrics.length > 0 && (
+        <div data-testid="agent-result-metrics" className="mt-2 grid grid-cols-2 gap-1.5">
+          {metrics.slice(0, 6).map((m) => {
+            const toneStyle = METRIC_TONE_CLASSES[m.tone];
+            return (
+              <div
+                key={m.key}
+                data-metric-tone={m.tone}
+                className={`rounded-lg px-2 py-1 text-[11px] ${toneStyle.box}`}
+              >
+                <span className="text-[var(--ink-muted)]">{m.label}: </span>
+                <span className={`font-semibold tabular-nums ${toneStyle.value}`}>
+                  {m.valueText}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {items.length > 0 && (
+        <ul className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2 text-[11px] text-[var(--ink-secondary)]">
+          {items.slice(0, 6).map((item, itemIdx) => {
+            const itemText =
+              typeof item === "string"
+                ? item
+                : typeof item === "object" && item !== null
+                  ? String(
+                      (item as Record<string, unknown>).title ??
+                        (item as Record<string, unknown>).label ??
+                        (item as Record<string, unknown>).summary ??
+                        JSON.stringify(item),
+                    )
+                  : String(item);
+            return (
+              <li key={itemIdx} className="flex items-start gap-1.5">
+                <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--role-primary)]" />
+                <div className="min-w-0 flex-1 break-words">
+                  <RichContentRenderer content={itemText} compact />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />
+    </div>
+  );
+}
+
+export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResultCardViewProps) {
   const { t } = useI18n();
   if (!cards || cards.length === 0) return null;
 
@@ -89,87 +205,30 @@ export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
         <span>{t.agent.resultCardsTitle}</span>
       </p>
       {cards.map((card, idx) => {
-        const title =
-          (typeof card.title === "string" && card.title) ||
-          (typeof card.name === "string" && card.name) ||
-          `${t.agent.resultCardsTitle} #${idx + 1}`;
-        const summary =
-          (typeof card.summary === "string" && card.summary) ||
-          (typeof card.description === "string" && card.description) ||
-          "";
-        const typeTag =
-          typeof card.type === "string" || typeof card.cardType === "string"
-            ? String(card.type ?? card.cardType)
-            : null;
-        const items = Array.isArray(card.items) ? card.items : [];
-        const metrics = normalizeResultMetrics(card.metrics);
-
+        const cardKey =
+          (typeof card.cardId === "string" && card.cardId) ||
+          (typeof card.auditId === "string" && card.auditId) ||
+          `${String(card.title ?? card.cardType ?? "card")}-${idx}`;
+        const fallbackNode = (
+          <GenericResultCardFallback
+            card={card}
+            idx={idx}
+            fallbackTitle={t.agent.resultCardsTitle}
+            onAction={onAction}
+            onFollowUp={onFollowUp}
+          />
+        );
+        const registered = resolveAgentUIComponent(card);
+        if (!registered) {
+          return <div key={cardKey}>{fallbackNode}</div>;
+        }
+        const RegisteredComponent = registered.component;
         return (
-          <div
-            key={`${title}-${idx}`}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
-                <h4 className="text-xs font-semibold text-[var(--ink-primary)]">{title}</h4>
-              </div>
-              {typeTag && (
-                <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
-                  {typeTag}
-                </span>
-              )}
-            </div>
-            {summary && (
-              <div className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                <RichContentRenderer content={summary} compact />
-              </div>
-            )}
-            {metrics.length > 0 && (
-              <div data-testid="agent-result-metrics" className="mt-2 grid grid-cols-2 gap-1.5">
-                {metrics.slice(0, 6).map((m) => {
-                  const toneStyle = METRIC_TONE_CLASSES[m.tone];
-                  return (
-                    <div
-                      key={m.key}
-                      data-metric-tone={m.tone}
-                      className={`rounded-lg px-2 py-1 text-[11px] ${toneStyle.box}`}
-                    >
-                      <span className="text-[var(--ink-muted)]">{m.label}: </span>
-                      <span className={`font-semibold tabular-nums ${toneStyle.value}`}>
-                        {m.valueText}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            {items.length > 0 && (
-              <ul className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2 text-[11px] text-[var(--ink-secondary)]">
-                {items.slice(0, 6).map((item, itemIdx) => {
-                  const itemText =
-                    typeof item === "string"
-                      ? item
-                      : typeof item === "object" && item !== null
-                        ? String(
-                            (item as Record<string, unknown>).title ??
-                              (item as Record<string, unknown>).label ??
-                              (item as Record<string, unknown>).summary ??
-                              JSON.stringify(item),
-                          )
-                        : String(item);
-                  return (
-                    <li key={itemIdx} className="flex items-start gap-1.5">
-                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--role-primary)]" />
-                      <div className="min-w-0 flex-1 break-words">
-                        <RichContentRenderer content={itemText} compact />
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
+          <AgentCardErrorBoundary key={cardKey} fallback={fallbackNode}>
+            <Suspense fallback={fallbackNode}>
+              <RegisteredComponent card={card} onAction={onAction} onFollowUp={onFollowUp} />
+            </Suspense>
+          </AgentCardErrorBoundary>
         );
       })}
     </div>

@@ -176,18 +176,33 @@ func getTimetableTool() *ToolDefinition {
 			if truncated {
 				suffix = fmt.Sprintf("（已展示前 %d 条）", len(items))
 			}
+			uiArtifact := BuildTimetableConflictPayload(filtered, execCtx.User.Role)
+			conflictTone := "success"
+			if uiArtifact.ConflictCount > 0 {
+				conflictTone = "danger"
+			}
+			summary := fmt.Sprintf("共查询到 %d 节课程安排%s。", total, suffix)
+			if uiArtifact.ConflictCount > 0 {
+				summary = fmt.Sprintf("共查询到 %d 节课程安排%s，检测到 %d 处时间冲突。", total, suffix, uiArtifact.ConflictCount)
+			}
 			return ToolHandlerResult{
-				CardType: "timetable",
-				Title:    title,
-				Summary:  fmt.Sprintf("共查询到 %d 节课程安排%s。", total, suffix),
+				SchemaVersion: uiArtifact.SchemaVersion,
+				CardType:      "timetable",
+				UIComponent:   uiArtifact.UIComponent,
+				UIPayload:     uiArtifact.UIPayload,
+				Title:         title,
+				Summary:       summary,
 				Metrics: []ResultCardMetric{
 					{Label: "课程节数", Value: total},
 					{Label: "当前展示", Value: len(items)},
+					{Label: "冲突检测", Value: uiArtifact.ConflictCount, Unit: "处", Tone: conflictTone},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
-				Data:       map[string]any{"slots": filtered, "totalCount": total},
+				Items:         items,
+				Actions:       uiArtifact.Actions,
+				FollowUpChips: uiArtifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
+				Data:          map[string]any{"slots": filtered, "totalCount": total, "conflictCount": uiArtifact.ConflictCount},
 			}, nil
 		},
 	}
@@ -459,18 +474,24 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 				annTone = "warning"
 			}
 
+			uiArtifact := BuildApprovalAndReminderPayload(classID, leaveStatus, leaves, announcements)
 			return ToolHandlerResult{
-				CardType: "leaves_and_announcements",
-				Title:    "班级请假审批与公告回执",
-				Summary:  fmt.Sprintf("班级 %s 共有 %d 条匹配请假单、%d 条公告（其中 %d 条存在未读家长）。", classID, len(leaves), len(announcements), unreadAnnCount),
+				SchemaVersion: uiArtifact.SchemaVersion,
+				CardType:      "leaves_and_announcements",
+				UIComponent:   uiArtifact.UIComponent,
+				UIPayload:     uiArtifact.UIPayload,
+				Title:         "班级请假审批与公告回执",
+				Summary:       fmt.Sprintf("班级 %s 共有 %d 条匹配请假单、%d 条公告（其中 %d 条存在未读家长）。", classID, len(leaves), len(announcements), unreadAnnCount),
 				Metrics: []ResultCardMetric{
 					{Label: "匹配请假单", Value: len(leaves), Tone: leaveTone},
 					{Label: "班级公告", Value: len(announcements)},
 					{Label: "含未读公告", Value: unreadAnnCount, Tone: annTone},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArtifact.Actions,
+				FollowUpChips: uiArtifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"classId":       classID,
 					"leaveRequests": leaveData,
