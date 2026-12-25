@@ -49,25 +49,38 @@ export interface ErrorReporterOptions {
   flushIntervalMs?: number;
   maxEventsPerMinute?: number;
   maxBatchSize?: number;
+  maxBatchBytes?: number;
   dedupWindowMs?: number;
+  preloadReloadCooldownMs?: number;
+  onPreloadReload?: () => void;
 }
 
-const DEFAULT_ENDPOINT = "/api/v1/telemetry/client-errors";
+function resolveDefaultEndpoint(): string {
+  const rawBase =
+    (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+  const normalizedBase = rawBase.replace(/\/+$/, "") || "/api";
+  return `${normalizedBase}/v1/telemetry/client-errors`;
+}
+
+const DEFAULT_ENDPOINT = resolveDefaultEndpoint();
 const DEFAULT_FLUSH_INTERVAL_MS = 2000;
 const DEFAULT_MAX_EVENTS_PER_MINUTE = 10;
 const DEFAULT_MAX_BATCH_SIZE = 20;
+export const MAX_TELEMETRY_BATCH_BYTES = 28 * 1024; // 28 KiB (< 32 KiB backend limit)
 const DEFAULT_DEDUP_WINDOW_MS = 10_000;
+const DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS = 60_000;
+const PRELOAD_RELOAD_STORAGE_KEY = "triedu:preload-reload-ts";
 const MAX_MESSAGE_LEN = 1500;
 const MAX_STACK_LEN = 6000;
 
 const SENSITIVE_KEY_PATTERN =
-  /password|passwd|pwd|jwt|token|secret|authorization|cookie|api[-_]?key|email|phone|mobile|id[-_]?card|credential/i;
+  /password|passwd|pwd|jwt|token|secret|authorization|set-cookie|cookie|api[-_]?key|email|phone|mobile|id[-_]?card|credential|session[-_]?id|sid|csrf|xsrf|join[-_]?code/i;
 
 const RE_BEARER = /\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi;
 const RE_JWT = /\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b/g;
 const RE_API_KEY = /\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b/g;
 const RE_KV_SECRET =
-  /\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|cookie)\s*([:=])\s*([^\s&,;"'\])]+)/gi;
+  /\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|set-cookie|cookie|session_?id|sid|csrf|xsrf|join_?code)\s*([:=])\s*([^\s&,;"'\])]+)/gi;
 const RE_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const RE_CN_PHONE = /(^|[^0-9])(1[3-9]\d{9})(?=$|[^0-9])/g;
 const RE_CN_IDCARD =
@@ -77,12 +90,25 @@ const RE_NORM_UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 const RE_NORM_HEX_ID = /\b[a-z]{2,6}_[0-9a-f]{8,}\b/gi;
 const RE_NORM_NUM = /\b\d{4,}\b/g;
 
-let config: Required<ErrorReporterOptions> = {
+interface ResolvedErrorReporterConfig {
+  endpoint: string;
+  flushIntervalMs: number;
+  maxEventsPerMinute: number;
+  maxBatchSize: number;
+  maxBatchBytes: number;
+  dedupWindowMs: number;
+  preloadReloadCooldownMs: number;
+  onPreloadReload?: () => void;
+}
+
+let config: ResolvedErrorReporterConfig = {
   endpoint: DEFAULT_ENDPOINT,
   flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
   maxEventsPerMinute: DEFAULT_MAX_EVENTS_PER_MINUTE,
   maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
+  maxBatchBytes: MAX_TELEMETRY_BATCH_BYTES,
   dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
+  preloadReloadCooldownMs: DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS,
 };
 
 let currentContext: ErrorReporterContext = {
@@ -366,6 +392,134 @@ export function reportApiError(input: ReportApiErrorInput): string | null {
   }
 }
 
+const utf8Encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+
+export function getUtf8ByteLength(text: string): number {
+  if (!text) return 0;
+  if (utf8Encoder) {
+    return utf8Encoder.encode(text).length;
+  }
+  return unescape(encodeURIComponent(text)).length;
+}
+
+function truncateByCharBudget(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars)}...[truncated]`;
+}
+
+function clampEventToByteBudget(event: ClientErrorEvent, maxBytes: number): ClientErrorEvent {
+  const wrapBytes = (candidate: ClientErrorEvent) =>
+    getUtf8ByteLength(JSON.stringify({ events: [candidate] }));
+
+  if (wrapBytes(event) <= maxBytes) {
+    return event;
+  }
+
+  let candidate: ClientErrorEvent = { ...event };
+
+  // Step 1: progressively shrink stack and componentStack
+  for (const stackBudget of [2500, 1200, 500, 200, 0]) {
+    candidate = {
+      ...candidate,
+      stack: candidate.stack ? truncateByCharBudget(candidate.stack, stackBudget) || undefined : undefined,
+      componentStack: candidate.componentStack
+        ? truncateByCharBudget(candidate.componentStack, Math.min(stackBudget, 800)) || undefined
+        : undefined,
+    };
+    if (wrapBytes(candidate) <= maxBytes) {
+      return candidate;
+    }
+  }
+
+  // Step 2: drop optional metadata and shrink message
+  candidate = {
+    eventId: candidate.eventId,
+    ...(candidate.requestId ? { requestId: candidate.requestId } : {}),
+    errorType: candidate.errorType,
+    message: truncateByCharBudget(candidate.message, 512),
+    route: truncateByCharBudget(candidate.route, 128),
+    releaseVersion: candidate.releaseVersion,
+    ...(typeof candidate.httpStatus === "number" ? { httpStatus: candidate.httpStatus } : {}),
+  };
+  if (wrapBytes(candidate) <= maxBytes) {
+    return candidate;
+  }
+
+  return {
+    ...candidate,
+    message: truncateByCharBudget(candidate.message, 128),
+  };
+}
+
+export function splitEventsIntoByteChunks(
+  events: ClientErrorEvent[],
+  maxBytes = MAX_TELEMETRY_BATCH_BYTES,
+  maxBatchSize = DEFAULT_MAX_BATCH_SIZE,
+): string[] {
+  const effectiveMaxBytes = Math.max(512, maxBytes);
+  const effectiveMaxBatch = Math.max(1, maxBatchSize);
+  const payloads: string[] = [];
+  let currentBatch: ClientErrorEvent[] = [];
+
+  for (const rawEvent of events) {
+    const safeEvent = clampEventToByteBudget(rawEvent, effectiveMaxBytes);
+    if (currentBatch.length > 0) {
+      const candidateBatch = [...currentBatch, safeEvent];
+      const candidatePayload = JSON.stringify({ events: candidateBatch });
+      if (
+        candidateBatch.length > effectiveMaxBatch ||
+        getUtf8ByteLength(candidatePayload) > effectiveMaxBytes
+      ) {
+        payloads.push(JSON.stringify({ events: currentBatch }));
+        currentBatch = [safeEvent];
+        continue;
+      }
+      currentBatch = candidateBatch;
+    } else {
+      currentBatch = [safeEvent];
+    }
+  }
+
+  if (currentBatch.length > 0) {
+    payloads.push(JSON.stringify({ events: currentBatch }));
+  }
+
+  return payloads;
+}
+
+function sendTelemetryPayload(payload: string, preferBeacon: boolean): void {
+  if (
+    preferBeacon &&
+    typeof navigator !== "undefined" &&
+    typeof navigator.sendBeacon === "function"
+  ) {
+    try {
+      const blob = new Blob([payload], { type: "application/json" });
+      const queued = navigator.sendBeacon(config.endpoint, blob);
+      if (queued) {
+        return;
+      }
+    } catch {
+      // fall back to keepalive fetch
+    }
+  }
+
+  if (typeof fetch === "function") {
+    void fetch(config.endpoint, {
+      method: "POST",
+      credentials: "include",
+      keepalive: true,
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: payload,
+    }).catch(() => {
+      // Silent drop on network/backend unavailability
+    });
+  }
+}
+
 export function flushErrorReports(preferBeacon = false): void {
   try {
     if (flushTimer !== null) {
@@ -374,37 +528,10 @@ export function flushErrorReports(preferBeacon = false): void {
     }
     if (queue.length === 0) return;
 
-    const batch = queue.splice(0, config.maxBatchSize);
-    const payload = JSON.stringify({ events: batch });
-
-    if (
-      preferBeacon &&
-      typeof navigator !== "undefined" &&
-      typeof navigator.sendBeacon === "function"
-    ) {
-      try {
-        const blob = new Blob([payload], { type: "application/json" });
-        const queued = navigator.sendBeacon(config.endpoint, blob);
-        if (queued) {
-          return;
-        }
-      } catch {
-        // fall back to keepalive fetch
-      }
-    }
-
-    if (typeof fetch === "function") {
-      void fetch(config.endpoint, {
-        method: "POST",
-        credentials: "include",
-        keepalive: true,
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: payload,
-      }).catch(() => {
-        // Silent drop on network/backend unavailability
-      });
+    const pending = queue.splice(0, queue.length);
+    const chunks = splitEventsIntoByteChunks(pending, config.maxBatchBytes, config.maxBatchSize);
+    for (const payload of chunks) {
+      sendTelemetryPayload(payload, preferBeacon);
     }
   } catch {
     // Never throw from telemetry flush
@@ -486,6 +613,58 @@ export function initErrorReporter(options?: ErrorReporterOptions): () => void {
     }
   };
 
+  const handleVitePreloadError = (event: Event) => {
+    try {
+      const preloadEv = event as Event & { payload?: unknown; detail?: unknown };
+      const errPayload = preloadEv.payload ?? preloadEv.detail;
+      const errObj = errPayload instanceof Error ? errPayload : undefined;
+      const now = Date.now();
+
+      let canAutoReload = true;
+      try {
+        if (typeof window !== "undefined" && window.sessionStorage) {
+          const lastRaw = window.sessionStorage.getItem(PRELOAD_RELOAD_STORAGE_KEY);
+          const lastTs = lastRaw ? Number(lastRaw) : 0;
+          if (Number.isFinite(lastTs) && lastTs > 0 && now - lastTs < config.preloadReloadCooldownMs) {
+            canAutoReload = false;
+          } else {
+            window.sessionStorage.setItem(PRELOAD_RELOAD_STORAGE_KEY, String(now));
+          }
+        }
+      } catch {
+        // If sessionStorage is unavailable, avoid risking an infinite reload loop
+        canAutoReload = false;
+      }
+
+      if (typeof event.preventDefault === "function") {
+        event.preventDefault();
+      }
+
+      reportError({
+        error: errPayload,
+        errorType: "PreloadError",
+        message: errObj?.message || "Failed to preload dynamic module chunk",
+        stack: errObj?.stack,
+        metadata: {
+          source: "vite:preloadError",
+          reloadAttempted: canAutoReload,
+          reloadBlocked: !canAutoReload,
+        },
+      });
+      flushErrorReports(true);
+
+      if (canAutoReload) {
+        if (config.onPreloadReload) {
+          config.onPreloadReload();
+        } else if (typeof window !== "undefined" && typeof window.location?.reload === "function") {
+          window.location.reload();
+        }
+      }
+    } catch {
+      // Never throw from preload error handler
+    }
+  };
+
   const handleVisibilityChange = () => {
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       flushErrorReports(true);
@@ -498,6 +677,7 @@ export function initErrorReporter(options?: ErrorReporterOptions): () => void {
 
   window.addEventListener("error", handleWindowError, true);
   window.addEventListener("unhandledrejection", handleUnhandledRejection);
+  window.addEventListener("vite:preloadError", handleVitePreloadError);
   window.addEventListener("pagehide", handlePageHide);
   if (typeof document !== "undefined") {
     document.addEventListener("visibilitychange", handleVisibilityChange);
@@ -507,6 +687,7 @@ export function initErrorReporter(options?: ErrorReporterOptions): () => void {
   teardownListeners = () => {
     window.removeEventListener("error", handleWindowError, true);
     window.removeEventListener("unhandledrejection", handleUnhandledRejection);
+    window.removeEventListener("vite:preloadError", handleVitePreloadError);
     window.removeEventListener("pagehide", handlePageHide);
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
@@ -531,10 +712,12 @@ export function __resetErrorReporterForTests(): void {
   recentFingerprints.clear();
   currentContext = { role: "anonymous", route: "/", authenticated: false };
   config = {
-    endpoint: DEFAULT_ENDPOINT,
+    endpoint: resolveDefaultEndpoint(),
     flushIntervalMs: DEFAULT_FLUSH_INTERVAL_MS,
     maxEventsPerMinute: DEFAULT_MAX_EVENTS_PER_MINUTE,
     maxBatchSize: DEFAULT_MAX_BATCH_SIZE,
+    maxBatchBytes: MAX_TELEMETRY_BATCH_BYTES,
     dedupWindowMs: DEFAULT_DEDUP_WINDOW_MS,
+    preloadReloadCooldownMs: DEFAULT_PRELOAD_RELOAD_COOLDOWN_MS,
   };
 }

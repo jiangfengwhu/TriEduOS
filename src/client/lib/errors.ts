@@ -2,6 +2,35 @@ import { API_ERROR_CODE_SET, type ApiErrorCode } from "../../shared/error-codes"
 import type { TranslationDictionary } from "../i18n/types";
 import { ApiError } from "./api";
 
+export interface LocalizedErrorInfo {
+  message: string;
+  requestId?: string;
+  status?: number;
+  code?: string;
+}
+
+export function extractErrorRequestId(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  if (error instanceof ApiError) {
+    if (error.requestId && error.requestId.trim()) {
+      return error.requestId.trim();
+    }
+    const detailId = error.details?.requestId;
+    if (typeof detailId === "string" && detailId.trim()) {
+      return detailId.trim();
+    }
+    return undefined;
+  }
+  const candidate = error as { requestId?: unknown; details?: { requestId?: unknown } };
+  if (typeof candidate.requestId === "string" && candidate.requestId.trim()) {
+    return candidate.requestId.trim();
+  }
+  if (typeof candidate.details?.requestId === "string" && candidate.details.requestId.trim()) {
+    return candidate.details.requestId.trim();
+  }
+  return undefined;
+}
+
 export function getLocalizedErrorMessage(
   error: unknown,
   t: TranslationDictionary,
@@ -26,4 +55,25 @@ export function getLocalizedErrorMessage(
   }
 
   return fallback ?? t.errors.GENERIC;
+}
+
+export function getLocalizedErrorInfo(
+  error: unknown,
+  t: TranslationDictionary,
+  fallback?: string,
+): LocalizedErrorInfo {
+  const message = getLocalizedErrorMessage(error, t, fallback);
+  const requestId = extractErrorRequestId(error);
+  if (error instanceof ApiError) {
+    return {
+      message,
+      requestId,
+      status: error.status,
+      code: error.code,
+    };
+  }
+  return {
+    message,
+    requestId,
+  };
 }

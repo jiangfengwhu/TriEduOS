@@ -36,7 +36,7 @@ import {
   logoutAccount,
   setUnauthorizedHandler,
 } from "./lib/api";
-import { getLocalizedErrorMessage } from "./lib/errors";
+import { getLocalizedErrorInfo, type LocalizedErrorInfo } from "./lib/errors";
 import { setErrorReporterContext } from "./lib/errorReporter";
 import {
   clearInFlightRequests,
@@ -110,7 +110,7 @@ function TriEduOSAppInner() {
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<LocalizedErrorInfo | null>(null);
 
   const [providersData, setProvidersData] = useState<AIProvidersResponse | null>(null);
   const [aiSettings, setAISettings] = useState<ClientAISettings>(() => loadClientAISettings());
@@ -228,7 +228,7 @@ function TriEduOSAppInner() {
       setDashboard(data);
     } catch (err) {
       if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
-      setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
+      setError(getLocalizedErrorInfo(err, tRef.current, tRef.current.common.loadFailed));
     } finally {
       if (seq === workspaceSeqRef.current && !controller.signal.aborted) {
         setLoading(false);
@@ -488,7 +488,7 @@ function TriEduOSAppInner() {
       const res = await loginDemoAccount(nextRole);
       handleAuthenticated(res.user);
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t, t.common.actionFailed));
+      setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
     }
   }
 
@@ -653,7 +653,9 @@ function TriEduOSAppInner() {
 
       {error && dashboard && (
         <InlineErrorAlert
-          message={error}
+          message={error.message}
+          requestId={error.requestId}
+          errorCode={error.code}
           retryLabel={t.common.retry}
           onRetry={() => void loadWorkspace(role, selectedChildId)}
           dismissLabel={t.common.dismiss}
@@ -666,14 +668,14 @@ function TriEduOSAppInner() {
         <WorkspaceSkeleton />
       ) : error && !dashboard ? (
         <div className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] p-6 text-center">
-          <p className="text-sm text-[var(--tone-danger-ink)]">{error}</p>
-          <button
-            type="button"
-            onClick={() => void loadWorkspace(role, selectedChildId)}
-            className="k12-btn-primary rounded-xl px-4 py-2 text-sm font-medium text-white transition"
-          >
-            {t.common.retry}
-          </button>
+          <InlineErrorAlert
+            message={error.message}
+            requestId={error.requestId}
+            errorCode={error.code}
+            retryLabel={t.common.retry}
+            onRetry={() => void loadWorkspace(role, selectedChildId)}
+            className="w-full max-w-xl text-left"
+          />
         </div>
       ) : dashboard ? (
         <ErrorBoundary
@@ -686,6 +688,7 @@ function TriEduOSAppInner() {
               <LazyTeacherWorkspace
                 activeTab={activeTab}
                 dashboard={dashboard}
+                authUserRole={authUser.role}
                 aiSettings={aiSettings}
                 onRefresh={() => loadWorkspace("teacher")}
                 onChangeTab={setActiveTab}
@@ -746,42 +749,78 @@ function TriEduOSAppInner() {
       ) : null}
 
       {aiModalOpen && (
-        <Suspense fallback={null}>
-          <LazyAIProviderModal
-            open={aiModalOpen}
-            onClose={() => setAIModalOpen(false)}
-            providersData={providersData}
-            aiSettings={aiSettings}
-            onSaveSettings={handleSaveAISettings}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKeys={[aiModalOpen, locale]}
+          title={locale === "en" ? "AI Settings dialog failed to load" : "AI 模型配置弹窗加载失败"}
+          description={
+            locale === "en"
+              ? "This dialog encountered an error and was safely isolated. Your workspace remains active."
+              : "已隔离本次弹窗异常，主工作台不受影响。您可以关闭弹窗后重试。"
+          }
+          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
+          onReset={() => setAIModalOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <LazyAIProviderModal
+              open={aiModalOpen}
+              onClose={() => setAIModalOpen(false)}
+              providersData={providersData}
+              aiSettings={aiSettings}
+              onSaveSettings={handleSaveAISettings}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {changePasswordOpen && (
-        <Suspense fallback={null}>
-          <LazyChangePasswordModal
-            open={changePasswordOpen}
-            onClose={() => setChangePasswordOpen(false)}
-            authUser={authUser}
-            onUserUpdated={(updatedUser) => {
-              setAuthUser(updatedUser);
-              void loadWorkspace(role, selectedChildId);
-            }}
-            onSignOut={() => void handleSignOut()}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKeys={[changePasswordOpen, locale]}
+          title={locale === "en" ? "Password dialog failed to load" : "修改密码弹窗加载失败"}
+          description={
+            locale === "en"
+              ? "This dialog encountered an error and was safely isolated. Your workspace remains active."
+              : "已隔离本次弹窗异常，主工作台不受影响。您可以关闭弹窗后重试。"
+          }
+          retryLabel={locale === "en" ? "Close Dialog" : "关闭弹窗"}
+          onReset={() => setChangePasswordOpen(false)}
+        >
+          <Suspense fallback={null}>
+            <LazyChangePasswordModal
+              open={changePasswordOpen}
+              onClose={() => setChangePasswordOpen(false)}
+              authUser={authUser}
+              onUserUpdated={(updatedUser) => {
+                setAuthUser(updatedUser);
+                void loadWorkspace(role, selectedChildId);
+              }}
+              onSignOut={() => void handleSignOut()}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {reauthRequired && (
-        <Suspense fallback={null}>
-          <LazyReAuthModal
-            open={reauthRequired}
-            authUser={authUser}
-            role={role}
-            onReauthenticated={handleReauthenticated}
-            onSwitchAccount={() => void handleSignOut()}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKeys={[reauthRequired, locale]}
+          title={locale === "en" ? "Re-authentication dialog failed to load" : "重新登录验证弹窗加载失败"}
+          description={
+            locale === "en"
+              ? "Please retry opening the sign-in dialog or refresh the page."
+              : "已隔离本次弹窗异常，请点击下方按钮重试或切换账号。"
+          }
+          retryLabel={locale === "en" ? "Switch Account" : "切换账号"}
+          onReset={() => void handleSignOut()}
+        >
+          <Suspense fallback={null}>
+            <LazyReAuthModal
+              open={reauthRequired}
+              authUser={authUser}
+              role={role}
+              onReauthenticated={handleReauthenticated}
+              onSwitchAccount={() => void handleSignOut()}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
       </AppShell>
     </GlobalAgentProvider>

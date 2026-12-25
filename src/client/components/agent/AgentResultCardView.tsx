@@ -253,7 +253,12 @@ export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResult
         const RegisteredComponent = registered.component;
         return (
           <article key={cardKey} aria-label={cardLabel}>
-            <AgentCardErrorBoundary fallback={fallbackNode}>
+            <AgentCardErrorBoundary
+              fallback={fallbackNode}
+              cardType={registered.key}
+              cardId={cardKey}
+              cardTitle={cardLabel}
+            >
               <Suspense fallback={fallbackNode}>
                 <RegisteredComponent card={card} onAction={onAction} onFollowUp={onFollowUp} />
               </Suspense>

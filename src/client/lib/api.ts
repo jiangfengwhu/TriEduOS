@@ -2988,3 +2988,134 @@ export function fetchStudentProfile360Api(
     { signal },
   );
 }
+
+// ============================================================================
+// Admin Observability Diagnostics APIs (GET /api/v1/observability/errors/*)
+// ============================================================================
+
+export interface ObservabilityErrorGroup {
+  id: string;
+  schoolId?: string;
+  fingerprint: string;
+  source: string;
+  errorType: string;
+  normalizedMessage: string;
+  sampleMessage: string;
+  sampleStack?: string;
+  route: string;
+  releaseVersion: string;
+  statusCode?: number;
+  affectedRoles: string[];
+  occurrenceCount: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+
+export interface ObservabilityErrorEvent {
+  id: string;
+  schoolId?: string;
+  groupId: string;
+  eventId?: string;
+  requestId?: string;
+  source: string;
+  errorType: string;
+  message: string;
+  stack?: string;
+  route: string;
+  releaseVersion: string;
+  role: string;
+  httpStatus?: number;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ObservabilityErrorGroupsQuery {
+  source?: string;
+  releaseVersion?: string;
+  route?: string;
+  role?: string;
+  from?: string;
+  to?: string;
+  sortBy?: "last_seen" | "count";
+  limit?: number;
+  offset?: number;
+}
+
+export interface ObservabilityErrorGroupsResponse {
+  groups: ObservabilityErrorGroup[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ObservabilityErrorGroupDetailResponse {
+  group: ObservabilityErrorGroup;
+  events: ObservabilityErrorEvent[];
+}
+
+export interface ObservabilityErrorEventsQuery {
+  requestId?: string;
+  groupId?: string;
+  source?: string;
+  releaseVersion?: string;
+  route?: string;
+  role?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ObservabilityErrorEventsResponse {
+  events: ObservabilityErrorEvent[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+function buildObservabilityQueryString(
+  params?: Record<string, string | number | undefined>,
+): string {
+  if (!params) return "";
+  const search = new URLSearchParams();
+  for (const [key, val] of Object.entries(params)) {
+    if (val === undefined || val === null) continue;
+    const str = String(val).trim();
+    if (!str) continue;
+    search.set(key, str);
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : "";
+}
+
+export function fetchObservabilityErrorGroupsApi(
+  query?: ObservabilityErrorGroupsQuery,
+  signal?: AbortSignal,
+): Promise<ObservabilityErrorGroupsResponse> {
+  const qs = buildObservabilityQueryString(query as Record<string, string | number | undefined>);
+  return requestJson<ObservabilityErrorGroupsResponse>(`/v1/observability/errors/groups${qs}`, {
+    signal,
+  });
+}
+
+export function fetchObservabilityErrorGroupDetailApi(
+  groupId: string,
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<ObservabilityErrorGroupDetailResponse> {
+  const qs = buildObservabilityQueryString({ limit });
+  return requestJson<ObservabilityErrorGroupDetailResponse>(
+    `/v1/observability/errors/groups/${encodeURIComponent(groupId)}${qs}`,
+    { signal },
+  );
+}
+
+export function fetchObservabilityErrorEventsApi(
+  query?: ObservabilityErrorEventsQuery,
+  signal?: AbortSignal,
+): Promise<ObservabilityErrorEventsResponse> {
+  const qs = buildObservabilityQueryString(query as Record<string, string | number | undefined>);
+  return requestJson<ObservabilityErrorEventsResponse>(`/v1/observability/errors/events${qs}`, {
+    signal,
+  });
+}
