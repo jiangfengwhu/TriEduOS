@@ -124,13 +124,14 @@ export function TeacherMessagesPanel({
           ? await runInFlightDedup(dedupKey, () => fetchTeacherMessageThreads(classId || undefined))
           : await fetchTeacherMessageThreads(classId || undefined);
         if (seq !== contactsSeqRef.current) return;
-        setContacts(res.contacts);
-        onUnreadChangeRef.current?.(res.totalUnread);
+        const nextContacts = res.contacts ?? [];
+        setContacts(nextContacts);
+        onUnreadChangeRef.current?.(res.totalUnread ?? 0);
         setSelectedKey((prev) =>
-          prev && res.contacts.some((c) => contactKey(c) === prev)
+          prev && nextContacts.some((c) => contactKey(c) === prev)
             ? prev
-            : res.contacts[0]
-              ? contactKey(res.contacts[0])
+            : nextContacts[0]
+              ? contactKey(nextContacts[0])
               : null,
         );
       } catch (err) {
@@ -184,8 +185,9 @@ export function TeacherMessagesPanel({
           ? await runInFlightDedup(dedupKey, () => fetchTeacherThreadMessages(studentId, parentId))
           : await fetchTeacherThreadMessages(studentId, parentId);
         if (seq !== messagesSeqRef.current) return;
-        setMessages(res.messages);
-        if (res.markedReadCount > 0) {
+        const nextMessages = res.messages ?? [];
+        setMessages(nextMessages);
+        if ((res.markedReadCount ?? 0) > 0) {
           const nextContacts = contactsRef.current.map((c) =>
             c.studentId === studentId && c.parentId === parentId ? { ...c, unreadCount: 0 } : c,
           );
@@ -195,12 +197,12 @@ export function TeacherMessagesPanel({
         }
         if (
           forceScrollNextRef.current ||
-          (wasNearBottom && res.messages.length > prevMsgCountRef.current)
+          (wasNearBottom && nextMessages.length > prevMsgCountRef.current)
         ) {
           forceScrollNextRef.current = false;
           requestAnimationFrame(() => scrollToBottom(silent ? "smooth" : "auto"));
         }
-        prevMsgCountRef.current = res.messages.length;
+        prevMsgCountRef.current = nextMessages.length;
       } catch (err) {
         if (seq !== messagesSeqRef.current) return;
         if (!silent) {

@@ -887,7 +887,7 @@ type HomeSchoolContactParent struct {
 }
 
 type TeacherThreadsResponse struct {
-	Threads     []HomeSchoolContactParent `json:"threads"`
+	Contacts    []HomeSchoolContactParent `json:"contacts"`
 	TotalUnread int                       `json:"totalUnread"`
 }
 
@@ -1146,7 +1146,7 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		return ParentThreadsResponse{}, err
 	}
 	if len(teachers) == 0 {
-		return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: 0}, nil
+		return ParentThreadsResponse{ChildID: studentID, Teachers: make([]HomeSchoolContactTeacher, 0), TotalUnread: 0}, nil
 	}
 
 	unreadByTeacher := make(map[string]int)
@@ -1269,7 +1269,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 	}
 	cRows.Close()
 	if len(classIDs) == 0 {
-		return TeacherThreadsResponse{Threads: make([]HomeSchoolContactParent, 0), TotalUnread: 0}, nil
+		return TeacherThreadsResponse{Contacts: make([]HomeSchoolContactParent, 0), TotalUnread: 0}, nil
 	}
 
 	// Fetch parent-student-class pairs
@@ -1290,7 +1290,7 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 	if err != nil {
 		return TeacherThreadsResponse{}, apierror.Internal("Failed to load parent contacts")
 	}
-	threads := make([]HomeSchoolContactParent, 0)
+	contacts := make([]HomeSchoolContactParent, 0)
 	seen := make(map[string]struct{})
 	for pRows.Next() {
 		var t HomeSchoolContactParent
@@ -1302,13 +1302,13 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 			key := t.StudentID + ":" + t.ParentID
 			if _, ok := seen[key]; !ok {
 				seen[key] = struct{}{}
-				threads = append(threads, t)
+				contacts = append(contacts, t)
 			}
 		}
 	}
 	pRows.Close()
-	if len(threads) == 0 {
-		return TeacherThreadsResponse{Threads: threads, TotalUnread: 0}, nil
+	if len(contacts) == 0 {
+		return TeacherThreadsResponse{Contacts: contacts, TotalUnread: 0}, nil
 	}
 
 	unreadMap := make(map[string]int)
@@ -1368,34 +1368,34 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 	}
 
 	totalUnread := 0
-	for i := range threads {
-		key := threads[i].StudentID + ":" + threads[i].ParentID
-		threads[i].UnreadCount = unreadMap[key]
-		totalUnread += threads[i].UnreadCount
+	for i := range contacts {
+		key := contacts[i].StudentID + ":" + contacts[i].ParentID
+		contacts[i].UnreadCount = unreadMap[key]
+		totalUnread += contacts[i].UnreadCount
 		if lm, ok := latestMap[key]; ok {
 			iso := FormatISO(lm.createdAt)
-			threads[i].LastMessageAt = &iso
-			threads[i].LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
+			contacts[i].LastMessageAt = &iso
+			contacts[i].LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
 		}
 	}
 
-	sort.Slice(threads, func(i, j int) bool {
-		if threads[i].UnreadCount != threads[j].UnreadCount {
-			return threads[i].UnreadCount > threads[j].UnreadCount
+	sort.Slice(contacts, func(i, j int) bool {
+		if contacts[i].UnreadCount != contacts[j].UnreadCount {
+			return contacts[i].UnreadCount > contacts[j].UnreadCount
 		}
-		if threads[i].LastMessageAt != nil && threads[j].LastMessageAt != nil {
-			return *threads[i].LastMessageAt > *threads[j].LastMessageAt
+		if contacts[i].LastMessageAt != nil && contacts[j].LastMessageAt != nil {
+			return *contacts[i].LastMessageAt > *contacts[j].LastMessageAt
 		}
-		if threads[i].LastMessageAt != nil {
+		if contacts[i].LastMessageAt != nil {
 			return true
 		}
-		if threads[j].LastMessageAt != nil {
+		if contacts[j].LastMessageAt != nil {
 			return false
 		}
-		return threads[i].StudentName < threads[j].StudentName
+		return contacts[i].StudentName < contacts[j].StudentName
 	})
 
-	return TeacherThreadsResponse{Threads: threads, TotalUnread: totalUnread}, nil
+	return TeacherThreadsResponse{Contacts: contacts, TotalUnread: totalUnread}, nil
 }
 
 func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context, viewerID, counterpartID, studentID string) (ThreadMessagesResponse, error) {

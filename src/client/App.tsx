@@ -236,7 +236,7 @@ function TriEduOSAppInner() {
           notifPromise,
         ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-        setUnreadMessageCount(res.totalUnread);
+        setUnreadMessageCount(res.totalUnread ?? 0);
         const nextByChild = res.unreadByChild ?? {};
         unreadByChildRef.current = nextByChild;
         setUnreadByChild(nextByChild);
@@ -248,7 +248,7 @@ function TriEduOSAppInner() {
           notifPromise,
         ]);
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-        setUnreadMessageCount(res.totalUnread);
+        setUnreadMessageCount(res.totalUnread ?? 0);
       } else {
         await notifPromise;
         if (controller.signal.aborted || seq !== unreadSeqRef.current) return;

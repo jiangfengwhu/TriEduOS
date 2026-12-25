@@ -472,8 +472,40 @@ func TestPhase2B_Domain4_AnnouncementsRemindCooldownMessagingRecallAndParentHub(
 	msgID := decodeBody(t, sendRec.Body.Bytes())["message"].(map[string]any)["id"].(string)
 
 	tThreads := env.doJSON(http.MethodGet, "/api/teacher/messages/threads", nil, teacherTok)
-	if tThreads.Code != http.StatusOK || int(decodeBody(t, tThreads.Body.Bytes())["totalUnread"].(float64)) < 1 {
+	if tThreads.Code != http.StatusOK {
+		t.Fatalf("list teacher threads failed (%d): %s", tThreads.Code, tThreads.Body.String())
+	}
+	tThreadsBody := decodeBody(t, tThreads.Body.Bytes())
+	if _, hasLegacy := tThreadsBody["threads"]; hasLegacy {
+		t.Fatalf("teacher threads response must use 'contacts', not legacy 'threads': %s", tThreads.Body.String())
+	}
+	tContacts, ok := tThreadsBody["contacts"].([]any)
+	if !ok || len(tContacts) == 0 {
+		t.Fatalf("expected non-empty contacts array in teacher threads: %s", tThreads.Body.String())
+	}
+	firstContact, ok := tContacts[0].(map[string]any)
+	if !ok || firstContact["parentId"] == nil || firstContact["studentId"] == nil || firstContact["unreadCount"] == nil {
+		t.Fatalf("expected parentId/studentId/unreadCount in teacher thread contact: %s", tThreads.Body.String())
+	}
+	if int(tThreadsBody["totalUnread"].(float64)) < 1 {
 		t.Fatalf("expected >=1 unread in teacher threads: %s", tThreads.Body.String())
+	}
+
+	pThreads := env.doJSON(http.MethodGet, fmt.Sprintf("/api/parent/children/%s/threads", studentID), nil, parentTok)
+	if pThreads.Code != http.StatusOK {
+		t.Fatalf("list parent threads failed (%d): %s", pThreads.Code, pThreads.Body.String())
+	}
+	pThreadsBody := decodeBody(t, pThreads.Body.Bytes())
+	if pThreadsBody["childId"] != studentID {
+		t.Fatalf("expected childId=%s in parent threads: %s", studentID, pThreads.Body.String())
+	}
+	pTeachers, ok := pThreadsBody["teachers"].([]any)
+	if !ok || len(pTeachers) == 0 {
+		t.Fatalf("expected non-empty teachers array in parent threads: %s", pThreads.Body.String())
+	}
+	firstTeacher, ok := pTeachers[0].(map[string]any)
+	if !ok || firstTeacher["teacherId"] == nil || firstTeacher["displayName"] == nil || firstTeacher["unreadCount"] == nil {
+		t.Fatalf("expected teacherId/displayName/unreadCount in parent thread teacher: %s", pThreads.Body.String())
 	}
 
 	// Recall within 2-min window succeeds
