@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pin, Plus, Trash2, X } from "lucide-react";
 import {
   createCommentTemplateApi,
   deleteCommentTemplateApi,
   updateCommentTemplateApi,
 } from "../../lib/api";
+import { useOverlayA11y } from "../../lib/motion";
 import type { Locale, TeacherCommentTemplate } from "../../../shared/types";
 
 interface CommentBankModalProps {
@@ -30,6 +31,8 @@ export function CommentBankModal({
   onTemplatesChange,
 }: CommentBankModalProps) {
   const zh = locale === "zh-CN";
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({ open, onClose, panelRef });
   const [category, setCategory] = useState("general");
   const [content, setContent] = useState("");
   const [isPinned, setIsPinned] = useState(false);
@@ -77,8 +80,20 @@ export function CommentBankModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={zh ? "管理个人云端评语库" : "Manage Cloud Comment Bank"}
+      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="k12-modal-enter flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div>
             <h3 className="text-base font-semibold text-slate-900">

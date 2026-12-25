@@ -2136,8 +2136,8 @@ export function StudentAssignmentsPanel({
       {stemDrawerOpen && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-[2px]">
-              <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-5 py-3.5 text-xs font-medium text-[var(--ink-primary)] shadow-lg">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-[2px]">
+              <div className="k12-modal-enter rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-5 py-3.5 text-xs font-medium text-[var(--ink-primary)] shadow-lg">
                 {locale === "en"
                   ? "Loading interactive STEM workbench..."
                   : "正在按需加载交互式 STEM 画板…"}

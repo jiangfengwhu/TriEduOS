@@ -137,7 +137,7 @@ export const CommandItem = forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors select-none outline-none",
+      "relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
       "data-[selected=true]:bg-[var(--surface-hover)] data-[selected=true]:text-[var(--ink-primary)]",
       "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
       className,

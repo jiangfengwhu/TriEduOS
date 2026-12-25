@@ -1881,7 +1881,7 @@ export function TextbookLibraryPanel({
       {activeReaderDocId && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 text-sm text-white">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 text-sm text-white">
               <Loader2 className="mr-2 h-5 w-5 animate-spin" />
               {isEn ? "Loading PDF Reader..." : "正在按需加载在线阅读器…"}
             </div>

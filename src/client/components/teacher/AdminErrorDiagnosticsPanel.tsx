@@ -15,7 +15,7 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useI18n } from "../../i18n/context";
 import {
   fetchObservabilityErrorEventsApi,
@@ -28,6 +28,7 @@ import {
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorInfo, type LocalizedErrorInfo } from "../../lib/errors";
 import { sanitizeErrorText } from "../../lib/errorReporter";
+import { useOverlayA11y } from "../../lib/motion";
 import { buildSanitizedDiagnosticSummary } from "../ui/ErrorBoundary";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 
@@ -244,17 +245,12 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
     return () => controller.abort();
   }, [isAdmin, selectedGroupId, loadGroupDetail]);
 
-  // Close drawer on Escape
-  useEffect(() => {
-    if (!selectedGroupId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setSelectedGroupId(null);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selectedGroupId]);
+  const detailDrawerRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({
+    open: Boolean(selectedGroupId),
+    onClose: () => setSelectedGroupId(null),
+    panelRef: detailDrawerRef,
+  });
 
   const handleRequestIdSearch = async (e?: FormEvent) => {
     e?.preventDefault();
@@ -808,7 +804,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
       {/* Group Detail Slide-over Drawer */}
       {selectedGroupId && (
         <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs"
+          className="k12-backdrop-enter fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label={isZh ? "异常分组详情" : "Error Group Details"}
@@ -819,8 +815,10 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
           }}
         >
           <div
+            ref={detailDrawerRef}
+            tabIndex={-1}
             data-testid="diagnostics-group-detail-drawer"
-            className="flex h-full w-full max-w-2xl flex-col bg-[var(--surface-card)] shadow-2xl"
+            className="k12-drawer-enter-right flex h-full w-full max-w-2xl flex-col bg-[var(--surface-card)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
           >
             <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--role-primary)] px-5 py-4 text-white">
               <div className="min-w-0">

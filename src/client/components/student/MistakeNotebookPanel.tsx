@@ -76,6 +76,7 @@ import {
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { useOverlayA11y } from "../../lib/motion";
 import { localizeSubjectName } from "../../lib/subject";
 import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
@@ -1256,6 +1257,12 @@ export function MistakeNotebookPanel({
 
   // Edit mistake modal
   const [editingMistake, setEditingMistake] = useState<MistakeNotebookItem | null>(null);
+  const editMistakeFormRef = useRef<HTMLFormElement | null>(null);
+  useOverlayA11y({
+    open: Boolean(editingMistake),
+    onClose: () => setEditingMistake(null),
+    panelRef: editMistakeFormRef,
+  });
   const [editImagePreviewUrl, setEditImagePreviewUrl] = useState<string | null>(null);
   const [editVisionError, setEditVisionError] = useState<string | null>(null);
   const [recognizingEditPhoto, setRecognizingEditPhoto] = useState(false);
@@ -3020,13 +3027,19 @@ export function MistakeNotebookPanel({
       {/* Edit Mistake Modal */}
       {editingMistake && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs print-hidden"
+          className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs print-hidden"
           role="dialog"
           aria-modal="true"
+          aria-label={locale === "en" ? "Edit Mistake" : "编辑错题"}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setEditingMistake(null);
+          }}
         >
           <form
+            ref={editMistakeFormRef}
+            tabIndex={-1}
             onSubmit={handleSaveEdit}
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="k12-modal-enter max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">
