@@ -257,28 +257,24 @@ func (s *CommunicationService) dispatchAnnouncementNotifications(
 		if (audience == "all" || audience == "parents") && len(studentIDs) > 0 {
 			pRows, err := pool.Query(
 				ctx,
-				`SELECT DISTINCT parent_user_id, student_user_id FROM parent_student_links WHERE student_user_id = ANY($1)`,
+				`SELECT DISTINCT parent_user_id, student_user_id
+				 FROM parent_student_links
+				 WHERE student_user_id = ANY($1)
+				 ORDER BY parent_user_id ASC, student_user_id ASC`,
 				studentIDs,
 			)
 			if err == nil {
-				seen := make(map[string]struct{})
+				pairs := make([]ParentStudentPair, 0)
 				for pRows.Next() {
 					var pid, sid string
 					if pRows.Scan(&pid, &sid) == nil {
-						if _, ok := seen[pid]; ok {
-							continue
-						}
-						seen[pid] = struct{}{}
-						sidCopy := sid
-						notifs = append(notifs, repository.NotificationInput{
-							SchoolID: author.SchoolID, UserID: pid, Role: "parent",
-							Category: "announcement", Severity: severity,
-							Title: "班级公告：" + ann.TitleZh, Body: snippet,
-							TargetView: "attendance", TargetEntityID: &annID, ChildStudentID: &sidCopy,
-						})
+						pairs = append(pairs, ParentStudentPair{ParentID: pid, StudentID: sid})
 					}
 				}
 				pRows.Close()
+				notifs = append(notifs, BuildClassAnnouncementParentNotifications(
+					author.SchoolID, annID, ann.TitleZh, snippet, severity, pairs,
+				)...)
 			}
 		}
 	} else {
@@ -897,16 +893,12 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		}
 		aRows.Close()
 	}
-	attTotal := len(attRecords)
-	attRate := 100
-	if attTotal > 0 {
-		attRate = (present * 100) / attTotal
-	}
+	attMetrics := ComputeParentAttendanceMetrics(present, late, absent, excused)
 
 	// Assignments + submissions
 	assignments := make([]map[string]any, 0)
-	completedCount, gradedCount, pendingCount := 0, 0, 0
-	scoreSum := 0.0
+	completedCount, gradedCount, pendingCount, returnedCount := 0, 0, 0, 0
+	scoreItems := make([]NormalizedScoreItem, 0)
 	if len(classIDs) > 0 {
 		asgRows, err := pool.Query(
 			ctx,
@@ -943,14 +935,21 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 					if subStatus != nil && *subStatus != "" {
 						st = *subStatus
 					}
-					if st == "submitted" || st == "graded" || st == "late" {
+					switch st {
+					case "submitted", "graded", "late":
 						completedCount++
-					} else if st == "pending" {
+					case "returned":
+						returnedCount++
+					case "pending":
 						pendingCount++
 					}
 					if score != nil {
 						gradedCount++
-						scoreSum += *score
+						scoreCopy := *score
+						scoreItems = append(scoreItems, NormalizedScoreItem{
+							Score:    &scoreCopy,
+							MaxScore: maxScore,
+						})
 					}
 					var aiFB any
 					if aiFBJSON != nil && *aiFBJSON != "" {
@@ -978,11 +977,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			asgRows.Close()
 		}
 	}
-	var avgScore *int
-	if gradedCount > 0 {
-		v := int(scoreSum/float64(gradedCount) + 0.5)
-		avgScore = &v
-	}
+	avgScore := ComputeNormalizedAverageScore(scoreItems)
 
 	// Mistakes summary
 	mastered, reviewing, unmastered := 0, 0, 0
@@ -1072,21 +1067,133 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		}
 	}
 
-	// Unified chronological timeline
+	// Unified chronological timeline (attendance, graded/returned assignments, announcements)
 	timeline := make([]map[string]any, 0)
 	for i := 0; i < len(attRecords) && i < 10; i++ {
 		att := attRecords[i]
-		timeline = append(timeline, map[string]any{
+		attStatus := att["status"].(string)
+		badgeZh, badgeEn, tone := "正常到校", "Present", "emerald"
+		var actionHint any
+		switch attStatus {
+		case "late":
+			badgeZh, badgeEn, tone = "迟到", "Late", "amber"
+			actionHint = "late"
+		case "absent":
+			badgeZh, badgeEn, tone = "缺勤", "Absent", "rose"
+			actionHint = "absent"
+		case "excused":
+			badgeZh, badgeEn, tone = "已请假", "Excused", "slate"
+		}
+		detailZh := att["noteZh"].(string)
+		if detailZh == "" {
+			detailZh = fmt.Sprintf("%s 考勤状态：%s", att["recordDate"].(string), badgeZh)
+		}
+		detailEn := att["noteEn"].(string)
+		if detailEn == "" {
+			detailEn = fmt.Sprintf("Attendance on %s: %s", att["recordDate"].(string), badgeEn)
+		}
+		ev := map[string]any{
 			"id":        "tl_att_" + att["id"].(string),
 			"type":      "attendance",
 			"timestamp": att["recordDate"].(string) + "T08:00:00.000Z",
-			"titleZh":   "考勤记录：" + att["status"].(string),
-			"titleEn":   "Attendance: " + att["status"].(string),
+			"titleZh":   "考勤记录：" + badgeZh,
+			"titleEn":   "Attendance: " + badgeEn,
+			"detailZh":  detailZh,
+			"detailEn":  detailEn,
+			"badgeZh":   badgeZh,
+			"badgeEn":   badgeEn,
+			"tone":      tone,
 			"classId":   att["classId"],
-		})
+		}
+		if actionHint != nil {
+			ev["actionHint"] = actionHint
+		}
+		timeline = append(timeline, ev)
+	}
+	asgAdded := 0
+	for _, asg := range assignments {
+		if asgAdded >= 10 {
+			break
+		}
+		subSt, _ := asg["submissionStatus"].(string)
+		scorePtr, _ := asg["score"].(*float64)
+		if subSt != "returned" && scorePtr == nil {
+			continue
+		}
+		ts, _ := asg["dueAt"].(string)
+		if gAt, ok := asg["gradedAt"].(*string); ok && gAt != nil && *gAt != "" {
+			ts = *gAt
+		} else if sAt, ok := asg["submittedAt"].(*string); ok && sAt != nil && *sAt != "" {
+			ts = *sAt
+		}
+		titleZh, _ := asg["titleZh"].(string)
+		titleEn, _ := asg["titleEn"].(string)
+		courseZh, _ := asg["courseNameZh"].(string)
+		courseEn, _ := asg["courseNameEn"].(string)
+		maxSc, _ := asg["maxScore"].(int)
+		fbStr := ""
+		if fbPtr, ok := asg["feedback"].(*string); ok && fbPtr != nil {
+			fbStr = strings.TrimSpace(*fbPtr)
+		}
+		if subSt == "returned" {
+			detailZh := fbStr
+			if detailZh == "" {
+				detailZh = fmt.Sprintf("%s作业已退回订正，请在家陪伴孩子核对后重新提交。", courseZh)
+			}
+			detailEn := fbStr
+			if detailEn == "" {
+				detailEn = fmt.Sprintf("%s assignment was returned for revision.", courseEn)
+			}
+			timeline = append(timeline, map[string]any{
+				"id":        "tl_asg_" + asg["id"].(string),
+				"type":      "grade",
+				"timestamp": ts,
+				"titleZh":   titleZh,
+				"titleEn":   titleEn,
+				"detailZh":  detailZh,
+				"detailEn":  detailEn,
+				"badgeZh":   "待订正",
+				"badgeEn":   "Needs Revision",
+				"tone":      "amber",
+				"classId":   asg["classId"],
+				"subject":   courseZh,
+			})
+			asgAdded++
+			continue
+		}
+		if scorePtr != nil {
+			badge := fmt.Sprintf("%.0f/%d", *scorePtr, maxSc)
+			detailZh := fbStr
+			if detailZh == "" {
+				detailZh = fmt.Sprintf("%s已完成批改，得分 %s。", courseZh, badge)
+			}
+			detailEn := fbStr
+			if detailEn == "" {
+				detailEn = fmt.Sprintf("%s graded: %s.", courseEn, badge)
+			}
+			timeline = append(timeline, map[string]any{
+				"id":        "tl_asg_" + asg["id"].(string),
+				"type":      "grade",
+				"timestamp": ts,
+				"titleZh":   titleZh,
+				"titleEn":   titleEn,
+				"detailZh":  detailZh,
+				"detailEn":  detailEn,
+				"badgeZh":   badge,
+				"badgeEn":   badge,
+				"tone":      "emerald",
+				"classId":   asg["classId"],
+				"subject":   courseZh,
+			})
+			asgAdded++
+		}
 	}
 	for i := 0; i < len(announcements) && i < 10; i++ {
 		ann := announcements[i]
+		badgeZh, badgeEn, tone := "校园公告", "Notice", "indigo"
+		if ann.Priority == "urgent" {
+			badgeZh, badgeEn, tone = "重要提醒", "Important", "amber"
+		}
 		timeline = append(timeline, map[string]any{
 			"id":               "tl_ann_" + ann.ID,
 			"type":             "announcement",
@@ -1095,6 +1202,9 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			"titleEn":          ann.TitleEn,
 			"detailZh":         ann.BodyZh,
 			"detailEn":         ann.BodyEn,
+			"badgeZh":          badgeZh,
+			"badgeEn":          badgeEn,
+			"tone":             tone,
 			"announcementId":   ann.ID,
 			"acknowledgedByMe": ann.AcknowledgedByMe,
 			"acknowledgedAt":   ann.AcknowledgedAt,
@@ -1115,13 +1225,22 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		},
 		"enrolledClasses": enrolledClasses,
 		"attendanceSummary": map[string]any{
-			"total": attTotal, "present": present, "late": late,
-			"absent": absent, "excused": excused, "rate": attRate,
+			"total":          attMetrics.Total,
+			"present":        attMetrics.Present,
+			"late":           attMetrics.Late,
+			"absent":         attMetrics.Absent,
+			"excused":        attMetrics.Excused,
+			"rate":           attMetrics.Rate,
+			"absenceCount":   attMetrics.AbsenceCount,
+			"excusedDays":    attMetrics.ExcusedDays,
+			"unexcusedCount": attMetrics.UnexcusedCount,
+			"effectiveTotal": attMetrics.EffectiveTotal,
 		},
 		"attendanceRecords": attRecords,
 		"assignmentSummary": map[string]any{
 			"total": len(assignments), "completed": completedCount,
-			"graded": gradedCount, "pending": pendingCount, "averageScore": avgScore,
+			"graded": gradedCount, "pending": pendingCount, "returned": returnedCount,
+			"averageScore": avgScore,
 		},
 		"assignments": assignments,
 		"mistakesSummary": map[string]any{

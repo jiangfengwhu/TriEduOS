@@ -605,9 +605,66 @@ func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student
 type ImportMistakeFromSubmissionInput struct {
 	SubmissionID    string `json:"submissionId"`
 	AssignmentID    string `json:"assignmentId"`
+	QuestionID      string `json:"questionId"`
 	SplitByQuestion bool   `json:"splitByQuestion"`
 	KnowledgePoint  string `json:"knowledgePoint"`
 	ErrorReason     string `json:"errorReason"`
+}
+
+// MistakeImportCandidate represents one question or submission entry to be imported into the mistake notebook.
+type MistakeImportCandidate struct {
+	QuestionText  string
+	StudentAnswer string
+	CorrectAnswer string
+}
+
+// SelectMistakeImportCandidates filters submission questions for mistake notebook import.
+// - When questionID is specified, imports that specific question (manual single-question import).
+// - When importing a whole paper with structured questions, skips correctly answered objective questions
+//   and keeps wrong objective questions + subjective questions.
+// - Only falls back to whole-submission import when the assignment has no structured questions.
+func SelectMistakeImportCandidates(
+	questions []AssignmentQuestion,
+	ansByQ map[string]string,
+	questionID string,
+	titleZh string,
+	content string,
+) (cands []MistakeImportCandidate, skippedCorrect int) {
+	qid := strings.TrimSpace(questionID)
+	if qid != "" && len(questions) > 0 {
+		for _, q := range questions {
+			if q.ID == qid {
+				return []MistakeImportCandidate{{
+					QuestionText:  q.Prompt,
+					StudentAnswer: ansByQ[q.ID],
+					CorrectAnswer: q.AnswerKey,
+				}}, 0
+			}
+		}
+	}
+
+	if len(questions) > 0 {
+		cands = make([]MistakeImportCandidate, 0, len(questions))
+		for _, q := range questions {
+			sAns := ansByQ[q.ID]
+			if IsObjectiveAssignmentQuestion(q) && GradeObjectiveAssignmentQuestion(sAns, q) {
+				skippedCorrect++
+				continue
+			}
+			cands = append(cands, MistakeImportCandidate{
+				QuestionText:  q.Prompt,
+				StudentAnswer: sAns,
+				CorrectAnswer: q.AnswerKey,
+			})
+		}
+		return cands, skippedCorrect
+	}
+
+	return []MistakeImportCandidate{{
+		QuestionText:  titleZh,
+		StudentAnswer: content,
+		CorrectAnswer: "",
+	}}, 0
 }
 
 func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth.AuthUser, in ImportMistakeFromSubmissionInput) (map[string]any, error) {
@@ -675,22 +732,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 		}
 	}
 
-	type candidate struct {
-		qText, sAns, cAns string
-	}
-	cands := make([]candidate, 0)
-	if in.SplitByQuestion && len(questions) > 0 {
-		for _, q := range questions {
-			sAns := ansByQ[q.ID]
-			if strings.TrimSpace(q.AnswerKey) != "" && GradeObjectiveAssignmentQuestion(sAns, q) {
-				continue // skip correctly answered objective questions
-			}
-			cands = append(cands, candidate{qText: q.Prompt, sAns: sAns, cAns: q.AnswerKey})
-		}
-	}
-	if len(cands) == 0 {
-		cands = append(cands, candidate{qText: titleZh, sAns: content, cAns: ""})
-	}
+	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content)
 
 	now := time.Now().UTC()
 	imported := make([]map[string]any, 0)
@@ -701,7 +743,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 		if pool.QueryRow(
 			ctx,
 			`SELECT id FROM student_mistakes WHERE student_user_id = $1 AND submission_id = $2 AND question_text = $3 LIMIT 1`,
-			student.ID, subID, c.qText,
+			student.ID, subID, c.QuestionText,
 		).Scan(&existingID) == nil && existingID != "" {
 			skipped++
 			continue
@@ -716,7 +758,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			   textbook_id, chapter_id, due_at, created_at, updated_at
 			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'medium', 'unmastered', '', 'submission', 0, $14, $15, $16, $16, $16)`,
 			id, student.SchoolID, student.ID, classID, courseID, asgID, subID,
-			subject, kpDefault, c.qText, c.sAns, c.cAns, errReason, tbID, chID, now,
+			subject, kpDefault, c.QuestionText, c.StudentAnswer, c.CorrectAnswer, errReason, tbID, chID, now,
 		); err == nil {
 			if row, err := s.repo.GetMistakeByID(ctx, id); err == nil {
 				imported = append(imported, formatMistakeItem(*row, now))
@@ -728,11 +770,15 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 	if len(imported) > 0 {
 		primary = imported[0]
 	}
+	alreadyImported := len(imported) == 0 && skipped > 0
 	return map[string]any{
-		"mistake":       primary,
-		"mistakes":      imported,
-		"importedCount": len(imported),
-		"skippedCount":  skipped,
+		"mistake":             primary,
+		"mistakes":            imported,
+		"importedCount":       len(imported),
+		"createdCount":        len(imported),
+		"skippedCount":        skipped,
+		"skippedCorrectCount": skippedCorrect,
+		"alreadyImported":     alreadyImported,
 	}, nil
 }
 

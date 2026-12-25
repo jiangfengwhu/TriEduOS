@@ -125,6 +125,7 @@ func New(deps Dependencies) *gin.Engine {
 			TextbookSvc:   textbookSvc,
 			AssignmentSvc: asgSvc,
 			MistakeSvc:    mistakeSvc,
+			AISvc:         aiSvc,
 		}
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}

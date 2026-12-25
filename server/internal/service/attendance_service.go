@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"time"
@@ -539,31 +540,11 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 	}
 
 	// Non-blocking notification to class homeroom / subject teachers
-	teacherIDs, _ := s.attRepo.ListClassTeacherIDs(ctx, lr.ClassID)
-	if len(teacherIDs) > 0 {
-		typeLabel := "事假"
-		if lr.LeaveType == "sick" {
-			typeLabel = "病假"
-		}
-		reasonPreview := lr.Reason
-		if len([]rune(reasonPreview)) > 100 {
-			reasonPreview = string([]rune(reasonPreview)[:100])
-		}
-		lrID := lr.ID
-		notifs := make([]repository.NotificationInput, 0, len(teacherIDs))
-		for _, tid := range teacherIDs {
-			notifs = append(notifs, repository.NotificationInput{
-				SchoolID:       parent.SchoolID,
-				UserID:         tid,
-				Role:           "teacher",
-				Category:       "attendance",
-				Severity:       "info",
-				Title:          fmt.Sprintf("新请假申请：%s", lr.StudentName),
-				Body:           fmt.Sprintf("%s 至 %s（%s）：%s", lr.StartDate, lr.EndDate, typeLabel, reasonPreview),
-				TargetView:     "attendance",
-				TargetEntityID: &lrID,
-			})
-		}
+	teacherIDs, tErr := s.attRepo.ListClassTeacherIDs(ctx, lr.ClassID)
+	if tErr != nil {
+		log.Printf("[attendance] failed to list class teachers for leave %s (class=%s): %v", lr.ID, lr.ClassID, tErr)
+	} else if len(teacherIDs) > 0 {
+		notifs := BuildParentLeaveTeacherNotifications(parent.SchoolID, lr, teacherIDs)
 		repository.DispatchNotifications(ctx, s.attRepo.Pool(), notifs)
 	}
 

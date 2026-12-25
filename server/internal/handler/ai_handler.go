@@ -49,11 +49,13 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/student/mistakes/:id/practice", studentOnly, h.generateMistakePractice)
 	api.POST("/student/textbooks/:textbookId/chapters/:chapterId/practice", studentOnly, h.generateChapterPractice)
 
-	// Student Socratic AI Tutor (CRUD + JSON/SSE message turn)
+	// Student Socratic AI Tutor (CRUD + JSON/SSE message turn + Mastery Variant Self-Check)
 	api.GET("/student/tutor/sessions", studentOnly, h.listTutorSessions)
 	api.POST("/student/tutor/sessions", studentOnly, h.createTutorSession)
 	api.GET("/student/tutor/sessions/:id", studentOnly, h.getTutorSessionDetail)
 	api.POST("/student/tutor/sessions/:id/messages", studentOnly, h.sendTutorMessage)
+	api.POST("/student/tutor/sessions/:id/mastery-check", studentOnly, h.createTutorMasteryCheck)
+	api.POST("/student/tutor/sessions/:id/mastery-check/:practiceId/submit", studentOnly, h.submitTutorMasteryCheck)
 	api.DELETE("/student/tutor/sessions/:id", studentOnly, h.deleteTutorSession)
 
 	// Parent Weekly Report AI Generation & Home-School Message AI Translation
@@ -337,6 +339,36 @@ func (h *AIHandler) deleteTutorSession(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
+}
+
+func (h *AIHandler) createTutorMasteryCheck(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var in service.TutorMasteryCheckRequest
+	if err := apierror.BindJSON(c, &in, true); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	res, err := h.svc.GenerateTutorMasteryCheck(c.Request.Context(), user, c.Param("id"), in)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	c.JSON(http.StatusCreated, res)
+}
+
+func (h *AIHandler) submitTutorMasteryCheck(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var in service.SubmitTutorMasteryCheckRequest
+	if err := apierror.BindJSON(c, &in, false); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	res, err := h.svc.SubmitTutorMasteryCheck(c.Request.Context(), user, c.Param("id"), c.Param("practiceId"), in)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 // ==================== Parent & Messaging AI Handlers ====================

@@ -22,6 +22,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -34,6 +35,8 @@ interface ParentTimetableNoticesPanelProps {
   loading: boolean;
   hubError?: string | null;
   hasLinkedChild?: boolean;
+  autoOpenLeaveModal?: boolean;
+  onConsumeAutoOpenLeaveModal?: () => void;
   onRetry?: () => void;
   onChildLinked?: (studentId: string) => Promise<void>;
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
@@ -52,6 +55,8 @@ export function ParentTimetableNoticesPanel({
   loading,
   hubError,
   hasLinkedChild,
+  autoOpenLeaveModal,
+  onConsumeAutoOpenLeaveModal,
   onRetry,
   onChildLinked,
   onAnnouncementAcknowledged,
@@ -61,6 +66,9 @@ export function ParentTimetableNoticesPanel({
   const l9 = t.loop9;
   const leaveModalTitleId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const leaveSectionRef = useRef<HTMLElement | null>(null);
+  const leavesSeqRef = useRef(0);
+  const leavesAbortRef = useRef<AbortController | null>(null);
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
   const [ackingId, setAckingId] = useState<string | null>(null);
@@ -88,26 +96,84 @@ export function ParentTimetableNoticesPanel({
   const [leaveNotice, setLeaveNotice] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
-  const loadLeaves = useCallback(async () => {
-    if (!studentId) return;
-    setLoadingLeaves(true);
-    try {
-      const res = await fetchParentLeaveRequests(studentId);
-      setLeaveRequests(res.leaveRequests);
-    } catch {
-      // ignore transient leave fetch errors
-    } finally {
-      setLoadingLeaves(false);
-    }
-  }, [studentId]);
+  const activeStudentIdRef = useRef<string | undefined>(studentId);
+  activeStudentIdRef.current = studentId;
+
+  const loadLeaves = useCallback(
+    async (targetStudentId?: string, externalSignal?: AbortSignal) => {
+      const targetId = targetStudentId ?? activeStudentIdRef.current;
+      if (!targetId) return;
+      leavesAbortRef.current?.abort();
+      const localController = externalSignal ? null : new AbortController();
+      const signal = externalSignal ?? localController?.signal;
+      if (localController) {
+        leavesAbortRef.current = localController;
+      }
+      const seq = ++leavesSeqRef.current;
+      setLoadingLeaves(true);
+      setLeaveError(null);
+      try {
+        const res = await fetchParentLeaveRequests(targetId, signal);
+        if (
+          signal?.aborted ||
+          seq !== leavesSeqRef.current ||
+          activeStudentIdRef.current !== targetId
+        ) {
+          return;
+        }
+        setLeaveRequests(res.leaveRequests);
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          signal?.aborted ||
+          seq !== leavesSeqRef.current ||
+          activeStudentIdRef.current !== targetId
+        ) {
+          return;
+        }
+        setLeaveError(getLocalizedErrorMessage(err, t));
+      } finally {
+        if (
+          !signal?.aborted &&
+          seq === leavesSeqRef.current &&
+          activeStudentIdRef.current === targetId
+        ) {
+          setLoadingLeaves(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
-    if (studentId) {
-      void loadLeaves();
-    } else {
-      setLeaveRequests([]);
-    }
+    setLocalAckMap({});
+    setLeaveNotice(null);
+    setLeaveError(null);
+    setAckError(null);
+    setLeaveModalOpen(false);
+    setReason("");
+    setAttachmentKey(null);
+    setAttachmentName(null);
+    setLeaveRequests([]);
+    if (!studentId) return;
+    const controller = new AbortController();
+    leavesAbortRef.current = controller;
+    void loadLeaves(studentId, controller.signal);
+    return () => {
+      controller.abort();
+      if (leavesAbortRef.current === controller) {
+        leavesAbortRef.current = null;
+      }
+    };
   }, [studentId, loadLeaves]);
+
+  useEffect(() => {
+    if (!autoOpenLeaveModal || !studentId) return;
+    setLeaveError(null);
+    setLeaveModalOpen(true);
+    leaveSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    onConsumeAutoOpenLeaveModal?.();
+  }, [autoOpenLeaveModal, studentId, onConsumeAutoOpenLeaveModal]);
 
   async function handleUploadLeaveAttachment(file: File) {
     setUploadingAttachment(true);
@@ -158,9 +224,9 @@ export function ParentTimetableNoticesPanel({
   async function handleCancelLeave(leaveId: string) {
     if (!studentId) return;
     const ok = await confirm({
-      title: l9.leaveCancelBtn,
-      description: l9.leaveCancelBtn,
-      confirmLabel: l9.leaveCancelBtn,
+      title: l9.leaveCancelConfirmTitle,
+      description: l9.leaveCancelConfirmDesc,
+      confirmLabel: l9.leaveCancelConfirmBtn,
       variant: "danger",
     });
     if (!ok) return;
@@ -250,14 +316,14 @@ export function ParentTimetableNoticesPanel({
       )}
 
       {/* Weekly Timetable */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
-          <Calendar className="h-5 w-5 text-amber-600" />
-          <h2 className="text-base font-semibold text-slate-900">{t.parent.timetableTitle}</h2>
+          <Calendar className="h-5 w-5 text-[var(--role-primary)]" />
+          <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.parent.timetableTitle}</h2>
         </div>
 
         {groupedTimetable.length === 0 ? (
-          <p className="text-sm text-slate-500">{t.parent.timetableEmpty}</p>
+          <p className="text-sm text-[var(--ink-muted)]">{t.parent.timetableEmpty}</p>
         ) : (
           <>
             {/* Mobile Day-Tabbed View */}
@@ -271,17 +337,19 @@ export function ParentTimetableNoticesPanel({
                       key={group.day}
                       type="button"
                       onClick={() => setSelectedMobileDay(group.day)}
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         isSelected
-                          ? "border-amber-500 bg-amber-600 text-white"
-                          : "border-slate-200 bg-slate-50 text-slate-700"
+                          ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white"
+                          : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                       }`}
                     >
                       <span>{dayLabel(group.day)}</span>
                       {isToday && (
                         <span
                           className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                            isSelected ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800"
+                            isSelected
+                              ? "bg-white/20 text-white"
+                              : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                           }`}
                         >
                           {t.common.todayBadge}
@@ -292,16 +360,25 @@ export function ParentTimetableNoticesPanel({
                 })}
               </div>
               {activeMobileDayGroup && (
-                <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3">
+                <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
                   {activeMobileDayGroup.slots.map((slot) => (
-                    <div key={slot.id} className="rounded-lg bg-white p-3 text-xs shadow-2xs">
-                      <p className="font-semibold text-slate-900">{slot.subject}</p>
-                      <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                        {slot.startTime} - {slot.endTime}
-                        {slot.room ? ` · ${slot.room}` : ""}
-                      </p>
+                    <div
+                      key={slot.id}
+                      className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-3 text-xs shadow-2xs"
+                    >
+                      <p className="font-semibold text-[var(--ink-primary)]">{slot.subject}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                        <span className="whitespace-nowrap tabular-nums">
+                          {slot.startTime} - {slot.endTime}
+                        </span>
+                        {slot.room && (
+                          <span className="inline-block whitespace-nowrap rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                            {slot.room}
+                          </span>
+                        )}
+                      </div>
                       {slot.note && (
-                        <p className="mt-1 text-[11px] text-slate-400">{slot.note}</p>
+                        <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{slot.note}</p>
                       )}
                     </div>
                   ))}
@@ -318,28 +395,37 @@ export function ParentTimetableNoticesPanel({
                     key={group.day}
                     className={`rounded-xl border p-3.5 ${
                       isToday
-                        ? "border-amber-300 bg-amber-50/40"
-                        : "border-slate-100 bg-slate-50/70"
+                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)]"
                     }`}
                   >
                     <div className="mb-2.5 flex items-center justify-between gap-1">
-                      <p className="text-xs font-bold text-amber-700">{dayLabel(group.day)}</p>
+                      <p className="text-xs font-bold text-[var(--role-soft-ink)]">{dayLabel(group.day)}</p>
                       {isToday && (
-                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        <span className="whitespace-nowrap rounded-full border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                           {t.common.todayBadge}
                         </span>
                       )}
                     </div>
                     <div className="space-y-2">
                       {group.slots.map((slot) => (
-                        <div key={slot.id} className="rounded-lg bg-white p-2.5 text-xs shadow-2xs">
-                          <p className="font-semibold text-slate-900">{slot.subject}</p>
-                          <p className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                            {slot.startTime} - {slot.endTime}
-                            {slot.room ? ` · ${slot.room}` : ""}
-                          </p>
+                        <div
+                          key={slot.id}
+                          className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2.5 text-xs shadow-2xs"
+                        >
+                          <p className="font-semibold text-[var(--ink-primary)]">{slot.subject}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
+                            <span className="whitespace-nowrap tabular-nums">
+                              {slot.startTime} - {slot.endTime}
+                            </span>
+                            {slot.room && (
+                              <span className="inline-block whitespace-nowrap rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                                {slot.room}
+                              </span>
+                            )}
+                          </div>
                           {slot.note && (
-                            <p className="mt-1 text-[11px] text-slate-400">{slot.note}</p>
+                            <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{slot.note}</p>
                           )}
                         </div>
                       ))}
@@ -353,11 +439,11 @@ export function ParentTimetableNoticesPanel({
       </section>
 
       {/* Leave Requests Section */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section ref={leaveSectionRef} className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <FilePlus2 className="h-5 w-5 text-amber-600" />
-            <h2 className="text-base font-semibold text-slate-900">{l9.leaveTitle}</h2>
+            <FilePlus2 className="h-5 w-5 text-[var(--role-primary)]" />
+            <h2 className="text-base font-semibold text-[var(--ink-primary)]">{l9.leaveTitle}</h2>
           </div>
           <button
             type="button"
@@ -366,7 +452,7 @@ export function ParentTimetableNoticesPanel({
               setLeaveError(null);
               setLeaveModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
           >
             <FilePlus2 className="h-3.5 w-3.5" />
             <span>{l9.leaveRequestBtn}</span>
@@ -374,31 +460,31 @@ export function ParentTimetableNoticesPanel({
         </div>
 
         {leaveNotice && (
-          <p className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+          <p className="mb-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
             {leaveNotice}
           </p>
         )}
         {leaveError && !leaveModalOpen && (
-          <p className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+          <p className="mb-3 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
             {leaveError}
           </p>
         )}
 
         {loadingLeaves ? (
-          <p className="text-xs text-slate-500">{t.common.loading}</p>
+          <p className="text-xs text-[var(--ink-muted)]">{t.common.loading}</p>
         ) : leaveRequests.length === 0 ? (
-          <p className="text-sm text-slate-500">{l9.leaveEmpty}</p>
+          <p className="text-sm text-[var(--ink-muted)]">{l9.leaveEmpty}</p>
         ) : (
           <div className="space-y-2.5">
             {leaveRequests.map((lr) => {
               const statusBadge =
                 lr.status === "approved"
-                  ? "bg-emerald-100 text-emerald-700"
+                  ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                   : lr.status === "rejected"
-                    ? "bg-rose-100 text-rose-700"
+                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                     : lr.status === "cancelled"
-                      ? "bg-slate-100 text-slate-500"
-                      : "bg-amber-100 text-amber-800";
+                      ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                      : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
               const statusText =
                 lr.status === "approved"
                   ? l9.leaveStatusApproved
@@ -410,23 +496,23 @@ export function ParentTimetableNoticesPanel({
               return (
                 <div
                   key={lr.id}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5"
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-amber-100/80 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                      <span className="rounded-md bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
                         {lr.leaveType === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
                       </span>
-                      <span className="text-xs font-semibold text-slate-900 tabular-nums">
+                      <span className="whitespace-nowrap text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
                         {lr.startDate} ~ {lr.endDate}
                       </span>
                       <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
                         {statusText}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-700">{lr.reason}</p>
+                    <p className="text-xs text-[var(--ink-secondary)]">{lr.reason}</p>
                     {lr.reviewNote && (
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-[var(--ink-muted)]">
                         {l9.leaveReviewerNoteLabel}: {lr.reviewNote}
                       </p>
                     )}
@@ -435,7 +521,7 @@ export function ParentTimetableNoticesPanel({
                         href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                       >
                         <Download className="h-3 w-3" />
                         <span>{lr.attachmentName || l9.leaveViewAttachment}</span>
@@ -447,7 +533,7 @@ export function ParentTimetableNoticesPanel({
                       type="button"
                       disabled={cancellingId === lr.id}
                       onClick={() => void handleCancelLeave(lr.id)}
-                      className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50"
                     >
                       {l9.leaveCancelBtn}
                     </button>
@@ -466,22 +552,22 @@ export function ParentTimetableNoticesPanel({
         labelledBy={leaveModalTitleId}
         maxWidthClassName="max-w-md"
       >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <h3 id={leaveModalTitleId} className="text-base font-semibold text-slate-900">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
+          <h3 id={leaveModalTitleId} className="text-base font-semibold text-[var(--ink-primary)]">
             {l9.leaveModalTitle}
           </h3>
           <button
             type="button"
             onClick={() => setLeaveModalOpen(false)}
             aria-label={t.common.closeDialog}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
         <form onSubmit={handleSubmitLeave} className="space-y-4 px-5 py-4">
           <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+            <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
               {l9.leaveTypeLabel}
             </label>
             <div className="grid grid-cols-2 gap-2">
@@ -492,8 +578,8 @@ export function ParentTimetableNoticesPanel({
                   onClick={() => setLeaveType(tp)}
                   className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
                     leaveType === tp
-                      ? "border-amber-600 bg-amber-50 text-amber-900"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   }`}
                 >
                   {tp === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
@@ -504,7 +590,7 @@ export function ParentTimetableNoticesPanel({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                 {l9.leaveStartDateLabel}
               </label>
               <input
@@ -515,11 +601,11 @@ export function ParentTimetableNoticesPanel({
                   setStartDate(e.target.value);
                   if (e.target.value > endDate) setEndDate(e.target.value);
                 }}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-700">
+              <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                 {l9.leaveEndDateLabel}
               </label>
               <input
@@ -528,13 +614,13 @@ export function ParentTimetableNoticesPanel({
                 min={startDate}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
               />
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
               {l9.leaveReasonLabel}
             </label>
             <textarea
@@ -543,12 +629,12 @@ export function ParentTimetableNoticesPanel({
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder={l9.leaveReasonPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold text-slate-700">
+            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
               {l9.leaveAttachmentLabel}
             </label>
             <input
@@ -563,15 +649,15 @@ export function ParentTimetableNoticesPanel({
               }}
             />
             {attachmentKey ? (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs">
-                <span className="truncate font-medium text-amber-900">{attachmentName}</span>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs">
+                <span className="truncate font-medium text-[var(--tone-warning-ink)]">{attachmentName}</span>
                 <button
                   type="button"
                   onClick={() => {
                     setAttachmentKey(null);
                     setAttachmentName(null);
                   }}
-                  className="text-xs font-semibold text-rose-600 hover:underline"
+                  className="text-xs font-semibold text-[var(--tone-danger-ink)] hover:underline"
                 >
                   {l9.leaveRemoveAttachment}
                 </button>
@@ -581,7 +667,7 @@ export function ParentTimetableNoticesPanel({
                 type="button"
                 disabled={uploadingAttachment}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-60"
               >
                 <Paperclip className="h-3.5 w-3.5" />
                 <span>{uploadingAttachment ? l9.leaveUploading : l9.leaveUploadBtn}</span>
@@ -590,7 +676,7 @@ export function ParentTimetableNoticesPanel({
           </div>
 
           {leaveError && (
-            <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <p className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
               {leaveError}
             </p>
           )}
@@ -599,14 +685,14 @@ export function ParentTimetableNoticesPanel({
             <button
               type="button"
               onClick={() => setLeaveModalOpen(false)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             >
               {t.ai.close}
             </button>
             <button
               type="submit"
               disabled={submittingLeave || uploadingAttachment || !reason.trim()}
-              className="rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               {submittingLeave ? l9.leaveSubmitting : l9.leaveSubmitBtn}
             </button>
@@ -616,58 +702,58 @@ export function ParentTimetableNoticesPanel({
 
       {/* Attendance & Announcements */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <CalendarCheck className="h-5 w-5 text-amber-600" />
-              <h2 className="text-base font-semibold text-slate-900">
+              <CalendarCheck className="h-5 w-5 text-[var(--role-primary)]" />
+              <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.parent.attendanceSummaryTitle}
               </h2>
             </div>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+            <span className="rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
               {hub.attendanceSummary.rate}%
             </span>
           </div>
 
           <div className="mb-4 grid grid-cols-4 gap-2 text-center text-xs">
-            <div className="rounded-xl bg-emerald-50 p-2">
-              <p className="text-[11px] text-emerald-700">{t.parent.attendanceCountsPresent}</p>
-              <p className="font-bold text-emerald-900">{hub.attendanceSummary.present}</p>
+            <div className="rounded-xl bg-[var(--tone-success-bg)] p-2">
+              <p className="text-[11px] text-[var(--tone-success-ink)]">{t.parent.attendanceCountsPresent}</p>
+              <p className="font-bold text-[var(--tone-success-ink)]">{hub.attendanceSummary.present}</p>
             </div>
-            <div className="rounded-xl bg-amber-50 p-2">
-              <p className="text-[11px] text-amber-700">{t.parent.attendanceCountsLate}</p>
-              <p className="font-bold text-amber-900">{hub.attendanceSummary.late}</p>
+            <div className="rounded-xl bg-[var(--tone-warning-bg)] p-2">
+              <p className="text-[11px] text-[var(--tone-warning-ink)]">{t.parent.attendanceCountsLate}</p>
+              <p className="font-bold text-[var(--tone-warning-ink)]">{hub.attendanceSummary.late}</p>
             </div>
-            <div className="rounded-xl bg-rose-50 p-2">
-              <p className="text-[11px] text-rose-700">{t.parent.attendanceCountsAbsent}</p>
-              <p className="font-bold text-rose-900">{hub.attendanceSummary.absent}</p>
+            <div className="rounded-xl bg-[var(--tone-danger-bg)] p-2">
+              <p className="text-[11px] text-[var(--tone-danger-ink)]">{t.parent.attendanceCountsAbsent}</p>
+              <p className="font-bold text-[var(--tone-danger-ink)]">{hub.attendanceSummary.absent}</p>
             </div>
-            <div className="rounded-xl bg-slate-100 p-2">
-              <p className="text-[11px] text-slate-600">{t.parent.attendanceCountsExcused}</p>
-              <p className="font-bold text-slate-900">{hub.attendanceSummary.excused}</p>
+            <div className="rounded-xl bg-[var(--tone-neutral-bg)] p-2">
+              <p className="text-[11px] text-[var(--tone-neutral-ink)]">{t.parent.attendanceCountsExcused}</p>
+              <p className="font-bold text-[var(--ink-primary)]">{hub.attendanceSummary.excused}</p>
             </div>
           </div>
 
           <div className="space-y-2.5">
             {hub.attendanceRecords.length === 0 ? (
-              <p className="text-sm text-slate-500">{t.common.noData}</p>
+              <p className="text-sm text-[var(--ink-muted)]">{t.common.noData}</p>
             ) : (
               hub.attendanceRecords.map((rec) => (
                 <div
                   key={rec.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm"
+                  className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-sm"
                 >
                   <div>
-                    <p className="font-medium text-slate-900">{rec.recordDate}</p>
-                    <p className="text-xs text-slate-500">{pick(rec.noteZh, rec.noteEn)}</p>
+                    <p className="font-medium text-[var(--ink-primary)] tabular-nums">{rec.recordDate}</p>
+                    <p className="text-xs text-[var(--ink-muted)]">{pick(rec.noteZh, rec.noteEn)}</p>
                   </div>
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
                       rec.status === "present"
-                        ? "bg-emerald-100 text-emerald-700"
+                        ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                         : rec.status === "absent"
-                          ? "bg-rose-100 text-rose-700"
-                          : "bg-amber-100 text-amber-800"
+                          ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                          : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                     }`}
                   >
                     {attendanceLabel(rec.status)}
@@ -678,19 +764,19 @@ export function ParentTimetableNoticesPanel({
           </div>
         </section>
 
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
           <div className="mb-4 flex items-center gap-2">
-            <Megaphone className="h-5 w-5 text-amber-600" />
-            <h2 className="text-base font-semibold text-slate-900">{t.parent.noticesTitle}</h2>
+            <Megaphone className="h-5 w-5 text-[var(--role-primary)]" />
+            <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.parent.noticesTitle}</h2>
           </div>
           {ackError && (
-            <p className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            <p className="mb-3 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
               {ackError}
             </p>
           )}
           <div className="space-y-3">
             {hub.announcements.length === 0 ? (
-              <p className="text-sm text-slate-500">{t.common.noData}</p>
+              <p className="text-sm text-[var(--ink-muted)]">{t.common.noData}</p>
             ) : (
               hub.announcements.map((ann) => {
                 const isAcked = Boolean(ann.acknowledgedByMe || localAckMap[ann.id]);
@@ -698,27 +784,27 @@ export function ParentTimetableNoticesPanel({
                 return (
                   <article
                     key={ann.id}
-                    className="rounded-xl border border-slate-100 bg-slate-50/70 p-4"
+                    className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-4"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900">
+                      <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                         {pick(ann.titleZh, ann.titleEn)}
                       </h3>
                       <div className="flex shrink-0 items-center gap-1">
                         {ann.updatedAt && (
-                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                          <span className="rounded-full bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)]">
                             {t.loop7.announcementUpdatedBadge}
                           </span>
                         )}
                         {ann.isPinned && (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                             <Pin className="h-3 w-3" />
                             {t.teacher.annPinnedBadge}
                           </span>
                         )}
                       </div>
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                    <p className="mt-1 text-xs leading-relaxed text-[var(--ink-secondary)]">
                       {pick(ann.bodyZh, ann.bodyEn)}
                     </p>
                     {ann.attachmentKey && (
@@ -727,7 +813,7 @@ export function ParentTimetableNoticesPanel({
                           href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-50"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                         >
                           <Download className="h-3 w-3" />
                           <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
@@ -735,16 +821,16 @@ export function ParentTimetableNoticesPanel({
                       </div>
                     )}
                     <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-[11px] text-slate-400 tabular-nums">
+                      <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                         {pick(ann.authorName, ann.authorNameEn)} ·{" "}
                         {formatLocalDate(ann.publishedAt, locale)}
                       </p>
                       {isAcked ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-success-ink)] tabular-nums">
                           <CheckCircle2 className="h-3.5 w-3.5" />
                           <span>{t.parent.receiptConfirmedBadge}</span>
                           {ackTime && (
-                            <span className="font-normal text-emerald-600">
+                            <span className="font-normal opacity-80">
                               · {formatLocalDate(ackTime, locale)}
                             </span>
                           )}
@@ -754,7 +840,7 @@ export function ParentTimetableNoticesPanel({
                           type="button"
                           disabled={ackingId === ann.id}
                           onClick={() => void handleConfirmReceipt(ann.id)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                         >
                           <CheckCircle2 className="h-3 w-3" />
                           <span>

@@ -107,7 +107,9 @@ export type AgentEntityType =
   | "attendance"
   | "announcement"
   | "message_thread"
-  | "lesson_plan";
+  | "lesson_plan"
+  | "knowledge_node"
+  | "document";
 
 export interface AgentFocusedEntity {
   type: AgentEntityType;
@@ -925,6 +927,16 @@ export interface QuizAnswerItem {
   answer: string;
 }
 
+export interface QuestionGradeSummary {
+  questionId: string;
+  isObjective: boolean;
+  isCorrect?: boolean;
+  earnedPoints?: number;
+  maxPoints: number;
+  studentAnswer: string;
+  answerKey?: string;
+}
+
 export interface StudentAssignmentDetail extends AssignmentItem {
   classId: string;
   className: string;
@@ -951,6 +963,8 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   flaggedQuestionIds?: string[];
   isOverdue: boolean;
   importedMistakeCount?: number;
+  serverNow?: string;
+  questionGrades?: QuestionGradeSummary[];
 }
 
 export interface StudentSubmitAssignmentRequest {
@@ -1180,9 +1194,12 @@ export interface ImportMistakeFromSubmissionRequest {
 }
 
 export interface ImportMistakeResponse {
-  mistake: MistakeNotebookItem;
+  mistake: MistakeNotebookItem | null;
   mistakes: MistakeNotebookItem[];
   createdCount: number;
+  importedCount?: number;
+  skippedCount?: number;
+  skippedCorrectCount?: number;
   alreadyImported: boolean;
 }
 
@@ -1267,9 +1284,22 @@ export interface TutorMessageItem {
   createdAt: string;
 }
 
+export type TutorScaffoldStage = "understand" | "plan" | "derive" | "verify";
+
+export interface BKTUpdateResult {
+  nodeId: string;
+  nodeTitle: string;
+  previousMastery: number;
+  newMastery: number;
+  masteryDelta: number;
+}
+
 export interface TutorSessionDetail {
   session: TutorSessionItem;
   messages: TutorMessageItem[];
+  scaffoldStage?: TutorScaffoldStage;
+  hintsUsed?: number;
+  maxHintLevel?: number;
 }
 
 export interface CreateTutorSessionRequest {
@@ -1288,6 +1318,7 @@ export interface SendTutorMessageRequest extends AIRequestProviderConfig {
   content: string;
   requestHint?: boolean;
   stream?: boolean;
+  agentContext?: AgentContextPayload;
 }
 
 export interface SendTutorMessageResponse {
@@ -1297,6 +1328,28 @@ export interface SendTutorMessageResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  scaffoldStage?: TutorScaffoldStage;
+  hintsUsed?: number;
+  maxHintLevel?: number;
+}
+
+export interface TutorMasteryCheckResponse {
+  practiceSession: StudentPracticeSession;
+  question: PracticeQuestionItem;
+  knowledgePoint: string;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface SubmitTutorMasteryCheckResponse {
+  practiceSession: StudentPracticeSession;
+  isCorrect: boolean;
+  score: number;
+  feedback: string;
+  referenceAnswer: string;
+  explanation: string;
+  bktUpdate?: BKTUpdateResult;
 }
 
 export interface StudentHubResponse {
@@ -1458,6 +1511,10 @@ export interface ParentChildHubResponse {
     absent: number;
     excused: number;
     rate: number;
+    absenceCount?: number;
+    excusedDays?: number;
+    unexcusedCount?: number;
+    effectiveTotal?: number;
   };
   attendanceRecords: AttendanceItem[];
   assignmentSummary: {
@@ -1465,6 +1522,7 @@ export interface ParentChildHubResponse {
     completed: number;
     graded: number;
     pending: number;
+    returned?: number;
     averageScore: number | null;
   };
   assignments: ParentChildAssignmentItem[];

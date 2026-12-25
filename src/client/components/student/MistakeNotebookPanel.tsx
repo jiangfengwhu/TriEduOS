@@ -51,6 +51,7 @@ import type {
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -75,6 +76,7 @@ import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
+import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
@@ -533,12 +535,15 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                     : "今日到期"
                   : `${locale === "en" ? "Next" : "下次"}: ${mst.fsrs.dueAt ? formatLocalDate(mst.fsrs.dueAt, locale) : ""}`}
               </span>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 tabular-nums">
+              <span
+                data-testid="mistake-retention-badge"
+                className={`rounded-full px-2 py-0.5 font-semibold tabular-nums ${getRetentionBadgeClasses(mst.fsrs.retrievability)}`}
+              >
                 {locale === "en" ? "Retention" : "记忆保持率"}:{" "}
                 {Math.round(mst.fsrs.retrievability * 100)}%
               </span>
               {mst.fsrs.reps > 0 && (
-                <span className="text-slate-400 tabular-nums">
+                <span className="text-[var(--ink-muted)] tabular-nums">
                   {locale === "en"
                     ? `${mst.fsrs.reps} reviews`
                     : `已复习 ${mst.fsrs.reps} 次`}
@@ -551,8 +556,11 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
         {/* Active-Recall Flip Area (always rendered so pure-photo / prompt-only mistakes can be self-rated) */}
         <div className="mt-3">
           {!isRevealed ? (
-            <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
-              <p className="text-xs font-medium text-amber-900/90">
+            <div
+              data-testid="mistake-active-recall-box"
+              className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3.5 text-center sm:flex-row sm:text-left"
+            >
+              <p className="text-xs font-medium text-[var(--tone-warning-ink)]">
                 {hasRecallContent
                   ? labels.flipPromptHint
                   : locale === "en"
@@ -562,7 +570,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
               <button
                 type="button"
                 onClick={() => onSetRevealed(mst.id, true)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--tone-success-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--tone-success-ink)] shadow-2xs transition hover:bg-[var(--tone-success-bg)]"
               >
                 <Eye className="h-3.5 w-3.5" />
                 {hasRecallContent
@@ -1214,6 +1222,51 @@ export function MistakeNotebookPanel({
   const [editVisionError, setEditVisionError] = useState<string | null>(null);
   const [recognizingEditPhoto, setRecognizingEditPhoto] = useState(false);
   const [diagnosingEdit, setDiagnosingEdit] = useState(false);
+
+  const mistakeBridgeLayer = useMemo(() => {
+    const entities: Array<{
+      type: "mistake";
+      id: string;
+      label: string;
+      sublabel?: string;
+    }> = [];
+
+    if (editingMistake) {
+      entities.push({
+        type: "mistake",
+        id: editingMistake.id,
+        label: editingMistake.knowledgePoint || editingMistake.questionText.slice(0, 28),
+        sublabel: editingMistake.subject,
+      });
+    } else {
+      const revealedList = mistakes.filter((m) => revealedIds[m.id]);
+      const sourceList = revealedList.length > 0 ? revealedList : mistakes;
+      for (const m of sourceList.slice(0, 3)) {
+        entities.push({
+          type: "mistake",
+          id: m.id,
+          label: m.knowledgePoint || m.questionText.slice(0, 28),
+          sublabel: m.subject,
+        });
+      }
+    }
+
+    const dueCount = dueSummary?.dueCount ?? 0;
+    const filterDesc = [
+      viewMode === "due" ? "仅看到期复习" : "全部错题",
+      subjectFilter !== "all" ? `学科:${subjectFilter}` : "",
+      masteryFilter !== "all" ? `掌握状态:${masteryFilter}` : "",
+    ]
+      .filter(Boolean)
+      .join(" / ");
+
+    return {
+      entities,
+      summary: `错题本共 ${mistakes.length} 题（到期复习 ${dueCount} 题，视图：${filterDesc}）`,
+    };
+  }, [dueSummary?.dueCount, editingMistake, masteryFilter, mistakes, revealedIds, subjectFilter, viewMode]);
+
+  useAgentContextBridge("mistake-notebook", mistakeBridgeLayer);
   const [editForm, setEditForm] = useState({
     subject: "",
     knowledgePoint: "",
@@ -2224,28 +2277,30 @@ export function MistakeNotebookPanel({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              aria-pressed={viewMode === "all" && !immersiveMode}
               onClick={() => {
                 setImmersiveMode(false);
                 setViewMode("all");
               }}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 viewMode === "all" && !immersiveMode
-                  ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                  : "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               {locale === "en" ? "All Mistakes" : "全部错题"}
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === "due" && !immersiveMode}
               onClick={() => {
                 setImmersiveMode(false);
                 setViewMode("due");
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 viewMode === "due" && !immersiveMode
-                  ? "bg-indigo-600 text-white"
-                  : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                  ? "bg-indigo-600 text-white shadow-2xs"
+                  : "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] hover:opacity-90"
               }`}
             >
               <Clock className="h-3.5 w-3.5" />

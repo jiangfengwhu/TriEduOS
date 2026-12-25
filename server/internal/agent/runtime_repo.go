@@ -9,9 +9,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 )
+
+type dbQuerier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
 
 type runtimeRepo struct {
 	pool *pgxpool.Pool
@@ -379,6 +385,31 @@ func (r *runtimeRepo) getActionByID(ctx context.Context, id string) (*pendingAct
 	return &row, nil
 }
 
+func (r *runtimeRepo) appendStepTx(ctx context.Context, tx pgx.Tx, runID string, curSeq *int, stepType, title string, payload map[string]any, now time.Time) (RunStepItem, error) {
+	nextSeq := *curSeq + 1
+	stepID := "ags_" + ai.RandomHex(6)
+	payloadBytes, _ := json.Marshal(payload)
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO agent_run_steps (id, run_id, seq, step_type, title, payload_json, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		stepID, runID, nextSeq, stepType, title, string(payloadBytes), now,
+	); err != nil {
+		return RunStepItem{}, err
+	}
+	*curSeq = nextSeq
+
+	return RunStepItem{
+		ID:        stepID,
+		RunID:     runID,
+		Seq:       nextSeq,
+		StepType:  stepType,
+		Title:     title,
+		Payload:   payload,
+		CreatedAt: formatTime(now),
+	}, nil
+}
+
 func (r *runtimeRepo) appendStep(ctx context.Context, runID, stepType, title string, payload map[string]any) (RunStepItem, error) {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
@@ -391,22 +422,15 @@ func (r *runtimeRepo) appendStep(ctx context.Context, runID, stepType, title str
 	if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
 		return RunStepItem{}, err
 	}
-	nextSeq := curSeq + 1
-	stepID := "ags_" + ai.RandomHex(6)
 	now := time.Now().UTC()
-	payloadBytes, _ := json.Marshal(payload)
-
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO agent_run_steps (id, run_id, seq, step_type, title, payload_json, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		stepID, runID, nextSeq, stepType, title, string(payloadBytes), now,
-	); err != nil {
+	step, err := r.appendStepTx(ctx, tx, runID, &curSeq, stepType, title, payload, now)
+	if err != nil {
 		return RunStepItem{}, err
 	}
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
-		nextSeq, now, runID,
+		curSeq, now, runID,
 	); err != nil {
 		return RunStepItem{}, err
 	}
@@ -415,15 +439,7 @@ func (r *runtimeRepo) appendStep(ctx context.Context, runID, stepType, title str
 		return RunStepItem{}, err
 	}
 
-	return RunStepItem{
-		ID:        stepID,
-		RunID:     runID,
-		Seq:       nextSeq,
-		StepType:  stepType,
-		Title:     title,
-		Payload:   payload,
-		CreatedAt: formatTime(now),
-	}, nil
+	return step, nil
 }
 
 type writeAuditInput struct {
@@ -445,6 +461,10 @@ type writeAuditInput struct {
 }
 
 func (r *runtimeRepo) writeAuditLog(ctx context.Context, in writeAuditInput) (string, error) {
+	return r.writeAuditLogWith(ctx, r.pool, in)
+}
+
+func (r *runtimeRepo) writeAuditLogWith(ctx context.Context, q dbQuerier, in writeAuditInput) (string, error) {
 	id := "aal_" + ai.RandomHex(6)
 	now := time.Now().UTC()
 	beforeBytes, _ := json.Marshal(in.ParamsBefore)
@@ -454,7 +474,7 @@ func (r *runtimeRepo) writeAuditLog(ctx context.Context, in writeAuditInput) (st
 		s := string(b)
 		afterStr = &s
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err := q.Exec(ctx, `
 		INSERT INTO agent_audit_logs (
 			id, school_id, actor_user_id, actor_role, session_id, run_id,
 			pending_action_id, tool_name, risk_level, decision,
@@ -478,24 +498,41 @@ func (r *runtimeRepo) dispatchAgentNotification(
 	if r.pool == nil {
 		return
 	}
+	_ = r.dispatchAgentNotificationWith(ctx, r.pool, schoolID, userID, role, studentID, severity, title, body, targetEntityID)
+}
+
+func (r *runtimeRepo) dispatchAgentNotificationWith(
+	ctx context.Context,
+	q dbQuerier,
+	schoolID, userID, role string,
+	studentID *string,
+	severity, title, body, targetEntityID string,
+) error {
+	if q == nil {
+		return nil
+	}
 	if severity == "" {
 		severity = "info"
 	}
 	// Check user preference enable_agent_alerts (default enabled = 1)
 	var enabled int
-	err := r.pool.QueryRow(ctx, `SELECT enable_agent_alerts FROM notification_preferences WHERE user_id = $1 LIMIT 1`, userID).Scan(&enabled)
+	err := q.QueryRow(ctx, `SELECT enable_agent_alerts FROM notification_preferences WHERE user_id = $1 LIMIT 1`, userID).Scan(&enabled)
 	if err == nil && enabled == 0 {
-		return
+		return nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 
 	notifID := "ntf_" + ai.RandomHex(6)
-	_, _ = r.pool.Exec(ctx, `
+	_, err = q.Exec(ctx, `
 		INSERT INTO notifications (
 			id, school_id, user_id, role, category, severity, title, body,
 			target_view, target_entity_id, child_student_id, is_read, created_at
 		) VALUES ($1,$2,$3,$4,'agent',$5,$6,$7,'ai_assistant',$8,$9,0,NOW())`,
 		notifID, schoolID, userID, role, severity, title, body, targetEntityID, studentID,
 	)
+	return err
 }
 
 func strPtr(s string) *string {

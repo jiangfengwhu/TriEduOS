@@ -4,16 +4,19 @@ import {
   Download,
   FileText,
   Languages,
+  Loader2,
   MessageSquareHeart,
   Paperclip,
   RefreshCw,
   Search,
   Send,
+  Sparkles,
   Undo2,
   UserRound,
+  Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
@@ -31,8 +34,15 @@ import {
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { runInFlightDedup } from "../../lib/polling";
+import {
+  buildTeacherReplyTemplate,
+  filterTeacherContacts,
+  TEACHER_REPLY_TEMPLATES,
+  type TeacherReplyTemplateId,
+} from "../../lib/ui-semantics";
 import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { useSelectedClassId } from "./useSelectedClassId";
 
@@ -64,7 +74,18 @@ export function TeacherMessagesPanel({
     allowEmpty: true,
   });
   const [contactSearch, setContactSearch] = useState("");
+  const [unreadOnly, setUnreadOnly] = useState(false);
   const [contacts, setContacts] = useState<HomeSchoolContactParent[]>([]);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchSelectedKeys, setBatchSelectedKeys] = useState<string[]>([]);
+  const [batchSubject, setBatchSubject] = useState("");
+  const [batchBody, setBatchBody] = useState("");
+  const [batchConfirmStep, setBatchConfirmStep] = useState(false);
+  const [batchSending, setBatchSending] = useState(false);
+  const [batchResults, setBatchResults] = useState<
+    Record<string, { status: "pending" | "sent" | "failed"; error?: string }>
+  >({});
+  const batchModalTitleId = useId();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [messages, setMessages] = useState<HomeSchoolThreadMessage[]>([]);
   const [loadingContacts, setLoadingContacts] = useState(false);
@@ -156,18 +177,69 @@ export function TeacherMessagesPanel({
   const activeStudentId = activeContact?.studentId ?? null;
   const activeParentId = activeContact?.parentId ?? null;
 
-  const filteredContacts = useMemo(() => {
-    const q = contactSearch.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(
-      (c) =>
-        c.parentName.toLowerCase().includes(q) ||
-        c.parentNameEn.toLowerCase().includes(q) ||
-        c.studentName.toLowerCase().includes(q) ||
-        c.studentNameEn.toLowerCase().includes(q) ||
-        c.className.toLowerCase().includes(q),
-    );
-  }, [contacts, contactSearch]);
+  const unreadThreadCount = useMemo(
+    () => contacts.filter((c) => (c.unreadCount ?? 0) > 0).length,
+    [contacts],
+  );
+
+  const filteredContacts = useMemo(
+    () => filterTeacherContacts(contacts, contactSearch, unreadOnly),
+    [contacts, contactSearch, unreadOnly],
+  );
+
+  function handleApplyTemplate(templateId: TeacherReplyTemplateId) {
+    const parentName = activeContact
+      ? pick(activeContact.parentName, activeContact.parentNameEn)
+      : undefined;
+    const studentName = activeContact
+      ? pick(activeContact.studentName, activeContact.studentNameEn)
+      : undefined;
+    const tpl = buildTeacherReplyTemplate(templateId, locale, { parentName, studentName });
+    setSubject(tpl.subject);
+    setBody(tpl.body);
+  }
+
+  function openBatchNotifyModal() {
+    setBatchSelectedKeys(filteredContacts.map((c) => contactKey(c)));
+    setBatchSubject("");
+    setBatchBody("");
+    setBatchConfirmStep(false);
+    setBatchResults({});
+    setBatchModalOpen(true);
+  }
+
+  async function handleExecuteBatchSend() {
+    const targets = contacts.filter((c) => batchSelectedKeys.includes(contactKey(c)));
+    if (targets.length === 0 || !batchBody.trim()) return;
+    setBatchSending(true);
+    const initialStatus: Record<string, { status: "pending" | "sent" | "failed"; error?: string }> = {};
+    for (const c of targets) {
+      initialStatus[contactKey(c)] = { status: "pending" };
+    }
+    setBatchResults(initialStatus);
+
+    for (const c of targets) {
+      const k = contactKey(c);
+      try {
+        await sendTeacherThreadMessageApi(c.studentId, c.parentId, {
+          subject: batchSubject.trim() || undefined,
+          body: batchBody.trim(),
+          classId: c.classId,
+        });
+        setBatchResults((prev) => ({ ...prev, [k]: { status: "sent" } }));
+      } catch (err) {
+        setBatchResults((prev) => ({
+          ...prev,
+          [k]: { status: "failed", error: getLocalizedErrorMessage(err, t) },
+        }));
+      }
+    }
+    setBatchSending(false);
+    await loadContacts(selectedClassId, { silent: true });
+    if (activeStudentId && activeParentId) {
+      await loadMessages(activeStudentId, activeParentId, { silent: true });
+    }
+  }
 
   const loadMessages = useCallback(
     async (studentId: string, parentId: string, options?: { silent?: boolean }) => {
@@ -435,6 +507,17 @@ export function TeacherMessagesPanel({
           </select>
           <button
             type="button"
+            data-testid="teacher-batch-notify-button"
+            onClick={openBatchNotifyModal}
+            disabled={filteredContacts.length === 0}
+            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>{locale === "en" ? "Batch Notify" : "批量发送通知"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="teacher-messages-refresh-button"
             onClick={() => void handleManualRefresh()}
             disabled={refreshing}
             className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
@@ -450,15 +533,46 @@ export function TeacherMessagesPanel({
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}
         <aside className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-4">
-          <div className="relative mb-3">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={contactSearch}
-              onChange={(e) => setContactSearch(e.target.value)}
-              placeholder={t.teacher.messagesSearchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-            />
+          <div className="mb-3 space-y-2">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={contactSearch}
+                onChange={(e) => setContactSearch(e.target.value)}
+                placeholder={t.teacher.messagesSearchPlaceholder}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              />
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="teacher-messages-unread-filter"
+                aria-pressed={unreadOnly}
+                onClick={() => setUnreadOnly((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
+                  unreadOnly
+                    ? "border-[var(--role-primary)] bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                }`}
+              >
+                <span>{locale === "en" ? "Unread Only" : "仅看未读"}</span>
+                {unreadThreadCount > 0 && (
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                      unreadOnly ? "bg-white/20 text-white" : "bg-rose-500 text-white"
+                    }`}
+                  >
+                    {unreadThreadCount}
+                  </span>
+                )}
+              </button>
+              <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                {locale === "en"
+                  ? `${filteredContacts.length} thread(s)`
+                  : `共 ${filteredContacts.length} 个会话`}
+              </span>
+            </div>
           </div>
           {loadingContacts ? (
             <CardListSkeleton count={4} />
@@ -542,17 +656,6 @@ export function TeacherMessagesPanel({
                   <span className="hidden text-[11px] text-slate-400 sm:inline">
                     {activeContact.parentEmail}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleManualRefresh()}
-                    disabled={refreshing}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-60"
-                  >
-                    <RefreshCw className={`h-3 w-3 ${refreshing ? "animate-spin" : ""}`} />
-                    <span>
-                      {refreshing ? t.teacher.messagesRefreshingBtn : t.teacher.messagesRefreshBtn}
-                    </span>
-                  </button>
                 </div>
               </div>
 
@@ -720,6 +823,24 @@ export function TeacherMessagesPanel({
 
               <form onSubmit={handleSend} className="space-y-2.5 border-t border-slate-100 p-4">
                 {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+                {/* Quick Reply Templates */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                    <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
+                    {locale === "en" ? "Templates:" : "常用模板:"}
+                  </span>
+                  {TEACHER_REPLY_TEMPLATES.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      data-testid={`reply-template-${tpl.id}`}
+                      onClick={() => handleApplyTemplate(tpl.id)}
+                      className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-85"
+                    >
+                      {locale === "en" ? tpl.labelEn : tpl.labelZh}
+                    </button>
+                  ))}
+                </div>
                 {pendingAttachment && (
                   <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs">
                     <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-indigo-900">
@@ -801,6 +922,221 @@ export function TeacherMessagesPanel({
           )}
         </section>
       </div>
+
+      {/* Batch Notification Dialog (Uses existing sendTeacherThreadMessageApi) */}
+      <Dialog
+        open={batchModalOpen}
+        onClose={() => {
+          if (!batchSending) setBatchModalOpen(false);
+        }}
+        labelledBy={batchModalTitleId}
+        maxWidthClassName="max-w-lg"
+      >
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-[var(--role-primary)]" />
+            <h3 id={batchModalTitleId} className="text-sm font-bold text-[var(--ink-primary)]">
+              {locale === "en" ? "Batch Notify Parents" : "批量发送家校通知"}
+            </h3>
+          </div>
+          <button
+            type="button"
+            disabled={batchSending}
+            onClick={() => setBatchModalOpen(false)}
+            aria-label={t.common.closeDialog}
+            className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-4 px-5 py-4">
+          {/* Recipient Selection */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-semibold text-[var(--ink-secondary)]">
+                {locale === "en"
+                  ? `Recipients (${batchSelectedKeys.length}/${filteredContacts.length})`
+                  : `接收家长（已选 ${batchSelectedKeys.length}/${filteredContacts.length} 人）`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={batchSending}
+                  onClick={() => setBatchSelectedKeys(filteredContacts.map((c) => contactKey(c)))}
+                  className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
+                >
+                  {locale === "en" ? "Select all" : "全选"}
+                </button>
+                <button
+                  type="button"
+                  disabled={batchSending}
+                  onClick={() => setBatchSelectedKeys([])}
+                  className="text-[11px] font-medium text-[var(--ink-muted)] hover:underline"
+                >
+                  {locale === "en" ? "Clear" : "清空"}
+                </button>
+              </div>
+            </div>
+            <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2">
+              {filteredContacts.map((c) => {
+                const k = contactKey(c);
+                const checked = batchSelectedKeys.includes(k);
+                const res = batchResults[k];
+                return (
+                  <label
+                    key={k}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-[var(--surface-card)] px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <input
+                        type="checkbox"
+                        disabled={batchSending}
+                        checked={checked}
+                        onChange={(e) => {
+                          setBatchConfirmStep(false);
+                          setBatchSelectedKeys((prev) =>
+                            e.target.checked ? [...prev, k] : prev.filter((item) => item !== k),
+                          );
+                        }}
+                        className="h-3.5 w-3.5 rounded accent-indigo-600"
+                      />
+                      <span className="truncate font-medium text-[var(--ink-primary)]">
+                        {pick(c.parentName, c.parentNameEn)}
+                      </span>
+                      <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                        ({pick(c.studentName, c.studentNameEn)})
+                      </span>
+                    </span>
+                    {res && (
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          res.status === "sent"
+                            ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                            : res.status === "failed"
+                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                              : "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                        }`}
+                      >
+                        {res.status === "sent"
+                          ? locale === "en"
+                            ? "Sent"
+                            : "已发送"
+                          : res.status === "failed"
+                            ? locale === "en"
+                              ? "Failed"
+                              : "失败"
+                            : locale === "en"
+                              ? "Sending..."
+                              : "发送中"}
+                      </span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Quick Templates for Batch */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+              {locale === "en" ? "Quick Template:" : "快捷模板:"}
+            </span>
+            {TEACHER_REPLY_TEMPLATES.map((tpl) => (
+              <button
+                key={tpl.id}
+                type="button"
+                disabled={batchSending}
+                onClick={() => {
+                  const built = buildTeacherReplyTemplate(tpl.id, locale);
+                  setBatchSubject(built.subject);
+                  setBatchBody(built.body);
+                  setBatchConfirmStep(false);
+                }}
+                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
+              >
+                {locale === "en" ? tpl.labelEn : tpl.labelZh}
+              </button>
+            ))}
+          </div>
+
+          <input
+            type="text"
+            disabled={batchSending}
+            value={batchSubject}
+            onChange={(e) => {
+              setBatchSubject(e.target.value);
+              setBatchConfirmStep(false);
+            }}
+            placeholder={t.teacher.messagesSubjectPlaceholder}
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+          />
+
+          <textarea
+            rows={3}
+            disabled={batchSending}
+            value={batchBody}
+            onChange={(e) => {
+              setBatchBody(e.target.value);
+              setBatchConfirmStep(false);
+            }}
+            placeholder={t.teacher.messagesBodyPlaceholder}
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+          />
+
+          {batchConfirmStep && (
+            <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]">
+              {locale === "en"
+                ? `Please confirm: send this message to ${batchSelectedKeys.length} selected parent(s)?`
+                : `发送前确认：即将向已选的 ${batchSelectedKeys.length} 位家长逐条发送以上通知，请确认无误后点击确认发送。`}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={batchSending}
+              onClick={() => setBatchModalOpen(false)}
+              className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+            >
+              {t.ai.close}
+            </button>
+            {!batchConfirmStep ? (
+              <button
+                type="button"
+                disabled={batchSending || batchSelectedKeys.length === 0 || !batchBody.trim()}
+                onClick={() => setBatchConfirmStep(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>{locale === "en" ? "Review & Confirm" : "核对接收清单"}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={batchSending || batchSelectedKeys.length === 0 || !batchBody.trim()}
+                onClick={() => void handleExecuteBatchSend()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {batchSending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {batchSending
+                    ? locale === "en"
+                      ? "Sending..."
+                      : "正在逐条发送..."
+                    : locale === "en"
+                      ? `Confirm Send (${batchSelectedKeys.length})`
+                      : `确认发送 (${batchSelectedKeys.length})`}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </Dialog>
     </div>
   );
 }

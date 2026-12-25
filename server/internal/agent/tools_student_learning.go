@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strings"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 var fsrsRatingLabels = map[int]string{
@@ -18,6 +20,9 @@ func StudentLearningTools() []*ToolDefinition {
 		getStudentLearningHubTool(),
 		listDueMistakesTool(),
 		scheduleMistakeReviewTool(),
+		startOrResumeSocraticTutorTool(),
+		generateWeakPointPracticeTool(),
+		addStudentMistakeTool(),
 	}
 }
 
@@ -281,4 +286,277 @@ func scheduleMistakeReviewTool() *ToolDefinition {
 			}, nil
 		},
 	}
+}
+
+func startOrResumeSocraticTutorTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "start_or_resume_socratic_tutor",
+		Description:  "为学生启动或续接一个苏格拉底启发式辅导会话，支持按学科、知识点、教材章节或错题 ID 匹配已有会话；若不存在则自动创建新会话。",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"student"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Properties: map[string]*JSONSchema{
+				"title":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "可选，辅导会话标题"},
+				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称，如数学、物理、英语"},
+				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "目标知识点或困惑主题"},
+				"mistakeId":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联错题 ID"},
+				"textbookId":     {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联教材 ID"},
+				"chapterId":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联章节 ID"},
+				"assignmentId":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联作业 ID"},
+			},
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.AISvc == nil {
+				return ToolHandlerResult{}, fmt.Errorf("AI tutor service unavailable")
+			}
+			subject := strArg(args, "subject")
+			kp := strArg(args, "knowledgePoint")
+			title := strArg(args, "title")
+			mistakeID := strArg(args, "mistakeId")
+			textbookID := strArg(args, "textbookId")
+			chapterID := strArg(args, "chapterId")
+			assignmentID := strArg(args, "assignmentId")
+
+			existingList, err := execCtx.Services.AISvc.ListTutorSessions(ctx, execCtx.User)
+			if err == nil {
+				for _, s := range existingList {
+					if mistakeID != "" && s.MistakeID != nil && *s.MistakeID == mistakeID {
+						return buildSocraticSessionCard(s.ID, s.Title, s.Subject, s.KnowledgePoint, true), nil
+					}
+					if chapterID != "" && s.ChapterID != nil && *s.ChapterID == chapterID {
+						return buildSocraticSessionCard(s.ID, s.Title, s.Subject, s.KnowledgePoint, true), nil
+					}
+					if kp != "" && s.KnowledgePoint != "" && strings.EqualFold(strings.TrimSpace(s.KnowledgePoint), kp) {
+						if subject == "" || strings.EqualFold(strings.TrimSpace(s.Subject), subject) {
+							return buildSocraticSessionCard(s.ID, s.Title, s.Subject, s.KnowledgePoint, true), nil
+						}
+					}
+				}
+			}
+
+			optPtr := func(s string) *string {
+				if s == "" {
+					return nil
+				}
+				return &s
+			}
+			created, err := execCtx.Services.AISvc.CreateTutorSession(ctx, execCtx.User, service.CreateTutorSessionInput{
+				Title:          title,
+				Subject:        subject,
+				KnowledgePoint: kp,
+				MistakeID:      optPtr(mistakeID),
+				TextbookID:     optPtr(textbookID),
+				ChapterID:      optPtr(chapterID),
+				AssignmentID:   optPtr(assignmentID),
+				Locale:         execCtx.Locale,
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			return buildSocraticSessionCard(
+				created.Session.ID,
+				created.Session.Title,
+				created.Session.Subject,
+				created.Session.KnowledgePoint,
+				false,
+			), nil
+		},
+	}
+}
+
+func buildSocraticSessionCard(sessionID, title, subject, kp string, resumed bool) ToolHandlerResult {
+	actionLabel := "已创建新辅导会话"
+	if resumed {
+		actionLabel = "已续接已有辅导会话"
+	}
+	subtitle := subject
+	if kp != "" {
+		if subtitle != "" {
+			subtitle += " · " + kp
+		} else {
+			subtitle = kp
+		}
+	}
+	if subtitle == "" {
+		subtitle = "苏格拉底启发式学伴"
+	}
+	return ToolHandlerResult{
+		CardType: "socratic_tutor",
+		Title:    fmt.Sprintf("%s：%s", actionLabel, title),
+		Summary:  fmt.Sprintf("%s（%s），请切换到「苏格拉底辅导」标签页或在专注模式中继续分步探究。", actionLabel, subtitle),
+		Metrics: []ResultCardMetric{
+			{Label: "会话状态", Value: actionLabel, Tone: "success"},
+			{Label: "学科", Value: fallbackText(subject, "学科探究")},
+		},
+		Items: []ResultCardItem{{
+			ID:       sessionID,
+			Title:    title,
+			Subtitle: subtitle,
+			Badge:    "苏格拉底辅导",
+			Meta:     map[string]any{"sessionId": sessionID, "resumed": resumed},
+		}},
+		Actions: []ResultCardAction{{
+			ID:    "open-socratic-session",
+			Label: "打开苏格拉底辅导",
+			Kind:  "navigate",
+			Payload: map[string]any{
+				"tab":       "ai-tutor",
+				"sessionId": sessionID,
+			},
+		}},
+		Data: map[string]any{
+			"sessionId":      sessionID,
+			"title":          title,
+			"subject":        subject,
+			"knowledgePoint": kp,
+			"resumed":        resumed,
+		},
+	}
+}
+
+func generateWeakPointPracticeTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "generate_weak_point_practice",
+		Description:  "针对学生指定的薄弱知识点或学科生成 1-5 道变式巩固练习题并保存到专项练习记录中。",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"student"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"knowledgePoint"},
+			Properties: map[string]*JSONSchema{
+				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称，如数学、物理、英语"},
+				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "薄弱知识点名称"},
+				"questionCount":  {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(5), Description: "生成题量（1-5 题，默认 3 题）"},
+			},
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.AISvc == nil {
+				return ToolHandlerResult{}, fmt.Errorf("AI practice service unavailable")
+			}
+			subject := strArg(args, "subject")
+			kp := strArg(args, "knowledgePoint")
+			qCount := intArg(args, "questionCount", 3)
+
+			resp, err := execCtx.Services.AISvc.GenerateWeakPointPractice(ctx, execCtx.User, subject, kp, qCount, execCtx.Locale)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			sessID := mapStr(resp.Session, "id")
+			sessTitle := mapStr(resp.Session, "title")
+			rawQs, _ := toAnySlice(resp.Session["questions"])
+			items := make([]ResultCardItem, 0, len(rawQs))
+			for idx, rq := range rawQs {
+				m, ok := rq.(map[string]any)
+				if !ok {
+					continue
+				}
+				items = append(items, ResultCardItem{
+					ID:       mapStr(m, "id"),
+					Title:    fmt.Sprintf("第 %d 题 · %s", idx+1, truncateRunes(mapStr(m, "prompt"), 60)),
+					Subtitle: mapStr(m, "type"),
+					Badge:    fmt.Sprintf("%d 分", mapInt(m, "points")),
+				})
+			}
+			total := len(items)
+			return ToolHandlerResult{
+				CardType: "weak_point_practice",
+				Title:    fmt.Sprintf("已生成薄弱点专项练习：%s", sessTitle),
+				Summary:  fmt.Sprintf("已围绕「%s」生成 %d 道变式巩固题，可在错题本/专项练习中直接作答。", kp, total),
+				Metrics: []ResultCardMetric{
+					{Label: "目标知识点", Value: kp},
+					{Label: "题目数量", Value: total, Unit: "题", Tone: "success"},
+				},
+				Items:      items,
+				TotalCount: &total,
+				Actions: []ResultCardAction{{
+					ID:      "open-mistakes-practice",
+					Label:   "前往错题与专项练习",
+					Kind:    "navigate",
+					Payload: map[string]any{"tab": "mistakes", "practiceId": sessID},
+				}},
+				Data: resp.Session,
+			}, nil
+		},
+	}
+}
+
+func addStudentMistakeTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "add_student_mistake",
+		Description:  "将学生当前遇到的错题或易错点录入个人错题本并自动接入 FSRS 间隔复习队列（写操作，需学生确认）。",
+		Category:     CategoryStudentLearning,
+		AllowedRoles: []string{"student"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"subject", "knowledgePoint", "questionText"},
+			Properties: map[string]*JSONSchema{
+				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称"},
+				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "对应知识点"},
+				"questionText":   {Type: "string", MinLength: IntPtr(2), MaxLength: IntPtr(2000), Description: "错题题干"},
+				"studentAnswer":  {Type: "string", MaxLength: IntPtr(1000), Description: "可选，学生原作答"},
+				"correctAnswer":  {Type: "string", MaxLength: IntPtr(1000), Description: "可选，正确解答或关键思路"},
+				"errorReason":    {Type: "string", MaxLength: IntPtr(500), Description: "可选，错因归类与反思"},
+				"difficulty":     {Type: "string", Enum: []any{"easy", "medium", "hard"}, Description: "难度：easy / medium / hard"},
+				"notes":          {Type: "string", MaxLength: IntPtr(1000), Description: "可选，个人复盘笔记"},
+			},
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.MistakeSvc == nil {
+				return ToolHandlerResult{}, fmt.Errorf("mistake service unavailable")
+			}
+			created, err := execCtx.Services.MistakeSvc.CreateMistake(ctx, execCtx.User, service.MistakeInput{
+				Subject:        strArg(args, "subject"),
+				KnowledgePoint: strArg(args, "knowledgePoint"),
+				QuestionText:   strArg(args, "questionText"),
+				StudentAnswer:  strArg(args, "studentAnswer"),
+				CorrectAnswer:  strArg(args, "correctAnswer"),
+				ErrorReason:    strArg(args, "errorReason"),
+				Difficulty:     strArg(args, "difficulty"),
+				Notes:          strArg(args, "notes"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			id := mapStr(created, "id")
+			subj := mapStr(created, "subject")
+			kp := mapStr(created, "knowledgePoint")
+			return ToolHandlerResult{
+				CardType: "mistake_created",
+				Title:    fmt.Sprintf("已录入错题本：[%s] %s", subj, kp),
+				Summary:  fmt.Sprintf("错题已保存并加入 FSRS 间隔复习队列（知识点：%s）。", kp),
+				Metrics: []ResultCardMetric{
+					{Label: "学科", Value: subj},
+					{Label: "知识点", Value: kp, Tone: "success"},
+				},
+				Items: []ResultCardItem{{
+					ID:       id,
+					Title:    fmt.Sprintf("[%s] %s", subj, kp),
+					Subtitle: truncateRunes(mapStr(created, "questionText"), 80),
+					Badge:    mapStr(created, "difficulty"),
+				}},
+				Actions: []ResultCardAction{{
+					ID:      "open-mistakes",
+					Label:   "查看错题本",
+					Kind:    "navigate",
+					Payload: map[string]any{"tab": "mistakes", "mistakeId": id},
+				}},
+				Data: created,
+			}, nil
+		},
+	}
+}
+
+func fallbackText(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
 }
