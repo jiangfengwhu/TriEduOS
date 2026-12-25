@@ -78,10 +78,15 @@ type StudentPasswordResetAuditEntry struct {
 type AuthService struct {
 	authRepo  AuthStore
 	classRepo ClassAuthzStore
+	auditSvc  *AuditService
 
 	resetRateLimiter *middleware.BoundedRateLimiter
 	now              func() time.Time
 	onResetAudit     func(entry StudentPasswordResetAuditEntry)
+}
+
+func (s *AuthService) SetAuditService(auditSvc *AuditService) {
+	s.auditSvc = auditSvc
 }
 
 func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.ClassRepository) *AuthService {
@@ -450,6 +455,28 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail, client
 		return nil, err
 	}
 
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     target.SchoolID,
+			ActorID:      target.ID,
+			ActorRole:    target.Role,
+			Action:       "auth.forgot_password",
+			ResourceType: "user_account",
+			ResourceID:   target.ID,
+			BeforeSnapshot: map[string]any{
+				"userId": target.ID,
+				"role":   target.Role,
+			},
+			AfterSnapshot: map[string]any{
+				"resetRequested": true,
+				"expiresAt":      repository.FormatISO(expiresAt),
+			},
+			IPAddress: strings.TrimSpace(clientIP),
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	return &PasswordResetRequestResult{
 		Issued:          true,
 		Token:           token,
@@ -539,6 +566,32 @@ func (s *AuthService) IssueStudentPasswordResetToken(
 		slog.String("issued_at", repository.FormatISO(auditEntry.IssuedAt)),
 		slog.String("expires_at", repository.FormatISO(auditEntry.ExpiresAt)),
 	)
+	if s.auditSvc != nil {
+		auditSchoolID := actor.SchoolID
+		if auditSchoolID == "" {
+			auditSchoolID = target.SchoolID
+		}
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     auditSchoolID,
+			ActorID:      actor.ID,
+			ActorRole:    actor.Role,
+			Action:       "auth.issue_student_password_reset_token",
+			ResourceType: "user_account",
+			ResourceID:   target.ID,
+			BeforeSnapshot: map[string]any{
+				"targetStudentId": target.ID,
+				"targetRole":      target.Role,
+			},
+			AfterSnapshot: map[string]any{
+				"targetStudentId":  target.ID,
+				"issuedAt":         repository.FormatISO(now),
+				"expiresAt":        repository.FormatISO(expiresAt),
+				"expiresInMinutes": int(passwordResetTTL / time.Minute),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if s.onResetAudit != nil {
 		s.onResetAudit(auditEntry)
 	}
@@ -581,6 +634,8 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 		return apierror.Forbidden("DEMO_ACCOUNT_RESTRICTED", "Demo accounts cannot reset passwords")
 	}
 
+	targetUser, _ := s.authRepo.FindActiveUserByID(ctx, row.UserID)
+
 	cred, err := auth.HashPassword(newPassword)
 	if err != nil {
 		return err
@@ -590,6 +645,33 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 			return apierror.BadRequest("INVALID_RESET_TOKEN", "Invalid, expired, or already used reset token")
 		}
 		return err
+	}
+
+	if s.auditSvc != nil {
+		schoolID := ""
+		actorRole := ""
+		if targetUser != nil {
+			schoolID = targetUser.SchoolID
+			actorRole = targetUser.Role
+		}
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     schoolID,
+			ActorID:      row.UserID,
+			ActorRole:    actorRole,
+			Action:       "auth.password_reset",
+			ResourceType: "user_account",
+			ResourceID:   row.UserID,
+			BeforeSnapshot: map[string]any{
+				"userId": row.UserID,
+			},
+			AfterSnapshot: map[string]any{
+				"passwordReset":   true,
+				"sessionsRevoked": true,
+				"resetAt":         repository.FormatISO(now),
+			},
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -621,7 +703,32 @@ func (s *AuthService) ChangePassword(ctx context.Context, user *auth.AuthUser, c
 	if currentToken != "" {
 		keepHash = auth.HashSessionToken(currentToken)
 	}
-	return s.authRepo.UpdatePasswordAndRevokeOthers(ctx, user.ID, nextCred, keepHash, s.now())
+	now := s.now()
+	if err := s.authRepo.UpdatePasswordAndRevokeOthers(ctx, user.ID, nextCred, keepHash, now); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "auth.password_change",
+			ResourceType: "user_account",
+			ResourceID:   user.ID,
+			BeforeSnapshot: map[string]any{
+				"userId": user.ID,
+				"role":   user.Role,
+			},
+			AfterSnapshot: map[string]any{
+				"passwordChanged":      true,
+				"otherSessionsRevoked": true,
+				"changedAt":            repository.FormatISO(now),
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // -------------------- Parent-Student Link Codes & Children --------------------
@@ -710,6 +817,31 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 		return nil, err
 	}
 
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     parent.SchoolID,
+			ActorID:      parent.ID,
+			ActorRole:    parent.Role,
+			Action:       "parent_link.bind",
+			ResourceType: "parent_student_link",
+			ResourceID:   parent.ID + ":" + rec.StudentUserID,
+			BeforeSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": rec.StudentUserID,
+				"linked":        false,
+			},
+			AfterSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": rec.StudentUserID,
+				"relationship":  validRel,
+				"linked":        true,
+				"linkedAt":      repository.FormatISO(now),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+
 	children, err := s.authRepo.ListLinkedChildren(ctx, parent.ID)
 	if err != nil {
 		return nil, err
@@ -740,7 +872,43 @@ func (s *AuthService) UpdateParentChildRelationship(ctx context.Context, parent 
 	if !linked {
 		return apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
 	}
-	return s.authRepo.UpdateParentChildRelationship(ctx, parent.ID, studentID, relationship)
+	prevRel := ""
+	if children, listErr := s.authRepo.ListLinkedChildren(ctx, parent.ID); listErr == nil {
+		for _, ch := range children {
+			if ch.StudentID == studentID {
+				prevRel = ch.Relationship
+				break
+			}
+		}
+	}
+	if err := s.authRepo.UpdateParentChildRelationship(ctx, parent.ID, studentID, relationship); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     parent.SchoolID,
+			ActorID:      parent.ID,
+			ActorRole:    parent.Role,
+			Action:       "parent_link.update_relationship",
+			ResourceType: "parent_student_link",
+			ResourceID:   parent.ID + ":" + studentID,
+			BeforeSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": studentID,
+				"relationship":  prevRel,
+				"linked":        true,
+			},
+			AfterSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": studentID,
+				"relationship":  relationship,
+				"linked":        true,
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *AuthService) UnlinkParentChild(ctx context.Context, parent *auth.AuthUser, studentID string) error {
@@ -754,5 +922,40 @@ func (s *AuthService) UnlinkParentChild(ctx context.Context, parent *auth.AuthUs
 	if !linked {
 		return apierror.Forbidden("FORBIDDEN", "You are not linked to this student")
 	}
-	return s.authRepo.UnlinkParentChild(ctx, parent.ID, studentID)
+	prevRel := ""
+	if children, listErr := s.authRepo.ListLinkedChildren(ctx, parent.ID); listErr == nil {
+		for _, ch := range children {
+			if ch.StudentID == studentID {
+				prevRel = ch.Relationship
+				break
+			}
+		}
+	}
+	if err := s.authRepo.UnlinkParentChild(ctx, parent.ID, studentID); err != nil {
+		return err
+	}
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     parent.SchoolID,
+			ActorID:      parent.ID,
+			ActorRole:    parent.Role,
+			Action:       "parent_link.unlink",
+			ResourceType: "parent_student_link",
+			ResourceID:   parent.ID + ":" + studentID,
+			BeforeSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": studentID,
+				"relationship":  prevRel,
+				"linked":        true,
+			},
+			AfterSnapshot: map[string]any{
+				"parentUserId":  parent.ID,
+				"studentUserId": studentID,
+				"linked":        false,
+			},
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
