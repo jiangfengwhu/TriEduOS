@@ -316,26 +316,29 @@ export function StudentWorkspace({
 
       {/* Compact Motivational Header (Overview only) vs Lightweight Sub-Page Header */}
       {isOverview ? (
-        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--student-soft-border)] bg-white px-5 py-4 shadow-2xs sm:px-6">
+        <section
+          data-testid="student-overview-header"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-4 shadow-2xs sm:px-6"
+        >
           {/* Left: Personalized Warm Greeting + Streak & Mastery Badges */}
           <div className="space-y-2.5">
-            <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+            <h1 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
               {greetingPrefix}
               {locale === "en" ? ", " : "，"}
               {studentDisplayName} · {t.student.greetingEncourage}
             </h1>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 tabular-nums">
-                <Flame className="h-3.5 w-3.5 text-amber-600" />
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-1 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums">
+                <Flame className="h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />
                 {t.student.streakLabel.replace("{days}", String(motivational.streakDays))}
               </span>
               {motivational.badges.map((badge, idx) => (
                 <span
                   key={badge}
-                  className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${
+                  className={`inline-flex items-center rounded-full border px-2.5 py-1 text-xs font-medium ${
                     idx === 0
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-slate-100 text-slate-700"
+                      ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                   }`}
                 >
                   {badge}
@@ -370,13 +373,15 @@ export function StudentWorkspace({
                     className="transition-all duration-300"
                   />
                 </svg>
-                <span className="absolute text-xs font-bold text-emerald-700 tabular-nums">
+                <span className="absolute text-xs font-bold text-[var(--role-soft-ink)] tabular-nums">
                   {motivational.doneGoal}/{motivational.totalGoal}
                 </span>
               </div>
               <div>
-                <p className="text-xs font-medium text-slate-500">{t.student.dailyGoalLabel}</p>
-                <p className="text-sm font-bold text-slate-900 tabular-nums">
+                <p className="text-xs font-medium text-[var(--ink-muted)]">
+                  {t.student.dailyGoalLabel}
+                </p>
+                <p className="text-sm font-bold text-[var(--ink-primary)] tabular-nums">
                   {t.student.dailyGoalCompleted
                     .replace("{done}", String(motivational.doneGoal))
                     .replace("{total}", String(motivational.totalGoal))}
@@ -384,18 +389,18 @@ export function StudentWorkspace({
               </div>
             </div>
 
-            <div className="hidden h-8 w-px bg-[var(--student-soft-border)] sm:block" />
+            <div className="hidden h-8 w-px bg-[var(--surface-border)] sm:block" />
 
             <div className="flex items-center gap-5">
               <div>
-                <p className="text-xs text-slate-500">{t.student.statCourses}</p>
-                <p className="text-lg font-bold text-slate-900 tabular-nums">
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.statCourses}</p>
+                <p className="text-lg font-bold text-[var(--ink-primary)] tabular-nums">
                   {dashboard.stats.primaryCount}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-slate-500">{t.student.statAvgScore}</p>
-                <p className="text-lg font-bold text-emerald-700 tabular-nums">
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.statAvgScore}</p>
+                <p className="text-lg font-bold text-[var(--role-soft-ink)] tabular-nums">
                   {dashboard.stats.tertiaryValue}
                 </p>
               </div>
@@ -403,20 +408,23 @@ export function StudentWorkspace({
           </div>
         </section>
       ) : (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-white px-5 py-3 shadow-2xs">
+        <section
+          data-testid="student-subpage-header"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+        >
           <div className="flex items-center gap-2.5">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
               <Sparkles className="h-4 w-4" />
             </span>
-            <h1 className="text-sm font-bold tracking-tight text-slate-900 sm:text-base">
+            <h1 className="text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
               {subTabTitle[activeTab] ?? t.student.welcomeTitle}
             </h1>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-amber-800">
+            <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[var(--tone-warning-ink)]">
               {t.student.statPendingHomework}: {pendingCount}
             </span>
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-emerald-700">
+            <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[var(--role-soft-ink)]">
               {t.student.statAvgScore}: {dashboard.stats.tertiaryValue}
             </span>
           </div>
