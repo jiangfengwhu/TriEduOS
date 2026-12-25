@@ -936,11 +936,13 @@ export function deleteTimetableSlot(slotId: string): Promise<{ deleted: boolean 
 
 export function listSchoolTimetable(params?: {
   classId?: string;
+  teacherUserId?: string;
   teacherName?: string;
   room?: string;
 }): Promise<{ slots: TimetableSlot[]; teachers: string[]; rooms: string[] }> {
   const qs = new URLSearchParams();
   if (params?.classId) qs.set("classId", params.classId);
+  if (params?.teacherUserId) qs.set("teacherUserId", params.teacherUserId);
   if (params?.teacherName) qs.set("teacherName", params.teacherName);
   if (params?.room) qs.set("room", params.room);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";

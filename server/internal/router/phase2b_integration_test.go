@@ -557,3 +557,95 @@ func TestPhase2B_Domain4_AnnouncementsRemindCooldownMessagingRecallAndParentHub(
 		t.Fatalf("notifications read-all failed (%d): %s", readAll.Code, readAll.Body.String())
 	}
 }
+
+func TestPhase2B_Domain5_SchoolTimetableFacetsAndFilters(t *testing.T) {
+	env := setupPhase2AEnv(t)
+	teacherTok, teacherID := env.loginDemo(t, "teacher@triedu.cn", "TriEdu2026!")
+
+	// 1. Create slots via bulk save (exercises batch ownership check + ListSlotsByIDs post-save lookup)
+	bulkRec := env.doJSON(http.MethodPost, "/api/school/timetable/bulk", map[string]any{
+		"replaceClassIds": []string{"cls_mid_8a"},
+		"slots": []map[string]any{
+			{
+				"classId":       "cls_mid_8a",
+				"teacherUserId": teacherID,
+				"dayOfWeek":     "Mon",
+				"periodLabel":   "第1节",
+				"startTime":     "08:00",
+				"endTime":       "08:45",
+				"subject":       "数学",
+				"room":          "教学楼301",
+			},
+			{
+				"classId":       "cls_mid_8a",
+				"teacherUserId": teacherID,
+				"dayOfWeek":     "Tue",
+				"periodLabel":   "第2节",
+				"startTime":     "08:55",
+				"endTime":       "09:40",
+				"subject":       "数学",
+				"room":          "教学楼302",
+			},
+		},
+	}, teacherTok)
+	if bulkRec.Code != http.StatusCreated {
+		t.Fatalf("bulk save timetable failed (%d): %s", bulkRec.Code, bulkRec.Body.String())
+	}
+	bulkBody := decodeBody(t, bulkRec.Body.Bytes())
+	if int(bulkBody["savedCount"].(float64)) != 2 {
+		t.Fatalf("expected savedCount=2, got %+v", bulkBody)
+	}
+
+	// 2. Unfiltered GET /api/school/timetable returns non-null slots, teachers, rooms arrays
+	allRec := env.doJSON(http.MethodGet, "/api/school/timetable", nil, teacherTok)
+	if allRec.Code != http.StatusOK {
+		t.Fatalf("list school timetable failed (%d): %s", allRec.Code, allRec.Body.String())
+	}
+	allBody := decodeBody(t, allRec.Body.Bytes())
+	slots, okSlots := allBody["slots"].([]any)
+	teachers, okTeachers := allBody["teachers"].([]any)
+	rooms, okRooms := allBody["rooms"].([]any)
+	if !okSlots || !okTeachers || !okRooms {
+		t.Fatalf("expected slots, teachers, rooms arrays in response: %s", allRec.Body.String())
+	}
+	if len(slots) < 2 || len(teachers) == 0 || len(rooms) < 2 {
+		t.Fatalf("expected populated slots/teachers/rooms, got %s", allRec.Body.String())
+	}
+
+	// 3. Filter by teacherUserId
+	byIDRec := env.doJSON(http.MethodGet, "/api/school/timetable?teacherUserId="+teacherID, nil, teacherTok)
+	if byIDRec.Code != http.StatusOK {
+		t.Fatalf("list school timetable by teacherUserId failed (%d): %s", byIDRec.Code, byIDRec.Body.String())
+	}
+	byIDBody := decodeBody(t, byIDRec.Body.Bytes())
+	if len(byIDBody["slots"].([]any)) < 2 {
+		t.Fatalf("expected >=2 slots for teacherUserId=%s, got %s", teacherID, byIDRec.Body.String())
+	}
+
+	// 4. Filter by teacherName (using first returned teacher label)
+	firstTeacher, _ := teachers[0].(string)
+	byNameRec := env.doJSON(http.MethodGet, "/api/school/timetable?teacherName="+firstTeacher, nil, teacherTok)
+	if byNameRec.Code != http.StatusOK {
+		t.Fatalf("list school timetable by teacherName failed (%d): %s", byNameRec.Code, byNameRec.Body.String())
+	}
+	byNameBody := decodeBody(t, byNameRec.Body.Bytes())
+	if len(byNameBody["slots"].([]any)) == 0 {
+		t.Fatalf("expected slots for teacherName=%s, got %s", firstTeacher, byNameRec.Body.String())
+	}
+
+	// 5. Filter yielding empty result still returns non-null [] arrays
+	emptyRec := env.doJSON(http.MethodGet, "/api/school/timetable?teacherName=__nonexistent_teacher__", nil, teacherTok)
+	if emptyRec.Code != http.StatusOK {
+		t.Fatalf("empty school timetable query failed (%d): %s", emptyRec.Code, emptyRec.Body.String())
+	}
+	emptyBody := decodeBody(t, emptyRec.Body.Bytes())
+	if _, ok := emptyBody["slots"].([]any); !ok {
+		t.Fatalf("expected slots=[] on empty result, got %s", emptyRec.Body.String())
+	}
+	if _, ok := emptyBody["teachers"].([]any); !ok {
+		t.Fatalf("expected teachers=[] on empty result, got %s", emptyRec.Body.String())
+	}
+	if _, ok := emptyBody["rooms"].([]any); !ok {
+		t.Fatalf("expected rooms=[] on empty result, got %s", emptyRec.Body.String())
+	}
+}

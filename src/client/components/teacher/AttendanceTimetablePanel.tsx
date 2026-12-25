@@ -58,6 +58,13 @@ import {
   updateTimetableSlot,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  buildBulkOverwritePreview,
+  buildDefaultAutoScheduleConfigs,
+  normalizeSchoolTimetableResponse,
+  type AutoScheduleClassConfig,
+  type BulkOverwritePreview,
+} from "../../lib/timetable-utils";
 import type { TimetableWorkerResponse } from "../../workers/timetable-solver.worker";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -329,9 +336,10 @@ export function AttendanceTimetablePanel({
   const [csvFeedback, setCsvFeedback] = useState<string | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
 
-  // Loop 7: Smart Auto-Schedule Web Worker & YALPS Modal State
+  // Loop 7: Smart Auto-Schedule Web Worker & Quota Modal State
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [autoPeriodsPerDay, setAutoPeriodsPerDay] = useState<number>(6);
+  const [autoConfigs, setAutoConfigs] = useState<AutoScheduleClassConfig[]>([]);
   const [autoRunning, setAutoRunning] = useState(false);
   const [autoProgress, setAutoProgress] = useState<AutoScheduleProgress | null>(null);
   const [autoResult, setAutoResult] = useState<AutoScheduleResult | null>(null);
@@ -340,6 +348,24 @@ export function AttendanceTimetablePanel({
   const [autoError, setAutoError] = useState<string | null>(null);
   const [yalpsLoading, setYalpsLoading] = useState(false);
   const [yalpsResult, setYalpsResult] = useState<TeacherQuotaAllocationResult | null>(null);
+  const [bulkConfirm, setBulkConfirm] = useState<{
+    source: "auto" | "csv";
+    payload: {
+      replaceClassIds: string[];
+      slots: Array<{
+        classId: string;
+        teacherUserId?: string;
+        dayOfWeek: DayOfWeek;
+        periodLabel: string;
+        startTime: string;
+        endTime: string;
+        subject: string;
+        room: string;
+        note: string;
+      }>;
+    };
+    preview: BulkOverwritePreview;
+  } | null>(null);
   const workerRef = useRef<Worker | null>(null);
 
   useEffect(() => {
@@ -371,15 +397,25 @@ export function AttendanceTimetablePanel({
         selectedClassId ? listClassTimetable(selectedClassId) : Promise.resolve({ slots: [] }),
         listSchoolTimetable().catch(() => ({ slots: [] as TimetableSlot[], teachers: [] as string[], rooms: [] as string[] })),
       ]);
-      setSlots(classRes.slots);
-      setSchoolSlots(schoolRes.slots.length > 0 ? schoolRes.slots : classRes.slots);
-      setSchoolTeachers(schoolRes.teachers);
-      setSchoolRooms(schoolRes.rooms);
-      if (schoolRes.teachers.length > 0) {
-        setSelectedTeacherView((prev) => (prev && schoolRes.teachers.includes(prev) ? prev : schoolRes.teachers[0]));
+      const safeClassSlots = Array.isArray(classRes?.slots) ? classRes.slots : [];
+      const normalizedSchool = normalizeSchoolTimetableResponse(schoolRes);
+      setSlots(safeClassSlots);
+      setSchoolSlots(normalizedSchool.slots.length > 0 ? normalizedSchool.slots : safeClassSlots);
+      setSchoolTeachers(normalizedSchool.teachers);
+      setSchoolRooms(normalizedSchool.rooms);
+      if (normalizedSchool.teachers.length > 0) {
+        setSelectedTeacherView((prev) =>
+          prev && normalizedSchool.teachers.includes(prev) ? prev : normalizedSchool.teachers[0],
+        );
+      } else {
+        setSelectedTeacherView("");
       }
-      if (schoolRes.rooms.length > 0) {
-        setSelectedRoomView((prev) => (prev && schoolRes.rooms.includes(prev) ? prev : schoolRes.rooms[0]));
+      if (normalizedSchool.rooms.length > 0) {
+        setSelectedRoomView((prev) =>
+          prev && normalizedSchool.rooms.includes(prev) ? prev : normalizedSchool.rooms[0],
+        );
+      } else {
+        setSelectedRoomView("");
       }
     } catch (err) {
       setTtError(getLocalizedErrorMessage(err, t));
@@ -516,7 +552,26 @@ export function AttendanceTimetablePanel({
     }
   }
 
-  async function handleImportTimetableCsv() {
+  function openAutoScheduleModal() {
+    setAutoError(null);
+    setAutoSavedMsg(null);
+    setAutoResult(null);
+    setAutoProgress(null);
+    setYalpsResult(null);
+    setAutoConfigs(buildDefaultAutoScheduleConfigs(classes, schoolSlots, autoPeriodsPerDay, pick));
+    setAutoModalOpen(true);
+  }
+
+  function updateAutoConfig(
+    classId: string,
+    patch: Partial<Omit<AutoScheduleClassConfig, "classId" | "className">>,
+  ) {
+    setAutoConfigs((prev) =>
+      prev.map((item) => (item.classId === classId ? { ...item, ...patch } : item)),
+    );
+  }
+
+  function handleImportTimetableCsv() {
     const lines = csvText
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -525,39 +580,49 @@ export function AttendanceTimetablePanel({
       setCsvError(t.loop7.csvEmptyError);
       return;
     }
-    setCsvImporting(true);
     setCsvError(null);
     setCsvFeedback(null);
-    try {
-      const parsedSlots = lines.map((line) => {
-        const cols = line.split(",").map((c) => c.trim());
-        const [rawClassId, rawDay, rawPeriod, rawStart, rawEnd, rawSubject, rawRoom] = cols;
-        return {
-          classId: rawClassId || selectedClassId,
-          dayOfWeek: (DAYS_ORDER.includes(rawDay as DayOfWeek) ? rawDay : "Mon") as DayOfWeek,
-          periodLabel: rawPeriod || "",
-          startTime: rawStart || "08:00",
-          endTime: rawEnd || "08:45",
-          subject: rawSubject || activeClass?.subject || "General",
-          room: rawRoom || "",
-          note: "",
-        };
-      });
-      const res = await bulkSaveSchoolTimetable({
-        replaceClassIds: Array.from(new Set(parsedSlots.map((s) => s.classId))),
+    const parsedSlots = lines.map((line) => {
+      const cols = line.split(",").map((c) => c.trim());
+      const [rawClassId, rawDay, rawPeriod, rawStart, rawEnd, rawSubject, rawRoom] = cols;
+      const targetClassId = rawClassId || selectedClassId;
+      const targetClass = classes.find((c) => c.id === targetClassId);
+      return {
+        classId: targetClassId,
+        teacherUserId: targetClass?.homeroomTeacherId ?? "",
+        dayOfWeek: (DAYS_ORDER.includes(rawDay as DayOfWeek) ? rawDay : "Mon") as DayOfWeek,
+        periodLabel: rawPeriod || "",
+        startTime: rawStart || "08:00",
+        endTime: rawEnd || "08:45",
+        subject: rawSubject || targetClass?.subject || activeClass?.subject || "",
+        room: rawRoom || "",
+        note: "",
+      };
+    });
+    const replaceClassIds = Array.from(new Set(parsedSlots.map((s) => s.classId).filter(Boolean)));
+    const preview = buildBulkOverwritePreview(
+      schoolSlots,
+      parsedSlots,
+      replaceClassIds,
+      classes,
+      pick,
+    );
+    setBulkConfirm({
+      source: "csv",
+      payload: {
+        replaceClassIds,
         slots: parsedSlots,
-      });
-      setCsvFeedback(t.loop7.timetableCsvImportSuccess.replace("{count}", String(res.savedCount)));
-      await loadTimetable();
-    } catch (err) {
-      setCsvError(getLocalizedErrorMessage(err, t));
-    } finally {
-      setCsvImporting(false);
-    }
+      },
+      preview,
+    });
   }
 
   function handleRunAutoSchedule() {
-    if (classes.length === 0) return;
+    const activeConfigs = autoConfigs.filter((cfg) => cfg.enabled && cfg.subject.trim().length > 0);
+    if (activeConfigs.length === 0) {
+      setAutoError(t.loop7.autoScheduleSelectAtLeastOne);
+      return;
+    }
     workerRef.current?.terminate();
     setAutoRunning(true);
     setAutoResult(null);
@@ -566,13 +631,14 @@ export function AttendanceTimetablePanel({
     setAutoError(null);
 
     const periods = DEFAULT_PERIOD_TEMPLATES.slice(0, Math.max(4, Math.min(6, autoPeriodsPerDay)));
-    const demands = classes.map((cls, idx) => ({
-      classId: cls.id,
-      className: pick(cls.className, cls.classNameEn),
-      subject: cls.subject || "Math",
-      teacherUserId: cls.homeroomTeacherId ?? `teacher-${idx}`,
-      room: `Room-${101 + idx}`,
-      weeklyPeriods: Math.min(5, Math.max(2, Math.floor(periods.length / 2) + 1)),
+    const demands = activeConfigs.map((cfg) => ({
+      classId: cfg.classId,
+      className: cfg.className,
+      subject: cfg.subject.trim(),
+      teacherUserId: cfg.teacherUserId.trim() || cfg.classId,
+      teacherName: cfg.teacherLabel.trim() || undefined,
+      room: cfg.room.trim(),
+      weeklyPeriods: Math.min(periods.length * 5, Math.max(1, cfg.weeklyPeriods)),
     }));
 
     const input: AutoScheduleInput = {
@@ -619,24 +685,28 @@ export function AttendanceTimetablePanel({
   }
 
   async function handleRunYalpsQuota() {
-    if (classes.length === 0) return;
+    const activeConfigs = autoConfigs.filter((cfg) => cfg.enabled && cfg.subject.trim().length > 0);
+    if (activeConfigs.length === 0) {
+      setAutoError(t.loop7.autoScheduleSelectAtLeastOne);
+      return;
+    }
     setYalpsLoading(true);
     setAutoError(null);
     try {
       const uniqueTeachers = Array.from(
         new Map(
-          classes.map((cls, idx) => {
-            const tid = cls.homeroomTeacherId ?? `teacher-${idx}`;
+          activeConfigs.map((cfg) => {
+            const tid = cfg.teacherUserId.trim() || cfg.classId;
             return [
               tid,
               {
                 teacherId: tid,
-                teacherName: tid,
+                teacherName: cfg.teacherLabel.trim() || tid,
                 preferredSubjects: Array.from(
                   new Set(
-                    classes
-                      .filter((c) => (c.homeroomTeacherId ?? `teacher-${idx}`) === tid)
-                      .map((c) => c.subject || "General"),
+                    activeConfigs
+                      .filter((c) => (c.teacherUserId.trim() || c.classId) === tid)
+                      .map((c) => c.subject.trim()),
                   ),
                 ),
                 maxWeeklyPeriods: 20,
@@ -648,12 +718,15 @@ export function AttendanceTimetablePanel({
       const allTeacherIds = uniqueTeachers.map((item) => item.teacherId);
       const res = await allocateTeacherQuotas({
         teachers: uniqueTeachers,
-        requirements: classes.map((cls) => ({
-          classId: cls.id,
-          subject: cls.subject || "General",
-          weeklyPeriods: 4,
-          eligibleTeacherIds: cls.homeroomTeacherId ? [cls.homeroomTeacherId] : allTeacherIds,
-        })),
+        requirements: activeConfigs.map((cfg) => {
+          const tid = cfg.teacherUserId.trim();
+          return {
+            classId: cfg.classId,
+            subject: cfg.subject.trim(),
+            weeklyPeriods: Math.max(1, cfg.weeklyPeriods),
+            eligibleTeacherIds: tid ? [tid] : allTeacherIds,
+          };
+        }),
       });
       setYalpsResult(res);
     } catch (err) {
@@ -663,34 +736,82 @@ export function AttendanceTimetablePanel({
     }
   }
 
-  async function handleSaveAutoSchedule() {
+  function handleSaveAutoSchedule() {
     if (!autoResult || autoResult.slots.length === 0) return;
-    setAutoSaving(true);
     setAutoError(null);
     setAutoSavedMsg(null);
-    try {
-      const replaceClassIds = Array.from(new Set(autoResult.slots.map((s) => s.classId)));
-      const res = await bulkSaveSchoolTimetable({
+    const replaceClassIds = Array.from(new Set(autoResult.slots.map((s) => s.classId)));
+    const payloadSlots = autoResult.slots.map((s) => ({
+      classId: s.classId,
+      teacherUserId: s.teacherUserId || undefined,
+      dayOfWeek: s.dayOfWeek,
+      periodLabel: s.periodLabel || "",
+      startTime: s.startTime,
+      endTime: s.endTime,
+      subject: s.subject,
+      room: s.room || "",
+      note: s.note || "",
+    }));
+    const preview = buildBulkOverwritePreview(
+      schoolSlots,
+      autoResult.slots,
+      replaceClassIds,
+      classes,
+      pick,
+    );
+    setBulkConfirm({
+      source: "auto",
+      payload: {
         replaceClassIds,
-        slots: autoResult.slots.map((s) => ({
-          classId: s.classId,
-          dayOfWeek: s.dayOfWeek,
-          periodLabel: s.periodLabel || "",
-          startTime: s.startTime,
-          endTime: s.endTime,
-          subject: s.subject,
-          room: s.room || "",
-          note: s.note || "",
-        })),
-      });
-      setAutoSavedMsg(t.loop7.autoScheduleSaved.replace("{count}", String(res.savedCount)));
+        slots: payloadSlots,
+      },
+      preview,
+    });
+  }
+
+  async function handleConfirmBulkOverwrite() {
+    if (!bulkConfirm) return;
+    const { source, payload } = bulkConfirm;
+    if (source === "auto") {
+      setAutoSaving(true);
+      setAutoError(null);
+      setAutoSavedMsg(null);
+    } else {
+      setCsvImporting(true);
+      setCsvError(null);
+      setCsvFeedback(null);
+    }
+    try {
+      const res = await bulkSaveSchoolTimetable(payload);
+      setBulkConfirm(null);
+      if (source === "auto") {
+        setAutoSavedMsg(t.loop7.autoScheduleSaved.replace("{count}", String(res.savedCount)));
+      } else {
+        setCsvFeedback(t.loop7.timetableCsvImportSuccess.replace("{count}", String(res.savedCount)));
+      }
       await loadTimetable();
     } catch (err) {
-      setAutoError(getLocalizedErrorMessage(err, t));
+      setBulkConfirm(null);
+      const msg = getLocalizedErrorMessage(err, t);
+      if (source === "auto") {
+        setAutoError(msg);
+      } else {
+        setCsvError(msg);
+      }
     } finally {
-      setAutoSaving(false);
+      if (source === "auto") {
+        setAutoSaving(false);
+      } else {
+        setCsvImporting(false);
+      }
     }
   }
+
+  const formatQuotaStatus = (status: string): string => {
+    if (status === "optimal") return t.loop7.quotaStatusOptimal;
+    if (status === "feasible") return t.loop7.quotaStatusFeasible;
+    return t.loop7.quotaStatusInfeasible;
+  };
 
   async function handleDeleteSlot(slotId: string) {
     const ok = await confirm({
@@ -1281,35 +1402,45 @@ export function AttendanceTimetablePanel({
                 </button>
               </div>
 
-              {timetableViewMode === "teacher" && schoolTeachers.length > 0 && (
-                <select
-                  value={selectedTeacherView}
-                  onChange={(e) => setSelectedTeacherView(e.target.value)}
-                  aria-label={t.loop7.selectTeacherView}
-                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
-                >
-                  {schoolTeachers.map((teacher) => (
-                    <option key={teacher} value={teacher}>
-                      {teacher}
-                    </option>
-                  ))}
-                </select>
-              )}
+              {timetableViewMode === "teacher" &&
+                (schoolTeachers.length > 0 ? (
+                  <select
+                    value={selectedTeacherView}
+                    onChange={(e) => setSelectedTeacherView(e.target.value)}
+                    aria-label={t.loop7.selectTeacherView}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+                  >
+                    {schoolTeachers.map((teacher) => (
+                      <option key={teacher} value={teacher}>
+                        {teacher}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs text-slate-500">
+                    {t.loop7.emptyTeacherView}
+                  </span>
+                ))}
 
-              {timetableViewMode === "room" && schoolRooms.length > 0 && (
-                <select
-                  value={selectedRoomView}
-                  onChange={(e) => setSelectedRoomView(e.target.value)}
-                  aria-label={t.loop7.selectRoomView}
-                  className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
-                >
-                  {schoolRooms.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-              )}
+              {timetableViewMode === "room" &&
+                (schoolRooms.length > 0 ? (
+                  <select
+                    value={selectedRoomView}
+                    onChange={(e) => setSelectedRoomView(e.target.value)}
+                    aria-label={t.loop7.selectRoomView}
+                    className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700"
+                  >
+                    {schoolRooms.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="rounded-xl bg-slate-100 px-3 py-1.5 text-xs text-slate-500">
+                    {t.loop7.emptyRoomView}
+                  </span>
+                ))}
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -1327,11 +1458,7 @@ export function AttendanceTimetablePanel({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setAutoError(null);
-                  setAutoSavedMsg(null);
-                  setAutoModalOpen(true);
-                }}
+                onClick={openAutoScheduleModal}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
               >
                 <Sparkles className="h-3.5 w-3.5" />
@@ -1700,9 +1827,12 @@ export function AttendanceTimetablePanel({
                 <button
                   type="button"
                   onClick={() => {
-                    const sampleClassId = selectedClassId || classes[0]?.id || "class-1";
+                    const sampleClass = activeClass ?? classes[0];
+                    const sampleClassId = sampleClass?.id || selectedClassId || "";
+                    const sampleSubject = sampleClass?.subject || t.teacher.subjectPlaceholder;
+                    const sampleRoom = schoolRooms[0] || "";
                     setCsvText(
-                      `classId,dayOfWeek,periodLabel,startTime,endTime,subject,room\n${sampleClassId},Mon,P1,08:00,08:45,Math,Room-101\n${sampleClassId},Tue,P2,08:55,09:40,English,Room-101`,
+                      `classId,dayOfWeek,periodLabel,startTime,endTime,subject,room\n${sampleClassId},Mon,第1节,08:00,08:45,${sampleSubject},${sampleRoom}\n${sampleClassId},Tue,第2节,08:55,09:40,${sampleSubject},${sampleRoom}`,
                     );
                   }}
                   className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
@@ -1737,7 +1867,7 @@ export function AttendanceTimetablePanel({
                 <button
                   type="button"
                   disabled={csvImporting || !csvText.trim()}
-                  onClick={() => void handleImportTimetableCsv()}
+                  onClick={handleImportTimetableCsv}
                   className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                 >
                   {csvImporting ? t.common.loading : t.loop7.timetableCsvImportConfirm}
@@ -1746,13 +1876,13 @@ export function AttendanceTimetablePanel({
             </div>
           </Dialog>
 
-          {/* Loop 7: Smart Auto-Schedule (Web Worker + HardSoftScore + YALPS) Modal */}
+          {/* Smart Timetable Assistant Modal */}
           <Dialog
             open={autoModalOpen}
             onClose={() => setAutoModalOpen(false)}
             variant="modal"
             ariaLabel={t.loop7.autoScheduleTitle}
-            panelClassName="w-full max-w-xl rounded-2xl bg-white p-5 shadow-2xl"
+            panelClassName="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-2xl"
           >
             <div className="space-y-4">
               <div className="flex items-start justify-between gap-2">
@@ -1775,7 +1905,9 @@ export function AttendanceTimetablePanel({
               <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
                 <div>
                   <span className="text-slate-500">{t.loop7.autoScheduleClassCount}</span>
-                  <p className="mt-0.5 text-sm font-bold text-slate-900">{classes.length}</p>
+                  <p className="mt-0.5 text-sm font-bold text-slate-900">
+                    {autoConfigs.filter((c) => c.enabled).length} / {classes.length}
+                  </p>
                 </div>
                 <div>
                   <label className="block text-slate-500">
@@ -1792,6 +1924,102 @@ export function AttendanceTimetablePanel({
                   </select>
                 </div>
               </div>
+
+              {/* Editable real class scheduling configuration */}
+              {autoConfigs.length > 0 && (
+                <div className="space-y-2">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      {t.loop7.autoScheduleConfigTitle}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{t.loop7.autoScheduleConfigHint}</p>
+                  </div>
+                  <div className="max-h-52 overflow-y-auto rounded-xl border border-slate-200">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="sticky top-0 bg-slate-50 text-[11px] text-slate-500">
+                        <tr className="border-b border-slate-200">
+                          <th className="px-2.5 py-1.5 font-semibold">{t.loop7.autoScheduleColClass}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t.loop7.autoScheduleColSubject}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t.loop7.autoScheduleColTeacher}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t.loop7.autoScheduleColRoom}</th>
+                          <th className="px-2 py-1.5 font-semibold">{t.loop7.autoScheduleColWeeklyPeriods}</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {autoConfigs.map((cfg) => (
+                          <tr key={cfg.classId} className={cfg.enabled ? "" : "opacity-50"}>
+                            <td className="px-2.5 py-1.5">
+                              <label className="inline-flex items-center gap-1.5 font-medium text-slate-800">
+                                <input
+                                  type="checkbox"
+                                  checked={cfg.enabled}
+                                  onChange={(e) =>
+                                    updateAutoConfig(cfg.classId, { enabled: e.target.checked })
+                                  }
+                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                />
+                                <span className="truncate max-w-[110px]" title={cfg.className}>
+                                  {cfg.className}
+                                </span>
+                              </label>
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={cfg.subject}
+                                disabled={!cfg.enabled}
+                                onChange={(e) =>
+                                  updateAutoConfig(cfg.classId, { subject: e.target.value })
+                                }
+                                placeholder={t.loop7.autoScheduleSubjectPlaceholder}
+                                className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                              />
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <span
+                                className="block max-w-[96px] truncate text-slate-600"
+                                title={cfg.teacherLabel || cfg.teacherUserId}
+                              >
+                                {cfg.teacherLabel || cfg.teacherUserId || "-"}
+                              </span>
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <input
+                                type="text"
+                                value={cfg.room}
+                                disabled={!cfg.enabled}
+                                onChange={(e) =>
+                                  updateAutoConfig(cfg.classId, { room: e.target.value })
+                                }
+                                placeholder={t.loop7.autoScheduleRoomPlaceholder}
+                                className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs text-slate-800"
+                              />
+                            </td>
+                            <td className="px-2 py-1.5">
+                              <select
+                                value={cfg.weeklyPeriods}
+                                disabled={!cfg.enabled}
+                                onChange={(e) =>
+                                  updateAutoConfig(cfg.classId, {
+                                    weeklyPeriods: Number(e.target.value),
+                                  })
+                                }
+                                className="w-16 rounded-lg border border-slate-200 bg-white px-1.5 py-1 text-xs font-medium text-slate-800"
+                              >
+                                {[1, 2, 3, 4, 5, 6].map((n) => (
+                                  <option key={n} value={n}>
+                                    {n}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1816,10 +2044,17 @@ export function AttendanceTimetablePanel({
               </div>
 
               {yalpsResult && (
-                <div className="rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-900">
-                  <span className="font-semibold">{t.loop7.yalpsQuotaResult}: </span>
+                <div
+                  className={`rounded-xl border px-3 py-2 text-xs ${
+                    yalpsResult.feasible
+                      ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                      : "border-amber-200 bg-amber-50/80 text-amber-900"
+                  }`}
+                >
                   <span>
-                    {yalpsResult.status} ({yalpsResult.assignments.length})
+                    {t.loop7.yalpsQuotaResult
+                      .replace("{status}", formatQuotaStatus(yalpsResult.status))
+                      .replace("{count}", String(yalpsResult.assignments.length))}
                   </span>
                 </div>
               )}
@@ -1829,17 +2064,22 @@ export function AttendanceTimetablePanel({
                   <p className="font-semibold text-indigo-700">
                     {autoProgress.phase === "construction"
                       ? t.loop7.autoSchedulePhaseConstruct
-                      : t.loop7.autoSchedulePhaseOptimize}{" "}
-                    (#{autoProgress.iteration})
+                      : t.loop7.autoSchedulePhaseOptimize}
                   </p>
-                  <div className="mt-1 flex gap-4 text-slate-600">
+                  <div className="mt-1 flex flex-wrap gap-4 text-slate-600">
                     <span>
-                      {t.loop7.autoScheduleHardScore}:{" "}
-                      <strong>{autoProgress.score.hardScore}</strong>
+                      {t.loop7.autoScheduleConflictCount.replace(
+                        "{count}",
+                        String(Math.abs(autoProgress.score.hardScore)),
+                      )}
                     </span>
                     <span>
                       {t.loop7.autoScheduleSoftScore}:{" "}
-                      <strong>{autoProgress.score.softScore}</strong>
+                      <strong>
+                        {autoProgress.score.softScore >= -5
+                          ? t.loop7.autoScheduleBalanceGood
+                          : t.loop7.autoScheduleBalanceFair}
+                      </strong>
                     </span>
                   </div>
                 </div>
@@ -1848,31 +2088,35 @@ export function AttendanceTimetablePanel({
               {autoResult && (
                 <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      {autoResult.finalScore.hardScore === 0 && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {autoResult.finalScore.hardScore === 0 ? (
                         <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
                           <CheckCircle2 className="h-3 w-3" />
                           {t.loop7.autoScheduleZeroConflictBadge}
                         </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-semibold text-white">
+                          <AlertTriangle className="h-3 w-3" />
+                          {t.loop7.autoScheduleConflictCount.replace(
+                            "{count}",
+                            String(Math.abs(autoResult.finalScore.hardScore)),
+                          )}
+                        </span>
                       )}
+                      <span className="inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        {autoResult.finalScore.softScore >= -5
+                          ? t.loop7.autoScheduleBalanceGood
+                          : t.loop7.autoScheduleBalanceFair}
+                      </span>
                       <span className="font-semibold text-slate-800">
-                        {autoResult.slots.length} slots
+                        {t.loop7.autoScheduleTotalSlots.replace(
+                          "{count}",
+                          String(autoResult.slots.length),
+                        )}
                       </span>
                     </div>
                     <span className="text-[11px] text-slate-500">
                       {t.loop7.autoScheduleElapsed}: {autoResult.durationMs}ms
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap gap-4 text-slate-700">
-                    <span>
-                      {t.loop7.autoScheduleHardScore}:{" "}
-                      <strong>{autoResult.finalScore.hardScore}</strong>
-                    </span>
-                    <span>
-                      {t.loop7.autoScheduleSoftScore}:{" "}
-                      <strong>
-                        {autoResult.initialScore.softScore} → {autoResult.finalScore.softScore}
-                      </strong>
                     </span>
                   </div>
                 </div>
@@ -1897,7 +2141,7 @@ export function AttendanceTimetablePanel({
                   <button
                     type="button"
                     disabled={autoSaving}
-                    onClick={() => void handleSaveAutoSchedule()}
+                    onClick={handleSaveAutoSchedule}
                     className="rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     {autoSaving ? t.loop7.autoScheduleSaving : t.loop7.autoScheduleSaveToDb}
@@ -1905,6 +2149,127 @@ export function AttendanceTimetablePanel({
                 )}
               </div>
             </div>
+          </Dialog>
+
+          {/* Batch Overwrite Diff Preview & Secondary Confirmation Modal */}
+          <Dialog
+            open={bulkConfirm !== null}
+            onClose={() => setBulkConfirm(null)}
+            variant="modal"
+            ariaLabel={t.loop7.bulkConfirmTitle}
+            panelClassName="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl"
+          >
+            {bulkConfirm && (
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2.5">
+                    <div className="mt-0.5 rounded-lg bg-amber-100 p-1.5 text-amber-700">
+                      <AlertTriangle className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">
+                        {t.loop7.bulkConfirmTitle}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-600">
+                        {bulkConfirm.source === "auto"
+                          ? t.loop7.bulkConfirmSubtitleAuto
+                          : t.loop7.bulkConfirmSubtitleCsv}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBulkConfirm(null)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-2.5 text-xs font-medium text-amber-900">
+                  {t.loop7.bulkConfirmTotalSummary
+                    .replace("{classes}", String(bulkConfirm.preview.affectedClasses.length))
+                    .replace("{existing}", String(bulkConfirm.preview.totalExistingCount))
+                    .replace("{incoming}", String(bulkConfirm.preview.totalIncomingCount))}
+                </div>
+
+                <div className="max-h-48 overflow-y-auto rounded-xl border border-slate-200">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead className="sticky top-0 bg-slate-50 text-[11px] text-slate-500">
+                      <tr className="border-b border-slate-200">
+                        <th className="px-3 py-2 font-semibold">
+                          {t.loop7.bulkConfirmAffectedClasses}
+                        </th>
+                        <th className="px-3 py-2 text-right font-semibold">
+                          {t.loop7.bulkConfirmExistingSlots}
+                        </th>
+                        <th className="px-3 py-2 text-right font-semibold">
+                          {t.loop7.bulkConfirmIncomingSlots}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {bulkConfirm.preview.affectedClasses.map((item) => (
+                        <tr key={item.classId}>
+                          <td className="px-3 py-2 font-medium text-slate-800">{item.className}</td>
+                          <td className="px-3 py-2 text-right tabular-nums text-amber-700">
+                            {item.existingCount}
+                          </td>
+                          <td className="px-3 py-2 text-right tabular-nums font-semibold text-emerald-700">
+                            {item.incomingCount}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {bulkConfirm.preview.conflicts.length === 0 ? (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>{t.loop7.bulkConfirmConflictOk}</span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-3 text-xs text-rose-800">
+                    <div className="flex items-center gap-1.5 font-semibold text-rose-700">
+                      <AlertTriangle className="h-4 w-4 shrink-0" />
+                      <span>
+                        {t.loop7.bulkConfirmConflictWarn.replace(
+                          "{count}",
+                          String(bulkConfirm.preview.conflicts.length),
+                        )}
+                      </span>
+                    </div>
+                    <ul className="mt-1.5 max-h-24 space-y-1 overflow-y-auto text-[11px]">
+                      {bulkConfirm.preview.conflicts.slice(0, 5).map((c, idx) => (
+                        <li key={`${c.type}-${idx}`}>{c.message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={autoSaving || csvImporting}
+                    onClick={() => setBulkConfirm(null)}
+                    className="rounded-xl border border-slate-200 px-3.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    {t.confirm.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={autoSaving || csvImporting}
+                    onClick={() => void handleConfirmBulkOverwrite()}
+                    className="rounded-xl bg-amber-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {autoSaving || csvImporting
+                      ? t.loop7.autoScheduleSaving
+                      : t.loop7.bulkConfirmActionBtn}
+                  </button>
+                </div>
+              </div>
+            )}
           </Dialog>
         </div>
       )}

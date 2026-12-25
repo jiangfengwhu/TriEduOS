@@ -122,7 +122,7 @@ func (r *TimetableRepository) ListClassTimetable(ctx context.Context, classID st
 
 func (r *TimetableRepository) ListSchoolTimetable(
 	ctx context.Context,
-	schoolID, classID, teacherUserID, room string,
+	schoolID, classID, teacherUserID, teacherName, room string,
 ) ([]TimetableSlot, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
@@ -141,6 +141,14 @@ func (r *TimetableRepository) ListSchoolTimetable(
 		args = append(args, teacherUserID)
 		argIdx++
 	}
+	if teacherName != "" {
+		conditions = append(conditions, fmt.Sprintf(
+			"(LOWER(COALESCE(u.display_name, '')) = LOWER($%d) OR LOWER(COALESCE(u.display_name_en, '')) = LOWER($%d) OR LOWER(ts.teacher_user_id) = LOWER($%d))",
+			argIdx, argIdx, argIdx,
+		))
+		args = append(args, teacherName)
+		argIdx++
+	}
 	if room != "" {
 		conditions = append(conditions, fmt.Sprintf("LOWER(ts.room) = LOWER($%d)", argIdx))
 		args = append(args, room)
@@ -155,6 +163,70 @@ func (r *TimetableRepository) ListSchoolTimetable(
 	defer rows.Close()
 
 	slots := make([]TimetableSlot, 0)
+	for rows.Next() {
+		s, err := scanTimetableSlotWithJoins(rows)
+		if err != nil {
+			return nil, err
+		}
+		slots = append(slots, *s)
+	}
+	return slots, rows.Err()
+}
+
+func (r *TimetableRepository) ListOwnedClassIDs(
+	ctx context.Context,
+	teacherUserID string,
+	classIDs []string,
+) ([]string, error) {
+	if len(classIDs) == 0 {
+		return make([]string, 0), nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1 AND id = ANY($2)`,
+		teacherUserID, classIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	owned := make([]string, 0, len(classIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		owned = append(owned, id)
+	}
+	return owned, rows.Err()
+}
+
+func (r *TimetableRepository) ListSlotsByIDs(
+	ctx context.Context,
+	schoolID string,
+	ids []string,
+) ([]TimetableSlot, error) {
+	if len(ids) == 0 {
+		return make([]TimetableSlot, 0), nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		timetableJoinSelect+` WHERE ts.school_id = $1 AND ts.id = ANY($2) ORDER BY ts.start_time ASC`,
+		schoolID, ids,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slots := make([]TimetableSlot, 0, len(ids))
 	for rows.Next() {
 		s, err := scanTimetableSlotWithJoins(rows)
 		if err != nil {
