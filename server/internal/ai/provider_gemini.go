@@ -1,12 +1,9 @@
 package ai
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -217,60 +214,41 @@ type geminiResponsePayload struct {
 	} `json:"usageMetadata"`
 }
 
-func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationResult, error) {
-	apiKey := strings.TrimSpace(req.APIKey)
+func (p *GeminiProvider) resolveParams(req ChatRequest) (apiKey, model, baseURL string, err error) {
+	apiKey = strings.TrimSpace(req.APIKey)
 	if apiKey == "" {
 		apiKey = p.apiKey
 	}
 	if apiKey == "" {
-		return InvocationResult{}, fmt.Errorf("GEMINI_API_KEY is not configured")
+		return "", "", "", fmt.Errorf("GEMINI_API_KEY is not configured")
 	}
-	model := strings.TrimSpace(req.Model)
+	model = strings.TrimSpace(req.Model)
 	if model == "" {
 		model = p.defaultModel
 	}
-	baseURL := p.baseURL
+	baseURL = p.baseURL
 	if strings.TrimSpace(req.BaseURL) != "" {
 		baseURL = NormalizeBaseURL(req.BaseURL)
 	}
+	return apiKey, model, baseURL, nil
+}
+
+func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationResult, error) {
+	apiKey, model, baseURL, err := p.resolveParams(req)
+	if err != nil {
+		return InvocationResult{}, err
+	}
 
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
-	payload, err := json.Marshal(p.buildRequestBody(req))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-
-	client := p.client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Gemini API error: %s", SanitizeSecret(err.Error(), apiKey))
-	}
-	defer resp.Body.Close()
-
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Gemini API error: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errText := SanitizeSecret(string(rawBody), apiKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("Gemini API error (%d): %s", resp.StatusCode, errText)
-	}
-
 	var data geminiResponsePayload
-	if err := json.Unmarshal(rawBody, &data); err != nil {
-		return InvocationResult{}, fmt.Errorf("Gemini API error: invalid JSON response")
+	if err := doAIJSONRequest(ctx, aiHTTPRequest{
+		Client:     p.client,
+		Endpoint:   endpoint,
+		Body:       p.buildRequestBody(req),
+		Secret:     apiKey,
+		ErrorLabel: "Gemini API error",
+	}, &data); err != nil {
+		return InvocationResult{}, err
 	}
 
 	var textParts []string
@@ -314,74 +292,30 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 }
 
 func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
-	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
-		apiKey = p.apiKey
-	}
-	if apiKey == "" {
-		return InvocationResult{}, fmt.Errorf("GEMINI_API_KEY is not configured")
-	}
-	model := strings.TrimSpace(req.Model)
-	if model == "" {
-		model = p.defaultModel
-	}
-	baseURL := p.baseURL
-	if strings.TrimSpace(req.BaseURL) != "" {
-		baseURL = NormalizeBaseURL(req.BaseURL)
+	apiKey, model, baseURL, err := p.resolveParams(req)
+	if err != nil {
+		return InvocationResult{}, err
 	}
 
 	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
-	payload, err := json.Marshal(p.buildRequestBody(req))
+	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
+		Client:     p.client,
+		Endpoint:   endpoint,
+		Body:       p.buildRequestBody(req),
+		Secret:     apiKey,
+		ErrorLabel: "Gemini API error",
+	})
 	if err != nil {
 		return InvocationResult{}, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-
-	client := p.client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Gemini API error: %s", SanitizeSecret(err.Error(), apiKey))
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		errText := SanitizeSecret(string(rawErr), apiKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("Gemini API error (%d): %s", resp.StatusCode, errText)
-	}
-
 	var sb strings.Builder
 	var pt, ct, tt int
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return InvocationResult{}, ctx.Err()
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		dataStr := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if dataStr == "" {
-			continue
-		}
+	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(dataStr string) {
 		var chunk geminiResponsePayload
 		if err := json.Unmarshal([]byte(dataStr), &chunk); err != nil {
-			continue
+			return
 		}
 		if chunk.UsageMetadata != nil {
 			pt = chunk.UsageMetadata.PromptTokenCount
@@ -398,9 +332,9 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 				}
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return InvocationResult{}, fmt.Errorf("Gemini stream error: %w", err)
+	})
+	if err != nil {
+		return InvocationResult{}, err
 	}
 
 	reply := strings.TrimSpace(sb.String())

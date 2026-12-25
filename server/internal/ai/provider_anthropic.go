@@ -1,12 +1,9 @@
 package ai
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -227,41 +224,6 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 		return InvocationResult{}, err
 	}
 
-	payload, err := json.Marshal(p.buildBody(req, model, false))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("x-api-key", apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-
-	client := p.client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Anthropic API error: %s", SanitizeSecret(err.Error(), apiKey))
-	}
-	defer resp.Body.Close()
-
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Anthropic API error: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errText := SanitizeSecret(string(rawBody), apiKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("Anthropic API error (%d): %s", resp.StatusCode, errText)
-	}
-
 	var data struct {
 		StopReason string `json:"stop_reason"`
 		Content    []struct {
@@ -276,8 +238,18 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 			OutputTokens int `json:"output_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(rawBody, &data); err != nil {
-		return InvocationResult{}, fmt.Errorf("Anthropic API error: invalid JSON response")
+	if err := doAIJSONRequest(ctx, aiHTTPRequest{
+		Client:   p.client,
+		Endpoint: endpoint,
+		Body:     p.buildBody(req, model, false),
+		Headers: map[string]string{
+			"x-api-key":         apiKey,
+			"anthropic-version": "2023-06-01",
+		},
+		Secret:     apiKey,
+		ErrorLabel: "Anthropic API error",
+	}, &data); err != nil {
+		return InvocationResult{}, err
 	}
 
 	var textParts []string
@@ -340,56 +312,25 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		return InvocationResult{}, err
 	}
 
-	payload, err := json.Marshal(p.buildBody(req, model, true))
+	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
+		Client:   p.client,
+		Endpoint: endpoint,
+		Body:     p.buildBody(req, model, true),
+		Headers: map[string]string{
+			"x-api-key":         apiKey,
+			"anthropic-version": "2023-06-01",
+		},
+		Secret:     apiKey,
+		ErrorLabel: "Anthropic API error",
+	})
 	if err != nil {
 		return InvocationResult{}, err
-	}
-
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Accept", "text/event-stream")
-	httpReq.Header.Set("x-api-key", apiKey)
-	httpReq.Header.Set("anthropic-version", "2023-06-01")
-
-	client := p.client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(httpReq)
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("Anthropic API error: %s", SanitizeSecret(err.Error(), apiKey))
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		errText := SanitizeSecret(string(rawErr), apiKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("Anthropic API error (%d): %s", resp.StatusCode, errText)
-	}
-
 	var sb strings.Builder
 	var inputTokens, outputTokens int
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return InvocationResult{}, ctx.Err()
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		dataStr := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if dataStr == "" {
-			continue
-		}
+	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(dataStr string) {
 		var evt struct {
 			Type  string `json:"type"`
 			Delta *struct {
@@ -406,7 +347,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(dataStr), &evt); err != nil {
-			continue
+			return
 		}
 		switch evt.Type {
 		case "message_start":
@@ -425,9 +366,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 				outputTokens = evt.Usage.OutputTokens
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return InvocationResult{}, fmt.Errorf("Anthropic stream error: %w", err)
+	})
+	if err != nil {
+		return InvocationResult{}, err
 	}
 
 	reply := strings.TrimSpace(sb.String())

@@ -1,22 +1,15 @@
 package ai
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
-
-func defaultHTTPClient() *http.Client {
-	return &http.Client{Timeout: 90 * time.Second}
-}
 
 func serializeOpenAIMessages(messages []Message) []map[string]any {
 	out := make([]map[string]any, 0, len(messages))
@@ -172,41 +165,9 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		}
 	}
 
-	payload, err := json.Marshal(bodyMap)
-	if err != nil {
-		return InvocationResult{}, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
+	var headers map[string]string
 	if p.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.APIKey)
-	}
-
-	client := p.Client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("%s: %s", p.ErrorLabel, SanitizeSecret(err.Error(), p.APIKey))
-	}
-	defer resp.Body.Close()
-
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return InvocationResult{}, fmt.Errorf("%s: %w", p.ErrorLabel, err)
-	}
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		errText := SanitizeSecret(string(rawBody), p.APIKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("%s (%d): %s", p.ErrorLabel, resp.StatusCode, errText)
+		headers = map[string]string{"Authorization": "Bearer " + p.APIKey}
 	}
 
 	var parsed struct {
@@ -230,8 +191,15 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 			TotalTokens      int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if err := json.Unmarshal(rawBody, &parsed); err != nil {
-		return InvocationResult{}, fmt.Errorf("%s: invalid JSON response", p.ErrorLabel)
+	if err := doAIJSONRequest(ctx, aiHTTPRequest{
+		Client:     p.Client,
+		Endpoint:   endpoint,
+		Body:       bodyMap,
+		Headers:    headers,
+		Secret:     p.APIKey,
+		ErrorLabel: p.ErrorLabel,
+	}, &parsed); err != nil {
+		return InvocationResult{}, err
 	}
 
 	var reply string
@@ -288,44 +256,28 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		"temperature": 0.4,
 		"stream":      true,
 	}
-	payload, err := json.Marshal(bodyMap)
-	if err != nil {
-		return InvocationResult{}, err
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return InvocationResult{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
+	var headers map[string]string
 	if p.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+		headers = map[string]string{"Authorization": "Bearer " + p.APIKey}
 	}
 
-	client := p.Client
-	if client == nil {
-		client = defaultHTTPClient()
-	}
-	resp, err := client.Do(req)
+	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
+		Client:     p.Client,
+		Endpoint:   endpoint,
+		Body:       bodyMap,
+		Headers:    headers,
+		Secret:     p.APIKey,
+		ErrorLabel: p.ErrorLabel,
+	})
 	if err != nil {
-		return InvocationResult{}, fmt.Errorf("%s: %s", p.ErrorLabel, SanitizeSecret(err.Error(), p.APIKey))
+		return InvocationResult{}, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-		errText := SanitizeSecret(string(rawErr), p.APIKey)
-		if len(errText) > 200 {
-			errText = errText[:200]
-		}
-		return InvocationResult{}, fmt.Errorf("%s (%d): %s", p.ErrorLabel, resp.StatusCode, errText)
-	}
 
 	// If upstream ignored stream:true and returned application/json, handle gracefully.
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(ct, "application/json") {
-		rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
 		if err != nil {
 			return InvocationResult{}, err
 		}
@@ -353,21 +305,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
-
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return InvocationResult{}, ctx.Err()
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
+	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(data string) {
 		var chunk struct {
 			Choices []struct {
 				Delta struct {
@@ -381,7 +319,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+			return
 		}
 		if chunk.Usage != nil {
 			promptTokens = chunk.Usage.PromptTokens
@@ -395,9 +333,9 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 				onDelta(delta)
 			}
 		}
-	}
-	if err := scanner.Err(); err != nil && ctx.Err() == nil {
-		return InvocationResult{}, fmt.Errorf("%s stream error: %w", p.ErrorLabel, err)
+	})
+	if err != nil {
+		return InvocationResult{}, err
 	}
 
 	reply := strings.TrimSpace(sb.String())

@@ -7,15 +7,17 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
 
 const (
-	defaultMaxToolSteps      = 5
-	maxAllowedToolSteps      = 10
-	defaultMaxDuplicateCalls = 2
+	defaultMaxToolSteps           = 5
+	maxAllowedToolSteps           = 10
+	defaultMaxDuplicateCalls      = 2
+	defaultMaxConcurrentToolCalls = 6
 )
 
 // Registry manages configured AI provider adapters, fallback routing, streaming, and tool execution loops.
@@ -88,7 +90,7 @@ func (r *Registry) HTTPClient() *http.Client {
 	if r.client != nil {
 		return r.client
 	}
-	return defaultHTTPClient()
+	return sharedDefaultHTTPClient
 }
 
 func (r *Registry) GetActiveProviderID() ProviderID {
@@ -714,73 +716,21 @@ func (r *Registry) ChatWithToolsStream(
 			ToolCalls: stepResp.ToolCalls,
 		})
 
-		for _, tc := range stepResp.ToolCalls {
-			callStart := time.Now()
-			if _, ok := allowed[tc.Name]; !ok {
-				errMsg := fmt.Sprintf(`Tool "%s" is not in the allowed tool list.`, tc.Name)
-				trace = append(trace, ToolExecutionTraceStep{
-					Step:              step,
-					ToolCallID:        tc.ID,
-					ToolName:          tc.Name,
-					Arguments:         tc.Arguments,
-					Error:             errMsg,
-					DurationMs:        time.Since(callStart).Milliseconds(),
-					UsedReactFallback: stepUsedReact,
-				})
-				conv = append(conv, Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					ToolName:   tc.Name,
-					Content:    fmt.Sprintf(`{"ok":false,"error":"UNKNOWN_TOOL","message":%q}`, errMsg),
-				})
-				continue
-			}
-
-			outcome, execErr := executor(ctx, tc, step, sessionID)
-			dur := time.Since(callStart).Milliseconds()
-			if execErr != nil {
-				safeErr := SanitizeSecret(execErr.Error(), req.APIKey)
-				trace = append(trace, ToolExecutionTraceStep{
-					Step:              step,
-					ToolCallID:        tc.ID,
-					ToolName:          tc.Name,
-					Arguments:         tc.Arguments,
-					Error:             safeErr,
-					DurationMs:        dur,
-					UsedReactFallback: stepUsedReact,
-				})
-				conv = append(conv, Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					ToolName:   tc.Name,
-					Content:    fmt.Sprintf(`{"ok":false,"error":"TOOL_EXECUTION_ERROR","message":%q}`, safeErr),
-				})
-				continue
-			}
-
-			safeOut := SanitizeSecret(outcome.Output, req.APIKey)
-			stepEntry := ToolExecutionTraceStep{
-				Step:              step,
-				ToolCallID:        tc.ID,
-				ToolName:          tc.Name,
-				Arguments:         tc.Arguments,
-				DurationMs:        dur,
-				UsedReactFallback: stepUsedReact,
-			}
-			if outcome.IsError {
-				stepEntry.Error = safeOut
-			} else {
-				stepEntry.Result = safeOut
-			}
-			trace = append(trace, stepEntry)
-			conv = append(conv, Message{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				Content:    safeOut,
-			})
-
-			if outcome.StopLoop {
+		batchResults := executeToolCallsBatch(
+			ctx,
+			stepResp.ToolCalls,
+			allowed,
+			executor,
+			step,
+			sessionID,
+			stepUsedReact,
+			req.APIKey,
+			defaultMaxConcurrentToolCalls,
+		)
+		for _, res := range batchResults {
+			trace = append(trace, res.traceStep)
+			conv = append(conv, res.toolMsg)
+			if res.stopLoop {
 				stepResp.SessionID = sessionID
 				stepResp.RequestedProvider = requested
 				stepResp.FinishReason = "tool_calls"
@@ -846,6 +796,162 @@ func (r *Registry) ChatWithToolsStream(
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+type toolCallExecResult struct {
+	traceStep ToolExecutionTraceStep
+	toolMsg   Message
+	stopLoop  bool
+}
+
+func invokeToolSafely(ctx context.Context, executor ToolExecutor, tc ToolCall, step int, sessionID string) (outcome ToolExecutionOutcome, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("tool %q panicked: %v", tc.Name, r)
+		}
+	}()
+	return executor(ctx, tc, step, sessionID)
+}
+
+func executeSingleToolCall(
+	ctx context.Context,
+	tc ToolCall,
+	allowed map[string]ToolDefinition,
+	executor ToolExecutor,
+	step int,
+	sessionID string,
+	stepUsedReact bool,
+	apiKey string,
+) toolCallExecResult {
+	callStart := time.Now()
+	if _, ok := allowed[tc.Name]; !ok {
+		errMsg := fmt.Sprintf(`Tool "%s" is not in the allowed tool list.`, tc.Name)
+		return toolCallExecResult{
+			traceStep: ToolExecutionTraceStep{
+				Step:              step,
+				ToolCallID:        tc.ID,
+				ToolName:          tc.Name,
+				Arguments:         tc.Arguments,
+				Error:             errMsg,
+				DurationMs:        time.Since(callStart).Milliseconds(),
+				UsedReactFallback: stepUsedReact,
+			},
+			toolMsg: Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Content:    fmt.Sprintf(`{"ok":false,"error":"UNKNOWN_TOOL","message":%q}`, errMsg),
+			},
+		}
+	}
+
+	var (
+		outcome ToolExecutionOutcome
+		execErr error
+	)
+	if ctx != nil && ctx.Err() != nil {
+		execErr = ctx.Err()
+	} else {
+		outcome, execErr = invokeToolSafely(ctx, executor, tc, step, sessionID)
+	}
+	dur := time.Since(callStart).Milliseconds()
+	if execErr != nil {
+		safeErr := SanitizeSecret(execErr.Error(), apiKey)
+		return toolCallExecResult{
+			traceStep: ToolExecutionTraceStep{
+				Step:              step,
+				ToolCallID:        tc.ID,
+				ToolName:          tc.Name,
+				Arguments:         tc.Arguments,
+				Error:             safeErr,
+				DurationMs:        dur,
+				UsedReactFallback: stepUsedReact,
+			},
+			toolMsg: Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Content:    fmt.Sprintf(`{"ok":false,"error":"TOOL_EXECUTION_ERROR","message":%q}`, safeErr),
+			},
+		}
+	}
+
+	safeOut := SanitizeSecret(outcome.Output, apiKey)
+	stepEntry := ToolExecutionTraceStep{
+		Step:              step,
+		ToolCallID:        tc.ID,
+		ToolName:          tc.Name,
+		Arguments:         tc.Arguments,
+		DurationMs:        dur,
+		UsedReactFallback: stepUsedReact,
+	}
+	if outcome.IsError {
+		stepEntry.Error = safeOut
+	} else {
+		stepEntry.Result = safeOut
+	}
+	return toolCallExecResult{
+		traceStep: stepEntry,
+		toolMsg: Message{
+			Role:       "tool",
+			ToolCallID: tc.ID,
+			ToolName:   tc.Name,
+			Content:    safeOut,
+		},
+		stopLoop: outcome.StopLoop,
+	}
+}
+
+func executeToolCallsBatch(
+	ctx context.Context,
+	toolCalls []ToolCall,
+	allowed map[string]ToolDefinition,
+	executor ToolExecutor,
+	step int,
+	sessionID string,
+	stepUsedReact bool,
+	apiKey string,
+	maxConcurrent int,
+) []toolCallExecResult {
+	results := make([]toolCallExecResult, len(toolCalls))
+	if len(toolCalls) == 0 {
+		return results
+	}
+	if len(toolCalls) == 1 || maxConcurrent <= 1 {
+		for i, tc := range toolCalls {
+			results[i] = executeSingleToolCall(ctx, tc, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+		}
+		return results
+	}
+
+	limit := maxConcurrent
+	if limit > len(toolCalls) {
+		limit = len(toolCalls)
+	}
+	sem := make(chan struct{}, limit)
+	var wg sync.WaitGroup
+
+	for i, tc := range toolCalls {
+		wg.Add(1)
+		go func(idx int, call ToolCall) {
+			defer wg.Done()
+			if ctx != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+					return
+				}
+			} else {
+				sem <- struct{}{}
+				defer func() { <-sem }()
+			}
+			results[idx] = executeSingleToolCall(ctx, call, allowed, executor, step, sessionID, stepUsedReact, apiKey)
+		}(i, tc)
+	}
+	wg.Wait()
+	return results
 }
 
 func buildToolBatchSignature(toolCalls []ToolCall) string {
