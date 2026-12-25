@@ -17,7 +17,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { useMemo, useState, type SubmitEvent } from "react";
+import { useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
   DayOfWeek,
   StudentHubResponse,
@@ -135,12 +135,26 @@ export function StudentOverviewPanel({
   const announcements = hub?.announcements ?? dashboard.announcements;
   const enrolledClasses = hub?.enrolledClasses ?? dashboard.classes;
 
+  // Minute-level live clock for today's schedule status & countdown (cleaned up on unmount)
+  const [scheduleNow, setScheduleNow] = useState<Date>(() => new Date());
+  const [showAllTodaySlots, setShowAllTodaySlots] = useState(false);
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setScheduleNow(new Date());
+    }, 60_000);
+    return () => clearInterval(interval);
+  }, []);
+
   // Prioritize returned (needs revision) & pending assignments at the top
   const todayTasks = useMemo(() => sortStudentOverviewTasks(assignments, 5), [assignments]);
 
-  const scheduleAnalysis = useMemo(() => analyzeTodaySchedule(timetable), [timetable]);
+  const scheduleAnalysis = useMemo(
+    () => analyzeTodaySchedule(timetable, scheduleNow),
+    [timetable, scheduleNow],
+  );
   const { todayDow, todaySlots, nextUpcomingSlot } = scheduleAnalysis;
-  const compactTodaySlots = todaySlots.slice(0, 4);
+  const visibleTodaySlots = showAllTodaySlots ? todaySlots : todaySlots.slice(0, 4);
 
   const activeWeekDays = WEEK_DAYS.filter(
     (day) => (day !== "Sat" && day !== "Sun") || timetable.some((s) => s.dayOfWeek === day),
@@ -485,22 +499,29 @@ export function StudentOverviewPanel({
           </section>
 
           {/* Today's Compact Schedule & Socratic AI Prompts */}
-          <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs">
-            <div className="mb-3 flex items-center gap-2">
-              <Clock className="h-4 w-4 text-emerald-600" />
-              <h2 className="text-sm font-bold text-slate-900">
-                {t.student.todayScheduleAndAiTitle}
-              </h2>
+          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Clock className="h-4 w-4 text-[var(--role-primary)]" />
+                <h2 className="text-sm font-bold text-[var(--ink-primary)]">
+                  {t.student.todayScheduleAndAiTitle}
+                </h2>
+              </div>
+              {todaySlots.length > 0 && (
+                <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                  {locale === "en" ? `${todaySlots.length} classes` : `共 ${todaySlots.length} 节`}
+                </span>
+              )}
             </div>
 
-            {compactTodaySlots.length === 0 ? (
-              <div className="space-y-2 rounded-lg bg-[var(--student-soft-card)] px-3 py-2.5 text-xs text-slate-500">
-                <p className="font-medium text-slate-700">
+            {visibleTodaySlots.length === 0 ? (
+              <div className="space-y-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+                <p className="font-medium text-[var(--ink-primary)]">
                   {locale === "en" ? "No classes scheduled today" : "今日无排课"}
                 </p>
                 <p>{t.student.todayScheduleEmpty}</p>
                 {nextUpcomingSlot && (
-                  <p className="rounded-md border border-emerald-100 bg-white px-2.5 py-1.5 text-[11px] text-emerald-800">
+                  <p className="rounded-md border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-1.5 text-[11px] text-[var(--tone-success-ink)]">
                     <span className="font-semibold">
                       {locale === "en" ? "Next class: " : "下一次有课："}
                     </span>
@@ -510,66 +531,99 @@ export function StudentOverviewPanel({
                 )}
               </div>
             ) : (
-              <ul className="space-y-2">
-                {compactTodaySlots.map(({ slot, status, startsInMinutes }) => {
-                  const countdownText =
-                    startsInMinutes !== null
-                      ? startsInMinutes >= 60
-                        ? locale === "en"
-                          ? `In ${Math.floor(startsInMinutes / 60)}h ${startsInMinutes % 60}m`
-                          : `${Math.floor(startsInMinutes / 60)}小时${startsInMinutes % 60}分后`
-                        : locale === "en"
-                          ? `In ${startsInMinutes}m`
-                          : `${startsInMinutes}分钟后`
-                      : null;
-                  return (
-                    <li
-                      key={slot.id}
-                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                        status === "in_progress"
-                          ? "border-emerald-300 bg-emerald-50/90 text-emerald-950"
-                          : status === "ended"
-                            ? "border-transparent bg-slate-50 text-slate-400"
-                            : "border-transparent bg-[var(--student-soft-card)] text-slate-800"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <span
-                          className={`block truncate font-semibold tabular-nums ${
-                            status === "ended" ? "line-through text-slate-400" : ""
-                          }`}
-                        >
-                          {slot.startTime}–{slot.endTime} {slot.subject}
-                        </span>
-                        {slot.room && (
-                          <span className="text-[11px] text-slate-500">{slot.room}</span>
-                        )}
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+              <div className="space-y-2">
+                <ul className="space-y-2" data-testid="today-schedule-list">
+                  {visibleTodaySlots.map(({ slot, status, startsInMinutes }) => {
+                    const countdownText =
+                      startsInMinutes !== null
+                        ? startsInMinutes >= 60
+                          ? locale === "en"
+                            ? `In ${Math.floor(startsInMinutes / 60)}h ${startsInMinutes % 60}m`
+                            : `${Math.floor(startsInMinutes / 60)}小时${startsInMinutes % 60}分后`
+                          : locale === "en"
+                            ? `In ${startsInMinutes}m`
+                            : `${startsInMinutes}分钟后`
+                        : null;
+                    return (
+                      <li
+                        key={slot.id}
+                        className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
                           status === "in_progress"
-                            ? "bg-emerald-600 text-white"
+                            ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                             : status === "ended"
-                              ? "bg-slate-200/80 text-slate-500"
-                              : countdownText
-                                ? "bg-amber-100 text-amber-800"
-                                : "text-slate-500"
+                              ? "border-transparent bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                              : "border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)]"
                         }`}
                       >
-                        {status === "in_progress"
-                          ? locale === "en"
-                            ? "In Progress"
-                            : "上课中"
-                          : status === "ended"
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span
+                              className={`font-mono text-[11px] font-semibold tabular-nums ${
+                                status === "ended"
+                                  ? "line-through text-[var(--ink-muted)]"
+                                  : status === "in_progress"
+                                    ? "text-[var(--tone-success-ink)]"
+                                    : "text-[var(--ink-secondary)]"
+                              }`}
+                            >
+                              {slot.startTime}–{slot.endTime}
+                            </span>
+                            {slot.room && (
+                              <span className="text-[11px] text-[var(--ink-muted)]">
+                                · {slot.room}
+                              </span>
+                            )}
+                          </div>
+                          <p
+                            className={`break-words text-xs font-semibold leading-snug ${
+                              status === "ended" ? "line-through text-[var(--ink-muted)]" : ""
+                            }`}
+                          >
+                            {slot.subject}
+                          </p>
+                        </div>
+                        <span
+                          className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            status === "in_progress"
+                              ? "bg-[var(--role-primary)] text-white"
+                              : status === "ended"
+                                ? "bg-[var(--surface-card)] text-[var(--ink-muted)]"
+                                : countdownText
+                                  ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                                  : "text-[var(--ink-muted)]"
+                          }`}
+                        >
+                          {status === "in_progress"
                             ? locale === "en"
-                              ? "Ended"
-                              : "已结束"
-                            : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
+                              ? "In Progress"
+                              : "上课中"
+                            : status === "ended"
+                              ? locale === "en"
+                                ? "Ended"
+                                : "已结束"
+                              : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                {todaySlots.length > 4 && (
+                  <button
+                    type="button"
+                    data-testid="toggle-all-today-slots"
+                    onClick={() => setShowAllTodaySlots((prev) => !prev)}
+                    className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-center text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    {showAllTodaySlots
+                      ? locale === "en"
+                        ? "Collapse schedule"
+                        : "收起课表"
+                      : locale === "en"
+                        ? `Show all ${todaySlots.length} classes`
+                        : `展开全部 ${todaySlots.length} 节课`}
+                  </button>
+                )}
+              </div>
             )}
 
             {/* Socratic Quick Prompt Chips */}

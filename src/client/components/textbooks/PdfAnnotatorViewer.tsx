@@ -5,8 +5,10 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
+  Eye,
   FileText,
   Highlighter,
+  List,
   Loader2,
   MessageSquarePlus,
   ScanEye,
@@ -181,6 +183,12 @@ export default function PdfAnnotatorViewer({
   const [runningOcr, setRunningOcr] = useState(false);
   const [ocrNotice, setOcrNotice] = useState<string | null>(null);
 
+  // Mobile TOC drawer & PDF page filter mode (supports light / eye-care / dark reading)
+  const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
+  const [pageFilterMode, setPageFilterMode] = useState<"auto" | "original" | "eyecare" | "night">(
+    "auto",
+  );
+
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -332,13 +340,41 @@ export default function PdfAnnotatorViewer({
     };
 
     const centerX = (minX + maxX) / 2;
+    const placeBelow = minY < 0.09;
     setPendingSelection({
       text: text.slice(0, 600),
       rect,
-      toolbarTopPct: Math.max(0.02, minY) * 100,
-      toolbarLeftPct: Math.min(0.86, Math.max(0.14, centerX)) * 100,
+      toolbarTopPct: placeBelow ? Math.min(0.92, maxY + 0.02) * 100 : Math.max(0.04, minY) * 100,
+      toolbarLeftPct: Math.min(0.82, Math.max(0.18, centerX)) * 100,
     });
   }, []);
+
+  // Debounced document-level selectionchange listener to support mobile touch handle dragging
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const handleSelectionChange = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        captureTextSelection();
+      }, 180);
+    };
+    document.addEventListener("selectionchange", handleSelectionChange);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("selectionchange", handleSelectionChange);
+    };
+  }, [captureTextSelection]);
+
+  const pdfCanvasFilterClass = useMemo(() => {
+    if (pageFilterMode === "night") {
+      return "invert hue-rotate-180 brightness-95 contrast-95";
+    }
+    if (pageFilterMode === "eyecare") {
+      return "sepia-[0.22] brightness-95 contrast-95";
+    }
+    return "";
+  }, [pageFilterMode]);
 
   function clearBrowserSelection() {
     if (typeof window !== "undefined") {
@@ -513,23 +549,33 @@ export default function PdfAnnotatorViewer({
       role="dialog"
       aria-modal="true"
       aria-label={detail?.document.filename || (isEn ? "Document Reader" : "教材讲义在线阅读与批注")}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-xs sm:p-5"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
     >
-      <div className="flex h-[90vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+      <div className="relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl">
         {/* Top Toolbar */}
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <BookOpen className="h-5 w-5 shrink-0 text-indigo-600" />
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              data-testid="pdf-mobile-toc-button"
+              onClick={() => setTocDrawerOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] lg:hidden"
+              aria-label={isEn ? "Open document outline" : "打开目录大纲"}
+            >
+              <List className="h-4 w-4" />
+              <span>{isEn ? "Outline" : "目录"}</span>
+            </button>
+            <BookOpen className="hidden h-5 w-5 shrink-0 text-[var(--role-primary)] sm:block" />
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-bold text-slate-900">
+              <h3 className="truncate text-sm font-bold text-[var(--ink-primary)]">
                 {detail?.document.filename || (isEn ? "Loading document..." : "正在加载文档…")}
               </h3>
               {detail && (
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-[var(--ink-muted)]">
                   {detail.document.pageCount || numPages} {isEn ? "pages" : "页"} ·{" "}
                   {detail.document.wordCount} {isEn ? "words extracted" : "字已提取"}
                   {detail.document.isScanned && (
-                    <span className="ml-2 inline-flex items-center gap-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                    <span className="ml-2 inline-flex items-center gap-1 rounded bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                       <AlertTriangle className="h-3 w-3" />
                       {isEn ? "Scanned pages detected" : "检测到扫描页"}
                     </span>
@@ -539,14 +585,14 @@ export default function PdfAnnotatorViewer({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {/* Pagination */}
-            <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs">
+            <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]">
               <button
                 type="button"
                 disabled={pageNumber <= 1}
                 onClick={() => setPageNumber((p) => Math.max(1, p - 1))}
-                className="rounded p-0.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
                 title={isEn ? "Previous page" : "上一页"}
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -558,7 +604,7 @@ export default function PdfAnnotatorViewer({
                 type="button"
                 disabled={pageNumber >= numPages}
                 onClick={() => setPageNumber((p) => Math.min(numPages, p + 1))}
-                className="rounded p-0.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-40"
                 title={isEn ? "Next page" : "下一页"}
               >
                 <ChevronRight className="h-4 w-4" />
@@ -566,11 +612,11 @@ export default function PdfAnnotatorViewer({
             </div>
 
             {isPdf && (
-              <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-1.5 py-1">
+              <div className="flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-1 text-[var(--ink-primary)]">
                 <button
                   type="button"
                   onClick={() => setScale((s) => Math.max(0.6, Number((s - 0.15).toFixed(2))))}
-                  className="rounded p-0.5 text-slate-600 hover:bg-slate-100"
+                  className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   title={isEn ? "Zoom out" : "缩小"}
                 >
                   <ZoomOut className="h-3.5 w-3.5" />
@@ -581,7 +627,7 @@ export default function PdfAnnotatorViewer({
                 <button
                   type="button"
                   onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
-                  className="rounded p-0.5 text-slate-600 hover:bg-slate-100"
+                  className="rounded p-0.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   title={isEn ? "Zoom in" : "放大"}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
@@ -589,12 +635,47 @@ export default function PdfAnnotatorViewer({
               </div>
             )}
 
+            {isPdf && (
+              <button
+                type="button"
+                data-testid="pdf-filter-toggle"
+                onClick={() =>
+                  setPageFilterMode((prev) =>
+                    prev === "auto"
+                      ? "eyecare"
+                      : prev === "eyecare"
+                        ? "night"
+                        : prev === "night"
+                          ? "original"
+                          : "auto",
+                  )
+                }
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                title={isEn ? "Switch page color filter" : "切换页面护眼/夜间滤镜"}
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>
+                  {pageFilterMode === "night"
+                    ? isEn
+                      ? "Night"
+                      : "夜间纸张"
+                    : pageFilterMode === "eyecare"
+                      ? isEn
+                        ? "Eye-Care"
+                        : "护眼纸张"
+                      : isEn
+                        ? "Original"
+                        : "原色纸张"}
+                </span>
+              </button>
+            )}
+
             {canRunOcr && isPdf && (
               <button
                 type="button"
                 disabled={runningOcr}
                 onClick={() => void handleRunScannedPageOcr(pageNumber)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--tone-warning-ink)] hover:opacity-90 disabled:opacity-50"
               >
                 {runningOcr ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -608,7 +689,7 @@ export default function PdfAnnotatorViewer({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               aria-label={isEn ? "Close" : "关闭"}
             >
               <X className="h-4 w-4" />
@@ -617,30 +698,94 @@ export default function PdfAnnotatorViewer({
         </header>
 
         {error && (
-          <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-700">
+          <div className="border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
             {error}
           </div>
         )}
         {ocrNotice && (
-          <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-medium text-emerald-700">
+          <div className="border-b border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
             {ocrNotice}
           </div>
         )}
 
         {loading ? (
-          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-slate-500">
-            <Loader2 className="h-5 w-5 animate-spin text-indigo-600" />
+          <div className="flex flex-1 items-center justify-center gap-2 text-sm text-[var(--ink-muted)]">
+            <Loader2 className="h-5 w-5 animate-spin text-[var(--role-primary)]" />
             <span>{isEn ? "Loading document..." : "正在加载教材讲义…"}</span>
           </div>
         ) : !detail ? null : (
-          <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
-            {/* Left Sidebar: Extracted TOC Outline */}
-            <aside className="hidden overflow-y-auto border-r border-slate-200 bg-slate-50/70 p-3 lg:col-span-3 lg:block">
-              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+          <div className="relative grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+            {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
+            {tocDrawerOpen && (
+              <div
+                data-testid="pdf-mobile-toc-drawer"
+                className="absolute inset-0 z-30 flex lg:hidden"
+              >
+                <div className="flex h-full w-72 max-w-[82vw] flex-col border-r border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xl">
+                  <div className="mb-2 flex items-center justify-between border-b border-[var(--surface-border)] pb-2">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[var(--ink-secondary)]">
+                      {isEn ? "Document Outline" : "目录大纲"}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setTocDrawerOpen(false)}
+                      className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)]"
+                      aria-label={isEn ? "Close outline" : "收起目录"}
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                  <div className="flex-1 overflow-y-auto">
+                    {detail.document.outline.length === 0 ? (
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        {isEn
+                          ? "No embedded bookmarks found."
+                          : "文档未包含书签目录，可使用上方翻页器浏览。"}
+                      </p>
+                    ) : (
+                      <ul className="space-y-1">
+                        {detail.document.outline.map((item, idx) => (
+                          <li key={`mobile-${item.title}-${idx}`}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPageNumber(Math.max(1, item.pageNumber));
+                                setTocDrawerOpen(false);
+                              }}
+                              style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
+                              className={`flex w-full items-center justify-between gap-2 rounded-lg py-2 pr-2 text-left text-xs transition ${
+                                pageNumber === item.pageNumber
+                                  ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                              }`}
+                            >
+                              <span className="truncate">{item.title}</span>
+                              <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
+                                P{item.pageNumber}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label={isEn ? "Close outline backdrop" : "关闭目录遮罩"}
+                  onClick={() => setTocDrawerOpen(false)}
+                  className="flex-1 bg-slate-900/40 backdrop-blur-[1px]"
+                />
+              </div>
+            )}
+
+            {/* Left Sidebar: Extracted TOC Outline (Desktop) */}
+            <aside className="hidden overflow-y-auto border-r border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 lg:col-span-3 lg:block">
+              <p className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                 {isEn ? "Document Outline" : "目录大纲"}
               </p>
               {detail.document.outline.length === 0 ? (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-[var(--ink-muted)]">
                   {isEn ? "No embedded bookmarks found." : "文档未包含书签目录，可使用上方翻页器浏览。"}
                 </p>
               ) : (
@@ -653,12 +798,12 @@ export default function PdfAnnotatorViewer({
                         style={{ paddingLeft: `${8 + Math.min(3, item.level) * 12}px` }}
                         className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-xs transition ${
                           pageNumber === item.pageNumber
-                            ? "bg-indigo-100 font-semibold text-indigo-900"
-                            : "text-slate-700 hover:bg-slate-200/60"
+                            ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
+                            : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                         }`}
                       >
                         <span className="truncate">{item.title}</span>
-                        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                        <span className="shrink-0 font-mono text-[10px] text-[var(--ink-muted)]">
                           P{item.pageNumber}
                         </span>
                       </button>
@@ -669,12 +814,14 @@ export default function PdfAnnotatorViewer({
             </aside>
 
             {/* Center: Paginated PDF Reader OR Parsed Text/Slide Reader */}
-            <main className="flex min-h-0 flex-col items-center overflow-auto bg-slate-100/80 p-4 lg:col-span-6">
+            <main className="flex min-h-0 flex-col items-center overflow-auto bg-[var(--surface-elevated)] p-3 sm:p-4 lg:col-span-6">
               {isPdf && !pdfLoadError ? (
                 <div
                   ref={pageContainerRef}
+                  data-testid="pdf-page-container"
                   onMouseUp={captureTextSelection}
-                  className="relative inline-block"
+                  onTouchEnd={captureTextSelection}
+                  className="relative inline-block max-w-full"
                 >
                   <Document
                     file={pdfFileUrl}
@@ -687,8 +834,8 @@ export default function PdfAnnotatorViewer({
                       setPdfLoadError(err?.message || "PDF render failed");
                     }}
                     loading={
-                      <div className="flex items-center gap-2 py-12 text-xs text-slate-500">
-                        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                      <div className="flex items-center gap-2 py-12 text-xs text-[var(--ink-muted)]">
+                        <Loader2 className="h-4 w-4 animate-spin text-[var(--role-primary)]" />
                         <span>{isEn ? "Rendering PDF page..." : "正在渲染 PDF 页面…"}</span>
                       </div>
                     }
@@ -696,7 +843,7 @@ export default function PdfAnnotatorViewer({
                     <Page
                       pageNumber={pageNumber}
                       scale={scale}
-                      className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-md"
+                      className={`overflow-hidden rounded-lg border border-[var(--surface-border)] bg-white shadow-md transition ${pdfCanvasFilterClass}`}
                     />
                   </Document>
 
@@ -737,12 +884,13 @@ export default function PdfAnnotatorViewer({
                   {/* Floating Selection Toolbar */}
                   {pendingSelection && (
                     <div
+                      data-testid="pdf-selection-toolbar"
                       onMouseDown={(ev) => ev.preventDefault()}
                       style={{
                         top: `calc(${pendingSelection.toolbarTopPct}% - 44px)`,
                         left: `${pendingSelection.toolbarLeftPct}%`,
                       }}
-                      className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-xs"
+                      className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 shadow-lg backdrop-blur-xs"
                     >
                       {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
                         <button
@@ -751,23 +899,23 @@ export default function PdfAnnotatorViewer({
                           disabled={savingNote}
                           onClick={() => void handleQuickHighlight(c)}
                           title={isEn ? `Highlight ${COLOR_STYLES[c].labelEn}` : `一键高亮：${COLOR_STYLES[c].labelZh}`}
-                          className={`h-5 w-5 rounded-full border border-slate-300 transition hover:scale-110 ${COLOR_STYLES[c].dot}`}
+                          className={`h-5 w-5 rounded-full border border-[var(--surface-border)] transition hover:scale-110 ${COLOR_STYLES[c].dot}`}
                         />
                       ))}
-                      <span className="mx-0.5 h-4 w-px bg-slate-200" />
+                      <span className="mx-0.5 h-4 w-px bg-[var(--surface-border)]" />
                       <button
                         type="button"
                         onClick={handleFillNoteFromSelection}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                       >
-                        <MessageSquarePlus className="h-3.5 w-3.5 text-indigo-600" />
+                        <MessageSquarePlus className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                         <span>{isEn ? "Note" : "写笔记"}</span>
                       </button>
                       {agent && (
                         <button
                           type="button"
                           onClick={handleAskAIFromSelection}
-                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
                         >
                           <Sparkles className="h-3.5 w-3.5" />
                           <span>{isEn ? "Ask AI" : "问 AI"}</span>
@@ -776,7 +924,7 @@ export default function PdfAnnotatorViewer({
                       <button
                         type="button"
                         onClick={clearBrowserSelection}
-                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                        className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                         aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
                       >
                         <X className="h-3.5 w-3.5" />
@@ -785,20 +933,20 @@ export default function PdfAnnotatorViewer({
                   )}
                 </div>
               ) : (
-                <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2">
-                    <FileText className="h-4 w-4 text-indigo-600" />
-                    <h4 className="text-sm font-bold text-slate-900">
+                <div className="w-full max-w-2xl rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 shadow-xs">
+                  <div className="mb-3 flex items-center gap-2 border-b border-[var(--surface-border)] pb-2">
+                    <FileText className="h-4 w-4 text-[var(--role-primary)]" />
+                    <h4 className="text-sm font-bold text-[var(--ink-primary)]">
                       {currentChunk?.heading || `${isEn ? "Page" : "第"} ${pageNumber} ${isEn ? "" : "页"}`}
                     </h4>
                   </div>
                   {currentChunk ? (
                     <div className="space-y-4">
-                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
+                      <div className="whitespace-pre-wrap text-sm leading-relaxed text-[var(--ink-primary)]">
                         {currentChunk.content}
                       </div>
                       {currentChunk.notesText && (
-                        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+                        <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
                           <p className="mb-1 font-bold">
                             {isEn ? "Speaker Notes" : "教师讲稿备注"}
                           </p>
@@ -809,7 +957,7 @@ export default function PdfAnnotatorViewer({
                       )}
                     </div>
                   ) : (
-                    <p className="text-xs text-slate-500">
+                    <p className="text-xs text-[var(--ink-muted)]">
                       {isEn
                         ? "No extracted text on this page yet."
                         : "本页暂无提取文本；如为扫描件，可点击右上角「视觉识别本页」。"}
@@ -820,10 +968,10 @@ export default function PdfAnnotatorViewer({
             </main>
 
             {/* Right Sidebar: Online Reading Highlights & Annotations */}
-            <aside className="flex min-h-0 flex-col border-l border-slate-200 bg-white lg:col-span-3">
-              <div className="space-y-2 border-b border-slate-100 px-3.5 py-2.5">
+            <aside className="flex min-h-0 flex-col border-t border-[var(--surface-border)] bg-[var(--surface-card)] lg:col-span-3 lg:border-l lg:border-t-0">
+              <div className="space-y-2 border-b border-[var(--surface-border)] px-3.5 py-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
                     <Highlighter className="h-3.5 w-3.5 text-amber-500" />
                     <span>
                       {pageScope === "page"
@@ -836,21 +984,21 @@ export default function PdfAnnotatorViewer({
                       ({visibleSidebarAnnotations.length})
                     </span>
                   </div>
-                  <span className="text-[10px] text-slate-400">
+                  <span className="text-[10px] text-[var(--ink-muted)]">
                     {isEn ? `${totalAnnotationsCount} total` : `共 ${totalAnnotationsCount} 条`}
                   </span>
                 </div>
 
                 {/* Page scope & author filters */}
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                  <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
                     <button
                       type="button"
                       onClick={() => setPageScope("page")}
                       className={`rounded-md px-2 py-0.5 font-medium transition ${
                         pageScope === "page"
-                          ? "bg-white text-indigo-700 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
+                          ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {isEn ? "This Page" : "仅看当前页"}
@@ -860,8 +1008,8 @@ export default function PdfAnnotatorViewer({
                       onClick={() => setPageScope("all")}
                       className={`rounded-md px-2 py-0.5 font-medium transition ${
                         pageScope === "all"
-                          ? "bg-white text-indigo-700 shadow-2xs"
-                          : "text-slate-600 hover:text-slate-900"
+                          ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {isEn ? "All Pages" : "整本批注"}
@@ -869,14 +1017,14 @@ export default function PdfAnnotatorViewer({
                   </div>
 
                   {currentUserId && (
-                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                    <div className="inline-flex rounded-lg bg-[var(--surface-muted)] p-0.5">
                       <button
                         type="button"
                         onClick={() => setAuthorScope("all")}
                         className={`rounded-md px-2 py-0.5 font-medium transition ${
                           authorScope === "all"
-                            ? "bg-white text-indigo-700 shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         {isEn ? "All" : "全部"}
@@ -886,8 +1034,8 @@ export default function PdfAnnotatorViewer({
                         onClick={() => setAuthorScope("mine")}
                         className={`rounded-md px-2 py-0.5 font-medium transition ${
                           authorScope === "mine"
-                            ? "bg-white text-indigo-700 shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            ? "bg-[var(--surface-card)] text-[var(--role-soft-ink)] shadow-2xs"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         {isEn ? "Mine" : "仅看我的"}
@@ -899,7 +1047,7 @@ export default function PdfAnnotatorViewer({
 
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
                 {visibleSidebarAnnotations.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">
+                  <p className="rounded-xl border border-dashed border-[var(--surface-border)] p-4 text-center text-xs text-[var(--ink-muted)]">
                     {isEn
                       ? "No matching annotations yet. Select text on the PDF or add a note below."
                       : "暂无符合条件的批注，可在左侧划词高亮或直接在下方添加笔记。"}
@@ -918,28 +1066,28 @@ export default function PdfAnnotatorViewer({
                         }}
                         onClick={() => handleFocusAnnotationCard(ann)}
                         className={`cursor-pointer rounded-xl border p-2.5 text-xs transition ${style.border} ${style.bg}/45 ${
-                          isActive ? "ring-2 ring-indigo-500" : "hover:brightness-98"
+                          isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-98"
                         }`}
                       >
-                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
-                          <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-muted)]">
+                          <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 font-mono font-semibold text-[var(--ink-secondary)]">
                             P{ann.pageNumber}
                           </span>
                           {ann.rect && (
-                            <span className="text-[10px] text-indigo-600">
+                            <span className="text-[10px] text-[var(--role-soft-ink)]">
                               {isEn ? "Pinned highlight" : "坐标高亮"}
                             </span>
                           )}
                         </div>
                         {ann.highlightText && (
-                          <blockquote className="mb-1.5 border-l-2 border-slate-400 pl-2 italic text-slate-700">
+                          <blockquote className="mb-1.5 border-l-2 border-[var(--surface-border)] pl-2 italic text-[var(--ink-secondary)]">
                             “{ann.highlightText}”
                           </blockquote>
                         )}
                         {ann.noteContent && (
-                          <p className="whitespace-pre-wrap text-slate-900">{ann.noteContent}</p>
+                          <p className="whitespace-pre-wrap text-[var(--ink-primary)]">{ann.noteContent}</p>
                         )}
-                        <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500">
+                        <div className="mt-2 flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
                           <span>{authorDisplay}</span>
                           {canDelete && (
                             <button
@@ -948,7 +1096,7 @@ export default function PdfAnnotatorViewer({
                                 ev.stopPropagation();
                                 void handleDeleteAnnotation(ann);
                               }}
-                              className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              className="rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)]"
                               title={isEn ? "Delete annotation" : "删除批注"}
                             >
                               <Trash2 className="h-3 w-3" />
@@ -962,8 +1110,8 @@ export default function PdfAnnotatorViewer({
               </div>
 
               {/* New Annotation Form */}
-              <form onSubmit={handleAddAnnotation} className="space-y-2 border-t border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center gap-1.5">
+              <form onSubmit={handleAddAnnotation} className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
                     <button
                       key={c}
@@ -973,7 +1121,7 @@ export default function PdfAnnotatorViewer({
                         COLOR_STYLES[c].bg
                       } ${
                         color === c
-                          ? "border-slate-900 ring-1 ring-slate-900"
+                          ? "border-[var(--ink-primary)] ring-1 ring-[var(--ink-primary)]"
                           : COLOR_STYLES[c].border
                       }`}
                     >
@@ -982,12 +1130,12 @@ export default function PdfAnnotatorViewer({
                   ))}
                 </div>
                 {formRect && (
-                  <div className="flex items-center justify-between rounded-lg bg-indigo-50 px-2 py-1 text-[10px] font-medium text-indigo-700">
+                  <div className="flex items-center justify-between rounded-lg bg-[var(--role-soft)] px-2 py-1 text-[10px] font-medium text-[var(--role-soft-ink)]">
                     <span>{isEn ? "Text selection coordinates attached" : "已关联划词选区坐标"}</span>
                     <button
                       type="button"
                       onClick={() => setFormRect(null)}
-                      className="text-indigo-500 hover:text-indigo-800"
+                      className="text-[var(--role-primary)] hover:underline"
                     >
                       {isEn ? "Clear" : "清除"}
                     </button>
@@ -998,7 +1146,7 @@ export default function PdfAnnotatorViewer({
                   value={highlightText}
                   onChange={(e) => setHighlightText(e.target.value)}
                   placeholder={isEn ? "Quoted / highlighted phrase (optional)" : "摘录/高亮原句（可选）"}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <textarea
                   ref={noteInputRef}
@@ -1006,12 +1154,12 @@ export default function PdfAnnotatorViewer({
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   placeholder={isEn ? "Write your study note..." : "输入本页批注、疑问或知识点总结…"}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <button
                   type="submit"
                   disabled={savingNote || (!noteContent.trim() && !highlightText.trim())}
-                  className="w-full rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="w-full rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:opacity-90 disabled:opacity-50"
                 >
                   {savingNote
                     ? isEn

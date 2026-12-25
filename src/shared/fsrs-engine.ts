@@ -44,7 +44,7 @@ const DEFAULT_FSRS_SCHEDULER = defineScheduler({
       learningSteps: [...LEARNING_STEPS],
       relearningSteps: [...RELEARNING_STEPS],
       allowModelOverride: false,
-      enableFuzz: true,
+      enableFuzz: false,
       maximumInterval: 365,
     },
   });

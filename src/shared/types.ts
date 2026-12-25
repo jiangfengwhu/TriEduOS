@@ -1122,6 +1122,16 @@ export interface MistakeFsrsState {
   retrievability: number;
 }
 
+export interface MistakeSchedulePreviewItem {
+  rating: FsrsRating;
+  dueAt: string;
+  scheduledDays: number;
+  intervalMinutes: number;
+  intervalLabelZh: string;
+  intervalLabelEn: string;
+  nextState: number;
+}
+
 export interface MistakeNotebookItem {
   id: string;
   studentUserId: string;
@@ -1144,6 +1154,7 @@ export interface MistakeNotebookItem {
   lastPracticedAt: string | null;
   dueAt?: string | null;
   fsrs?: MistakeFsrsState;
+  schedulePreview?: Record<FsrsRating, MistakeSchedulePreviewItem>;
   textbookId?: string | null;
   chapterId?: string | null;
   textbookTitle?: string | null;

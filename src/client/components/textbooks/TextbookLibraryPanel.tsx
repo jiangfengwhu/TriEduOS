@@ -1060,9 +1060,17 @@ export function TextbookLibraryPanel({
                 <p className="mt-1.5 line-clamp-2 text-xs text-slate-500">
                   {pick(region.descriptionZh, region.descriptionEn)}
                 </p>
-                <div className="mt-2.5 flex items-center gap-2 text-[11px] font-semibold text-slate-600 tabular-nums">
+                <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px] font-semibold text-slate-600 tabular-nums">
                   <span className="rounded-md bg-slate-100 px-2 py-0.5">
-                    {t.textbooks.catalogCount.replace("{count}", String(region.textbookCount))}
+                    {t.textbooks.catalogCount.replace(
+                      "{count}",
+                      String(region.textbookCount ?? 0),
+                    )}
+                  </span>
+                  <span className="rounded-md bg-slate-100 px-2 py-0.5">
+                    {locale === "en"
+                      ? `${region.subjectCount ?? 0} subjects`
+                      : `${region.subjectCount ?? 0} 门学科`}
                   </span>
                 </div>
               </button>

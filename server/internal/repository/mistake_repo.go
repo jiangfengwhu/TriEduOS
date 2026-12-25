@@ -47,6 +47,10 @@ type MistakeRow struct {
 	LastPracticedAt   *time.Time
 	TextbookID        *string
 	ChapterID         *string
+	TextbookTitle     *string
+	TextbookTitleEn   *string
+	ChapterTitle      *string
+	ChapterTitleEn    *string
 	ImageKey          *string
 	DueAt             *time.Time
 	FSRSState         int
@@ -62,13 +66,19 @@ type MistakeRow struct {
 }
 
 const mistakeSelectCols = `
-	id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
-	subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
-	difficulty, mastery_status, notes, source_type, practice_count, last_practiced_at,
-	textbook_id, chapter_id, image_key, due_at,
-	fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
-	fsrs_scheduled_days, fsrs_learning_steps, fsrs_last_review_at,
-	created_at, updated_at
+	m.id, m.school_id, m.student_user_id, m.class_id, m.course_id, m.assignment_id, m.submission_id,
+	m.subject, m.knowledge_point, m.question_text, m.student_answer, m.correct_answer, m.error_reason,
+	m.difficulty, m.mastery_status, m.notes, m.source_type, m.practice_count, m.last_practiced_at,
+	m.textbook_id, m.chapter_id, tb.title_zh, tb.title_en, tc.title_zh, tc.title_en, m.image_key, m.due_at,
+	m.fsrs_state, m.fsrs_stability, m.fsrs_difficulty, m.fsrs_reps, m.fsrs_lapses,
+	m.fsrs_scheduled_days, m.fsrs_learning_steps, m.fsrs_last_review_at,
+	m.created_at, m.updated_at
+`
+
+const mistakeFromJoin = `
+	FROM student_mistakes m
+	LEFT JOIN textbooks tb ON tb.id = m.textbook_id
+	LEFT JOIN textbook_chapters tc ON tc.id = m.chapter_id
 `
 
 func scanMistakeRow(row pgx.Row) (*MistakeRow, error) {
@@ -77,7 +87,7 @@ func scanMistakeRow(row pgx.Row) (*MistakeRow, error) {
 		&m.ID, &m.SchoolID, &m.StudentUserID, &m.ClassID, &m.CourseID, &m.AssignmentID, &m.SubmissionID,
 		&m.Subject, &m.KnowledgePoint, &m.QuestionText, &m.StudentAnswer, &m.CorrectAnswer, &m.ErrorReason,
 		&m.Difficulty, &m.MasteryStatus, &m.Notes, &m.SourceType, &m.PracticeCount, &m.LastPracticedAt,
-		&m.TextbookID, &m.ChapterID, &m.ImageKey, &m.DueAt,
+		&m.TextbookID, &m.ChapterID, &m.TextbookTitle, &m.TextbookTitleEn, &m.ChapterTitle, &m.ChapterTitleEn, &m.ImageKey, &m.DueAt,
 		&m.FSRSState, &m.FSRSStability, &m.FSRSDifficulty, &m.FSRSReps, &m.FSRSLapses,
 		&m.FSRSScheduledDays, &m.FSRSLearningSteps, &m.FSRSLastReviewAt,
 		&m.CreatedAt, &m.UpdatedAt,
@@ -99,35 +109,35 @@ func (r *MistakeRepository) ListStudentMistakes(ctx context.Context, studentID s
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	conds := []string{"student_user_id = $1"}
+	conds := []string{"m.student_user_id = $1"}
 	args := []any{studentID}
 	idx := 2
 	if f.Subject != "" {
-		conds = append(conds, fmt.Sprintf("subject = $%d", idx))
+		conds = append(conds, fmt.Sprintf("m.subject = $%d", idx))
 		args = append(args, f.Subject)
 		idx++
 	}
 	if f.MasteryStatus != "" {
-		conds = append(conds, fmt.Sprintf("mastery_status = $%d", idx))
+		conds = append(conds, fmt.Sprintf("m.mastery_status = $%d", idx))
 		args = append(args, f.MasteryStatus)
 		idx++
 	}
 	if f.Difficulty != "" {
-		conds = append(conds, fmt.Sprintf("difficulty = $%d", idx))
+		conds = append(conds, fmt.Sprintf("m.difficulty = $%d", idx))
 		args = append(args, f.Difficulty)
 		idx++
 	}
 	if f.Q != "" {
 		like := "%" + f.Q + "%"
-		conds = append(conds, fmt.Sprintf("(knowledge_point ILIKE $%d OR question_text ILIKE $%d OR error_reason ILIKE $%d OR notes ILIKE $%d)", idx, idx, idx, idx))
+		conds = append(conds, fmt.Sprintf("(m.knowledge_point ILIKE $%d OR m.question_text ILIKE $%d OR m.error_reason ILIKE $%d OR m.notes ILIKE $%d)", idx, idx, idx, idx))
 		args = append(args, like)
 		idx++
 	}
 	if f.DueOnly {
-		conds = append(conds, "(due_at IS NULL OR due_at <= NOW())")
+		conds = append(conds, "(m.due_at IS NULL OR m.due_at <= NOW())")
 	}
 
-	query := `SELECT ` + mistakeSelectCols + ` FROM student_mistakes WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY updated_at DESC LIMIT 200`
+	query := `SELECT ` + mistakeSelectCols + mistakeFromJoin + ` WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY m.updated_at DESC LIMIT 200`
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list student mistakes")
@@ -148,7 +158,7 @@ func (r *MistakeRepository) GetMistakeByID(ctx context.Context, id string) (*Mis
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
-	m, err := scanMistakeRow(r.pool.QueryRow(ctx, `SELECT `+mistakeSelectCols+` FROM student_mistakes WHERE id = $1 LIMIT 1`, id))
+	m, err := scanMistakeRow(r.pool.QueryRow(ctx, `SELECT `+mistakeSelectCols+mistakeFromJoin+` WHERE m.id = $1 LIMIT 1`, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Mistake entry not found")
@@ -242,9 +252,14 @@ func (r *MistakeRepository) GetLatestReviewLogIDForMistake(ctx context.Context, 
 	return latestID, nil
 }
 
-// ComputeReviewStreakDays computes consecutive review days ending today (or yesterday if today has 0).
-func ComputeReviewStreakDays(dayCounts map[string]int, nowUTC time.Time) int {
-	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+// ComputeReviewStreakDays computes consecutive review days ending today (or yesterday if today has 0)
+// in now's location.
+func ComputeReviewStreakDays(dayCounts map[string]int, now time.Time) int {
+	loc := now.Location()
+	if loc == nil {
+		loc = time.UTC
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	cursor := today
 	if dayCounts[today.Format("2006-01-02")] <= 0 {
 		yesterday := today.AddDate(0, 0, -1)
@@ -264,9 +279,13 @@ func ComputeReviewStreakDays(dayCounts map[string]int, nowUTC time.Time) int {
 	return streak
 }
 
-// BuildLast7DaysSeries constructs an ordered 7-day slice ending on nowUTC's date.
-func BuildLast7DaysSeries(dayCounts map[string]int, nowUTC time.Time) []MistakeReviewDayCount {
-	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+// BuildLast7DaysSeries constructs an ordered 7-day slice ending on now's local date.
+func BuildLast7DaysSeries(dayCounts map[string]int, now time.Time) []MistakeReviewDayCount {
+	loc := now.Location()
+	if loc == nil {
+		loc = time.UTC
+	}
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
 	series := make([]MistakeReviewDayCount, 0, 7)
 	for offset := 6; offset >= 0; offset-- {
 		d := today.AddDate(0, 0, -offset).Format("2006-01-02")
@@ -278,11 +297,16 @@ func BuildLast7DaysSeries(dayCounts map[string]int, nowUTC time.Time) []MistakeR
 	return series
 }
 
-func (r *MistakeRepository) GetReviewStats(ctx context.Context, studentID string, now time.Time) (MistakeReviewStats, error) {
-	nowUTC := now.UTC()
-	todayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+func (r *MistakeRepository) GetReviewStats(ctx context.Context, studentID string, now time.Time, tz ...string) (MistakeReviewStats, error) {
+	rawTZ := ""
+	if len(tz) > 0 {
+		rawTZ = tz[0]
+	}
+	tzName, loc := ResolveTimezone(rawTZ)
+	nowLocal := now.In(loc)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
 	stats := MistakeReviewStats{
-		Last7Days: BuildLast7DaysSeries(map[string]int{}, nowUTC),
+		Last7Days: BuildLast7DaysSeries(map[string]int{}, nowLocal),
 	}
 	if err := RequirePool(r.pool); err != nil {
 		return stats, err
@@ -331,11 +355,11 @@ func (r *MistakeRepository) GetReviewStats(ctx context.Context, studentID string
 	since := todayStart.AddDate(0, 0, -90)
 	rowsDays, err := r.pool.Query(
 		ctx,
-		`SELECT to_char(date_trunc('day', reviewed_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day_key, COUNT(*)
+		`SELECT to_char(date_trunc('day', reviewed_at AT TIME ZONE $3), 'YYYY-MM-DD') AS day_key, COUNT(*)
 		 FROM mistake_review_logs
 		 WHERE student_user_id = $1 AND reviewed_at >= $2
 		 GROUP BY day_key`,
-		studentID, since,
+		studentID, since, tzName,
 	)
 	if err != nil {
 		return stats, apierror.Internal("Failed to aggregate review streak stats")
@@ -350,8 +374,8 @@ func (r *MistakeRepository) GetReviewStats(ctx context.Context, studentID string
 			dayCounts[dayKey] = cnt
 		}
 	}
-	stats.StreakDays = ComputeReviewStreakDays(dayCounts, nowUTC)
-	stats.Last7Days = BuildLast7DaysSeries(dayCounts, nowUTC)
+	stats.StreakDays = ComputeReviewStreakDays(dayCounts, nowLocal)
+	stats.Last7Days = BuildLast7DaysSeries(dayCounts, nowLocal)
 	return stats, nil
 }
 

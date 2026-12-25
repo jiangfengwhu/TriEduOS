@@ -41,6 +41,7 @@ func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
 		LastReviewAt:  m.FSRSLastReviewAt,
 	}
 	retr := ComputeRetrievability(cardIn, now)
+	schedulePreview := PreviewMistakeSchedule(cardIn, now)
 	return map[string]any{
 		"id":              m.ID,
 		"schoolId":        m.SchoolID,
@@ -63,8 +64,13 @@ func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
 		"lastPracticedAt": repository.FormatISOPtr(m.LastPracticedAt),
 		"textbookId":      m.TextbookID,
 		"chapterId":       m.ChapterID,
+		"textbookTitle":   m.TextbookTitle,
+		"textbookTitleEn": m.TextbookTitleEn,
+		"chapterTitle":    m.ChapterTitle,
+		"chapterTitleEn":  m.ChapterTitleEn,
 		"imageKey":        m.ImageKey,
 		"dueAt":           repository.FormatISOPtr(m.DueAt),
+		"schedulePreview": schedulePreview,
 		"fsrs": MistakeFSRSState{
 			DueAt:          repository.FormatISOPtr(m.DueAt),
 			State:          m.FSRSState,
@@ -95,7 +101,7 @@ func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUse
 	return out, nil
 }
 
-func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthUser, limit int) (map[string]any, error) {
+func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthUser, limit int, tz ...string) (map[string]any, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
@@ -114,23 +120,11 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 		if len(queue) >= limit {
 			continue
 		}
-		item := formatMistakeItem(m, now)
-		item["schedulePreview"] = PreviewMistakeSchedule(FSRSCardInput{
-			DueAt:         m.DueAt,
-			State:         m.FSRSState,
-			Stability:     m.FSRSStability,
-			Difficulty:    m.FSRSDifficulty,
-			Reps:          m.FSRSReps,
-			Lapses:        m.FSRSLapses,
-			ScheduledDays: m.FSRSScheduledDays,
-			LearningSteps: m.FSRSLearningSteps,
-			LastReviewAt:  m.FSRSLastReviewAt,
-		}, now)
-		queue = append(queue, item)
+		queue = append(queue, formatMistakeItem(m, now))
 	}
 
 	totalCount, _ := s.repo.CountStudentMistakes(ctx, student.ID)
-	stats, _ := s.repo.GetReviewStats(ctx, student.ID, now)
+	stats, _ := s.repo.GetReviewStats(ctx, student.ID, now, tz...)
 
 	return map[string]any{
 		"items":         queue,
@@ -143,8 +137,8 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 	}, nil
 }
 
-func (s *MistakeService) GetReviewStats(ctx context.Context, student *auth.AuthUser) (repository.MistakeReviewStats, error) {
-	return s.repo.GetReviewStats(ctx, student.ID, time.Now().UTC())
+func (s *MistakeService) GetReviewStats(ctx context.Context, student *auth.AuthUser, tz ...string) (repository.MistakeReviewStats, error) {
+	return s.repo.GetReviewStats(ctx, student.ID, time.Now().UTC(), tz...)
 }
 
 type MistakeInput struct {
@@ -210,7 +204,128 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 	return formatMistakeItem(*row, now), nil
 }
 
-func (s *MistakeService) UpdateMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, in MistakeInput) (map[string]any, error) {
+// NullableString distinguishes between an omitted JSON field and an explicit null or string value.
+type NullableString struct {
+	Set   bool
+	Value *string
+}
+
+func (ns *NullableString) UnmarshalJSON(data []byte) error {
+	ns.Set = true
+	if string(data) == "null" {
+		ns.Value = nil
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err != nil {
+		return err
+	}
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		ns.Value = nil
+		return nil
+	}
+	ns.Value = &trimmed
+	return nil
+}
+
+// UpdateMistakeInput uses pointer/nullable fields so omitted fields preserve existing values
+// while explicit empty strings or nulls clear optional text or unbind textbook/chapter links.
+type UpdateMistakeInput struct {
+	Subject        *string        `json:"subject"`
+	KnowledgePoint *string        `json:"knowledgePoint"`
+	QuestionText   *string        `json:"questionText"`
+	StudentAnswer  *string        `json:"studentAnswer"`
+	CorrectAnswer  *string        `json:"correctAnswer"`
+	ErrorReason    *string        `json:"errorReason"`
+	Difficulty     *string        `json:"difficulty"`
+	MasteryStatus  *string        `json:"masteryStatus"`
+	Notes          *string        `json:"notes"`
+	TextbookID     NullableString `json:"textbookId"`
+	ChapterID      NullableString `json:"chapterId"`
+	ImageKey       NullableString `json:"imageKey"`
+}
+
+type resolvedMistakeUpdate struct {
+	Subject        string
+	KnowledgePoint string
+	QuestionText   string
+	StudentAnswer  string
+	CorrectAnswer  string
+	ErrorReason    string
+	Difficulty     string
+	MasteryStatus  string
+	Notes          string
+	TextbookID     *string
+	ChapterID      *string
+	ImageKey       *string
+}
+
+func mergeMistakeUpdate(existing repository.MistakeRow, in UpdateMistakeInput) resolvedMistakeUpdate {
+	out := resolvedMistakeUpdate{
+		Subject:        existing.Subject,
+		KnowledgePoint: existing.KnowledgePoint,
+		QuestionText:   existing.QuestionText,
+		StudentAnswer:  existing.StudentAnswer,
+		CorrectAnswer:  existing.CorrectAnswer,
+		ErrorReason:    existing.ErrorReason,
+		Difficulty:     existing.Difficulty,
+		MasteryStatus:  existing.MasteryStatus,
+		Notes:          existing.Notes,
+		TextbookID:     existing.TextbookID,
+		ChapterID:      existing.ChapterID,
+		ImageKey:       existing.ImageKey,
+	}
+	if in.Subject != nil && strings.TrimSpace(*in.Subject) != "" {
+		out.Subject = strings.TrimSpace(*in.Subject)
+	}
+	if in.KnowledgePoint != nil && strings.TrimSpace(*in.KnowledgePoint) != "" {
+		out.KnowledgePoint = strings.TrimSpace(*in.KnowledgePoint)
+	}
+	if in.QuestionText != nil && strings.TrimSpace(*in.QuestionText) != "" {
+		out.QuestionText = strings.TrimSpace(*in.QuestionText)
+	}
+	if in.StudentAnswer != nil {
+		out.StudentAnswer = strings.TrimSpace(*in.StudentAnswer)
+	}
+	if in.CorrectAnswer != nil {
+		out.CorrectAnswer = strings.TrimSpace(*in.CorrectAnswer)
+	}
+	if in.ErrorReason != nil {
+		out.ErrorReason = strings.TrimSpace(*in.ErrorReason)
+	}
+	if in.Difficulty != nil {
+		d := strings.TrimSpace(*in.Difficulty)
+		if d == "easy" || d == "medium" || d == "hard" {
+			out.Difficulty = d
+		}
+	}
+	if in.MasteryStatus != nil {
+		ms := strings.TrimSpace(*in.MasteryStatus)
+		if ms == "unmastered" || ms == "reviewing" || ms == "mastered" {
+			out.MasteryStatus = ms
+		}
+	}
+	if in.Notes != nil {
+		out.Notes = strings.TrimSpace(*in.Notes)
+	}
+	if in.TextbookID.Set {
+		out.TextbookID = in.TextbookID.Value
+		// If textbook is explicitly cleared and chapterId wasn't explicitly set, also clear stale chapterId
+		if out.TextbookID == nil && !in.ChapterID.Set {
+			out.ChapterID = nil
+		}
+	}
+	if in.ChapterID.Set {
+		out.ChapterID = in.ChapterID.Value
+	}
+	if in.ImageKey.Set {
+		out.ImageKey = in.ImageKey.Value
+	}
+	return out
+}
+
+func (s *MistakeService) UpdateMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, in UpdateMistakeInput) (map[string]any, error) {
 	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
 		return nil, err
@@ -219,55 +334,18 @@ func (s *MistakeService) UpdateMistake(ctx context.Context, student *auth.AuthUs
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to update this mistake entry")
 	}
 
-	subj := existing.Subject
-	if strings.TrimSpace(in.Subject) != "" {
-		subj = strings.TrimSpace(in.Subject)
-	}
-	kp := existing.KnowledgePoint
-	if strings.TrimSpace(in.KnowledgePoint) != "" {
-		kp = strings.TrimSpace(in.KnowledgePoint)
-	}
-	qText := existing.QuestionText
-	if strings.TrimSpace(in.QuestionText) != "" {
-		qText = strings.TrimSpace(in.QuestionText)
-	}
-	sAns := existing.StudentAnswer
-	if in.StudentAnswer != "" {
-		sAns = strings.TrimSpace(in.StudentAnswer)
-	}
-	cAns := existing.CorrectAnswer
-	if in.CorrectAnswer != "" {
-		cAns = strings.TrimSpace(in.CorrectAnswer)
-	}
-	errReason := existing.ErrorReason
-	if in.ErrorReason != "" {
-		errReason = strings.TrimSpace(in.ErrorReason)
-	}
-	diff := existing.Difficulty
-	if in.Difficulty == "easy" || in.Difficulty == "medium" || in.Difficulty == "hard" {
-		diff = in.Difficulty
-	}
-	mastery := existing.MasteryStatus
-	if in.MasteryStatus == "unmastered" || in.MasteryStatus == "reviewing" || in.MasteryStatus == "mastered" {
-		mastery = in.MasteryStatus
-	}
-	notes := existing.Notes
-	if in.Notes != "" {
-		notes = strings.TrimSpace(in.Notes)
-	}
-	imgKey := existing.ImageKey
-	if in.ImageKey != nil {
-		imgKey = in.ImageKey
-	}
+	merged := mergeMistakeUpdate(*existing, in)
 
 	_, err = s.repo.Pool().Exec(
 		ctx,
 		`UPDATE student_mistakes SET
 		   subject = $1, knowledge_point = $2, question_text = $3, student_answer = $4,
 		   correct_answer = $5, error_reason = $6, difficulty = $7, mastery_status = $8,
-		   notes = $9, image_key = $10, updated_at = NOW()
-		 WHERE id = $11`,
-		subj, kp, qText, sAns, cAns, errReason, diff, mastery, notes, imgKey, mistakeID,
+		   notes = $9, textbook_id = $10, chapter_id = $11, image_key = $12, updated_at = NOW()
+		 WHERE id = $13`,
+		merged.Subject, merged.KnowledgePoint, merged.QuestionText, merged.StudentAnswer,
+		merged.CorrectAnswer, merged.ErrorReason, merged.Difficulty, merged.MasteryStatus,
+		merged.Notes, merged.TextbookID, merged.ChapterID, merged.ImageKey, mistakeID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update mistake entry")
@@ -907,13 +985,37 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 		return nil, apierror.Internal("Failed to submit practice session")
 	}
 
-	// If linked to a mistake, automatically apply FSRS review based on score ratio
+	// If linked to a mistake, automatically apply FSRS review based on score ratio.
+	// Otherwise (e.g., textbook chapter targeted practice with mistakeId == nil), record BKT mastery directly.
 	var updatedMistake map[string]any
+	var masteryUpdate *MasteryUpdateResult
 	if sess.MistakeID != nil && *sess.MistakeID != "" {
 		rating := ScoreRatioToFSRSRating(ratio)
 		if rev, revErr := s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice"); revErr == nil {
 			if m, ok := rev["mistake"].(map[string]any); ok {
 				updatedMistake = m
+			}
+		}
+	} else {
+		kp := strings.TrimSpace(sess.KnowledgePoint)
+		if kp == "" && sess.ChapterID != nil && strings.TrimSpace(*sess.ChapterID) != "" {
+			var chapterTitle string
+			if s.repo.Pool().QueryRow(
+				ctx,
+				`SELECT title_zh FROM textbook_chapters WHERE id = $1 LIMIT 1`,
+				strings.TrimSpace(*sess.ChapterID),
+			).Scan(&chapterTitle) == nil {
+				kp = strings.TrimSpace(chapterTitle)
+			}
+		}
+		if kp != "" {
+			if obs, obsErr := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
+				StudentID:          student.ID,
+				SchoolID:           student.SchoolID,
+				KnowledgePointName: kp,
+				IsCorrect:          ratio >= 0.6,
+			}); obsErr == nil && obs != nil {
+				masteryUpdate = obs
 			}
 		}
 	}
@@ -927,6 +1029,9 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 	}
 	if updatedMistake != nil {
 		res["updatedMistake"] = updatedMistake
+	}
+	if masteryUpdate != nil {
+		res["masteryUpdate"] = masteryUpdate
 	}
 	return res, nil
 }

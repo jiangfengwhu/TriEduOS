@@ -51,16 +51,26 @@ func (h *MistakeHandler) listMistakes(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"mistakes": items}, err)
 }
 
+func extractRequestTimezone(c *gin.Context) string {
+	if tz := c.Query("tz"); tz != "" {
+		return tz
+	}
+	if tz := c.GetHeader("X-Timezone"); tz != "" {
+		return tz
+	}
+	return c.GetHeader("X-Client-Timezone")
+}
+
 func (h *MistakeHandler) getDueMistakes(c *gin.Context) {
 	user := h.currentUser(c)
 	limit := parseIntQuery(c, "limit", 0)
-	res, err := h.svc.GetDueMistakes(c.Request.Context(), user, limit)
+	res, err := h.svc.GetDueMistakes(c.Request.Context(), user, limit, extractRequestTimezone(c))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *MistakeHandler) getReviewStats(c *gin.Context) {
 	user := h.currentUser(c)
-	stats, err := h.svc.GetReviewStats(c.Request.Context(), user)
+	stats, err := h.svc.GetReviewStats(c.Request.Context(), user, extractRequestTimezone(c))
 	h.writeJSON(c, http.StatusOK, stats, err)
 }
 
@@ -110,7 +120,7 @@ func (h *MistakeHandler) undoReviewMistake(c *gin.Context) {
 
 func (h *MistakeHandler) updateMistake(c *gin.Context) {
 	user := h.currentUser(c)
-	var in service.MistakeInput
+	var in service.UpdateMistakeInput
 	if !h.bindJSON(c, &in, false) {
 		return
 	}

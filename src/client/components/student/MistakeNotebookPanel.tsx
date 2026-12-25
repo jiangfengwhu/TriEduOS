@@ -425,24 +425,31 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
   );
 
   const fsrsState = mst.fsrs;
+  const serverPreview = mst.schedulePreview;
   const previews = useMemo(
     () =>
-      previewMistakeSchedule(
-        fsrsState
-          ? {
-              dueAt: fsrsState.dueAt,
-              fsrsState: fsrsState.state,
-              fsrsStability: fsrsState.stability,
-              fsrsDifficulty: fsrsState.difficulty,
-              fsrsReps: fsrsState.reps,
-              fsrsLapses: fsrsState.lapses,
-              fsrsScheduledDays: fsrsState.scheduledDays,
-              fsrsLearningSteps: fsrsState.learningSteps,
-              fsrsLastReviewAt: fsrsState.lastReviewAt,
-            }
-          : {},
-      ),
-    [fsrsState],
+      serverPreview &&
+      serverPreview[1] &&
+      serverPreview[2] &&
+      serverPreview[3] &&
+      serverPreview[4]
+        ? serverPreview
+        : previewMistakeSchedule(
+            fsrsState
+              ? {
+                  dueAt: fsrsState.dueAt,
+                  fsrsState: fsrsState.state,
+                  fsrsStability: fsrsState.stability,
+                  fsrsDifficulty: fsrsState.difficulty,
+                  fsrsReps: fsrsState.reps,
+                  fsrsLapses: fsrsState.lapses,
+                  fsrsScheduledDays: fsrsState.scheduledDays,
+                  fsrsLearningSteps: fsrsState.learningSteps,
+                  fsrsLastReviewAt: fsrsState.lastReviewAt,
+                }
+              : {},
+          ),
+    [fsrsState, serverPreview],
   );
 
   const ratingItems: Array<{
@@ -756,24 +763,31 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
   const retentionPct = Math.round((mst.fsrs?.retrievability ?? 0) * 100);
 
   const immersiveFsrs = mst.fsrs;
+  const immersiveServerPreview = mst.schedulePreview;
   const previews = useMemo(
     () =>
-      previewMistakeSchedule(
-        immersiveFsrs
-          ? {
-              dueAt: immersiveFsrs.dueAt,
-              fsrsState: immersiveFsrs.state,
-              fsrsStability: immersiveFsrs.stability,
-              fsrsDifficulty: immersiveFsrs.difficulty,
-              fsrsReps: immersiveFsrs.reps,
-              fsrsLapses: immersiveFsrs.lapses,
-              fsrsScheduledDays: immersiveFsrs.scheduledDays,
-              fsrsLearningSteps: immersiveFsrs.learningSteps,
-              fsrsLastReviewAt: immersiveFsrs.lastReviewAt,
-            }
-          : {},
-      ),
-    [immersiveFsrs],
+      immersiveServerPreview &&
+      immersiveServerPreview[1] &&
+      immersiveServerPreview[2] &&
+      immersiveServerPreview[3] &&
+      immersiveServerPreview[4]
+        ? immersiveServerPreview
+        : previewMistakeSchedule(
+            immersiveFsrs
+              ? {
+                  dueAt: immersiveFsrs.dueAt,
+                  fsrsState: immersiveFsrs.state,
+                  fsrsStability: immersiveFsrs.stability,
+                  fsrsDifficulty: immersiveFsrs.difficulty,
+                  fsrsReps: immersiveFsrs.reps,
+                  fsrsLapses: immersiveFsrs.lapses,
+                  fsrsScheduledDays: immersiveFsrs.scheduledDays,
+                  fsrsLearningSteps: immersiveFsrs.learningSteps,
+                  fsrsLastReviewAt: immersiveFsrs.lastReviewAt,
+                }
+              : {},
+          ),
+    [immersiveFsrs, immersiveServerPreview],
   );
 
   const ratingButtons: Array<{
@@ -1023,39 +1037,42 @@ function ReviewClearedCelebration({
   const maxDayCount = Math.max(1, ...stats.last7Days.map((d) => d.count));
   const dist = stats.ratingDistributionToday;
   return (
-    <section className="print-hidden mx-auto max-w-2xl rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/70 p-6 text-center shadow-xs">
-      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+    <section
+      data-testid="review-cleared-celebration"
+      className="print-hidden mx-auto max-w-2xl rounded-2xl border-2 border-[var(--tone-success-border)] bg-[var(--surface-card)] p-6 text-center shadow-xs"
+    >
+      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]">
         <Trophy className="h-7 w-7" />
       </div>
-      <h3 className="mt-3 text-lg font-bold text-slate-900">
+      <h3 className="mt-3 text-lg font-bold text-[var(--ink-primary)]">
         {locale === "en" ? "Today's Smart Review Cleared!" : "今日复习已清零！"}
       </h3>
-      <p className="mt-1 text-xs text-slate-600">
+      <p className="mt-1 text-xs text-[var(--ink-secondary)]">
         {locale === "en"
           ? "You finished every due mistake card for today. Great consistency!"
           : "太棒了！今日到期的所有错题都已完成记忆复习与间隔调度。"}
       </p>
 
       <div className="mt-5 grid grid-cols-3 gap-3">
-        <div className="rounded-xl border border-emerald-100 bg-white p-3">
-          <p className="text-[11px] font-medium text-slate-500">
+        <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+          <p className="text-[11px] font-medium text-[var(--ink-muted)]">
             {locale === "en" ? "Reviewed Today" : "今日已复习"}
           </p>
-          <p className="mt-1 text-xl font-bold text-emerald-700 tabular-nums">
+          <p className="mt-1 text-xl font-bold text-[var(--tone-success-ink)] tabular-nums">
             {stats.reviewedToday}
           </p>
         </div>
-        <div className="rounded-xl border border-amber-100 bg-white p-3">
-          <p className="text-[11px] font-medium text-slate-500">
+        <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+          <p className="text-[11px] font-medium text-[var(--ink-muted)]">
             {locale === "en" ? "Current Streak" : "连续复习天数"}
           </p>
-          <p className="mt-1 flex items-center justify-center gap-1 text-xl font-bold text-amber-600 tabular-nums">
+          <p className="mt-1 flex items-center justify-center gap-1 text-xl font-bold text-[var(--tone-warning-ink)] tabular-nums">
             <Flame className="h-4 w-4" />
             {stats.streakDays}
           </p>
         </div>
-        <div className="rounded-xl border border-indigo-100 bg-white p-3">
-          <p className="text-[11px] font-medium text-slate-500">
+        <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
+          <p className="text-[11px] font-medium text-[var(--ink-muted)]">
             {locale === "en" ? "Avg Time / Card" : "平均单卡耗时"}
           </p>
           <p className="mt-1 text-xl font-bold text-indigo-700 tabular-nums">
@@ -1279,6 +1296,7 @@ export function MistakeNotebookPanel({
   }, [dueSummary?.dueCount, editingMistake, masteryFilter, mistakes, revealedIds, subjectFilter, viewMode]);
 
   useAgentContextBridge("mistake-notebook", mistakeBridgeLayer);
+  const [lastReviewedMistake, setLastReviewedMistake] = useState<MistakeNotebookItem | null>(null);
   const [editForm, setEditForm] = useState({
     subject: "",
     knowledgePoint: "",
@@ -1288,6 +1306,8 @@ export function MistakeNotebookPanel({
     errorReason: "",
     difficulty: "medium" as MistakeDifficulty,
     notes: "",
+    textbookId: null as string | null,
+    chapterId: null as string | null,
     imageKey: null as string | null,
   });
   const [savingEdit, setSavingEdit] = useState(false);
@@ -1651,6 +1671,7 @@ export function MistakeNotebookPanel({
     };
 
     const reQueued = fromImmersive && rating === 1;
+    setLastReviewedMistake(optimisticCard);
 
     setReviewingId(mistakeId);
     setError(null);
@@ -1665,13 +1686,15 @@ export function MistakeNotebookPanel({
     setDueSummary((prev) => {
       if (!prev) return prev;
       const curItems = prev.items ?? prev.dueMistakes ?? [];
-      const nextItems = curItems.filter((m) => m.id !== mistakeId);
+      const nextItems = reQueued
+        ? curItems.map((m) => (m.id === mistakeId ? optimisticCard : m))
+        : curItems.filter((m) => m.id !== mistakeId);
       return {
         ...prev,
         items: nextItems,
         dueMistakes: nextItems,
-        dueCount: nextItems.length,
-        totalDue: nextItems.length,
+        dueCount: reQueued ? (prev.dueCount ?? nextItems.length) : nextItems.length,
+        totalDue: reQueued ? (prev.totalDue ?? nextItems.length) : nextItems.length,
         reviewedToday: (prev.reviewedToday ?? 0) + 1,
       };
     });
@@ -1852,6 +1875,8 @@ export function MistakeNotebookPanel({
       errorReason: mst.errorReason,
       difficulty: mst.difficulty,
       notes: mst.notes,
+      textbookId: mst.textbookId ?? null,
+      chapterId: mst.chapterId ?? null,
       imageKey: mst.imageKey ?? null,
     });
   }
@@ -1871,6 +1896,8 @@ export function MistakeNotebookPanel({
         errorReason: editForm.errorReason.trim(),
         difficulty: editForm.difficulty,
         notes: editForm.notes.trim(),
+        textbookId: editForm.textbookId ?? "",
+        chapterId: editForm.chapterId ?? "",
         imageKey: editForm.imageKey,
       });
       setEditingMistake(null);
@@ -2804,19 +2831,20 @@ export function MistakeNotebookPanel({
           <ReviewClearedCelebration
             locale={locale}
             stats={reviewStats}
-            canStartPractice={mistakes.length > 0}
+            canStartPractice={Boolean(lastReviewedMistake || mistakes[0]) || (dueSummary?.totalCount ?? 0) > 0}
             onBackToAll={() => {
               setImmersiveMode(false);
               setViewMode("all");
             }}
-            onStartPractice={
-              mistakes[0]
-                ? () => {
-                    setImmersiveMode(false);
-                    void handleGeneratePractice(mistakes[0]);
-                  }
-                : undefined
-            }
+            onStartPractice={() => {
+              const target = lastReviewedMistake ?? mistakes[0];
+              setImmersiveMode(false);
+              if (target) {
+                void handleGeneratePractice(target);
+              } else {
+                setViewMode("all");
+              }
+            }}
           />
         )
       ) : loading ? (
@@ -2827,8 +2855,15 @@ export function MistakeNotebookPanel({
         <ReviewClearedCelebration
           locale={locale}
           stats={reviewStats}
-          canStartPractice={false}
+          canStartPractice={Boolean(lastReviewedMistake) || (dueSummary?.totalCount ?? 0) > 0}
           onBackToAll={() => setViewMode("all")}
+          onStartPractice={
+            lastReviewedMistake
+              ? () => void handleGeneratePractice(lastReviewedMistake)
+              : (dueSummary?.totalCount ?? 0) > 0
+                ? () => setViewMode("all")
+                : undefined
+          }
         />
       ) : mistakes.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
@@ -3094,6 +3129,20 @@ export function MistakeNotebookPanel({
                   <option value="medium">{t.student.diffMedium}</option>
                   <option value="hard">{t.student.diffHard}</option>
                 </select>
+              </div>
+              <div className="sm:col-span-2">
+                <TextbookChapterSelector
+                  compact
+                  textbookId={editForm.textbookId}
+                  chapterId={editForm.chapterId}
+                  onChange={({ textbookId: nextTbId, chapterId: nextChId }) => {
+                    setEditForm((prev) => ({
+                      ...prev,
+                      textbookId: nextTbId,
+                      chapterId: nextChId,
+                    }));
+                  }}
+                />
               </div>
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700">

@@ -244,7 +244,8 @@ export function StudentWorkspace({
 
   const isOverview = activeTab === "overview";
   const ringCircumference = 2 * Math.PI * 20; // ~125.66
-  const ringOffset = ringCircumference * (1 - motivational.ratio);
+  const ringOffset =
+    ringCircumference * (1 - (motivational.isEmptyGoal ? 1 : motivational.ratio));
 
   const subTabTitle: Record<string, string> = {
     textbooks: t.nav.student.textbooks,
@@ -318,20 +319,54 @@ export function StudentWorkspace({
       {isOverview ? (
         <section
           data-testid="student-overview-header"
-          className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-4 shadow-2xs sm:px-6"
+          className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-4 shadow-2xs sm:px-6 lg:flex-row lg:items-center"
         >
-          {/* Left: Personalized Warm Greeting + Streak & Mastery Badges */}
-          <div className="space-y-2.5">
-            <h1 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
-              {greetingPrefix}
-              {locale === "en" ? ", " : "，"}
-              {studentDisplayName} · {t.student.greetingEncourage}
-            </h1>
+          {/* Left: Personalized Warm Greeting + Streak & 7-Day Check-in Strip */}
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-baseline sm:gap-x-2">
+              <h1 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+                {greetingPrefix}
+                {locale === "en" ? ", " : "，"}
+                {studentDisplayName}
+              </h1>
+              <p className="text-xs font-medium text-[var(--ink-secondary)] sm:text-sm">
+                {t.student.greetingEncourage}
+              </p>
+            </div>
             <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-1 text-xs font-semibold text-[var(--tone-warning-ink)] tabular-nums">
-                <Flame className="h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />
+              <span
+                data-testid="student-streak-badge"
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${
+                  motivational.checkedInToday
+                    ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
+                }`}
+              >
+                <Flame
+                  className={`h-3.5 w-3.5 ${
+                    motivational.checkedInToday
+                      ? "text-[var(--tone-warning-ink)]"
+                      : "text-[var(--ink-muted)]"
+                  }`}
+                />
                 {t.student.streakLabel.replace("{days}", String(motivational.streakDays))}
+                {motivational.checkedInToday && (
+                  <span className="ml-0.5 text-[10px] font-bold">
+                    · {locale === "en" ? "Lit today" : "今日已点亮"}
+                  </span>
+                )}
               </span>
+              {motivational.streakProtected && (
+                <span
+                  data-testid="student-streak-protection-hint"
+                  className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--tone-info-ink)]"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  {locale === "en"
+                    ? "Streak protected · Finish 1 task to light today's flame"
+                    : "连胜保护中 · 完成 1 项任务点亮今日火焰"}
+                </span>
+              )}
               {motivational.badges.map((badge, idx) => (
                 <span
                   key={badge}
@@ -345,12 +380,80 @@ export function StudentWorkspace({
                 </span>
               ))}
             </div>
+
+            {/* 7-Day Check-in Activity Strip */}
+            <div
+              data-testid="student-checkin-strip"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5"
+              aria-label={locale === "en" ? "Last 7 days study check-in" : "近 7 天学习打卡轨迹"}
+            >
+              {motivational.last7DaysCheckin.map((day) => {
+                const shortDowZh: Record<string, string> = {
+                  Mon: "一",
+                  Tue: "二",
+                  Wed: "三",
+                  Thu: "四",
+                  Fri: "五",
+                  Sat: "六",
+                  Sun: "日",
+                };
+                const shortLabel =
+                  locale === "en"
+                    ? day.dayOfWeek.slice(0, 2)
+                    : shortDowZh[day.dayOfWeek] ?? day.dayOfWeek;
+                return (
+                  <div
+                    key={day.dateKey}
+                    title={`${day.dateKey} · ${
+                      day.checkedIn
+                        ? locale === "en"
+                          ? "Checked in"
+                          : "已打卡"
+                        : day.isToday
+                          ? locale === "en"
+                            ? "Pending today"
+                            : "今日待点亮"
+                          : locale === "en"
+                            ? "No activity"
+                            : "未打卡"
+                    }`}
+                    className="flex flex-col items-center gap-0.5"
+                  >
+                    <span
+                      className={`flex h-6 w-6 items-center justify-center rounded-full border text-[10px] font-bold transition ${
+                        day.checkedIn
+                          ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                          : day.isToday
+                            ? "border-dashed border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                            : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      {day.checkedIn ? (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      ) : day.isToday ? (
+                        <Flame className="h-3 w-3" />
+                      ) : (
+                        shortLabel
+                      )}
+                    </span>
+                    <span className="text-[10px] leading-none text-[var(--ink-muted)]">
+                      {day.isToday ? (locale === "en" ? "Today" : "今") : shortLabel}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {/* Right: Daily Goal Ring + Compact Tabular Metrics */}
-          <div className="flex flex-wrap items-center gap-5 sm:gap-6">
+          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
             <div className="flex items-center gap-3">
-              <div className="relative flex h-12 w-12 items-center justify-center">
+              <div
+                data-testid="student-daily-goal-ring"
+                className={`relative flex h-12 w-12 shrink-0 items-center justify-center ${
+                  motivational.isGoalCompleted ? "goal-celebrate-ring" : ""
+                }`}
+              >
                 <svg className="h-12 w-12 -rotate-90" viewBox="0 0 48 48" aria-hidden="true">
                   <circle
                     cx="24"
@@ -365,7 +468,11 @@ export function StudentWorkspace({
                     cy="24"
                     r="20"
                     fill="none"
-                    stroke="var(--role-primary)"
+                    stroke={
+                      motivational.isGoalCompleted || motivational.isEmptyGoal
+                        ? "var(--tone-success-ink)"
+                        : "var(--role-primary)"
+                    }
                     strokeWidth="4.5"
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
@@ -373,19 +480,64 @@ export function StudentWorkspace({
                     className="transition-all duration-300"
                   />
                 </svg>
-                <span className="absolute text-xs font-bold text-[var(--role-soft-ink)] tabular-nums">
-                  {motivational.doneGoal}/{motivational.totalGoal}
-                </span>
+                {motivational.isEmptyGoal || motivational.isGoalCompleted ? (
+                  <CheckCircle2 className="absolute h-5 w-5 text-[var(--tone-success-ink)]" />
+                ) : (
+                  <span className="absolute text-xs font-bold text-[var(--role-soft-ink)] tabular-nums">
+                    {motivational.doneGoal}/{motivational.totalGoal}
+                  </span>
+                )}
               </div>
-              <div>
+              <div className="min-w-0">
                 <p className="text-xs font-medium text-[var(--ink-muted)]">
                   {t.student.dailyGoalLabel}
                 </p>
-                <p className="text-sm font-bold text-[var(--ink-primary)] tabular-nums">
-                  {t.student.dailyGoalCompleted
-                    .replace("{done}", String(motivational.doneGoal))
-                    .replace("{total}", String(motivational.totalGoal))}
-                </p>
+                {motivational.isEmptyGoal ? (
+                  <div className="space-y-1">
+                    <p
+                      data-testid="student-empty-goal-label"
+                      className="text-sm font-bold text-[var(--tone-success-ink)]"
+                    >
+                      {locale === "en" ? "All must-dos cleared" : "今日必做已清空"}
+                    </p>
+                    {onChangeTab && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onChangeTab("mistakes")}
+                          className="text-[11px] font-semibold text-[var(--role-soft-ink)] hover:underline"
+                        >
+                          {locale === "en" ? "Review mistakes" : "复习错题"}
+                        </button>
+                        <span className="text-[10px] text-[var(--ink-muted)]">·</span>
+                        <button
+                          type="button"
+                          onClick={() => onChangeTab("textbooks")}
+                          className="text-[11px] font-semibold text-[var(--role-soft-ink)] hover:underline"
+                        >
+                          {locale === "en" ? "Preview textbooks" : "预习教材"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="flex items-center gap-1.5 text-sm font-bold text-[var(--ink-primary)] tabular-nums">
+                    <span>
+                      {t.student.dailyGoalCompleted
+                        .replace("{done}", String(motivational.doneGoal))
+                        .replace("{total}", String(motivational.totalGoal))}
+                    </span>
+                    {motivational.isGoalCompleted && (
+                      <span
+                        data-testid="student-goal-completed-badge"
+                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        {locale === "en" ? "Goal met!" : "已达成"}
+                      </span>
+                    )}
+                  </p>
+                )}
               </div>
             </div>
 

@@ -56,13 +56,53 @@ export function sortStudentOverviewTasks(
     .slice(0, limit);
 }
 
+export interface CheckinDayStatus {
+  dateKey: string;
+  dayOfWeek: DayOfWeek;
+  isToday: boolean;
+  checkedIn: boolean;
+}
+
 export interface StudentMotivationalMetrics {
   totalGoal: number;
   doneGoal: number;
   ratio: number;
   streakDays: number;
   checkedInToday: boolean;
+  streakProtected: boolean;
+  isGoalCompleted: boolean;
+  isEmptyGoal: boolean;
+  activeDates: string[];
+  last7DaysCheckin: CheckinDayStatus[];
   badges: string[];
+}
+
+function formatLocalDateKey(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+export function buildLast7DaysCheckin(
+  activeDates: string[],
+  now: Date = new Date(),
+): CheckinDayStatus[] {
+  const activeSet = new Set(activeDates);
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const series: CheckinDayStatus[] = [];
+  for (let offset = 6; offset >= 0; offset--) {
+    const d = new Date(today);
+    d.setDate(today.getDate() - offset);
+    const dateKey = formatLocalDateKey(d);
+    series.push({
+      dateKey,
+      dayOfWeek: JS_DAY_TO_DOW[d.getDay()] ?? "Mon",
+      isToday: offset === 0,
+      checkedIn: activeSet.has(dateKey),
+    });
+  }
+  return series;
 }
 
 export function deriveStudentMotivationalStats(
@@ -73,13 +113,20 @@ export function deriveStudentMotivationalStats(
     badgeTopSubject: string;
     badgeConsistent: string;
   },
+  now: Date = new Date(),
 ): StudentMotivationalMetrics {
   const dailyActivity = hub?.dailyActivity;
   const streakDays = dailyActivity ? Math.max(0, dailyActivity.streakDays) : 0;
   const checkedInToday = dailyActivity?.checkedInToday ?? false;
+  const activeDates = dailyActivity?.activeDates ?? [];
+  const last7DaysCheckin = buildLast7DaysCheckin(activeDates, now);
+  const yesterdayCheckedIn = last7DaysCheckin[last7DaysCheckin.length - 2]?.checkedIn ?? false;
+  const streakProtected = !checkedInToday && (yesterdayCheckedIn || streakDays > 0);
   const doneGoal = dailyActivity ? Math.max(0, dailyActivity.dailyGoal.completed) : 0;
   const totalGoal = dailyActivity ? Math.max(0, dailyActivity.dailyGoal.total) : 0;
-  const ratio = totalGoal > 0 ? Math.min(1, doneGoal / totalGoal) : 0;
+  const isEmptyGoal = totalGoal === 0;
+  const isGoalCompleted = totalGoal > 0 && doneGoal >= totalGoal;
+  const ratio = isEmptyGoal ? 0 : Math.min(1, doneGoal / totalGoal);
 
   const badges: string[] = [];
   const topGraded = assignments
@@ -102,6 +149,11 @@ export function deriveStudentMotivationalStats(
     ratio,
     streakDays,
     checkedInToday,
+    streakProtected,
+    isGoalCompleted,
+    isEmptyGoal,
+    activeDates,
+    last7DaysCheckin,
     badges: badges.slice(0, 2),
   };
 }

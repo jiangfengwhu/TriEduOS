@@ -2358,22 +2358,26 @@ type StudentMistakeSummaryInput struct {
 	BySubject                 []StudentMistakeSubjectRow
 }
 
-// ComputeStudyStreak calculates consecutive natural days of study ending today or yesterday (UTC).
-// Returns (0, false) if there is no activity today or yesterday.
+// ComputeStudyStreak calculates consecutive natural days of study ending today or yesterday
+// in now's timezone location. Returns (0, false) if there is no activity today or yesterday.
 func ComputeStudyStreak(activeDates map[string]struct{}, now time.Time) (int, bool) {
 	if len(activeDates) == 0 {
 		return 0, false
 	}
-	todayUTC := now.UTC()
-	todayKey := todayUTC.Format("2006-01-02")
-	yesterdayKey := todayUTC.AddDate(0, 0, -1).Format("2006-01-02")
+	loc := now.Location()
+	if loc == nil {
+		loc = time.UTC
+	}
+	todayLocal := now.In(loc)
+	todayKey := todayLocal.Format("2006-01-02")
+	yesterdayKey := todayLocal.AddDate(0, 0, -1).Format("2006-01-02")
 
 	_, checkedInToday := activeDates[todayKey]
 	var cursor time.Time
 	if checkedInToday {
-		cursor = todayUTC
+		cursor = todayLocal
 	} else if _, ok := activeDates[yesterdayKey]; ok {
-		cursor = todayUTC.AddDate(0, 0, -1)
+		cursor = todayLocal.AddDate(0, 0, -1)
 	} else {
 		return 0, false
 	}
@@ -2401,7 +2405,7 @@ type StudentDailyGoalSummary struct {
 	DueMistakesToday          int `json:"dueMistakesToday"`
 }
 
-// ComputeDailyGoal computes same-day completion progress from today's submissions,
+// ComputeDailyGoal computes same-day completion progress in now's timezone location from today's submissions,
 // today's mistake reviews, due-today/overdue pending assignments, returned assignments, and due mistakes.
 func ComputeDailyGoal(
 	assignments []map[string]any,
@@ -2409,9 +2413,23 @@ func ComputeDailyGoal(
 	dueMistakesNow int,
 	now time.Time,
 ) StudentDailyGoalSummary {
-	todayUTC := now.UTC()
-	todayPrefix := todayUTC.Format("2006-01-02")
-	endOfToday := time.Date(todayUTC.Year(), todayUTC.Month(), todayUTC.Day(), 23, 59, 59, 999999999, time.UTC)
+	loc := now.Location()
+	if loc == nil {
+		loc = time.UTC
+	}
+	todayLocal := now.In(loc)
+	todayPrefix := todayLocal.Format("2006-01-02")
+	endOfToday := time.Date(todayLocal.Year(), todayLocal.Month(), todayLocal.Day(), 23, 59, 59, 999999999, loc)
+
+	isSubmittedToday := func(raw string) bool {
+		if raw == "" {
+			return false
+		}
+		if ts := parseISOOrDefault(raw, time.Time{}); !ts.IsZero() {
+			return ts.In(loc).Format("2006-01-02") == todayPrefix
+		}
+		return strings.HasPrefix(raw, todayPrefix)
+	}
 
 	completedAsgToday := 0
 	dueAsgToday := 0
@@ -2429,9 +2447,9 @@ func ComputeDailyGoal(
 				}
 			}
 		case "submitted", "graded", "late":
-			if subStr, ok := a["submittedAt"].(*string); ok && subStr != nil && strings.HasPrefix(*subStr, todayPrefix) {
+			if subStr, ok := a["submittedAt"].(*string); ok && subStr != nil && isSubmittedToday(*subStr) {
 				completedAsgToday++
-			} else if subStrVal, ok := a["submittedAt"].(string); ok && strings.HasPrefix(subStrVal, todayPrefix) {
+			} else if subStrVal, ok := a["submittedAt"].(string); ok && isSubmittedToday(subStrVal) {
 				completedAsgToday++
 			}
 		}
@@ -3227,7 +3245,7 @@ func (s *AssignmentService) queryStudentLessonMaterials(ctx context.Context, cla
 	return materials
 }
 
-func (s *AssignmentService) queryStudentActiveStudyDates(ctx context.Context, studentID string, since time.Time) map[string]struct{} {
+func (s *AssignmentService) queryStudentActiveStudyDates(ctx context.Context, studentID string, since time.Time, tzName string) map[string]struct{} {
 	if s.hubHooks != nil && s.hubHooks.queryActiveDates != nil {
 		res := s.hubHooks.queryActiveDates(ctx, studentID, since)
 		if res == nil {
@@ -3235,10 +3253,11 @@ func (s *AssignmentService) queryStudentActiveStudyDates(ctx context.Context, st
 		}
 		return res
 	}
+	tzName, _ = repository.ResolveTimezone(tzName)
 	activeDateSet := make(map[string]struct{})
 	if actRows, err := s.repo.Pool().Query(
 		ctx,
-		`SELECT DISTINCT TO_CHAR(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_str
+		`SELECT DISTINCT TO_CHAR(ts AT TIME ZONE $3, 'YYYY-MM-DD') AS day_str
 		 FROM (
 		   SELECT submitted_at AS ts FROM submissions
 		    WHERE student_user_id = $1 AND submitted_at IS NOT NULL AND submitted_at >= $2
@@ -3254,7 +3273,7 @@ func (s *AssignmentService) queryStudentActiveStudyDates(ctx context.Context, st
 		 ) AS activity_events
 		 ORDER BY day_str DESC
 		 LIMIT 65`,
-		studentID, since,
+		studentID, since, tzName,
 	); err == nil {
 		for actRows.Next() {
 			var dayStr string
@@ -3629,10 +3648,15 @@ func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *aut
 	return computeStudentProgressFromSummaries(summaries, mistakes, attRecords, classPercents), nil
 }
 
-func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
-	now := time.Now().UTC()
-	since60d := now.AddDate(0, 0, -60)
-	todayStartUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser, tz ...string) (map[string]any, error) {
+	rawTZ := ""
+	if len(tz) > 0 {
+		rawTZ = tz[0]
+	}
+	tzName, loc := repository.ResolveTimezone(rawTZ)
+	nowLocal := time.Now().In(loc)
+	todayStartLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+	since60d := todayStartLocal.AddDate(0, 0, -60)
 
 	var (
 		classes               = make([]repository.SchoolClassSummary, 0)
@@ -3697,11 +3721,11 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		return nil
 	})
 	g.Go(func() error {
-		activeDateSet = s.queryStudentActiveStudyDates(ctx, student.ID, since60d)
+		activeDateSet = s.queryStudentActiveStudyDates(ctx, student.ID, since60d, tzName)
 		return nil
 	})
 	g.Go(func() error {
-		reviewedMistakesToday = s.queryStudentReviewedMistakesToday(ctx, student.ID, todayStartUTC)
+		reviewedMistakesToday = s.queryStudentReviewedMistakesToday(ctx, student.ID, todayStartLocal)
 		return nil
 	})
 	_ = g.Wait()
@@ -3746,8 +3770,8 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	}
 	sort.Sort(sort.Reverse(sort.StringSlice(activeDates)))
 
-	streakDays, checkedInToday := ComputeStudyStreak(activeDateSet, now)
-	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, now)
+	streakDays, checkedInToday := ComputeStudyStreak(activeDateSet, nowLocal)
+	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, nowLocal)
 
 	return map[string]any{
 		"enrolledClasses": classes,

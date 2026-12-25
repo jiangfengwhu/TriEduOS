@@ -23,6 +23,8 @@ type KnowledgeObservationInput struct {
 // MasteryUpdateResult holds the updated BKT mastery state after recording an observation.
 type MasteryUpdateResult struct {
 	NodeID       string  `json:"nodeId"`
+	NodeName     string  `json:"nodeName,omitempty"`
+	PKnowBefore  float64 `json:"pKnowBefore,omitempty"`
 	PKnow        float64 `json:"pKnow"`
 	MasteryBand  string  `json:"masteryBand"`
 	Attempts     int     `json:"attempts"`
@@ -159,6 +161,9 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 		return nil, nil
 	}
 
+	var nodeName string
+	_ = pool.QueryRow(ctx, `SELECT name_zh FROM knowledge_nodes WHERE id = $1 LIMIT 1`, nodeID).Scan(&nodeName)
+
 	state := CreateInitialBKTState()
 	_ = pool.QueryRow(
 		ctx,
@@ -169,6 +174,7 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 		in.StudentID, nodeID,
 	).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &state.Attempts, &state.CorrectCount)
 
+	pKnowBefore := state.PKnow
 	next := UpdateBKTMastery(state, in.IsCorrect)
 	now := time.Now().UTC()
 	_, err = pool.Exec(
@@ -192,6 +198,8 @@ func RecordKnowledgeObservation(ctx context.Context, pool *pgxpool.Pool, in Know
 	}
 	return &MasteryUpdateResult{
 		NodeID:       nodeID,
+		NodeName:     nodeName,
+		PKnowBefore:  pKnowBefore,
 		PKnow:        next.PKnow,
 		MasteryBand:  ClassifyMasteryBand(next.PKnow),
 		Attempts:     next.Attempts,

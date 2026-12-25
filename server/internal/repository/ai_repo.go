@@ -1035,14 +1035,6 @@ func (r *AIRepository) UpdateBKTMasteryForKnowledgePoint(
 			nodeID = ""
 		}
 	}
-	if nodeID == "" && strings.TrimSpace(subject) != "" {
-		_ = r.pool.QueryRow(ctx,
-			`SELECT id, name_zh FROM knowledge_nodes
-			 WHERE subject_zh ILIKE $1 OR subject_en ILIKE $1
-			 LIMIT 1`,
-			"%"+strings.TrimSpace(subject)+"%",
-		).Scan(&nodeID, &nodeName)
-	}
 	if nodeID == "" {
 		return &BKTUpdateResult{Matched: false}, nil
 	}
@@ -1106,9 +1098,9 @@ func (r *AIRepository) UpdateBKTMasteryForKnowledgePoint(
 	}
 
 	band := "weak"
-	if pNext >= 0.75 {
+	if pNext >= 0.80 {
 		band = "mastered"
-	} else if pNext >= 0.50 {
+	} else if pNext >= 0.55 {
 		band = "developing"
 	}
 	return &BKTUpdateResult{
