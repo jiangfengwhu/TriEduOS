@@ -31,6 +31,7 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"list_and_ack_notifications":  {"markAllRead"},
 	"schedule_mistake_review":     {"rating", "elapsedMs"},
 	"add_student_mistake":         {"subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason", "difficulty", "notes"},
+	"create_and_save_lesson_plan": {"classId", "stage", "gradeLevel", "subject", "topic", "durationMinutes", "objectives", "keyPoints", "difficultPoints", "notes"},
 }
 
 var fieldLabels = map[string]string{
@@ -76,6 +77,13 @@ var fieldLabels = map[string]string{
 	"errorReason":              "错因分析",
 	"difficulty":               "难度",
 	"notes":                    "复盘笔记",
+	"topic":                    "教案课题",
+	"stage":                    "学段",
+	"gradeLevel":               "年级",
+	"durationMinutes":          "课时时长（分钟）",
+	"objectives":               "教学目标",
+	"keyPoints":                "教学重点",
+	"difficultPoints":          "教学难点",
 }
 
 func mapSchemaType(s *JSONSchema) string {
@@ -216,6 +224,13 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 		subj, _ := args["subject"].(string)
 		kp, _ := args["knowledgePoint"].(string)
 		return fmt.Sprintf("%s将把「%s · %s」录入个人错题本并加入 FSRS 复习队列，确认前不会写入数据库。", riskTag, subj, kp)
+	case "create_and_save_lesson_plan":
+		subj, _ := args["subject"].(string)
+		topic, _ := args["topic"].(string)
+		if strings.TrimSpace(topic) == "" {
+			topic = "未命名课题"
+		}
+		return fmt.Sprintf("%s将保存 %s 教案《%s》到备课室，确认前不会写入数据库。", riskTag, subj, topic)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

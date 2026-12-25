@@ -1328,5 +1328,13 @@ export interface TranslationDictionary {
     backgroundKeptHint: string;
     notificationRestoredBanner: string;
     emptyStateHint: string;
+    streamingLabel: string;
+    reconnectingBanner: string;
+    disconnectedBanner: string;
+    reconnectBtn: string;
+    archiveSessionBtn: string;
+    aiSettingsShortcut: string;
+    hitlTechnicalDetails: string;
+    hitlDefaultCancelReason: string;
   };
 }

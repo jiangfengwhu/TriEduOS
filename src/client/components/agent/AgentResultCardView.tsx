@@ -5,6 +5,78 @@ interface AgentResultCardViewProps {
   cards: Record<string, unknown>[];
 }
 
+interface NormalizedMetric {
+  key: string;
+  label: string;
+  valueText: string;
+  tone: "default" | "success" | "warning" | "danger";
+}
+
+export function normalizeResultMetrics(raw: unknown): NormalizedMetric[] {
+  if (Array.isArray(raw)) {
+    const list: NormalizedMetric[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry = raw[i];
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      if (!label) continue;
+      const val =
+        obj.value === undefined || obj.value === null
+          ? "—"
+          : typeof obj.value === "object"
+            ? JSON.stringify(obj.value)
+            : String(obj.value);
+      const unit = typeof obj.unit === "string" && obj.unit.trim() ? obj.unit.trim() : "";
+      const rawTone = typeof obj.tone === "string" ? obj.tone : "default";
+      const tone: NormalizedMetric["tone"] =
+        rawTone === "success" || rawTone === "warning" || rawTone === "danger"
+          ? rawTone
+          : "default";
+      list.push({
+        key: `${label}-${i}`,
+        label,
+        valueText: unit ? `${val}${unit}` : val,
+        tone,
+      });
+    }
+    return list;
+  }
+  if (raw && typeof raw === "object") {
+    return Object.entries(raw as Record<string, unknown>).map(([k, v], i) => ({
+      key: `${k}-${i}`,
+      label: k,
+      valueText:
+        v === undefined || v === null
+          ? "—"
+          : typeof v === "object"
+            ? JSON.stringify(v)
+            : String(v),
+      tone: "default" as const,
+    }));
+  }
+  return [];
+}
+
+const METRIC_TONE_CLASSES: Record<NormalizedMetric["tone"], { box: string; value: string }> = {
+  default: {
+    box: "bg-[var(--surface-muted)]",
+    value: "text-[var(--ink-primary)]",
+  },
+  success: {
+    box: "bg-emerald-50 border border-emerald-200/70",
+    value: "text-emerald-700",
+  },
+  warning: {
+    box: "bg-amber-50 border border-amber-200/70",
+    value: "text-amber-700",
+  },
+  danger: {
+    box: "bg-rose-50 border border-rose-200/70",
+    value: "text-rose-700",
+  },
+};
+
 export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
   const { t } = useI18n();
   if (!cards || cards.length === 0) return null;
@@ -29,10 +101,7 @@ export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
             ? String(card.type ?? card.cardType)
             : null;
         const items = Array.isArray(card.items) ? card.items : [];
-        const metrics =
-          card.metrics && typeof card.metrics === "object" && !Array.isArray(card.metrics)
-            ? Object.entries(card.metrics as Record<string, unknown>)
-            : [];
+        const metrics = normalizeResultMetrics(card.metrics);
 
         return (
           <div
@@ -56,18 +125,22 @@ export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
               </p>
             )}
             {metrics.length > 0 && (
-              <div className="mt-2 grid grid-cols-2 gap-1.5">
-                {metrics.slice(0, 6).map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="rounded-lg bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
-                  >
-                    <span className="text-[var(--ink-muted)]">{k}: </span>
-                    <span className="font-semibold text-[var(--ink-primary)]">
-                      {typeof v === "object" ? JSON.stringify(v) : String(v ?? "—")}
-                    </span>
-                  </div>
-                ))}
+              <div data-testid="agent-result-metrics" className="mt-2 grid grid-cols-2 gap-1.5">
+                {metrics.slice(0, 6).map((m) => {
+                  const toneStyle = METRIC_TONE_CLASSES[m.tone];
+                  return (
+                    <div
+                      key={m.key}
+                      data-metric-tone={m.tone}
+                      className={`rounded-lg px-2 py-1 text-[11px] ${toneStyle.box}`}
+                    >
+                      <span className="text-[var(--ink-muted)]">{m.label}: </span>
+                      <span className={`font-semibold tabular-nums ${toneStyle.value}`}>
+                        {m.valueText}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             )}
             {items.length > 0 && (

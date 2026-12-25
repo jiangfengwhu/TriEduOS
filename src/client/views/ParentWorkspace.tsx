@@ -208,10 +208,15 @@ export function ParentWorkspace({
 
   const weakKnowledgePoints = useMemo(() => {
     if (!hub) return [];
-    const points: string[] = [];
+    const seen = new Set<string>();
+    const points: { subject: string; knowledgePoint: string }[] = [];
     for (const subj of hub.mistakesSummary.bySubject) {
       for (const item of subj.weakItems ?? []) {
-        if (item.knowledgePoint) points.push(item.knowledgePoint);
+        const kp = item.knowledgePoint?.trim();
+        if (!kp || seen.has(kp)) continue;
+        seen.add(kp);
+        points.push({ subject: subj.subject, knowledgePoint: kp });
+        if (points.length >= 6) return points;
       }
     }
     return points;
@@ -224,19 +229,39 @@ export function ParentWorkspace({
 
   const parentAgentContext = useMemo(() => {
     const entities: AgentFocusedEntity[] = [];
-    if (activeTab === "attendance" && hub) {
-      entities.push({
-        type: "attendance",
-        id: `attendance:${activeChildId ?? "none"}`,
-        label: `${t.parent.statAttendanceRate} ${hub.attendanceSummary.rate}%`,
-        sublabel: `${t.parent.attendanceCountsAbsent} ${hub.attendanceSummary.absent}`,
-      });
+    if (hub) {
+      const hasAttendanceAnomaly =
+        hub.attendanceSummary.absent > 0 || hub.attendanceSummary.late > 0;
+      if (activeTab === "attendance" || hasAttendanceAnomaly) {
+        entities.push({
+          type: "attendance",
+          id: `attendance:${activeChildId ?? "none"}`,
+          label: `${t.parent.statAttendanceRate} ${hub.attendanceSummary.rate}%`,
+          sublabel: `${t.parent.attendanceCountsAbsent} ${hub.attendanceSummary.absent}`,
+        });
+      }
+
+      const actionableAssignments = (hub.assignments ?? [])
+        .filter((a) => {
+          const st = (a.submissionStatus ?? "").toLowerCase();
+          return st === "pending" || st === "overdue" || st === "returned";
+        })
+        .slice(0, 4);
+      for (const asg of actionableAssignments) {
+        entities.push({
+          type: "assignment",
+          id: asg.id,
+          label: pick(asg.titleZh, asg.titleEn),
+          sublabel: asg.submissionStatus,
+        });
+      }
     }
-    if (weakKnowledgePoints.length > 0) {
+    for (const wp of weakKnowledgePoints) {
       entities.push({
         type: "mistake",
-        id: `weak:${weakKnowledgePoints[0]}`,
-        label: weakKnowledgePoints[0],
+        id: `weak:${wp.subject}:${wp.knowledgePoint}`,
+        label: wp.knowledgePoint,
+        sublabel: wp.subject,
       });
     }
     return {
@@ -730,7 +755,7 @@ export function ParentWorkspace({
         <TextbookLibraryPanel
           role="parent"
           studentId={activeChildId}
-          weakKnowledgePoints={weakKnowledgePoints}
+          weakKnowledgePoints={weakKnowledgePoints.map((wp) => wp.knowledgePoint)}
           onParentAskAI={({ textbook, chapter, prompt }) => {
             if (agent) {
               const tbTitle = pick(textbook.titleZh, textbook.titleEn);

@@ -16,6 +16,7 @@ import (
 func TimetableAnnouncementTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getTimetableTool(),
+		listPendingLeavesAndAnnouncementsTool(),
 		publishAnnouncementTool(),
 		remindUnreadParentsTool(),
 	}
@@ -340,6 +341,140 @@ func remindUnreadParentsTool() *ToolDefinition {
 					{Label: "已提醒家长数", Value: len(remindedIDs)},
 				},
 				Data: res,
+			}, nil
+		},
+	}
+}
+
+func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_pending_leaves_and_announcements",
+		Description:  "查询指定班级的请假申请列表（含 requestId）与近期班级公告回执情况（含 announcementId 与未读统计）。",
+		Category:     CategoryTimetableAnnouncement,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"classId"},
+			Properties: map[string]*JSONSchema{
+				"classId":              {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
+				"leaveStatus":          {Type: "string", Enum: []any{"pending", "approved", "rejected", "all"}, Description: "请假单状态筛选，默认 pending"},
+				"includeAnnouncements": {Type: "boolean", Description: "是否同时返回班级公告及已读回执统计，默认 true"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			return AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId"))
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			classID := strArg(args, "classId")
+			leaveStatus := strArg(args, "leaveStatus")
+			if leaveStatus == "" {
+				leaveStatus = "pending"
+			}
+			statusQuery := leaveStatus
+			if statusQuery == "all" {
+				statusQuery = ""
+			}
+
+			leaves, err := execCtx.Services.AttendanceSvc.ListClassLeaveRequests(ctx, execCtx.User, classID, statusQuery)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			includeAnn := boolArg(args, "includeAnnouncements", true)
+			var announcements []repository.AnnouncementItem
+			if includeAnn {
+				if anns, aErr := execCtx.Services.CommSvc.ListAnnouncements(ctx, execCtx.User, classID); aErr == nil {
+					announcements = anns
+				}
+			}
+
+			mapped := make([]ResultCardItem, 0, len(leaves)+len(announcements))
+			leaveData := make([]map[string]any, 0, len(leaves))
+			for _, lv := range leaves {
+				leaveData = append(leaveData, map[string]any{
+					"requestId":   lv.ID,
+					"studentId":   lv.StudentID,
+					"studentName": lv.StudentName,
+					"leaveType":   lv.LeaveType,
+					"startDate":   lv.StartDate,
+					"endDate":     lv.EndDate,
+					"reason":      lv.Reason,
+					"status":      lv.Status,
+				})
+				mapped = append(mapped, ResultCardItem{
+					ID:       lv.ID,
+					Title:    fmt.Sprintf("[请假] %s (%s)", lv.StudentName, lv.LeaveType),
+					Subtitle: fmt.Sprintf("%s ~ %s · %s · requestId=%s", lv.StartDate, lv.EndDate, truncateRunes(lv.Reason, 60), lv.ID),
+					Badge:    lv.Status,
+					Meta:     map[string]any{"type": "leave_request", "requestId": lv.ID, "studentId": lv.StudentID},
+				})
+			}
+
+			annData := make([]map[string]any, 0, len(announcements))
+			unreadAnnCount := 0
+			for _, ann := range announcements {
+				ackCount := 0
+				if ann.AcknowledgedCount != nil {
+					ackCount = *ann.AcknowledgedCount
+				}
+				totalParents := 0
+				if ann.TargetParentCount != nil {
+					totalParents = *ann.TargetParentCount
+				}
+				unread := totalParents - ackCount
+				if unread < 0 {
+					unread = 0
+				}
+				if unread > 0 {
+					unreadAnnCount++
+				}
+				annData = append(annData, map[string]any{
+					"announcementId":    ann.ID,
+					"titleZh":           ann.TitleZh,
+					"priority":          ann.Priority,
+					"acknowledgedCount": ackCount,
+					"totalParents":      totalParents,
+					"unreadParents":     unread,
+				})
+				mapped = append(mapped, ResultCardItem{
+					ID:       ann.ID,
+					Title:    fmt.Sprintf("[公告] %s", ann.TitleZh),
+					Subtitle: fmt.Sprintf("已读 %d/%d 家长（未读 %d）· announcementId=%s", ackCount, totalParents, unread, ann.ID),
+					Badge:    ann.Priority,
+					Meta:     map[string]any{"type": "announcement", "announcementId": ann.ID, "unreadParents": unread},
+				})
+			}
+
+			items, total, truncated := TruncateItems(mapped, execCtx.MaxListItems)
+			tCopy := total
+			leaveTone := "success"
+			if len(leaves) > 0 && leaveStatus == "pending" {
+				leaveTone = "warning"
+			}
+			annTone := "success"
+			if unreadAnnCount > 0 {
+				annTone = "warning"
+			}
+
+			return ToolHandlerResult{
+				CardType: "leaves_and_announcements",
+				Title:    "班级请假审批与公告回执",
+				Summary:  fmt.Sprintf("班级 %s 共有 %d 条匹配请假单、%d 条公告（其中 %d 条存在未读家长）。", classID, len(leaves), len(announcements), unreadAnnCount),
+				Metrics: []ResultCardMetric{
+					{Label: "匹配请假单", Value: len(leaves), Tone: leaveTone},
+					{Label: "班级公告", Value: len(announcements)},
+					{Label: "含未读公告", Value: unreadAnnCount, Tone: annTone},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data: map[string]any{
+					"classId":       classID,
+					"leaveRequests": leaveData,
+					"announcements": annData,
+				},
 			}, nil
 		},
 	}

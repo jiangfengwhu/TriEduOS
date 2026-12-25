@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
@@ -11,15 +13,35 @@ import (
 func HomeSchoolTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getChildCompanionOverviewTool(),
+		listClassStudentsAndParentsTool(),
 		sendHomeSchoolMessageTool(),
 		listAndAckNotificationsTool(),
+	}
+}
+
+func weekdayShort(t time.Time) string {
+	switch t.Weekday() {
+	case time.Monday:
+		return "Mon"
+	case time.Tuesday:
+		return "Tue"
+	case time.Wednesday:
+		return "Wed"
+	case time.Thursday:
+		return "Thu"
+	case time.Friday:
+		return "Fri"
+	case time.Saturday:
+		return "Sat"
+	default:
+		return "Sun"
 	}
 }
 
 func getChildCompanionOverviewTool() *ToolDefinition {
 	return &ToolDefinition{
 		Name:         "get_child_companion_overview",
-		Description:  "家长查询已绑定子女的学情伴学概览、近期作业/考勤汇总及周报列表。",
+		Description:  "家长查询已绑定子女的实时全量伴学概览，包含今日课表、待完成/已打回作业、薄弱知识点与错题统计、考勤与成长周报。",
 		Category:     CategoryHomeSchool,
 		AllowedRoles: []string{"parent"},
 		RiskLevel:    RiskRead,
@@ -84,7 +106,115 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 				}
 			}
 
-			items, total, truncated := TruncateItems(mappedReports, execCtx.MaxListItems)
+			// Extract today's timetable (capped at 10)
+			todayDow := weekdayShort(time.Now())
+			todayTimetable := make([]map[string]any, 0)
+			if rawTT, ok := toAnySlice(childHub["timetable"]); ok {
+				for _, entry := range rawTT {
+					m, ok := entry.(map[string]any)
+					if !ok {
+						continue
+					}
+					if strings.EqualFold(mapStr(m, "dayOfWeek"), todayDow) {
+						todayTimetable = append(todayTimetable, map[string]any{
+							"id":          mapStr(m, "id"),
+							"dayOfWeek":   mapStr(m, "dayOfWeek"),
+							"periodLabel": mapStr(m, "periodLabel"),
+							"startTime":   mapStr(m, "startTime"),
+							"endTime":     mapStr(m, "endTime"),
+							"subject":     mapStr(m, "subject"),
+							"room":        mapStr(m, "room"),
+						})
+						if len(todayTimetable) >= 10 {
+							break
+						}
+					}
+				}
+			}
+
+			// Extract actionable (pending/overdue/returned) assignments (capped at 12)
+			actionableAssignments := make([]map[string]any, 0)
+			actionableItems := make([]ResultCardItem, 0)
+			if rawAsgs, ok := toAnySlice(childHub["assignments"]); ok {
+				for _, entry := range rawAsgs {
+					m, ok := entry.(map[string]any)
+					if !ok {
+						continue
+					}
+					st := strings.ToLower(mapStr(m, "submissionStatus"))
+					if st == "pending" || st == "overdue" || st == "returned" {
+						item := map[string]any{
+							"id":               mapStr(m, "id"),
+							"titleZh":          mapStr(m, "titleZh"),
+							"titleEn":          mapStr(m, "titleEn"),
+							"courseNameZh":     mapStr(m, "courseNameZh"),
+							"dueAt":            mapStr(m, "dueAt"),
+							"submissionStatus": st,
+						}
+						actionableAssignments = append(actionableAssignments, item)
+						badge := "待提交"
+						if st == "returned" {
+							badge = "待订正"
+						} else if st == "overdue" {
+							badge = "已逾期"
+						}
+						actionableItems = append(actionableItems, ResultCardItem{
+							ID:       mapStr(m, "id"),
+							Title:    mapStr(m, "titleZh"),
+							Subtitle: fmt.Sprintf("%s · 截止 %s", mapStr(m, "courseNameZh"), mapStr(m, "dueAt")),
+							Badge:    badge,
+							Meta:     map[string]any{"type": "assignment", "status": st},
+						})
+						if len(actionableAssignments) >= 12 {
+							break
+						}
+					}
+				}
+			}
+
+			// Extract weak knowledge points from student_mistakes (unmastered/reviewing, capped at 12)
+			weakKnowledgePoints := make([]map[string]any, 0)
+			weakItems := make([]ResultCardItem, 0)
+			if execCtx.Services != nil && execCtx.Services.Pool != nil {
+				rows, mErr := execCtx.Services.Pool.Query(
+					ctx,
+					`SELECT subject, knowledge_point, mastery_status, COUNT(*) AS cnt
+					 FROM student_mistakes
+					 WHERE student_user_id = $1 AND mastery_status != 'mastered'
+					 GROUP BY subject, knowledge_point, mastery_status
+					 ORDER BY cnt DESC, knowledge_point ASC
+					 LIMIT 12`,
+					targetStudentID,
+				)
+				if mErr == nil {
+					for rows.Next() {
+						var subj, kp, ms string
+						var cnt int
+						if rows.Scan(&subj, &kp, &ms, &cnt) == nil && strings.TrimSpace(kp) != "" {
+							weakKnowledgePoints = append(weakKnowledgePoints, map[string]any{
+								"subject":        subj,
+								"knowledgePoint": kp,
+								"masteryStatus":  ms,
+								"mistakeCount":   cnt,
+							})
+							weakItems = append(weakItems, ResultCardItem{
+								ID:       subj + ":" + kp,
+								Title:    fmt.Sprintf("%s · %s", subj, kp),
+								Subtitle: fmt.Sprintf("关联错题 %d 道 · 状态 %s", cnt, ms),
+								Badge:    "薄弱点",
+								Meta:     map[string]any{"type": "weak_point", "subject": subj, "count": cnt},
+							})
+						}
+					}
+					rows.Close()
+				}
+			}
+
+			combinedItems := make([]ResultCardItem, 0, len(actionableItems)+len(weakItems)+len(mappedReports))
+			combinedItems = append(combinedItems, actionableItems...)
+			combinedItems = append(combinedItems, weakItems...)
+			combinedItems = append(combinedItems, mappedReports...)
+			items, total, truncated := TruncateItems(combinedItems, execCtx.MaxListItems)
 			tCopy := total
 
 			childName := targetStudentID
@@ -95,36 +225,232 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 			}
 			asgSummary, _ := childHub["assignmentSummary"].(map[string]any)
 			attSummary, _ := childHub["attendanceSummary"].(map[string]any)
+			mistakesSummary, _ := childHub["mistakesSummary"].(map[string]any)
 			avgScore := any("-")
 			if asgSummary != nil && asgSummary["averageScore"] != nil {
 				avgScore = asgSummary["averageScore"]
 			}
 			pendingAsg := mapInt(asgSummary, "pending")
+			returnedAsg := mapInt(asgSummary, "returned")
 			attRate := mapInt(attSummary, "rate")
+			unmasteredMistakes := mapInt(mistakesSummary, "unmastered")
 			enrolledCount := 0
 			if ec, ok := toAnySlice(childHub["enrolledClasses"]); ok {
 				enrolledCount = len(ec)
 			}
 
+			pendingTone := "success"
+			if pendingAsg+returnedAsg > 0 {
+				pendingTone = "warning"
+			}
+			weakTone := "success"
+			if len(weakKnowledgePoints) > 0 || unmasteredMistakes > 0 {
+				weakTone = "warning"
+			}
+
+			// Build concise LLM summary with actionable details for companion coaching
+			var summaryParts []string
+			summaryParts = append(summaryParts, fmt.Sprintf("%s 所在班级 %d 个，平均分 %v，出勤率 %d%%，今日课程 %d 节，待完成/待订正作业 %d 项，未掌握错题/薄弱点 %d 项，成长周报 %d 份。",
+				childName, enrolledCount, avgScore, attRate, len(todayTimetable), len(actionableAssignments), len(weakKnowledgePoints), reportCount))
+			if len(todayTimetable) > 0 {
+				subjs := make([]string, 0, len(todayTimetable))
+				for _, s := range todayTimetable {
+					subjs = append(subjs, fmt.Sprintf("%s(%s)", mapStr(s, "subject"), mapStr(s, "startTime")))
+				}
+				summaryParts = append(summaryParts, "今日课表："+strings.Join(subjs, "、"))
+			}
+			if len(actionableAssignments) > 0 {
+				titles := make([]string, 0, len(actionableAssignments))
+				for i, a := range actionableAssignments {
+					if i >= 5 {
+						break
+					}
+					titles = append(titles, fmt.Sprintf("%s(%s)", mapStr(a, "titleZh"), mapStr(a, "submissionStatus")))
+				}
+				summaryParts = append(summaryParts, "待办作业："+strings.Join(titles, "、"))
+			}
+			if len(weakKnowledgePoints) > 0 {
+				kps := make([]string, 0, len(weakKnowledgePoints))
+				for i, w := range weakKnowledgePoints {
+					if i >= 5 {
+						break
+					}
+					kps = append(kps, fmt.Sprintf("%s-%s", mapStr(w, "subject"), mapStr(w, "knowledgePoint")))
+				}
+				summaryParts = append(summaryParts, "近期薄弱知识点："+strings.Join(kps, "、"))
+			}
+
 			return ToolHandlerResult{
 				CardType: "companion_overview",
-				Title:    fmt.Sprintf("%s 的伴学周报与概览", childName),
-				Summary:  fmt.Sprintf("%s 所在班级 %d 个，平均分 %v，出勤率 %d%%，待完成作业 %d 项，已有周报 %d 份。", childName, enrolledCount, avgScore, attRate, pendingAsg, reportCount),
+				Title:    fmt.Sprintf("%s 的实时伴学概览", childName),
+				Summary:  summaryParts[0],
+				LLMSummary: strings.Join(summaryParts, "；"),
 				Metrics: []ResultCardMetric{
 					{Label: "平均分", Value: avgScore},
-					{Label: "出勤率", Value: fmt.Sprintf("%d%%", attRate)},
-					{Label: "待完成作业", Value: pendingAsg},
-					{Label: "周报数量", Value: reportCount},
+					{Label: "出勤率", Value: attRate, Unit: "%"},
+					{Label: "待办作业", Value: len(actionableAssignments), Tone: pendingTone},
+					{Label: "薄弱知识点", Value: len(weakKnowledgePoints), Tone: weakTone},
+					{Label: "今日课程", Value: len(todayTimetable), Unit: "节"},
 				},
 				Items:      items,
 				TotalCount: &tCopy,
 				Truncated:  truncated,
 				Data: map[string]any{
-					"child":             childHub["child"],
-					"assignmentSummary": asgSummary,
-					"attendanceSummary": attSummary,
-					"enrolledClasses":   childHub["enrolledClasses"],
-					"weeklyReports":     reportsData,
+					"child":                 childHub["child"],
+					"assignmentSummary":     asgSummary,
+					"attendanceSummary":     attSummary,
+					"mistakesSummary":       mistakesSummary,
+					"enrolledClasses":       childHub["enrolledClasses"],
+					"todayTimetable":        todayTimetable,
+					"actionableAssignments": actionableAssignments,
+					"weakKnowledgePoints":   weakKnowledgePoints,
+					"weeklyReports":         reportsData,
+				},
+			}, nil
+		},
+	}
+}
+
+func listClassStudentsAndParentsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_class_students_and_parents",
+		Description:  "教师或管理员查询指定班级的学生名册及已绑定的家长联系人信息（含 studentId 与 parentId，便于后续定向家校沟通）。",
+		Category:     CategoryHomeSchool,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"classId"},
+			Properties: map[string]*JSONSchema{
+				"classId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
+				"search":  {Type: "string", MaxLength: IntPtr(64), Description: "可选，按学生或家长姓名模糊筛选"},
+				"limit":   {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			return AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId"))
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			classID := strArg(args, "classId")
+			search := strings.ToLower(strings.TrimSpace(strArg(args, "search")))
+			limit := intArg(args, "limit", execCtx.MaxListItems)
+			if limit > execCtx.MaxListItems {
+				limit = execCtx.MaxListItems
+			}
+
+			students, err := execCtx.Services.ClassSvc.ListClassStudents(ctx, execCtx.User, classID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			type parentInfo struct {
+				ParentID     string `json:"parentId"`
+				DisplayName  string `json:"displayName"`
+				Relationship string `json:"relationship"`
+			}
+			parentsByStudent := make(map[string][]parentInfo)
+			if execCtx.Services != nil && execCtx.Services.Pool != nil && len(students) > 0 {
+				studentIDs := make([]string, 0, len(students))
+				for _, s := range students {
+					studentIDs = append(studentIDs, s.StudentID)
+				}
+				pRows, pErr := execCtx.Services.Pool.Query(
+					ctx,
+					`SELECT psl.student_user_id, u.id, u.display_name, psl.relationship
+					 FROM parent_student_links psl
+					 JOIN users u ON u.id = psl.parent_user_id
+					 WHERE psl.student_user_id = ANY($1)
+					 ORDER BY u.display_name ASC`,
+					studentIDs,
+				)
+				if pErr == nil {
+					for pRows.Next() {
+						var sid, pid, pname, rel string
+						if pRows.Scan(&sid, &pid, &pname, &rel) == nil {
+							parentsByStudent[sid] = append(parentsByStudent[sid], parentInfo{
+								ParentID:     pid,
+								DisplayName:  pname,
+								Relationship: rel,
+							})
+						}
+					}
+					pRows.Close()
+				}
+			}
+
+			roster := make([]map[string]any, 0, len(students))
+			mapped := make([]ResultCardItem, 0, len(students))
+			linkedParentCount := 0
+			for _, stu := range students {
+				parents := parentsByStudent[stu.StudentID]
+				if search != "" {
+					matched := strings.Contains(strings.ToLower(stu.DisplayName), search) ||
+						strings.Contains(strings.ToLower(stu.DisplayNameEn), search)
+					if !matched {
+						for _, p := range parents {
+							if strings.Contains(strings.ToLower(p.DisplayName), search) {
+								matched = true
+								break
+							}
+						}
+					}
+					if !matched {
+						continue
+					}
+				}
+				linkedParentCount += len(parents)
+				parentSummary := "暂无已绑定家长"
+				var primaryParentID string
+				if len(parents) > 0 {
+					primaryParentID = parents[0].ParentID
+					parts := make([]string, 0, len(parents))
+					for _, p := range parents {
+						parts = append(parts, fmt.Sprintf("%s(%s)", p.DisplayName, p.Relationship))
+					}
+					parentSummary = "家长：" + strings.Join(parts, "、")
+				}
+				roster = append(roster, map[string]any{
+					"studentId":   stu.StudentID,
+					"displayName": stu.DisplayName,
+					"classId":     classID,
+					"parents":     parents,
+				})
+				mapped = append(mapped, ResultCardItem{
+					ID:       stu.StudentID,
+					Title:    stu.DisplayName,
+					Subtitle: parentSummary,
+					Badge:    fmt.Sprintf("%d 位家长", len(parents)),
+					Meta: map[string]any{
+						"studentId":       stu.StudentID,
+						"primaryParentId": primaryParentID,
+						"classId":         classID,
+					},
+				})
+			}
+
+			items, total, truncated := TruncateItems(mapped, limit)
+			tCopy := total
+			var sliceRoster []map[string]any
+			if len(roster) > limit {
+				sliceRoster = roster[:limit]
+			} else {
+				sliceRoster = roster
+			}
+			return ToolHandlerResult{
+				CardType: "roster",
+				Title:    "班级学生与家长名册",
+				Summary:  fmt.Sprintf("班级 %s 共匹配 %d 名学生，关联 %d 位已绑定家长。", classID, total, linkedParentCount),
+				Metrics: []ResultCardMetric{
+					{Label: "匹配学生数", Value: total},
+					{Label: "已绑定家长", Value: linkedParentCount, Tone: "success"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data: map[string]any{
+					"classId":  classID,
+					"students": sliceRoster,
 				},
 			}, nil
 		},

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   AssignmentCategory,
   GradebookAssignmentSummary,
   GradebookResponse,
@@ -20,6 +21,7 @@ import type {
   LessonPlanToAssignmentDraft,
   SchoolClassSummary,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   fetchClassGradebook,
@@ -110,6 +112,42 @@ export function GradebookPanel({
   const [weightsError, setWeightsError] = useState<string | null>(null);
   const [analyticsAssignmentId, setAnalyticsAssignmentId] = useState<string | null>(null);
   const [profile360StudentId, setProfile360StudentId] = useState<string | null>(null);
+
+  const gradebookAgentContext = useMemo(() => {
+    const activeClass = classes.find((c) => c.id === selectedClassId);
+    const focusedStudent = profile360StudentId
+      ? gradebook?.students.find((s) => s.studentId === profile360StudentId)
+      : undefined;
+    const focusedAssignment = analyticsAssignmentId
+      ? gradebook?.assignments.find((a) => a.id === analyticsAssignmentId)
+      : undefined;
+    const entities: AgentFocusedEntity[] = [];
+    if (focusedStudent) {
+      entities.push({
+        type: "student",
+        id: focusedStudent.studentId,
+        label: pick(focusedStudent.displayName, focusedStudent.displayNameEn),
+      });
+    }
+    if (focusedAssignment) {
+      entities.push({
+        type: "assignment",
+        id: focusedAssignment.id,
+        label: pick(focusedAssignment.titleZh, focusedAssignment.titleEn),
+      });
+    }
+    if (!selectedClassId && entities.length === 0) return null;
+    return {
+      classId: selectedClassId || undefined,
+      className: activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined,
+      studentId: focusedStudent?.studentId,
+      studentName: focusedStudent
+        ? pick(focusedStudent.displayName, focusedStudent.displayNameEn)
+        : undefined,
+      entities,
+    };
+  }, [classes, selectedClassId, gradebook, profile360StudentId, analyticsAssignmentId, pick]);
+  useAgentContextBridge("teacher-gradebook", gradebookAgentContext);
 
   // Filter / sort state
   const [searchQuery, setSearchQuery] = useState("");
