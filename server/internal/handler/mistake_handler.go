@@ -2,23 +2,23 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type MistakeHandler struct {
-	svc           *service.MistakeService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.MistakeService
 }
 
 func NewMistakeHandler(svc *service.MistakeService, authenticator *auth.Authenticator, isProd bool) *MistakeHandler {
-	return &MistakeHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+	return &MistakeHandler{
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
+	}
 }
 
 func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -39,7 +39,7 @@ func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *MistakeHandler) listMistakes(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	dueParam := c.Query("dueOnly")
 	items, err := h.svc.ListMistakes(c.Request.Context(), user, repository.MistakeFilter{
 		Subject:       c.Query("subject"),
@@ -48,143 +48,94 @@ func (h *MistakeHandler) listMistakes(c *gin.Context) {
 		Q:             c.Query("q"),
 		DueOnly:       dueParam == "1" || dueParam == "true",
 	})
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"mistakes": items})
+	h.writeJSON(c, http.StatusOK, gin.H{"mistakes": items}, err)
 }
 
 func (h *MistakeHandler) getDueMistakes(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	limit, _ := strconv.Atoi(c.Query("limit"))
+	user := h.currentUser(c)
+	limit := parseIntQuery(c, "limit", 0)
 	res, err := h.svc.GetDueMistakes(c.Request.Context(), user, limit)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *MistakeHandler) getReviewStats(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	stats, err := h.svc.GetReviewStats(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, stats)
+	h.writeJSON(c, http.StatusOK, stats, err)
 }
 
 func (h *MistakeHandler) createMistake(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.MistakeInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	item, err := h.svc.CreateMistake(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"mistake": item})
+	h.writeJSON(c, http.StatusCreated, gin.H{"mistake": item}, err)
 }
 
 func (h *MistakeHandler) importFromSubmission(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.ImportMistakeFromSubmissionInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.ImportFromSubmission(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, res)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *MistakeHandler) reviewMistake(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		Rating    int    `json:"rating"`
 		ElapsedMs *int   `json:"elapsedMs"`
 		Source    string `json:"source"`
 	}
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.ReviewMistake(c.Request.Context(), user, c.Param("id"), in.Rating, in.ElapsedMs, in.Source)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *MistakeHandler) undoReviewMistake(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.UndoReviewInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.UndoReviewMistake(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *MistakeHandler) updateMistake(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.MistakeInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	item, err := h.svc.UpdateMistake(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"mistake": item})
+	h.writeJSON(c, http.StatusOK, gin.H{"mistake": item}, err)
 }
 
 func (h *MistakeHandler) deleteMistake(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteMistake(c.Request.Context(), user, c.Param("id")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteMistake(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *MistakeHandler) listPractice(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	sessions, err := h.svc.ListPracticeSessions(c.Request.Context(), user, c.Query("mistakeId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"sessions": sessions})
+	h.writeJSON(c, http.StatusOK, gin.H{"sessions": sessions}, err)
 }
 
 func (h *MistakeHandler) submitPractice(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.SubmitPracticeInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.SubmitPracticeSession(c.Request.Context(), user, c.Param("sessionId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }

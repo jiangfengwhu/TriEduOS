@@ -21,16 +21,14 @@ const (
 
 // StorageHandler serves /api/storage/upload and /api/storage/download.
 type StorageHandler struct {
-	storageSvc    *service.StorageService
-	authenticator *auth.Authenticator
-	isProduction  bool
+	baseHandler
+	storageSvc *service.StorageService
 }
 
 func NewStorageHandler(storageSvc *service.StorageService, authenticator *auth.Authenticator, isProduction bool) *StorageHandler {
 	return &StorageHandler{
-		storageSvc:    storageSvc,
-		authenticator: authenticator,
-		isProduction:  isProduction,
+		baseHandler: newBaseHandler(authenticator, isProduction),
+		storageSvc:  storageSvc,
 	}
 }
 
@@ -40,7 +38,7 @@ func (h *StorageHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *StorageHandler) Upload(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	reqCT := strings.ToLower(c.GetHeader("Content-Type"))
 
 	if strings.Contains(reqCT, "multipart/form-data") {
@@ -48,14 +46,10 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		if err := c.Request.ParseMultipartForm(2 << 20); err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) || strings.Contains(err.Error(), "http: request body too large") {
-				apierror.WriteError(
-					c,
-					apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"),
-					h.isProduction,
-				)
+				h.writeError(c, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"))
 				return
 			}
-			apierror.WriteError(c, apierror.BadRequest("INVALID_FORM_DATA", "Invalid multipart form data"), h.isProduction)
+			h.writeError(c, apierror.BadRequest("INVALID_FORM_DATA", "Invalid multipart form data"))
 			return
 		}
 		defer func() {
@@ -66,7 +60,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 
 		file, header, err := c.Request.FormFile("file")
 		if err != nil {
-			apierror.WriteError(c, apierror.BadRequest("VALIDATION_ERROR", "file field is required"), h.isProduction)
+			h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "file field is required"))
 			return
 		}
 		defer func() { _ = file.Close() }()
@@ -88,14 +82,10 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		if err != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(err, &maxBytesErr) {
-				apierror.WriteError(
-					c,
-					apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"),
-					h.isProduction,
-				)
+				h.writeError(c, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"))
 				return
 			}
-			apierror.WriteError(c, err, h.isProduction)
+			h.writeError(c, err)
 			return
 		}
 		c.JSON(http.StatusCreated, gin.H{"object": obj})
@@ -110,8 +100,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		ContentType string `json:"contentType"`
 		Content     string `json:"content"`
 	}
-	if err := apierror.BindJSONWithLimit(c, &body, false, MaxJSONUploadBodyBytes); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSONWithLimit(c, &body, false, MaxJSONUploadBodyBytes) {
 		return
 	}
 
@@ -124,21 +113,17 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		body.ContentType,
 		body.Content,
 	)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"object": obj})
+	h.writeJSON(c, http.StatusCreated, gin.H{"object": obj}, err)
 }
 
 func (h *StorageHandler) Download(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	key := c.Query("key")
 	disposition := c.Query("disposition")
 
 	res, err := h.storageSvc.Download(c.Request.Context(), user, key, disposition)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	defer func() { _ = res.Body.Close() }()

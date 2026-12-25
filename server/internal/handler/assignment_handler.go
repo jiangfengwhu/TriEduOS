@@ -11,13 +11,15 @@ import (
 )
 
 type AssignmentHandler struct {
-	svc           *service.AssignmentService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.AssignmentService
 }
 
 func NewAssignmentHandler(svc *service.AssignmentService, authenticator *auth.Authenticator, isProd bool) *AssignmentHandler {
-	return &AssignmentHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+	return &AssignmentHandler{
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
+	}
 }
 
 func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -58,272 +60,181 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *AssignmentHandler) getWorkspace(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	role := c.Param("role")
 	if role != "teacher" && role != "student" && role != "parent" && role != "admin" {
-		apierror.WriteError(c, apierror.BadRequest("VALIDATION_ERROR", "Invalid workspace role"), h.isProd)
+		h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "Invalid workspace role"))
 		return
 	}
 	if user.Role != "admin" && user.Role != role {
-		apierror.WriteError(c, apierror.Forbidden("FORBIDDEN", "Not authorized to access this role workspace"), h.isProd)
+		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Not authorized to access this role workspace"))
 		return
 	}
 	selectedStudentID := strings.TrimSpace(c.Query("studentId"))
 	res, err := h.svc.GetWorkspaceDashboard(c.Request.Context(), user, role, selectedStudentID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) listLessonPlans(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	items, err := h.svc.ListLessonPlans(c.Request.Context(), user, c.Query("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"lessonPlans": items})
+	h.writeJSON(c, http.StatusOK, gin.H{"lessonPlans": items}, err)
 }
 
 func (h *AssignmentHandler) createLessonPlan(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.LessonPlanInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	lp, err := h.svc.CreateLessonPlan(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"lessonPlan": lp})
+	h.writeJSON(c, http.StatusCreated, gin.H{"lessonPlan": lp}, err)
 }
 
 func (h *AssignmentHandler) updateLessonPlan(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.LessonPlanInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	lp, err := h.svc.UpdateLessonPlan(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"lessonPlan": lp})
+	h.writeJSON(c, http.StatusOK, gin.H{"lessonPlan": lp}, err)
 }
 
 func (h *AssignmentHandler) deleteLessonPlan(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteLessonPlan(c.Request.Context(), user, c.Param("id")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteLessonPlan(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *AssignmentHandler) listClassAssignments(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	items, err := h.svc.ListClassAssignments(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"assignments": items})
+	h.writeJSON(c, http.StatusOK, gin.H{"assignments": items}, err)
 }
 
 func (h *AssignmentHandler) createClassAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.CreateAssignmentInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	primary, all, err := h.svc.CreateClassAssignment(c.Request.Context(), user, c.Param("classId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"assignment": primary, "assignments": all})
+	h.writeJSON(c, http.StatusCreated, gin.H{"assignment": primary, "assignments": all}, err)
 }
 
 func (h *AssignmentHandler) cloneAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		TargetClassIDs []string `json:"targetClassIds"`
 		DueAt          string   `json:"dueAt"`
 		PublishAt      *string  `json:"publishAt"`
 	}
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	cloned, err := h.svc.CloneAssignment(c.Request.Context(), user, c.Param("assignmentId"), in.TargetClassIDs, in.DueAt, in.PublishAt)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"assignments": cloned})
+	h.writeJSON(c, http.StatusCreated, gin.H{"assignments": cloned}, err)
 }
 
 func (h *AssignmentHandler) remindMissing(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		StudentIDs []string `json:"studentIds"`
 	}
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	res, err := h.svc.RemindMissingStudents(c.Request.Context(), user, c.Param("assignmentId"), in.StudentIDs)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) updateAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.CreateAssignmentInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	updated, err := h.svc.UpdateAssignment(c.Request.Context(), user, c.Param("assignmentId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"assignment": updated})
+	h.writeJSON(c, http.StatusOK, gin.H{"assignment": updated}, err)
 }
 
 func (h *AssignmentHandler) deleteAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteAssignment(c.Request.Context(), user, c.Param("assignmentId")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteAssignment(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *AssignmentHandler) listSubmissions(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.ListAssignmentSubmissions(c.Request.Context(), user, c.Param("assignmentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) startAttempt(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.StartAssignmentAttempt(c.Request.Context(), user, c.Param("assignmentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) submitAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.SubmitAssignmentInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	sub, err := h.svc.SubmitAssignment(c.Request.Context(), user, c.Param("assignmentId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"submission": sub})
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 
 func (h *AssignmentHandler) unsubmitAssignment(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	sub, err := h.svc.UnsubmitAssignment(c.Request.Context(), user, c.Param("assignmentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"submission": sub})
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 
 func (h *AssignmentHandler) gradeSubmission(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.GradeSubmissionInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	sub, err := h.svc.GradeSubmission(c.Request.Context(), user, c.Param("submissionId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"submission": sub})
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 
 func (h *AssignmentHandler) returnSubmission(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		Reason string `json:"reason"`
 	}
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	sub, err := h.svc.ReturnSubmission(c.Request.Context(), user, c.Param("submissionId"), in.Reason)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"submission": sub})
+	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 
 func (h *AssignmentHandler) getClassGradebook(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetClassGradebook(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) getStudentHub(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetStudentHub(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AssignmentHandler) listStudentAssignments(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	items, err := h.svc.ListStudentAssignments(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"assignments": items})
+	h.writeJSON(c, http.StatusOK, gin.H{"assignments": items}, err)
 }
 
 func (h *AssignmentHandler) getStudentProgress(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetStudentProgress(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }

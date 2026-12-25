@@ -14,16 +14,14 @@ import (
 // AuditHandler exposes read-only school-scoped security audit logs for administrators.
 // By design, no mutation or deletion endpoints are provided.
 type AuditHandler struct {
-	svc           *service.AuditService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.AuditService
 }
 
 func NewAuditHandler(svc *service.AuditService, authenticator *auth.Authenticator, isProd bool) *AuditHandler {
 	return &AuditHandler{
-		svc:           svc,
-		authenticator: authenticator,
-		isProd:        isProd,
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
 	}
 }
 
@@ -33,16 +31,16 @@ func (h *AuditHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *AuditHandler) listAuditLogs(c *gin.Context) {
-	admin, _ := auth.CurrentUser(c)
+	admin := h.currentUser(c)
 
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"))
 		return
 	}
 	toTime, err := parseOptionalRFC3339(c.Query("to"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"))
 		return
 	}
 
@@ -71,15 +69,10 @@ func (h *AuditHandler) listAuditLogs(c *gin.Context) {
 	}
 
 	logs, total, err := h.svc.ListAuditLogs(c.Request.Context(), admin, filter)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
+	h.writeJSON(c, http.StatusOK, gin.H{
 		"logs":   logs,
 		"total":  total,
 		"limit":  filter.Limit,
 		"offset": filter.Offset,
-	})
+	}, err)
 }
