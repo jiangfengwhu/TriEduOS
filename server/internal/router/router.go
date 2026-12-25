@@ -77,6 +77,9 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 3A repository
 	aiRepo := repository.NewAIRepository(deps.DB)
 
+	// Wave 1 teacher workflows repository
+	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
+
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	classSvc := service.NewClassService(classRepo)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
@@ -88,6 +91,9 @@ func New(deps Dependencies) *gin.Engine {
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
+
+	// Wave 1 teacher workflows service
+	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 
 	// Phase 3A AI service
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
@@ -104,6 +110,9 @@ func New(deps Dependencies) *gin.Engine {
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
+
+	// Wave 1 teacher workflows handler
+	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
@@ -146,6 +155,7 @@ func New(deps Dependencies) *gin.Engine {
 		textbookHandler.RegisterRoutes(api)
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)
+		twHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)
 	}

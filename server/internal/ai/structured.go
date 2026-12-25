@@ -48,24 +48,36 @@ type LessonPlanExercise struct {
 	Hint   string `json:"hint,omitempty"`
 }
 
+type LessonPlanLayerContent struct {
+	Objectives        []string `json:"objectives"`
+	TeachingFlowNotes string   `json:"teachingFlowNotes"`
+}
+
+type LessonPlanLayeredData struct {
+	Basic     *LessonPlanLayerContent `json:"basic,omitempty"`
+	Standard  *LessonPlanLayerContent `json:"standard,omitempty"`
+	Challenge *LessonPlanLayerContent `json:"challenge,omitempty"`
+}
+
 type LessonPlanDraft struct {
-	ClassID                 *string              `json:"classId"`
-	Stage                   string               `json:"stage"`
-	GradeLevel              int                  `json:"gradeLevel"`
-	Subject                 string               `json:"subject"`
-	Topic                   string               `json:"topic"`
-	DurationMinutes         int                  `json:"durationMinutes"`
-	Objectives              []string             `json:"objectives"`
-	KeyPoints               []string             `json:"keyPoints"`
-	DifficultPoints         []string             `json:"difficultPoints"`
-	TeachingFlow            []LessonPlanFlowStep `json:"teachingFlow"`
-	DifferentiatedExercises []LessonPlanExercise `json:"differentiatedExercises"`
-	AttachmentKeys          []string             `json:"attachmentKeys,omitempty"`
-	Notes                   string               `json:"notes"`
-	AIProvider              *string              `json:"aiProvider,omitempty"`
-	AIModel                 *string              `json:"aiModel,omitempty"`
-	TextbookID              *string              `json:"textbookId,omitempty"`
-	ChapterID               *string              `json:"chapterId,omitempty"`
+	ClassID                 *string                `json:"classId"`
+	Stage                   string                 `json:"stage"`
+	GradeLevel              int                    `json:"gradeLevel"`
+	Subject                 string                 `json:"subject"`
+	Topic                   string                 `json:"topic"`
+	DurationMinutes         int                    `json:"durationMinutes"`
+	Objectives              []string               `json:"objectives"`
+	KeyPoints               []string               `json:"keyPoints"`
+	DifficultPoints         []string               `json:"difficultPoints"`
+	TeachingFlow            []LessonPlanFlowStep   `json:"teachingFlow"`
+	DifferentiatedExercises []LessonPlanExercise   `json:"differentiatedExercises"`
+	LayeredPlan             *LessonPlanLayeredData `json:"layeredPlan,omitempty"`
+	AttachmentKeys          []string               `json:"attachmentKeys,omitempty"`
+	Notes                   string                 `json:"notes"`
+	AIProvider              *string                `json:"aiProvider,omitempty"`
+	AIModel                 *string                `json:"aiModel,omitempty"`
+	TextbookID              *string                `json:"textbookId,omitempty"`
+	ChapterID               *string                `json:"chapterId,omitempty"`
 }
 
 type GenerateLessonPlanInput struct {
@@ -142,6 +154,20 @@ func buildFallbackLessonPlan(in GenerateLessonPlanInput, locale string) LessonPl
 				{Level: "standard", Prompt: fmt.Sprintf("Solve a multi-step Grade %d %s problem applying %s.", grade, in.Subject, in.Topic), Hint: "Identify knowns before substituting."},
 				{Level: "challenge", Prompt: fmt.Sprintf("Design a real-world scenario modeled by %s and explain your solution.", in.Topic), Hint: "Consider boundary conditions."},
 			},
+			LayeredPlan: &LessonPlanLayeredData{
+				Basic: &LessonPlanLayerContent{
+					Objectives:        []string{fmt.Sprintf("Master the foundational definition and direct examples of %s.", in.Topic)},
+					TeachingFlowNotes: "Provide worked step-by-step templates and pair scaffolding during guided practice.",
+				},
+				Standard: &LessonPlanLayerContent{
+					Objectives:        []string{fmt.Sprintf("Apply %s to multi-step standard problems independently.", in.Topic)},
+					TeachingFlowNotes: "Focus on structured reasoning and peer review during interactive practice.",
+				},
+				Challenge: &LessonPlanLayerContent{
+					Objectives:        []string{fmt.Sprintf("Synthesize %s in open-ended modeling and boundary-case analysis.", in.Topic)},
+					TeachingFlowNotes: "Assign extension modeling prompts and ask students to justify edge cases.",
+				},
+			},
 			AttachmentKeys: in.AttachmentKeys,
 			TextbookID:     in.TextbookID,
 			ChapterID:      in.ChapterID,
@@ -179,6 +205,20 @@ func buildFallbackLessonPlan(in GenerateLessonPlanInput, locale string) LessonPl
 			{Level: "standard", Prompt: fmt.Sprintf("【能力提升】完成 1 道「%s」综合应用题，写出完整推导过程。", in.Topic), Hint: "先画出已知条件关系图再列式。"},
 			{Level: "challenge", Prompt: fmt.Sprintf("【拓展探究】结合生活实际编拟 1 道「%s」变式题并给出解答与检验。", in.Topic), Hint: "注意检验结果是否符合实际意义。"},
 		},
+		LayeredPlan: &LessonPlanLayeredData{
+			Basic: &LessonPlanLayerContent{
+				Objectives:        []string{fmt.Sprintf("准确识记「%s」核心概念，能够套用标准步骤完成基础题。", in.Topic)},
+				TeachingFlowNotes: "新知探究阶段提供填空式脚手架导学案，演练环节重点巡视基础组并及时纠偏。",
+			},
+			Standard: &LessonPlanLayerContent{
+				Objectives:        []string{fmt.Sprintf("熟练运用「%s」解决综合应用题，形成规范解题表达。", in.Topic)},
+				TeachingFlowNotes: "鼓励独立推导与同桌互评，重点强化多步骤转换与结果检验。",
+			},
+			Challenge: &LessonPlanLayerContent{
+				Objectives:        []string{fmt.Sprintf("结合变式与跨情境问题灵活建模，能够分析「%s」边界条件。", in.Topic)},
+				TeachingFlowNotes: "安排开放性变式探究任务，鼓励学生上台分享一题多解与反思。",
+			},
+		},
 		AttachmentKeys: in.AttachmentKeys,
 		TextbookID:     in.TextbookID,
 		ChapterID:      in.ChapterID,
@@ -213,7 +253,7 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 	if strings.TrimSpace(in.CoursewareContext) != "" {
 		lines = append(lines, "- Reference Courseware Excerpts:\n"+in.CoursewareContext)
 	}
-	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string"}],"notes":"string"}`)
+	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string"}],"layeredPlan":{"basic":{"objectives":["string"],"teachingFlowNotes":"string"},"standard":{"objectives":["string"],"teachingFlowNotes":"string"},"challenge":{"objectives":["string"],"teachingFlowNotes":"string"}},"notes":"string"}`)
 
 	providerID, _ := NormalizeProviderID(in.Provider)
 	aiResp, err := registry.Chat(ctx, ChatRequest{
@@ -298,6 +338,35 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 				if len(exs) > 0 {
 					draft.DifferentiatedExercises = exs
 				}
+			}
+			if rawLayered, ok := parsed["layeredPlan"].(map[string]any); ok {
+				parseLayer := func(v any, def *LessonPlanLayerContent) *LessonPlanLayerContent {
+					m, ok := v.(map[string]any)
+					if !ok {
+						return def
+					}
+					var defObjs []string
+					var defNotes string
+					if def != nil {
+						defObjs = def.Objectives
+						defNotes = def.TeachingFlowNotes
+					}
+					objs := toStringSlice(m["objectives"], defObjs)
+					notes := strVal(m["teachingFlowNotes"])
+					if notes == "" {
+						notes = defNotes
+					}
+					return &LessonPlanLayerContent{
+						Objectives:        objs,
+						TeachingFlowNotes: notes,
+					}
+				}
+				if draft.LayeredPlan == nil {
+					draft.LayeredPlan = &LessonPlanLayeredData{}
+				}
+				draft.LayeredPlan.Basic = parseLayer(rawLayered["basic"], draft.LayeredPlan.Basic)
+				draft.LayeredPlan.Standard = parseLayer(rawLayered["standard"], draft.LayeredPlan.Standard)
+				draft.LayeredPlan.Challenge = parseLayer(rawLayered["challenge"], draft.LayeredPlan.Challenge)
 			}
 		}
 	}
@@ -587,16 +656,52 @@ type SubmissionGradeInput struct {
 	SubmissionContent     string
 }
 
+type AIRubricScoreSuggestion struct {
+	Criterion string  `json:"criterion"`
+	Score     float64 `json:"score"`
+	MaxPoints int     `json:"maxPoints"`
+	Comment   string  `json:"comment,omitempty"`
+}
+
 type AIGradeSuggestion struct {
-	SuggestedScore int        `json:"suggestedScore"`
-	MaxScore       int        `json:"maxScore"`
-	Strengths      []string   `json:"strengths"`
-	Weaknesses     []string   `json:"weaknesses"`
-	KnowledgeGaps  []string   `json:"knowledgeGaps"`
-	Feedback       string     `json:"feedback"`
-	Provider       ProviderID `json:"provider"`
-	Model          string     `json:"model"`
-	UsedFallback   bool       `json:"usedFallback"`
+	SuggestedScore int                         `json:"suggestedScore"`
+	MaxScore       int                         `json:"maxScore"`
+	Strengths      []string                    `json:"strengths"`
+	Weaknesses     []string                    `json:"weaknesses"`
+	KnowledgeGaps  []string                    `json:"knowledgeGaps"`
+	Feedback       string                      `json:"feedback"`
+	RubricScores   []AIRubricScoreSuggestion   `json:"rubricScores,omitempty"`
+	Provider       ProviderID                  `json:"provider"`
+	Model          string                      `json:"model"`
+	UsedFallback   bool                        `json:"usedFallback"`
+}
+
+func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
+	if len(rubric) == 0 {
+		return nil
+	}
+	out := make([]AIRubricScoreSuggestion, 0, len(rubric))
+	for _, r := range rubric {
+		mp := r.MaxPoints
+		if mp <= 0 {
+			mp = 10
+		}
+		sc := math.Round(float64(mp)*ratio*10) / 10
+		if sc > float64(mp) {
+			sc = float64(mp)
+		}
+		comment := "符合核心要求，建议补充细节佐证。"
+		if locale == "en" {
+			comment = "Solid alignment with criterion; add brief supporting details."
+		}
+		out = append(out, AIRubricScoreSuggestion{
+			Criterion: r.Criterion,
+			Score:     sc,
+			MaxPoints: mp,
+			Comment:   comment,
+		})
+	}
+	return out
 }
 
 func buildFallbackGradeSuggestion(in SubmissionGradeInput, locale string) AIGradeSuggestion {
@@ -612,6 +717,7 @@ func buildFallbackGradeSuggestion(in SubmissionGradeInput, locale string) AIGrad
 		ratio = 0.78
 	}
 	suggested := int(math.Round(float64(maxScore) * ratio))
+	rubricScores := buildFallbackRubricScores(in.Rubric, ratio, locale)
 
 	if locale == "en" {
 		weak := "Add a brief verification step at the end to make your argument more rigorous."
@@ -625,6 +731,7 @@ func buildFallbackGradeSuggestion(in SubmissionGradeInput, locale string) AIGrad
 			Weaknesses:     []string{weak},
 			KnowledgeGaps:  []string{fmt.Sprintf("Step-by-step verification for %s", in.AssignmentTitle)},
 			Feedback:       fmt.Sprintf("Nice work, %s! You grasped the main direction for %s. Adding complete intermediate steps and a quick sanity check will help you reach full marks.", in.StudentName, in.AssignmentTitle),
+			RubricScores:   rubricScores,
 		}
 	}
 
@@ -639,6 +746,7 @@ func buildFallbackGradeSuggestion(in SubmissionGradeInput, locale string) AIGrad
 		Weaknesses:     []string{weak},
 		KnowledgeGaps:  []string{fmt.Sprintf("「%s」的规范推导与检验环节", in.AssignmentTitle)},
 		Feedback:       fmt.Sprintf("%s同学完成得不错！对「%s」的核心思路把握准确。建议后续补充更完整的中间推导过程与结果验算，向满分迈进！", in.StudentName, in.AssignmentTitle),
+		RubricScores:   rubricScores,
 	}
 }
 
@@ -664,6 +772,10 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 		content = "(No text content provided)"
 	}
 
+	schemaLine := `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string"}`
+	if len(in.Rubric) > 0 {
+		schemaLine = `Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string","rubricScores":[{"criterion":"string","score":number,"maxPoints":number,"comment":"string"}]}`
+	}
 	userPrompt := strings.Join([]string{
 		"Evaluate the student submission and return JSON:",
 		"Assignment: " + in.AssignmentTitle,
@@ -672,7 +784,7 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 		fmt.Sprintf("Max Score: %d", fallback.MaxScore),
 		"Student: " + in.StudentName,
 		"Submission Content: " + content,
-		`Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string"}`,
+		schemaLine,
 	}, "\n")
 
 	providerID, _ := NormalizeProviderID(in.Provider)
@@ -715,6 +827,45 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 			out.KnowledgeGaps = toStringSlice(parsed["knowledgeGaps"], out.KnowledgeGaps)
 			if fb := strVal(parsed["feedback"]); fb != "" {
 				out.Feedback = fb
+			}
+			if len(in.Rubric) > 0 {
+				if rawRS, ok := parsed["rubricScores"].([]any); ok && len(rawRS) > 0 {
+					rubricMaxByName := make(map[string]int, len(in.Rubric))
+					for _, r := range in.Rubric {
+						rubricMaxByName[r.Criterion] = r.MaxPoints
+					}
+					var parsedRS []AIRubricScoreSuggestion
+					for _, item := range rawRS {
+						m, ok := item.(map[string]any)
+						if !ok {
+							continue
+						}
+						crit := strVal(m["criterion"])
+						if crit == "" {
+							continue
+						}
+						mp := intVal(m["maxPoints"], rubricMaxByName[crit])
+						if mp <= 0 {
+							mp = 10
+						}
+						sc, ok := floatVal(m["score"])
+						if !ok || sc < 0 {
+							sc = 0
+						}
+						if sc > float64(mp) {
+							sc = float64(mp)
+						}
+						parsedRS = append(parsedRS, AIRubricScoreSuggestion{
+							Criterion: crit,
+							Score:     math.Round(sc*10) / 10,
+							MaxPoints: mp,
+							Comment:   strVal(m["comment"]),
+						})
+					}
+					if len(parsedRS) > 0 {
+						out.RubricScores = parsedRS
+					}
+				}
 			}
 		}
 	}

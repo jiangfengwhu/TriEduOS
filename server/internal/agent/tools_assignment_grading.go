@@ -387,9 +387,10 @@ func gradeAssignmentSubmissionTool() *ToolDefinition {
 					}
 				}
 			}
+			feedback := strArg(args, "feedback")
 			updated, err := execCtx.Services.AssignmentSvc.GradeSubmission(ctx, execCtx.User, subID, service.GradeSubmissionInput{
-				Score:        score,
-				Feedback:     strArg(args, "feedback"),
+				Score:        &score,
+				Feedback:     &feedback,
 				RubricScores: rubrics,
 			})
 			if err != nil {

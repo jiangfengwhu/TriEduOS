@@ -238,3 +238,114 @@ func ClusterStudentScores(rawScores []float64, maxClusters int) [][]float64 {
 	}
 	return clusters
 }
+
+// ==================== Gradebook Category Weights ====================
+
+var ValidAssessmentCategories = []string{"homework", "quiz", "midterm", "final", "participation"}
+
+func IsValidAssessmentCategory(cat string) bool {
+	for _, v := range ValidAssessmentCategories {
+		if v == cat {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateGradebookWeights ensures category weights are non-negative, belong to valid categories,
+// sum to 100% (within 0.01 tolerance), and missingCategoryPolicy is either "normalize" or "zero".
+func ValidateGradebookWeights(weights map[string]float64, policy string) error {
+	if policy != "" && policy != "normalize" && policy != "zero" {
+		return &WeightValidationError{Message: "missingCategoryPolicy must be 'normalize' or 'zero'"}
+	}
+	if len(weights) == 0 {
+		return &WeightValidationError{Message: "weights must not be empty"}
+	}
+	sum := 0.0
+	for k, v := range weights {
+		if !IsValidAssessmentCategory(k) {
+			return &WeightValidationError{Message: "unsupported assessment category: " + k}
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+			return &WeightValidationError{Message: "each category weight must be between 0 and 100"}
+		}
+		sum += v
+	}
+	if math.Abs(sum-100.0) > 0.01 {
+		return &WeightValidationError{Message: "total category weights must equal 100%"}
+	}
+	return nil
+}
+
+type WeightValidationError struct {
+	Message string
+}
+
+func (e *WeightValidationError) Error() string {
+	return e.Message
+}
+
+// ComputeWeightedGrade calculates a student's weighted grade percentage and effective weights.
+// - policy == "normalize" (default): redistributes weights proportionally across categories that have data.
+// - policy == "zero": treats missing categories with weight > 0 as 0%.
+func ComputeWeightedGrade(
+	categoryAverages map[string]float64,
+	weights map[string]float64,
+	policy string,
+) (*float64, map[string]float64) {
+	if policy != "zero" {
+		policy = "normalize"
+	}
+	effective := make(map[string]float64)
+	if len(categoryAverages) == 0 || len(weights) == 0 {
+		return nil, effective
+	}
+
+	if policy == "zero" {
+		totalWeight := 0.0
+		weightedSum := 0.0
+		for cat, w := range weights {
+			if w <= 0 {
+				continue
+			}
+			totalWeight += w
+			effective[cat] = round2(w)
+			if avg, ok := categoryAverages[cat]; ok {
+				weightedSum += avg * w
+			}
+		}
+		if totalWeight <= 0 {
+			return nil, effective
+		}
+		val := round2(weightedSum / totalWeight)
+		return &val, effective
+	}
+
+	// policy == "normalize"
+	activeWeightSum := 0.0
+	for cat, w := range weights {
+		if w <= 0 {
+			continue
+		}
+		if _, ok := categoryAverages[cat]; ok {
+			activeWeightSum += w
+		}
+	}
+	if activeWeightSum <= 0 {
+		return nil, effective
+	}
+	weightedSum := 0.0
+	for cat, w := range weights {
+		if w <= 0 {
+			continue
+		}
+		if avg, ok := categoryAverages[cat]; ok {
+			normW := (w / activeWeightSum) * 100.0
+			effective[cat] = round2(normW)
+			weightedSum += avg * (w / activeWeightSum)
+		}
+	}
+	val := round2(weightedSum)
+	return &val, effective
+}
+

@@ -6,50 +6,65 @@ import {
   ClipboardCheck,
   Clock,
   CopyPlus,
+  Database,
   Download,
   ExternalLink,
   Eye,
   FileText,
   Image as ImageIcon,
+  Layers,
+  ListChecks,
+  MessageSquarePlus,
   Paperclip,
   Pencil,
   Plus,
   RotateCcw,
+  Save,
   Search,
   Send,
+  Settings2,
   Sigma,
   Sparkles,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   AIGradeSuggestion,
+  AssignmentCategory,
   AssignmentItem,
   AssignmentQuestion,
   AssignmentRubricItem,
   ClientAISettings,
+  LessonPlanToAssignmentDraft,
+  QuestionScoreItem,
   RubricScoreItem,
   SchoolClassSummary,
   StorageObjectSummary,
   SubmissionItem,
+  TeacherCommentTemplate,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
+  collectQuestionsFromAssignmentApi,
   createClassAssignment,
   deleteAssignment,
   generateAssignmentAI,
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
+  listCommentTemplatesApi,
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
   updateAssignment,
 } from "../../lib/api";
+import { CommentBankModal } from "./CommentBankModal";
+import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
@@ -84,6 +99,39 @@ interface AssignmentsGradingPanelProps {
   openCreateDrawerSignal?: number;
   launchContext?: TextbookPrepLaunchPayload | null;
   onConsumeLaunchContext?: () => void;
+  lessonPlanDraft?: LessonPlanToAssignmentDraft | null;
+  onConsumeLessonPlanDraft?: () => void;
+  currentUserId?: string;
+  currentUserRole?: string;
+}
+
+const DEFAULT_QUICK_COMMENTS_ZH = [
+  "思路清晰，解题步骤完整！",
+  "计算过程请再仔细核对。",
+  "注意单位换算与答题规范。",
+  "论证充分，继续保持！",
+];
+
+const DEFAULT_QUICK_COMMENTS_EN = [
+  "Clear logic and complete steps!",
+  "Please double-check your calculation.",
+  "Pay attention to units and formatting.",
+  "Well-argued response, keep it up!",
+];
+
+function getAssignmentCategoryLabel(cat: AssignmentCategory | undefined, zh: boolean): string {
+  switch (cat) {
+    case "quiz":
+      return zh ? "小测" : "Quiz";
+    case "midterm":
+      return zh ? "期中" : "Midterm";
+    case "final":
+      return zh ? "期末" : "Final";
+    case "participation":
+      return zh ? "平时表现" : "Participation";
+    default:
+      return zh ? "日常作业" : "Homework";
+  }
 }
 
 type SubmissionFilter = "all" | "pending" | "missing" | "returned" | "graded" | "late";
@@ -128,6 +176,10 @@ export function AssignmentsGradingPanel({
   openCreateDrawerSignal,
   launchContext,
   onConsumeLaunchContext,
+  lessonPlanDraft,
+  onConsumeLessonPlanDraft,
+  currentUserId,
+  currentUserRole,
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -148,7 +200,9 @@ export function AssignmentsGradingPanel({
   // Slide-over Drawer for Create / Edit Assignment
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [assignmentType, setAssignmentType] = useState<"homework" | "quiz">("homework");
+  const [assignmentType, setAssignmentType] = useState<AssignmentCategory>("homework");
+  const [questionBankOpen, setQuestionBankOpen] = useState(false);
+  const [collectingToBank, setCollectingToBank] = useState(false);
   const [titleZh, setTitleZh] = useState("");
   const [titleEn, setTitleEn] = useState("");
   const [descriptionZh, setDescriptionZh] = useState("");
@@ -197,6 +251,17 @@ export function AssignmentsGradingPanel({
   const [draftRubricScores, setDraftRubricScores] = useState<
     Record<string, Record<string, string>>
   >({});
+  const [draftQuestionScores, setDraftQuestionScores] = useState<
+    Record<
+      string,
+      Record<string, { score: string; comment: string; autoGraded?: boolean; isCorrect?: boolean | null }>
+    >
+  >({});
+  const [gradingMode, setGradingMode] = useState<"student" | "question">("student");
+  const [selectedQuestionId, setSelectedQuestionId] = useState<string | null>(null);
+  const [savingPerQuestion, setSavingPerQuestion] = useState(false);
+  const [commentTemplates, setCommentTemplates] = useState<TeacherCommentTemplate[]>([]);
+  const [commentBankOpen, setCommentBankOpen] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState<Record<string, AIGradeSuggestion>>({});
   const [gradeNotice, setGradeNotice] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -279,6 +344,61 @@ export function AssignmentsGradingPanel({
     onConsumeLaunchContext?.();
   }, [classes, launchContext, locale, onConsumeLaunchContext, onSelectClassId, resetForm]);
 
+  // Wave 1: Load personal cloud comment templates on mount
+  useEffect(() => {
+    const controller = new AbortController();
+    listCommentTemplatesApi(controller.signal)
+      .then((res) => setCommentTemplates(res.templates || []))
+      .catch(() => {
+        // Non-blocking: falls back to built-in quick comments
+      });
+    return () => controller.abort();
+  }, []);
+
+  // Wave 1: Consume lesson-plan-to-assignment / remediation draft with unsaved-draft guard
+  useEffect(() => {
+    if (!lessonPlanDraft) return;
+    let cancelled = false;
+    const applyDraft = async () => {
+      if (drawerOpen && (titleZh.trim() || titleEn.trim() || questions.length > 0)) {
+        const ok = await confirm({
+          title: locale === "zh-CN" ? "覆盖当前未保存作业草稿？" : "Replace current assignment draft?",
+          description:
+            locale === "zh-CN"
+              ? "您正在编辑一份作业草稿，导入新内容将覆盖当前未保存的编辑。"
+              : "You have an open assignment draft. Importing will replace it.",
+          confirmLabel: locale === "zh-CN" ? "覆盖并导入" : "Replace & Import",
+          variant: "danger",
+        });
+        if (!ok || cancelled) {
+          onConsumeLessonPlanDraft?.();
+          return;
+        }
+      }
+      resetForm();
+      setTitleZh(lessonPlanDraft.titleZh);
+      setTitleEn(lessonPlanDraft.titleEn || lessonPlanDraft.titleZh);
+      setDescriptionZh(lessonPlanDraft.descriptionZh || "");
+      setTextbookId(lessonPlanDraft.textbookId ?? null);
+      setChapterId(lessonPlanDraft.chapterId ?? null);
+      if (lessonPlanDraft.knowledgePoints?.length) {
+        setKnowledgePointsText(lessonPlanDraft.knowledgePoints.join(", "));
+      }
+      if (lessonPlanDraft.questions.length > 0) {
+        setQuestions(lessonPlanDraft.questions);
+        const totalPts = lessonPlanDraft.questions.reduce((s, q) => s + (q.points || 0), 0);
+        if (totalPts > 0) setMaxScore(totalPts);
+      }
+      setDrawerOpen(true);
+      onConsumeLessonPlanDraft?.();
+    };
+    void applyDraft();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lessonPlanDraft]);
+
   useEffect(() => {
     if (
       openCreateDrawerSignal !== undefined &&
@@ -303,6 +423,10 @@ export function AssignmentsGradingPanel({
         const nextScores: Record<string, string> = {};
         const nextFeedbacks: Record<string, string> = {};
         const nextRubric: Record<string, Record<string, string>> = {};
+        const nextQScores: Record<
+          string,
+          Record<string, { score: string; comment: string; autoGraded?: boolean; isCorrect?: boolean | null }>
+        > = {};
         const nextAi: Record<string, AIGradeSuggestion> = {};
         for (const sub of res.submissions) {
           nextScores[sub.id] = sub.score !== null ? String(sub.score) : "";
@@ -314,6 +438,35 @@ export function AssignmentsGradingPanel({
             }
             nextRubric[sub.id] = map;
           }
+          if (sub.questionScores && sub.questionScores.length > 0) {
+            const qMap: Record<
+              string,
+              { score: string; comment: string; autoGraded?: boolean; isCorrect?: boolean | null }
+            > = {};
+            for (const qs of sub.questionScores) {
+              qMap[qs.questionId] = {
+                score: String(qs.score),
+                comment: qs.comment ?? "",
+                autoGraded: qs.autoGraded,
+                isCorrect: qs.isCorrect,
+              };
+            }
+            nextQScores[sub.id] = qMap;
+          } else if (sub.autoObjectiveSummary?.items?.length) {
+            const qMap: Record<
+              string,
+              { score: string; comment: string; autoGraded?: boolean; isCorrect?: boolean | null }
+            > = {};
+            for (const item of sub.autoObjectiveSummary.items) {
+              qMap[item.questionId] = {
+                score: String(item.earnedPoints),
+                comment: "",
+                autoGraded: true,
+                isCorrect: item.isCorrect,
+              };
+            }
+            nextQScores[sub.id] = qMap;
+          }
           if (sub.aiFeedback) {
             nextAi[sub.id] = sub.aiFeedback;
           }
@@ -321,7 +474,9 @@ export function AssignmentsGradingPanel({
         setDraftScores(nextScores);
         setDraftFeedbacks(nextFeedbacks);
         setDraftRubricScores(nextRubric);
+        setDraftQuestionScores(nextQScores);
         setAiSuggestions(nextAi);
+        setSelectedQuestionId(res.assignment.questions?.[0]?.id ?? null);
 
         if (focusStudentId) {
           const target = res.submissions.find((s) => s.studentUserId === focusStudentId);
@@ -659,6 +814,7 @@ export function AssignmentsGradingPanel({
     }
   }
 
+  // Wave 1: Do NOT directly overwrite teacher draftScores/draftFeedbacks — store suggestion for side-by-side comparison!
   async function handleOneClickAIGrade(sub: SubmissionItem) {
     setAiGradingSubId(sub.id);
     setGradeNotice(null);
@@ -670,12 +826,196 @@ export function AssignmentsGradingPanel({
         locale,
       });
       setAiSuggestions((prev) => ({ ...prev, [sub.id]: suggestion }));
-      setDraftScores((prev) => ({ ...prev, [sub.id]: String(suggestion.suggestedScore) }));
-      setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: suggestion.feedback }));
+      setGradeNotice(
+        locale === "zh-CN"
+          ? "AI 建议已生成，请在下方对比卡片中选择性采纳"
+          : "AI suggestion ready — review and adopt selectively below",
+      );
     } catch (err) {
       setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
       setAiGradingSubId(null);
+    }
+  }
+
+  function handleAdoptAIGradeAll(sub: SubmissionItem, sug: AIGradeSuggestion) {
+    setDraftScores((prev) => ({ ...prev, [sub.id]: String(sug.suggestedScore) }));
+    setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: sug.feedback }));
+    if (sug.rubricScores && sug.rubricScores.length > 0) {
+      const map: Record<string, string> = {};
+      for (const rs of sug.rubricScores) {
+        map[rs.criterion] = String(rs.score);
+      }
+      setDraftRubricScores((prev) => ({ ...prev, [sub.id]: map }));
+    }
+    setGradeNotice(locale === "zh-CN" ? "已采纳全部 AI 评分建议到草稿" : "Adopted full AI suggestion");
+  }
+
+  function handleAdoptAIRubricOnly(sub: SubmissionItem, sug: AIGradeSuggestion) {
+    if (!sug.rubricScores || sug.rubricScores.length === 0) return;
+    const map: Record<string, string> = {};
+    let total = 0;
+    for (const rs of sug.rubricScores) {
+      map[rs.criterion] = String(rs.score);
+      total += rs.score;
+    }
+    setDraftRubricScores((prev) => ({ ...prev, [sub.id]: map }));
+    setDraftScores((prev) => ({ ...prev, [sub.id]: String(Math.round(total * 10) / 10) }));
+    setGradeNotice(locale === "zh-CN" ? "已采纳 AI Rubric 维度分并更新总分草稿" : "Adopted AI rubric scores");
+  }
+
+  function handleAdoptSingleAIRubric(sub: SubmissionItem, criterion: string, score: number) {
+    setDraftRubricScores((prev) => {
+      const nextMap = { ...(prev[sub.id] ?? {}), [criterion]: String(score) };
+      const sum = Object.values(nextMap).reduce((acc, v) => acc + (Number(v) || 0), 0);
+      setDraftScores((ds) => ({ ...ds, [sub.id]: String(Math.round(sum * 10) / 10) }));
+      return { ...prev, [sub.id]: nextMap };
+    });
+  }
+
+  function handleAppendAIFeedback(sub: SubmissionItem, feedbackText: string) {
+    setDraftFeedbacks((prev) => {
+      const existing = (prev[sub.id] ?? "").trim();
+      const next = existing ? `${existing}\n${feedbackText}` : feedbackText;
+      return { ...prev, [sub.id]: next };
+    });
+  }
+
+  function handleInsertQuickComment(subId: string, text: string) {
+    setDraftFeedbacks((prev) => {
+      const existing = (prev[subId] ?? "").trim();
+      const next = existing ? `${existing} ${text}` : text;
+      return { ...prev, [subId]: next };
+    });
+  }
+
+  function updateDraftQuestionScore(
+    subId: string,
+    questionId: string,
+    patch: Partial<{ score: string; comment: string }>,
+  ) {
+    setDraftQuestionScores((prev) => {
+      const subMap = { ...(prev[subId] ?? {}) };
+      const current = subMap[questionId] ?? { score: "", comment: "" };
+      subMap[questionId] = { ...current, ...patch };
+      // Auto-recompute total draft score from per-question scores
+      let total = 0;
+      let hasAny = false;
+      for (const entry of Object.values(subMap)) {
+        const val = Number(entry.score);
+        if (entry.score !== "" && Number.isFinite(val)) {
+          total += val;
+          hasAny = true;
+        }
+      }
+      if (hasAny) {
+        setDraftScores((ds) => ({ ...ds, [subId]: String(Math.round(total * 10) / 10) }));
+      }
+      return { ...prev, [subId]: subMap };
+    });
+  }
+
+  const buildQuestionScoresPayload = useCallback(
+    (subId: string): QuestionScoreItem[] | undefined => {
+      const qList = activeAssignment?.questions ?? [];
+      if (qList.length === 0) return undefined;
+      const qMap = draftQuestionScores[subId];
+      if (!qMap) return undefined;
+      const items: QuestionScoreItem[] = [];
+      for (const q of qList) {
+        const entry = qMap[q.id];
+        if (!entry || entry.score === "") continue;
+        const val = Number(entry.score);
+        if (!Number.isFinite(val)) continue;
+        const maxPts = q.points > 0 ? q.points : 10;
+        items.push({
+          questionId: q.id,
+          score: Math.max(0, Math.min(maxPts, val)),
+          maxPoints: maxPts,
+          autoGraded: entry.autoGraded,
+          isCorrect: entry.isCorrect,
+          comment: entry.comment?.trim() || undefined,
+        });
+      }
+      return items.length > 0 ? items : undefined;
+    },
+    [activeAssignment, draftQuestionScores],
+  );
+
+  async function handleSavePerQuestionBatch() {
+    if (!activeAssignment || !selectedQuestionId) return;
+    const targets = submissions.filter((s) => !isUnsubmittedSubmission(s));
+    const modified = targets.filter((s) => {
+      const qEntry = draftQuestionScores[s.id]?.[selectedQuestionId];
+      return qEntry && qEntry.score !== "" && Number.isFinite(Number(qEntry.score));
+    });
+    if (modified.length === 0) return;
+    setSavingPerQuestion(true);
+    setActionError(null);
+    setGradeNotice(null);
+    try {
+      let savedCount = 0;
+      for (const sub of modified) {
+        const qPayload = buildQuestionScoresPayload(sub.id);
+        const rubricPayload = buildRubricScoresPayload(sub.id);
+        const rawScore = Number(draftScores[sub.id]);
+        const res = await gradeSubmission(sub.id, {
+          ...(Number.isFinite(rawScore) ? { score: rawScore } : {}),
+          feedback: draftFeedbacks[sub.id] ?? "",
+          ...(rubricPayload ? { rubricScores: rubricPayload } : {}),
+          ...(qPayload ? { questionScores: qPayload } : {}),
+        });
+        setSubmissions((prev) =>
+          prev.map((item) => (item.id === sub.id ? { ...item, ...res.submission } : item)),
+        );
+        savedCount += 1;
+      }
+      setGradeNotice(
+        locale === "zh-CN"
+          ? `已批量保存 ${savedCount} 位同学的本题评分`
+          : `Saved scores for ${savedCount} students`,
+      );
+      void onRefreshDashboard();
+    } catch (err) {
+      setActionError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSavingPerQuestion(false);
+    }
+  }
+
+  async function handleCollectQuestionsToBank() {
+    if (questions.length === 0) return;
+    setCollectingToBank(true);
+    setAsgError(null);
+    try {
+      const kps = knowledgePointsText
+        .split(/[,，\n]/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await collectQuestionsFromAssignmentApi({
+        assignmentId: editingId ?? undefined,
+        subject: selectedClass?.subject || t.common.defaultSubjectMath,
+        gradeLevel: selectedClass?.gradeLevel ?? null,
+        knowledgePoints: kps,
+        questions: questions
+          .filter((q) => q.prompt.trim().length > 0)
+          .map((q) => ({
+            prompt: q.prompt,
+            type: q.type,
+            options: q.options,
+            answerKey: q.answerKey,
+            points: q.points,
+          })),
+      });
+      setAsgNotice(
+        locale === "zh-CN"
+          ? `已将 ${res.count} 道题目存入校本题库`
+          : `Saved ${res.count} question(s) to School Question Bank`,
+      );
+    } catch (err) {
+      setAsgError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setCollectingToBank(false);
     }
   }
 
@@ -808,10 +1148,12 @@ export function AssignmentsGradingPanel({
       setActionError(null);
       try {
         const rubricScoresPayload = buildRubricScoresPayload(sub.id);
+        const questionScoresPayload = buildQuestionScoresPayload(sub.id);
         const res = await gradeSubmission(sub.id, {
           score: scoreNum,
           feedback: draftFeedbacks[sub.id] ?? "",
           ...(rubricScoresPayload ? { rubricScores: rubricScoresPayload } : {}),
+          ...(questionScoresPayload ? { questionScores: questionScoresPayload } : {}),
         });
         // Update ONLY this student locally — preserve all other students' unsaved drafts!
         setSubmissions((prev) =>
@@ -1202,9 +1544,7 @@ export function AssignmentsGradingPanel({
                       <div className="flex items-center gap-1.5">
                         {statusBadge(asg.status)}
                         <span className="rounded bg-indigo-100/80 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-                          {asg.assignmentType === "quiz"
-                            ? t.teacher.asgTypeQuiz
-                            : t.teacher.asgTypeHomework}
+                          {getAssignmentCategoryLabel(asg.assignmentType, locale === "zh-CN")}
                         </span>
                         {asg.isScheduled && (
                           <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
@@ -1320,8 +1660,275 @@ export function AssignmentsGradingPanel({
         )}
       </section>
 
-      {/* Split-Pane Grading Workspace (Left 34% Queue / Right 66% Immersive Inspector) */}
+      {/* Split-Pane Grading Workspace (Per-Student or Per-Question Mode) */}
       {activeAssignment && (
+        <div className="space-y-3">
+          {(activeAssignment.questions?.length ?? 0) > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+              <div className="inline-flex rounded-xl bg-slate-100 p-1 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setGradingMode("student")}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                    gradingMode === "student"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>{locale === "zh-CN" ? "按人批改" : "By Student"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGradingMode("question");
+                    if (!selectedQuestionId && activeAssignment.questions?.[0]) {
+                      setSelectedQuestionId(activeAssignment.questions[0].id);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition ${
+                    gradingMode === "question"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <ListChecks className="h-3.5 w-3.5" />
+                  <span>{locale === "zh-CN" ? "按题批改" : "By Question"}</span>
+                </button>
+              </div>
+              {gradingMode === "question" && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <span>
+                    {locale === "zh-CN"
+                      ? "快捷键：Alt+↑/↓ 切换题目 · 与按人批改共享草稿"
+                      : "Shortcuts: Alt+Up/Down switch question · Shared draft state"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={savingPerQuestion}
+                    onClick={() => void handleSavePerQuestionBatch()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>
+                      {savingPerQuestion
+                        ? t.common.saving
+                        : locale === "zh-CN"
+                          ? "批量保存本题评分"
+                          : "Batch Save Question"}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {gradingMode === "question" && (activeAssignment.questions?.length ?? 0) > 0 ? (
+            <div
+              className="grid gap-4 lg:grid-cols-12"
+              onKeyDown={(e) => {
+                if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+                  const qList = activeAssignment.questions ?? [];
+                  const curIdx = qList.findIndex((q) => q.id === selectedQuestionId);
+                  if (curIdx >= 0) {
+                    const nextIdx =
+                      e.key === "ArrowDown"
+                        ? Math.min(qList.length - 1, curIdx + 1)
+                        : Math.max(0, curIdx - 1);
+                    setSelectedQuestionId(qList[nextIdx].id);
+                  }
+                }
+              }}
+            >
+              {/* Left: Question List */}
+              <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs lg:col-span-4">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    {locale === "zh-CN" ? "题目列表" : "Questions"} ({activeAssignment.questions?.length ?? 0})
+                  </h3>
+                  {gradeNotice && (
+                    <span className="text-[11px] font-medium text-emerald-700">{gradeNotice}</span>
+                  )}
+                </div>
+                <div className="space-y-1.5">
+                  {(activeAssignment.questions ?? []).map((q, idx) => {
+                    const active = q.id === selectedQuestionId;
+                    const submittedList = submissions.filter((s) => !isUnsubmittedSubmission(s));
+                    const gradedForQ = submittedList.filter((s) => {
+                      const entry = draftQuestionScores[s.id]?.[q.id];
+                      return entry && entry.score !== "";
+                    }).length;
+                    const isObj = ["multiple-choice", "single_choice", "multiple_choice", "true_false"].includes(
+                      q.type,
+                    );
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setSelectedQuestionId(q.id)}
+                        className={`w-full rounded-xl border p-2.5 text-left transition ${
+                          active
+                            ? "border-indigo-500 bg-indigo-50/70 ring-1 ring-indigo-500/20"
+                            : "border-slate-200 bg-slate-50/40 hover:border-indigo-300 hover:bg-white"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-indigo-700">Q{idx + 1}</span>
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                isObj
+                                  ? "bg-emerald-50 text-emerald-700"
+                                  : "bg-amber-50 text-amber-700"
+                              }`}
+                            >
+                              {isObj
+                                ? locale === "zh-CN"
+                                  ? "客观题"
+                                  : "Obj"
+                                : locale === "zh-CN"
+                                  ? "主观题"
+                                  : "Subj"}
+                            </span>
+                            <span className="text-slate-500 tabular-nums">
+                              {gradedForQ}/{submittedList.length}
+                            </span>
+                          </div>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs text-slate-700">{q.prompt}</p>
+                        <div className="mt-1 text-[10px] text-slate-400">
+                          {q.points} {t.teacher.asgPointsUnit}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </aside>
+
+              {/* Right: All Students' Answers for Selected Question */}
+              <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs lg:col-span-8">
+                {(() => {
+                  const q = (activeAssignment.questions ?? []).find((x) => x.id === selectedQuestionId);
+                  if (!q) return null;
+                  const submittedList = submissions.filter((s) => !isUnsubmittedSubmission(s));
+                  return (
+                    <>
+                      <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-indigo-900">
+                            {locale === "zh-CN" ? "当前批改题目" : "Selected Question"} ({q.points}{" "}
+                            {t.teacher.asgPointsUnit})
+                          </span>
+                          {q.answerKey && (
+                            <span className="rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
+                              {locale === "zh-CN" ? `参考答案：${q.answerKey}` : `Key: ${q.answerKey}`}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 text-sm text-slate-800">
+                          <RichContentRenderer content={q.prompt} compact />
+                        </div>
+                      </div>
+
+                      {submittedList.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
+                          {locale === "zh-CN" ? "暂无学生提交答卷" : "No student submissions yet"}
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {submittedList.map((sub) => {
+                            const ans = sub.quizAnswers?.find((a) => a.questionId === q.id);
+                            const qDraft = draftQuestionScores[sub.id]?.[q.id] ?? {
+                              score: "",
+                              comment: "",
+                            };
+                            return (
+                              <div
+                                key={sub.id}
+                                className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-sm font-semibold text-slate-900">
+                                      {pick(sub.studentName, sub.studentNameEn)}
+                                    </span>
+                                    {qDraft.autoGraded && (
+                                      <span
+                                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                                          qDraft.isCorrect
+                                            ? "bg-emerald-100 text-emerald-700"
+                                            : "bg-rose-100 text-rose-700"
+                                        }`}
+                                      >
+                                        {qDraft.isCorrect
+                                          ? locale === "zh-CN"
+                                            ? "客观题自动判对"
+                                            : "Auto Correct"
+                                          : locale === "zh-CN"
+                                            ? "客观题自动判错"
+                                            : "Auto Wrong"}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="text-xs text-slate-500">
+                                      {locale === "zh-CN" ? "得分" : "Score"}
+                                    </span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      max={q.points || 100}
+                                      step="0.5"
+                                      value={qDraft.score}
+                                      onChange={(e) =>
+                                        updateDraftQuestionScore(sub.id, q.id, {
+                                          score: e.target.value,
+                                        })
+                                      }
+                                      className="w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right text-xs font-bold text-indigo-700 tabular-nums focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                    />
+                                    <span className="text-xs text-slate-500">/ {q.points}</span>
+                                  </div>
+                                </div>
+                                <div className="mt-2 rounded-lg bg-white p-2.5 text-xs text-slate-800">
+                                  {ans?.answer ? (
+                                    <RichContentRenderer content={ans.answer} compact />
+                                  ) : sub.content ? (
+                                    <p className="whitespace-pre-wrap text-slate-700">{sub.content}</p>
+                                  ) : (
+                                    <span className="italic text-slate-400">
+                                      {t.teacher.subNoContent}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="mt-2 flex items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={qDraft.comment}
+                                    onChange={(e) =>
+                                      updateDraftQuestionScore(sub.id, q.id, {
+                                        comment: e.target.value,
+                                      })
+                                    }
+                                    placeholder={
+                                      locale === "zh-CN"
+                                        ? "本题评语（选填，将用于逐题共性错误分析）"
+                                        : "Per-question note (optional)"
+                                    }
+                                    className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </section>
+            </div>
+          ) : (
         <div className="grid gap-4 lg:grid-cols-12">
           {/* Left Pane: Student Submission Queue */}
           <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs lg:col-span-4">
@@ -1552,6 +2159,24 @@ export function AssignmentsGradingPanel({
                       </div>
                     </div>
 
+                    {/* Mixed Quiz Objective Auto-Grading Retention Banner */}
+                    {sub.autoObjectiveSummary && sub.autoObjectiveSummary.totalObjective > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs text-emerald-900">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                          <span>
+                            {locale === "zh-CN"
+                              ? `客观题已自动判分：得 ${sub.autoObjectiveSummary.earned}/${sub.autoObjectiveSummary.possible} 分（对 ${sub.autoObjectiveSummary.correctCount}/${sub.autoObjectiveSummary.totalObjective} 题）${
+                                  !sub.autoObjectiveSummary.allObjective
+                                    ? "，主观题待人工复核批改"
+                                    : ""
+                                }`
+                              : `Objective auto-graded: ${sub.autoObjectiveSummary.earned}/${sub.autoObjectiveSummary.possible} pts (${sub.autoObjectiveSummary.correctCount}/${sub.autoObjectiveSummary.totalObjective} correct)`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
                     {/* Student Written Answer */}
                     <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
                       <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
@@ -1609,9 +2234,28 @@ export function AssignmentsGradingPanel({
                                     <span className="shrink-0">Q{idx + 1}.</span>
                                     <RichContentRenderer content={q.prompt} compact />
                                   </div>
-                                  <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
-                                    {q.points} {t.teacher.asgPointsUnit}
-                                  </span>
+                                  <div className="flex shrink-0 items-center gap-1.5">
+                                    {!isVirtualPending && (
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        max={q.points || 100}
+                                        step="0.5"
+                                        value={draftQuestionScores[sub.id]?.[q.id]?.score ?? ""}
+                                        onChange={(e) =>
+                                          updateDraftQuestionScore(sub.id, q.id, {
+                                            score: e.target.value,
+                                          })
+                                        }
+                                        placeholder="分"
+                                        title={locale === "zh-CN" ? "本题得分" : "Question score"}
+                                        className="w-14 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-right text-[11px] font-bold text-indigo-700 tabular-nums focus:border-indigo-400 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                                      />
+                                    )}
+                                    <span className="shrink-0 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
+                                      /{q.points} {t.teacher.asgPointsUnit}
+                                    </span>
+                                  </div>
                                 </div>
                                 <div className="mt-1.5 rounded-md bg-slate-50 px-2.5 py-1.5 text-slate-800">
                                   <span className="font-semibold text-slate-500">
@@ -1763,18 +2407,110 @@ export function AssignmentsGradingPanel({
                       </div>
                     )}
 
-                    {/* AI Grade Suggestion Card */}
+                    {/* AI Grade Suggestion Side-by-Side Comparison Card (Non-Destructive) */}
                     {aiSug && (
-                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 text-xs">
-                        <div className="mb-1.5 flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1 font-bold text-indigo-800">
-                            <Sparkles className="h-3.5 w-3.5" />
-                            {t.teacher.subAiSuggestionBadge}
+                      <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-bold text-indigo-900">
+                            <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                            {locale === "zh-CN"
+                              ? "当前草稿 vs AI 建议对比（不自动覆盖您的草稿）"
+                              : "Current Draft vs AI Suggestion (Non-Destructive)"}
                           </span>
-                          <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-bold text-white tabular-nums">
-                            {aiSug.suggestedScore}/{activeAssignment.maxScore}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAdoptAIGradeAll(sub, aiSug)}
+                              className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                            >
+                              {locale === "zh-CN" ? "采纳全部" : "Adopt All"}
+                            </button>
+                            {aiSug.rubricScores && aiSug.rubricScores.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleAdoptAIRubricOnly(sub, aiSug)}
+                                className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                              >
+                                {locale === "zh-CN" ? "仅采纳 Rubric 维度分" : "Rubric Only"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleAppendAIFeedback(sub, aiSug.feedback)}
+                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                            >
+                              {locale === "zh-CN" ? "仅追加评语" : "Append Feedback"}
+                            </button>
+                          </div>
                         </div>
+
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          <div className="rounded-lg border border-slate-200 bg-white p-2.5">
+                            <div className="text-[10px] font-semibold uppercase text-slate-400">
+                              {locale === "zh-CN" ? "当前教师草稿" : "Current Teacher Draft"}
+                            </div>
+                            <div className="mt-1 text-sm font-bold text-slate-800 tabular-nums">
+                              {draftScores[sub.id] ? `${draftScores[sub.id]} / ${activeAssignment.maxScore}` : (locale === "zh-CN" ? "未打分" : "Not scored")}
+                            </div>
+                            <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
+                              {draftFeedbacks[sub.id]?.trim() || (locale === "zh-CN" ? "暂无评语草稿" : "No feedback draft")}
+                            </p>
+                          </div>
+                          <div className="rounded-lg border border-indigo-200 bg-white p-2.5">
+                            <div className="text-[10px] font-semibold uppercase text-indigo-500">
+                              {locale === "zh-CN" ? "AI 建议" : "AI Suggestion"}
+                            </div>
+                            <div className="mt-1 text-sm font-bold text-indigo-700 tabular-nums">
+                              {aiSug.suggestedScore} / {activeAssignment.maxScore}
+                            </div>
+                            <p className="mt-1 line-clamp-2 text-[11px] text-slate-700">
+                              {aiSug.feedback}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Per-Criterion Rubric Diff */}
+                        {aiSug.rubricScores && aiSug.rubricScores.length > 0 && (
+                          <div className="space-y-1.5 rounded-lg border border-indigo-100 bg-white p-2.5">
+                            <div className="text-[11px] font-semibold text-slate-700">
+                              {locale === "zh-CN" ? "Rubric 分项建议（可逐项采纳）" : "Per-Criterion Rubric Suggestions"}
+                            </div>
+                            {aiSug.rubricScores.map((rs) => {
+                              const curVal = draftRubricScores[sub.id]?.[rs.criterion] ?? "-";
+                              return (
+                                <div
+                                  key={rs.criterion}
+                                  className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-1.5 text-[11px]"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <span className="font-medium text-slate-800">{rs.criterion}</span>
+                                    {rs.comment && (
+                                      <span className="ml-1.5 text-slate-500">({rs.comment})</span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="text-slate-500 tabular-nums">
+                                      {locale === "zh-CN" ? "草稿" : "Draft"}: {curVal} →{" "}
+                                      <strong className="text-indigo-700">
+                                        {rs.score}/{rs.maxPoints}
+                                      </strong>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAdoptSingleAIRubric(sub, rs.criterion, rs.score)
+                                      }
+                                      className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                    >
+                                      {locale === "zh-CN" ? "采纳" : "Use"}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
                         {aiSug.strengths.length > 0 && (
                           <p className="text-slate-700">
                             <span className="font-semibold text-emerald-700">
@@ -1784,7 +2520,7 @@ export function AssignmentsGradingPanel({
                           </p>
                         )}
                         {aiSug.weaknesses.length > 0 && (
-                          <p className="mt-1 text-slate-700">
+                          <p className="text-slate-700">
                             <span className="font-semibold text-amber-700">
                               {t.teacher.subWeaknessesLabel}:{" "}
                             </span>
@@ -1792,7 +2528,7 @@ export function AssignmentsGradingPanel({
                           </p>
                         )}
                         {aiSug.knowledgeGaps.length > 0 && (
-                          <p className="mt-1 text-slate-700">
+                          <p className="text-slate-700">
                             <span className="font-semibold text-rose-700">
                               {t.teacher.subKnowledgeGapsLabel}:{" "}
                             </span>
@@ -1887,9 +2623,41 @@ export function AssignmentsGradingPanel({
                             />
                           </div>
                           <div className="sm:col-span-3">
-                            <label className="mb-1 block text-xs font-semibold text-slate-700">
-                              {t.teacher.subFeedbackLabel}
-                            </label>
+                            <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
+                              <label className="text-xs font-semibold text-slate-700">
+                                {t.teacher.subFeedbackLabel}
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => setCommentBankOpen(true)}
+                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                              >
+                                <Settings2 className="h-3 w-3" />
+                                <span>{locale === "zh-CN" ? "管理评语库" : "Comment Bank"}</span>
+                              </button>
+                            </div>
+                            {/* Quick Comment Tag Bar (Cloud Templates + Built-in Defaults) */}
+                            <div className="mb-1.5 flex flex-wrap gap-1">
+                              {[
+                                ...commentTemplates.map((ct) => ct.content),
+                                ...(locale === "zh-CN"
+                                  ? DEFAULT_QUICK_COMMENTS_ZH
+                                  : DEFAULT_QUICK_COMMENTS_EN),
+                              ]
+                                .filter((v, idx, arr) => arr.indexOf(v) === idx)
+                                .slice(0, 8)
+                                .map((tag, idx) => (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => handleInsertQuickComment(sub.id, tag)}
+                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50/70 px-2 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-100"
+                                  >
+                                    <MessageSquarePlus className="h-2.5 w-2.5" />
+                                    <span className="max-w-[180px] truncate">{tag}</span>
+                                  </button>
+                                ))}
+                            </div>
                             <textarea
                               rows={3}
                               value={draftFeedbacks[sub.id] ?? ""}
@@ -1954,6 +2722,8 @@ export function AssignmentsGradingPanel({
               })()
             )}
           </section>
+        </div>
+          )}
         </div>
       )}
 
@@ -2075,11 +2845,14 @@ export function AssignmentsGradingPanel({
                     </label>
                     <select
                       value={assignmentType}
-                      onChange={(e) => setAssignmentType(e.target.value as "homework" | "quiz")}
+                      onChange={(e) => setAssignmentType(e.target.value as AssignmentCategory)}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                     >
-                      <option value="homework">{t.teacher.asgTypeHomework}</option>
-                      <option value="quiz">{t.teacher.asgTypeQuiz}</option>
+                      <option value="homework">{locale === "zh-CN" ? "日常作业 (homework)" : "Homework"}</option>
+                      <option value="quiz">{locale === "zh-CN" ? "随堂小测 (quiz)" : "Quiz"}</option>
+                      <option value="midterm">{locale === "zh-CN" ? "期中测验 (midterm)" : "Midterm"}</option>
+                      <option value="final">{locale === "zh-CN" ? "期末考试 (final)" : "Final"}</option>
+                      <option value="participation">{locale === "zh-CN" ? "平时表现 (participation)" : "Participation"}</option>
                     </select>
                   </div>
                   <div>
@@ -2297,29 +3070,56 @@ export function AssignmentsGradingPanel({
 
                 {/* Visual Questions Editor */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-bold text-slate-800">
                       {t.teacher.asgQuestionsTitle} ({questions.length})
                     </p>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setQuestions((prev) => [
-                          ...prev,
-                          {
-                            id: `q-${Date.now()}-${prev.length + 1}`,
-                            type: "short-answer",
-                            prompt: "",
-                            points: 10,
-                            answerKey: "",
-                          },
-                        ])
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>{t.teacher.asgAddQuestionBtn}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setQuestionBankOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        <Database className="h-3 w-3" />
+                        <span>{locale === "zh-CN" ? "从题库选题" : "Pick from Bank"}</span>
+                      </button>
+                      {questions.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={collectingToBank}
+                          onClick={() => void handleCollectQuestionsToBank()}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Layers className="h-3 w-3" />
+                          <span>
+                            {collectingToBank
+                              ? t.common.saving
+                              : locale === "zh-CN"
+                                ? "存入校本题库"
+                                : "Save to Bank"}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setQuestions((prev) => [
+                            ...prev,
+                            {
+                              id: `q-${Date.now()}-${prev.length + 1}`,
+                              type: "short-answer",
+                              prompt: "",
+                              points: 10,
+                              answerKey: "",
+                            },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>{t.teacher.asgAddQuestionBtn}</span>
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-2">
                     {questions.map((q, idx) => (
@@ -2939,6 +3739,35 @@ export function AssignmentsGradingPanel({
           </div>
         )}
       </Dialog>
+
+      <QuestionBankPickerModal
+        open={questionBankOpen}
+        locale={locale}
+        defaultSubject={selectedClass?.subject}
+        currentUserId={currentUserId}
+        currentUserRole={currentUserRole}
+        onClose={() => setQuestionBankOpen(false)}
+        onImportQuestions={(picked) => {
+          setQuestions((prev) => [...prev, ...picked]);
+          const addedPts = picked.reduce((s, q) => s + (q.points || 0), 0);
+          if (questions.length === 0 && addedPts > 0) {
+            setMaxScore(addedPts);
+          }
+          setAsgNotice(
+            locale === "zh-CN"
+              ? `已从题库导入 ${picked.length} 道题目`
+              : `Imported ${picked.length} question(s) from bank`,
+          );
+        }}
+      />
+
+      <CommentBankModal
+        open={commentBankOpen}
+        locale={locale}
+        templates={commentTemplates}
+        onClose={() => setCommentBankOpen(false)}
+        onTemplatesChange={setCommentTemplates}
+      />
     </div>
   );
 }

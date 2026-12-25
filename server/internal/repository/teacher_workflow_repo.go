@@ -1,0 +1,345 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+)
+
+type TeacherWorkflowRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewTeacherWorkflowRepository(pool *pgxpool.Pool) *TeacherWorkflowRepository {
+	return &TeacherWorkflowRepository{pool: pool}
+}
+
+func (r *TeacherWorkflowRepository) Pool() *pgxpool.Pool {
+	return r.pool
+}
+
+// ==================== School Question Bank ====================
+
+type SchoolQuestionItem struct {
+	ID                 string   `json:"id"`
+	SchoolID           string   `json:"schoolId"`
+	CreatorUserID      string   `json:"creatorUserId"`
+	CreatorName        string   `json:"creatorName,omitempty"`
+	SubjectCode        string   `json:"subjectCode"`
+	GradeLevel         *int     `json:"gradeLevel"`
+	QuestionType       string   `json:"questionType"`
+	Difficulty         string   `json:"difficulty"`
+	Prompt             string   `json:"prompt"`
+	Options            []string `json:"options"`
+	AnswerKey          string   `json:"answerKey"`
+	Explanation        string   `json:"explanation"`
+	KnowledgePoints    []string `json:"knowledgePoints"`
+	SourceAssignmentID *string  `json:"sourceAssignmentId,omitempty"`
+	UsageCount         int      `json:"usageCount"`
+	CreatedAt          string   `json:"createdAt"`
+	UpdatedAt          string   `json:"updatedAt"`
+}
+
+type SchoolQuestionFilter struct {
+	SubjectCode    string
+	Difficulty     string
+	QuestionType   string
+	KnowledgePoint string
+	Q              string
+}
+
+func scanSchoolQuestion(row pgx.Row) (*SchoolQuestionItem, error) {
+	var (
+		item             SchoolQuestionItem
+		optJSON, kpJSON  string
+		ca, ua           time.Time
+		creatorName      *string
+	)
+	if err := row.Scan(
+		&item.ID, &item.SchoolID, &item.CreatorUserID, &creatorName,
+		&item.SubjectCode, &item.GradeLevel, &item.QuestionType, &item.Difficulty,
+		&item.Prompt, &optJSON, &item.AnswerKey, &item.Explanation, &kpJSON,
+		&item.SourceAssignmentID, &item.UsageCount, &ca, &ua,
+	); err != nil {
+		return nil, err
+	}
+	if creatorName != nil {
+		item.CreatorName = *creatorName
+	}
+	item.Options = make([]string, 0)
+	_ = json.Unmarshal([]byte(optJSON), &item.Options)
+	item.KnowledgePoints = make([]string, 0)
+	_ = json.Unmarshal([]byte(kpJSON), &item.KnowledgePoints)
+	item.CreatedAt = FormatISO(ca)
+	item.UpdatedAt = FormatISO(ua)
+	return &item, nil
+}
+
+func (r *TeacherWorkflowRepository) ListSchoolQuestions(ctx context.Context, schoolID string, f SchoolQuestionFilter) ([]SchoolQuestionItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	conds := []string{"sq.school_id = $1"}
+	args := []any{schoolID}
+	argIdx := 2
+	if s := strings.TrimSpace(f.SubjectCode); s != "" && s != "all" {
+		conds = append(conds, fmt.Sprintf("sq.subject_code = $%d", argIdx))
+		args = append(args, s)
+		argIdx++
+	}
+	if d := strings.TrimSpace(f.Difficulty); d != "" && d != "all" {
+		conds = append(conds, fmt.Sprintf("sq.difficulty = $%d", argIdx))
+		args = append(args, d)
+		argIdx++
+	}
+	if qt := strings.TrimSpace(f.QuestionType); qt != "" && qt != "all" {
+		conds = append(conds, fmt.Sprintf("sq.question_type = $%d", argIdx))
+		args = append(args, qt)
+		argIdx++
+	}
+	if kp := strings.TrimSpace(f.KnowledgePoint); kp != "" {
+		conds = append(conds, fmt.Sprintf("sq.knowledge_points_json ILIKE $%d", argIdx))
+		args = append(args, "%"+kp+"%")
+		argIdx++
+	}
+	if q := strings.TrimSpace(f.Q); q != "" {
+		conds = append(conds, fmt.Sprintf("(sq.prompt ILIKE $%d OR sq.explanation ILIKE $%d OR sq.knowledge_points_json ILIKE $%d)", argIdx, argIdx, argIdx))
+		args = append(args, "%"+q+"%")
+		argIdx++
+	}
+	query := fmt.Sprintf(`
+		SELECT sq.id, sq.school_id, sq.creator_user_id, u.display_name,
+		       sq.subject_code, sq.grade_level, sq.question_type, sq.difficulty,
+		       sq.prompt, sq.options_json, sq.answer_key, sq.explanation, sq.knowledge_points_json,
+		       sq.source_assignment_id, sq.usage_count, sq.created_at, sq.updated_at
+		FROM school_questions sq
+		LEFT JOIN users u ON u.id = sq.creator_user_id
+		WHERE %s
+		ORDER BY sq.updated_at DESC
+		LIMIT 200`, strings.Join(conds, " AND "))
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list school questions")
+	}
+	defer rows.Close()
+
+	out := make([]SchoolQuestionItem, 0)
+	for rows.Next() {
+		item, err := scanSchoolQuestion(rows)
+		if err == nil {
+			out = append(out, *item)
+		}
+	}
+	return out, nil
+}
+
+func (r *TeacherWorkflowRepository) GetSchoolQuestionByID(ctx context.Context, id string) (*SchoolQuestionItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	item, err := scanSchoolQuestion(r.pool.QueryRow(
+		ctx,
+		`SELECT sq.id, sq.school_id, sq.creator_user_id, u.display_name,
+		        sq.subject_code, sq.grade_level, sq.question_type, sq.difficulty,
+		        sq.prompt, sq.options_json, sq.answer_key, sq.explanation, sq.knowledge_points_json,
+		        sq.source_assignment_id, sq.usage_count, sq.created_at, sq.updated_at
+		 FROM school_questions sq
+		 LEFT JOIN users u ON u.id = sq.creator_user_id
+		 WHERE sq.id = $1 LIMIT 1`,
+		id,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Question not found")
+		}
+		return nil, apierror.Internal("Failed to load school question")
+	}
+	return item, nil
+}
+
+// ==================== Teacher Comment Templates ====================
+
+type TeacherCommentTemplateItem struct {
+	ID            string `json:"id"`
+	TeacherUserID string `json:"teacherUserId"`
+	SchoolID      string `json:"schoolId"`
+	Category      string `json:"category"`
+	Content       string `json:"content"`
+	IsPinned      bool   `json:"isPinned"`
+	UsageCount    int    `json:"usageCount"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+func scanCommentTemplate(row pgx.Row) (*TeacherCommentTemplateItem, error) {
+	var (
+		item      TeacherCommentTemplateItem
+		pinnedInt int
+		ca, ua    time.Time
+	)
+	if err := row.Scan(
+		&item.ID, &item.TeacherUserID, &item.SchoolID, &item.Category,
+		&item.Content, &pinnedInt, &item.UsageCount, &ca, &ua,
+	); err != nil {
+		return nil, err
+	}
+	item.IsPinned = pinnedInt == 1
+	item.CreatedAt = FormatISO(ca)
+	item.UpdatedAt = FormatISO(ua)
+	return &item, nil
+}
+
+func (r *TeacherWorkflowRepository) ListCommentTemplates(ctx context.Context, teacherID string) ([]TeacherCommentTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, teacher_user_id, school_id, category, content, is_pinned, usage_count, created_at, updated_at
+		 FROM teacher_comment_templates
+		 WHERE teacher_user_id = $1
+		 ORDER BY is_pinned DESC, usage_count DESC, updated_at DESC
+		 LIMIT 100`,
+		teacherID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list comment templates")
+	}
+	defer rows.Close()
+
+	out := make([]TeacherCommentTemplateItem, 0)
+	for rows.Next() {
+		item, err := scanCommentTemplate(rows)
+		if err == nil {
+			out = append(out, *item)
+		}
+	}
+	return out, nil
+}
+
+func (r *TeacherWorkflowRepository) GetCommentTemplateByID(ctx context.Context, id string) (*TeacherCommentTemplateItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	item, err := scanCommentTemplate(r.pool.QueryRow(
+		ctx,
+		`SELECT id, teacher_user_id, school_id, category, content, is_pinned, usage_count, created_at, updated_at
+		 FROM teacher_comment_templates WHERE id = $1 LIMIT 1`,
+		id,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Comment template not found")
+		}
+		return nil, apierror.Internal("Failed to load comment template")
+	}
+	return item, nil
+}
+
+// ==================== Class Gradebook Weights ====================
+
+type ClassGradebookWeightRecord struct {
+	ClassID               string             `json:"classId"`
+	Configured            bool               `json:"configured"`
+	Weights               map[string]float64 `json:"weights"`
+	MissingCategoryPolicy string             `json:"missingCategoryPolicy"`
+	UpdatedAt             *string            `json:"updatedAt,omitempty"`
+}
+
+func (r *TeacherWorkflowRepository) GetClassGradebookWeights(ctx context.Context, classID string) (*ClassGradebookWeightRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var weightsJSON, policy string
+	var updatedAt time.Time
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
+		classID,
+	).Scan(&weightsJSON, &policy, &updatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return &ClassGradebookWeightRecord{
+				ClassID:               classID,
+				Configured:            false,
+				Weights:               map[string]float64{"homework": 40, "quiz": 20, "midterm": 20, "final": 20, "participation": 0},
+				MissingCategoryPolicy: "normalize",
+			}, nil
+		}
+		return nil, apierror.Internal("Failed to load class gradebook weights")
+	}
+	parsed := make(map[string]float64)
+	_ = json.Unmarshal([]byte(weightsJSON), &parsed)
+	ts := FormatISO(updatedAt)
+	return &ClassGradebookWeightRecord{
+		ClassID:               classID,
+		Configured:            true,
+		Weights:               parsed,
+		MissingCategoryPolicy: policy,
+		UpdatedAt:             &ts,
+	}, nil
+}
+
+func (r *TeacherWorkflowRepository) UpsertClassGradebookWeights(
+	ctx context.Context,
+	classID, schoolID, updatedBy string,
+	weights map[string]float64,
+	policy string,
+) (*ClassGradebookWeightRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	b, _ := json.Marshal(weights)
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO class_gradebook_weights (class_id, school_id, weights_json, missing_category_policy, updated_by, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $6)
+		 ON CONFLICT (class_id) DO UPDATE SET
+		   weights_json = EXCLUDED.weights_json,
+		   missing_category_policy = EXCLUDED.missing_category_policy,
+		   updated_by = EXCLUDED.updated_by,
+		   updated_at = EXCLUDED.updated_at`,
+		classID, schoolID, string(b), policy, updatedBy, now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to save class gradebook weights")
+	}
+	ts := FormatISO(now)
+	return &ClassGradebookWeightRecord{
+		ClassID:               classID,
+		Configured:            true,
+		Weights:               weights,
+		MissingCategoryPolicy: policy,
+		UpdatedAt:             &ts,
+	}, nil
+}
+
+// ==================== Student 360 Profile Queries ====================
+
+func (r *TeacherWorkflowRepository) IsStudentEnrolledInClass(ctx context.Context, classID, studentID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var id string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
+		classID, studentID,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}

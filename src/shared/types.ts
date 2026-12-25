@@ -303,11 +303,21 @@ export interface CourseItem {
   schedule: Array<{ day: string; time: string; room: string }>;
 }
 
+export type AssignmentCategory = "homework" | "quiz" | "midterm" | "final" | "participation";
+
 export interface AssignmentQuestion {
   id: string;
   prompt: string;
   points: number;
-  type: "short-answer" | "multiple-choice" | "problem-solving";
+  type:
+    | "short-answer"
+    | "multiple-choice"
+    | "problem-solving"
+    | "single_choice"
+    | "multiple_choice"
+    | "true_false"
+    | "short_answer"
+    | "essay";
   options?: string[];
   allowMultiple?: boolean;
   answerKey?: string;
@@ -335,7 +345,7 @@ export interface AssignmentItem {
   titleEn: string;
   descriptionZh: string;
   descriptionEn: string;
-  assignmentType?: "homework" | "quiz";
+  assignmentType?: AssignmentCategory;
   attachmentKey?: string | null;
   questions?: AssignmentQuestion[];
   rubric?: AssignmentRubricItem[];
@@ -486,6 +496,17 @@ export interface LessonPlanExercise {
   hint?: string;
 }
 
+export interface LessonPlanLayerContent {
+  objectives: string[];
+  teachingFlowNotes: string;
+}
+
+export interface LessonPlanLayeredData {
+  basic?: LessonPlanLayerContent | null;
+  standard?: LessonPlanLayerContent | null;
+  challenge?: LessonPlanLayerContent | null;
+}
+
 export interface LessonPlanItem {
   id: string;
   classId: string | null;
@@ -500,6 +521,7 @@ export interface LessonPlanItem {
   difficultPoints: string[];
   teachingFlow: LessonPlanFlowStep[];
   differentiatedExercises: LessonPlanExercise[];
+  layeredPlan?: LessonPlanLayeredData | null;
   attachmentKeys: string[];
   notes: string;
   aiProvider?: string | null;
@@ -546,6 +568,7 @@ export interface CreateLessonPlanRequest {
   difficultPoints: string[];
   teachingFlow: LessonPlanFlowStep[];
   differentiatedExercises: LessonPlanExercise[];
+  layeredPlan?: LessonPlanLayeredData | null;
   attachmentKeys?: string[];
   notes?: string;
   aiProvider?: string | null;
@@ -562,7 +585,7 @@ export interface CreateAssignmentRequest {
   titleEn?: string;
   descriptionZh?: string;
   descriptionEn?: string;
-  assignmentType?: "homework" | "quiz";
+  assignmentType?: AssignmentCategory;
   dueAt: string;
   publishAt?: string | null;
   timeLimitMinutes?: number | null;
@@ -599,7 +622,7 @@ export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
   topic: string;
   gradeLevel: number;
   stage?: K12Stage;
-  assignmentType?: "homework" | "quiz";
+  assignmentType?: AssignmentCategory;
   questionCount?: number;
   maxScore?: number;
   textbookId?: string | null;
@@ -620,6 +643,13 @@ export interface GenerateAssignmentAIResponse {
   usedFallback: boolean;
 }
 
+export interface AIRubricScoreSuggestion {
+  criterion: string;
+  score: number;
+  maxPoints: number;
+  comment?: string;
+}
+
 export interface AIGradeSuggestion {
   suggestedScore: number;
   maxScore: number;
@@ -627,9 +657,38 @@ export interface AIGradeSuggestion {
   weaknesses: string[];
   knowledgeGaps: string[];
   feedback: string;
+  rubricScores?: AIRubricScoreSuggestion[];
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+}
+
+export interface QuestionScoreItem {
+  questionId: string;
+  score: number;
+  maxPoints: number;
+  autoGraded?: boolean;
+  isCorrect?: boolean | null;
+  comment?: string;
+}
+
+export interface AutoObjectiveQuestionResult {
+  questionId: string;
+  studentAnswer: string;
+  correctAnswer: string;
+  isCorrect: boolean;
+  earnedPoints: number;
+  maxPoints: number;
+}
+
+export interface AutoObjectiveSummary {
+  earned: number;
+  possible: number;
+  correctCount: number;
+  totalObjective: number;
+  totalQuestions: number;
+  allObjective: boolean;
+  items: AutoObjectiveQuestionResult[];
 }
 
 export interface SubmissionItem {
@@ -642,6 +701,9 @@ export interface SubmissionItem {
   content: string;
   quizAnswers?: QuizAnswerItem[];
   rubricScores?: RubricScoreItem[];
+  questionScores?: QuestionScoreItem[];
+  autoObjectiveScore?: number | null;
+  autoObjectiveSummary?: AutoObjectiveSummary | null;
   attachmentKey?: string | null;
   score: number | null;
   feedback: string | null;
@@ -667,7 +729,7 @@ export interface GradebookAssignmentSummary {
   id: string;
   titleZh: string;
   titleEn: string;
-  assignmentType: "homework" | "quiz";
+  assignmentType: AssignmentCategory;
   maxScore: number;
   dueAt: string;
   status: "draft" | "published" | "closed";
@@ -692,6 +754,10 @@ export interface GradebookStudentRow {
     }
   >;
   averageScore: number | null;
+  equalAverageScore?: number | null;
+  weightedAverageScore?: number | null;
+  categoryAverages?: Record<string, number>;
+  effectiveWeights?: Record<string, number>;
   completionRate: number;
   gradedCount: number;
   totalAssignments: number;
@@ -727,6 +793,15 @@ export interface GradebookWeakPoint {
   knowledgeGaps: string[];
 }
 
+export type GradebookWeightMissingPolicy = "normalize" | "zero";
+
+export interface GradebookWeightConfig {
+  classId?: string;
+  weights: Record<AssignmentCategory, number>;
+  missingCategoryPolicy: GradebookWeightMissingPolicy;
+  updatedAt?: string;
+}
+
 export interface GradebookResponse {
   classId: string;
   className: string;
@@ -740,6 +815,7 @@ export interface GradebookResponse {
   weakPoints: GradebookWeakPoint[];
   statistics?: ScoreDistributionStats | null;
   scoreClusters?: number[][];
+  weightConfig?: GradebookWeightConfig;
 }
 
 export type DayOfWeek = "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun";
@@ -2389,6 +2465,182 @@ export interface CancelAgentActionResponse {
   idempotentReplay: boolean;
   action: AgentPendingActionItem;
   run: AgentRunItem;
+}
+
+// ==================== Wave 1 Teacher Core Workflows ====================
+
+export interface LessonPlanToAssignmentDraft {
+  sourceLessonPlanId?: string;
+  titleZh: string;
+  titleEn?: string;
+  descriptionZh?: string;
+  subject?: string;
+  textbookId?: string | null;
+  chapterId?: string | null;
+  knowledgePoints?: string[];
+  questions: AssignmentQuestion[];
+  layerFilter?: "all" | "foundation" | "standard" | "challenge";
+}
+
+export interface SchoolQuestionItem {
+  id: string;
+  schoolId: string;
+  creatorUserId: string;
+  creatorName?: string;
+  subject: string;
+  gradeLevel?: number | null;
+  questionType: "single_choice" | "multiple_choice" | "true_false" | "short_answer" | "essay";
+  difficulty: "easy" | "medium" | "hard";
+  stem: string;
+  options: string[];
+  answerKey: string;
+  explanation: string;
+  knowledgePoints: string[];
+  defaultPoints: number;
+  sourceAssignmentId?: string | null;
+  usageCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateSchoolQuestionRequest {
+  subject: string;
+  gradeLevel?: number | null;
+  questionType?: SchoolQuestionItem["questionType"];
+  difficulty?: SchoolQuestionItem["difficulty"];
+  stem: string;
+  options?: string[];
+  answerKey?: string;
+  explanation?: string;
+  knowledgePoints?: string[];
+  defaultPoints?: number;
+}
+
+export interface TeacherCommentTemplate {
+  id: string;
+  schoolId: string;
+  teacherUserId: string;
+  category: string;
+  content: string;
+  isPinned: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface QuestionAnalyticsOptionItem {
+  option: string;
+  count: number;
+  percent: number;
+  isCorrect: boolean;
+  isDistractor: boolean;
+}
+
+export interface QuestionAnalyticsItem {
+  questionId: string;
+  index: number;
+  prompt: string;
+  type: string;
+  maxPoints: number;
+  answeredCount: number;
+  totalSubmissions: number;
+  averageScore: number | null;
+  scoreRate: number | null;
+  correctRate?: number | null;
+  lowScoreRate: number;
+  answerKey?: string;
+  optionDistribution?: QuestionAnalyticsOptionItem[];
+  mostConfusingDistractor?: string | null;
+  subjectiveErrorSummary?: string[];
+}
+
+export interface AssignmentQuestionAnalyticsResponse {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  maxScore: number;
+  totalSubmissions: number;
+  questions: QuestionAnalyticsItem[];
+}
+
+export interface StudentProfile360ScoreItem {
+  assignmentId: string;
+  titleZh: string;
+  titleEn: string;
+  assignmentType: AssignmentCategory;
+  dueAt: string;
+  score: number | null;
+  maxScore: number;
+  scorePercent: number | null;
+  classAveragePercent: number | null;
+  status: SubmissionStatus;
+}
+
+export interface StudentProfile360MistakeItem {
+  id: string;
+  subject: string;
+  knowledgePoint: string;
+  questionText: string;
+  errorReason: string;
+  masteryStatus: string;
+  reviewCount: number;
+  createdAt: string;
+}
+
+export interface StudentProfile360WeakNode {
+  id: string;
+  titleZh: string;
+  titleEn?: string;
+  nameZh?: string;
+  nameEn?: string;
+  subjectCode: string;
+  pKnow: number;
+  masteryBand: string;
+  weakPrerequisites?: string[];
+}
+
+export interface StudentProfile360LinkedParent {
+  parentUserId: string;
+  displayName: string;
+  displayNameEn?: string;
+  email?: string;
+  relationship: string;
+}
+
+export interface StudentProfile360Response {
+  classId: string;
+  className: string;
+  classNameEn?: string;
+  student: {
+    studentId: string;
+    displayName: string;
+    displayNameEn?: string;
+    email?: string;
+  };
+  scoreTrend: StudentProfile360ScoreItem[];
+  attendance: {
+    total: number;
+    present: number;
+    late: number;
+    absent: number;
+    excused: number;
+    attendanceRate: number;
+    recentExceptions: Array<{
+      recordDate: string;
+      status: string;
+      noteZh?: string;
+    }>;
+  };
+  mistakes: StudentProfile360MistakeItem[];
+  weakKnowledgeNodes: StudentProfile360WeakNode[];
+  knowledgeGraphSummary?: {
+    totalNodes: number;
+    mastered: number;
+    developing: number;
+    weak: number;
+  } | null;
+  linkedParents: StudentProfile360LinkedParent[];
+  canContactParent: boolean;
 }
 
 

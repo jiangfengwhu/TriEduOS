@@ -20,6 +20,7 @@ import {
   Settings2,
   Sparkles,
   Upload,
+  User,
   UserMinus,
   Users,
   X,
@@ -30,6 +31,7 @@ import type {
   BatchImportClassStudentsResponse,
   ClassStudentSummary,
   ClientAISettings,
+  LessonPlanToAssignmentDraft,
   ParentLinkCodeInfo,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
@@ -40,6 +42,7 @@ import { AssignmentsGradingPanel } from "../components/teacher/AssignmentsGradin
 import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimetablePanel";
 import { GradebookPanel } from "../components/teacher/GradebookPanel";
 import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
+import { StudentProfile360Drawer } from "../components/teacher/StudentProfile360Drawer";
 import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
 import {
   TextbookLibraryPanel,
@@ -111,6 +114,12 @@ export function TeacherWorkspace({
     classId?: string;
   } | null>(null);
   const [createAssignmentSignal, setCreateAssignmentSignal] = useState<number>(0);
+  const [lessonPlanAssignmentDraft, setLessonPlanAssignmentDraft] =
+    useState<LessonPlanToAssignmentDraft | null>(null);
+  const [rosterProfile360Target, setRosterProfile360Target] = useState<{
+    classId: string;
+    studentId: string;
+  } | null>(null);
 
   // Collapsible header metrics state
   const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(true);
@@ -439,6 +448,34 @@ export function TeacherWorkspace({
     onChangeTab?.("lesson-prep");
   }
 
+  function handleConvertLessonPlanToAssignment(draft: LessonPlanToAssignmentDraft) {
+    setLessonPlanAssignmentDraft(draft);
+    setGradingSubtab("assignments");
+    onChangeTab?.("grading");
+  }
+
+  async function handleGoToParentLinkCode(classId: string, studentId: string) {
+    setClassesSubtab("roster");
+    onChangeTab?.("classes");
+    if (classId) {
+      setExpandedRosterClassIds((prev) => ({ ...prev, [classId]: true }));
+      if (!rosterByClass[classId] && !rosterLoadingByClass[classId]) {
+        setRosterLoadingByClass((prev) => ({ ...prev, [classId]: true }));
+        try {
+          const res = await listClassStudents(classId);
+          setRosterByClass((prev) => ({ ...prev, [classId]: res.students }));
+        } catch (err) {
+          setClassError(getLocalizedErrorMessage(err, t));
+        } finally {
+          setRosterLoadingByClass((prev) => ({ ...prev, [classId]: false }));
+        }
+      }
+    }
+    if (activeCodeStudentId !== studentId) {
+      await handleToggleStudentParentCode(studentId);
+    }
+  }
+
   const stageLabel = (stage: "elementary" | "middle" | "high") => t.stages[stage];
 
   const isOverview = activeTab === "overview";
@@ -761,6 +798,7 @@ export function TeacherWorkspace({
             onSelectClassId={setSelectedClassId}
             remediationContext={remediationContext}
             onConsumeRemediationContext={() => setRemediationContext(null)}
+            onConvertToAssignment={handleConvertLessonPlanToAssignment}
           />
           <AgentQuickLaunchCard
             role="teacher"
@@ -1184,9 +1222,24 @@ export function TeacherWorkspace({
                                         >
                                           <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="min-w-0">
-                                              <p className="truncate text-xs font-semibold text-slate-900">
-                                                {studentName}
-                                              </p>
+                                              <button
+                                                type="button"
+                                                onClick={() =>
+                                                  setRosterProfile360Target({
+                                                    classId: cls.id,
+                                                    studentId: stu.studentId,
+                                                  })
+                                                }
+                                                className="inline-flex items-center gap-1 truncate text-left text-xs font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                                                title={
+                                                  locale === "zh-CN"
+                                                    ? "查看学生 360° 档案"
+                                                    : "Open 360° student profile"
+                                                }
+                                              >
+                                                <User className="h-3 w-3 shrink-0 text-indigo-500" />
+                                                <span className="truncate">{studentName}</span>
+                                              </button>
                                               <p className="truncate text-[11px] text-slate-500">
                                                 {stu.email}
                                               </p>
@@ -1408,6 +1461,10 @@ export function TeacherWorkspace({
               openCreateDrawerSignal={createAssignmentSignal}
               launchContext={assignmentLaunchContext}
               onConsumeLaunchContext={() => setAssignmentLaunchContext(null)}
+              lessonPlanDraft={lessonPlanAssignmentDraft}
+              onConsumeLessonPlanDraft={() => setLessonPlanAssignmentDraft(null)}
+              currentUserId={dashboard.currentUser.id}
+              currentUserRole={dashboard.currentUser.role}
             />
           )}
 
@@ -1418,6 +1475,10 @@ export function TeacherWorkspace({
               onSelectClassId={setSelectedClassId}
               onOpenAssignmentGrading={handleOpenAssignmentGrading}
               onCreateRemediationLesson={handleCreateRemediationLesson}
+              onCreateRemediationAssignment={handleConvertLessonPlanToAssignment}
+              onGoToParentLinkCode={(studentId) =>
+                void handleGoToParentLinkCode(selectedClassId, studentId)
+              }
             />
           )}
         </div>
@@ -1599,6 +1660,24 @@ export function TeacherWorkspace({
           </div>
         </div>
       )}
+
+      {/* Student 360° Profile Drawer (opened from Class Roster) */}
+      <StudentProfile360Drawer
+        open={Boolean(rosterProfile360Target)}
+        classId={rosterProfile360Target?.classId ?? null}
+        studentId={rosterProfile360Target?.studentId ?? null}
+        locale={locale}
+        onClose={() => setRosterProfile360Target(null)}
+        onGoToParentLinkCode={(studentId) => {
+          const clsId = rosterProfile360Target?.classId ?? selectedClassId;
+          setRosterProfile360Target(null);
+          void handleGoToParentLinkCode(clsId, studentId);
+        }}
+        onCreateRemediationAssignment={(draft) => {
+          setRosterProfile360Target(null);
+          handleConvertLessonPlanToAssignment(draft);
+        }}
+      />
     </div>
   );
 }

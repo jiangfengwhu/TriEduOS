@@ -17,6 +17,7 @@ import type {
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   AssignmentItem,
+  AssignmentQuestionAnalyticsResponse,
   AuthSessionResponse,
   AuthUser,
   BatchImportClassStudentsRequest,
@@ -40,6 +41,7 @@ import type {
   CreateLeaveRequestInput,
   CreateLessonPlanRequest,
   CreateMistakeRequest,
+  CreateSchoolQuestionRequest,
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
   CurriculumRegionItem,
@@ -53,6 +55,8 @@ import type {
   GenerateParentWeeklyReportRequest,
   GeneratePracticeRequest,
   GradebookResponse,
+  GradebookWeightConfig,
+  GradebookWeightMissingPolicy,
   HomeSchoolThreadMessage,
   ImportMistakeFromSubmissionRequest,
   ImportMistakeResponse,
@@ -83,12 +87,14 @@ import type {
   ParentThreadsResponse,
   ParentUnreadSummaryResponse,
   ParentWeeklyReportItem,
+  QuestionScoreItem,
   QuizAnswerItem,
   RegisterParseDocumentRequest,
   RemindAnnouncementUnreadResponse,
   RemindMissingSubmissionsResponse,
   RubricScoreItem,
   SchoolClassSummary,
+  SchoolQuestionItem,
   SchoolSystem,
   SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
@@ -99,6 +105,7 @@ import type {
   StudentChapterProgressItem,
   StudentHubResponse,
   StudentPracticeSession,
+  StudentProfile360Response,
   StudentProgressResponse,
   StudentSubmitAssignmentRequest,
   SubmitOcrPageRequest,
@@ -107,6 +114,7 @@ import type {
   TextbookDocumentItem,
   TextbookProgressResponse,
   SubmissionItem,
+  TeacherCommentTemplate,
   TeacherQuotaAllocationInput,
   TeacherQuotaAllocationResult,
   TeacherThreadsResponse,
@@ -814,7 +822,12 @@ export function requestAIGradeSuggestion(
 
 export function gradeSubmission(
   submissionId: string,
-  payload: { score: number; feedback?: string; rubricScores?: RubricScoreItem[] },
+  payload: {
+    score?: number;
+    feedback?: string;
+    rubricScores?: RubricScoreItem[];
+    questionScores?: QuestionScoreItem[];
+  },
 ): Promise<{ submission: SubmissionItem }> {
   return requestJson<{ submission: SubmissionItem }>(
     `/submissions/${encodeURIComponent(submissionId)}/grade`,
@@ -2089,5 +2102,177 @@ export function cancelAgentActionApi(
       method: "POST",
       body: JSON.stringify(payload),
     },
+  );
+}
+
+// -------------------- Wave 1 Teacher Core Workflows --------------------
+
+export function listSchoolQuestionsApi(
+  filters?: {
+    subject?: string;
+    difficulty?: string;
+    questionType?: string;
+    knowledgePoint?: string;
+    q?: string;
+  },
+  signal?: AbortSignal,
+): Promise<{ questions: SchoolQuestionItem[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.subject) qs.set("subject", filters.subject);
+  if (filters?.difficulty) qs.set("difficulty", filters.difficulty);
+  if (filters?.questionType) qs.set("questionType", filters.questionType);
+  if (filters?.knowledgePoint) qs.set("knowledgePoint", filters.knowledgePoint);
+  if (filters?.q) qs.set("q", filters.q);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ questions: SchoolQuestionItem[] }>(`/teacher/question-bank${suffix}`, {
+    signal,
+  });
+}
+
+export function createSchoolQuestionApi(
+  payload: CreateSchoolQuestionRequest,
+): Promise<{ question: SchoolQuestionItem }> {
+  return requestJson<{ question: SchoolQuestionItem }>("/teacher/question-bank", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateSchoolQuestionApi(
+  id: string,
+  payload: Partial<CreateSchoolQuestionRequest>,
+): Promise<{ question: SchoolQuestionItem }> {
+  return requestJson<{ question: SchoolQuestionItem }>(
+    `/teacher/question-bank/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteSchoolQuestionApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/question-bank/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function collectQuestionsFromAssignmentApi(payload: {
+  assignmentId?: string;
+  subject?: string;
+  gradeLevel?: number | null;
+  difficulty?: string;
+  knowledgePoints?: string[];
+  questions?: Array<{
+    prompt: string;
+    type?: string;
+    options?: string[];
+    answerKey?: string;
+    points?: number;
+  }>;
+}): Promise<{ questions: SchoolQuestionItem[]; count: number }> {
+  return requestJson<{ questions: SchoolQuestionItem[]; count: number }>(
+    "/teacher/question-bank/from-assignment",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listCommentTemplatesApi(
+  signal?: AbortSignal,
+): Promise<{ templates: TeacherCommentTemplate[] }> {
+  return requestJson<{ templates: TeacherCommentTemplate[] }>("/teacher/comment-templates", {
+    signal,
+  });
+}
+
+export function createCommentTemplateApi(payload: {
+  category?: string;
+  content: string;
+  isPinned?: boolean;
+  sortOrder?: number;
+}): Promise<{ template: TeacherCommentTemplate }> {
+  return requestJson<{ template: TeacherCommentTemplate }>("/teacher/comment-templates", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateCommentTemplateApi(
+  id: string,
+  payload: {
+    category?: string;
+    content?: string;
+    isPinned?: boolean;
+    sortOrder?: number;
+  },
+): Promise<{ template: TeacherCommentTemplate }> {
+  return requestJson<{ template: TeacherCommentTemplate }>(
+    `/teacher/comment-templates/${encodeURIComponent(id)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean }> {
+  return requestJson<{ deleted: boolean }>(
+    `/teacher/comment-templates/${encodeURIComponent(id)}`,
+    {
+      method: "DELETE",
+    },
+  );
+}
+
+export function fetchGradebookWeightsApi(
+  classId: string,
+  signal?: AbortSignal,
+): Promise<{ weightConfig: GradebookWeightConfig }> {
+  return requestJson<{ weightConfig: GradebookWeightConfig }>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    { signal },
+  );
+}
+
+export function updateGradebookWeightsApi(
+  classId: string,
+  payload: {
+    weights: Record<string, number>;
+    missingCategoryPolicy: GradebookWeightMissingPolicy;
+  },
+): Promise<{ weightConfig: GradebookWeightConfig }> {
+  return requestJson<{ weightConfig: GradebookWeightConfig }>(
+    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function fetchAssignmentQuestionAnalyticsApi(
+  assignmentId: string,
+  signal?: AbortSignal,
+): Promise<AssignmentQuestionAnalyticsResponse> {
+  return requestJson<AssignmentQuestionAnalyticsResponse>(
+    `/assignments/${encodeURIComponent(assignmentId)}/question-analytics`,
+    { signal },
+  );
+}
+
+export function fetchStudentProfile360Api(
+  classId: string,
+  studentId: string,
+  signal?: AbortSignal,
+): Promise<StudentProfile360Response> {
+  return requestJson<StudentProfile360Response>(
+    `/classes/${encodeURIComponent(classId)}/students/${encodeURIComponent(studentId)}/profile360`,
+    { signal },
   );
 }

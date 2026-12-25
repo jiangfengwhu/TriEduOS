@@ -6,17 +6,26 @@ import {
   CheckCircle2,
   Download,
   Search,
+  SlidersHorizontal,
+  User,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type {
+  AssignmentCategory,
   GradebookAssignmentSummary,
   GradebookResponse,
   GradebookStudentRow,
+  GradebookWeightMissingPolicy,
+  LessonPlanToAssignmentDraft,
   SchoolClassSummary,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
-import { fetchClassGradebook, gradeSubmission } from "../../lib/api";
+import {
+  fetchClassGradebook,
+  gradeSubmission,
+  updateGradebookWeightsApi,
+} from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { shouldShowDispersionStats } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -25,7 +34,29 @@ import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { Dialog } from "../ui/Dialog";
 import { TableSkeleton } from "../ui/Skeleton";
+import { QuestionAnalyticsModal } from "./QuestionAnalyticsModal";
+import { StudentProfile360Drawer } from "./StudentProfile360Drawer";
 import { useSelectedClassId } from "./useSelectedClassId";
+
+const ASSESSMENT_CATEGORIES: Array<{
+  key: AssignmentCategory;
+  zh: string;
+  en: string;
+}> = [
+  { key: "homework", zh: "作业", en: "Homework" },
+  { key: "quiz", zh: "测验", en: "Quiz" },
+  { key: "midterm", zh: "期中", en: "Midterm" },
+  { key: "final", zh: "期末", en: "Final" },
+  { key: "participation", zh: "平时", en: "Participation" },
+];
+
+const DEFAULT_WEIGHTS: Record<AssignmentCategory, number> = {
+  homework: 30,
+  quiz: 20,
+  midterm: 20,
+  final: 25,
+  participation: 5,
+};
 
 interface GradebookPanelProps {
   classes: SchoolClassSummary[];
@@ -33,6 +64,8 @@ interface GradebookPanelProps {
   onSelectClassId?: (classId: string) => void;
   onOpenAssignmentGrading?: (assignmentId: string, studentId?: string) => void;
   onCreateRemediationLesson?: (topic: string, classId: string) => void;
+  onCreateRemediationAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
+  onGoToParentLinkCode?: (studentId: string) => void;
 }
 
 type SortKey = "name" | "avgDesc" | "avgAsc" | "completionDesc";
@@ -50,9 +83,12 @@ export function GradebookPanel({
   onSelectClassId,
   onOpenAssignmentGrading,
   onCreateRemediationLesson,
+  onCreateRemediationAssignment,
+  onGoToParentLinkCode,
 }: GradebookPanelProps) {
   const { t, pick, locale } = useI18n();
   const inlineGradeTitleId = useId();
+  const weightsModalTitleId = useId();
   const [selectedClassId, setSelectedClassId] = useSelectedClassId({
     classes,
     controlledClassId,
@@ -62,6 +98,18 @@ export function GradebookPanel({
   const [gradebook, setGradebook] = useState<GradebookResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // Wave 1: Weighted Gradebook Config Modal, Question Analytics Modal, Student 360° Drawer
+  const [weightsModalOpen, setWeightsModalOpen] = useState(false);
+  const [weightDraft, setWeightDraft] = useState<Record<AssignmentCategory, number>>({
+    ...DEFAULT_WEIGHTS,
+  });
+  const [missingPolicyDraft, setMissingPolicyDraft] =
+    useState<GradebookWeightMissingPolicy>("normalize");
+  const [savingWeights, setSavingWeights] = useState(false);
+  const [weightsError, setWeightsError] = useState<string | null>(null);
+  const [analyticsAssignmentId, setAnalyticsAssignmentId] = useState<string | null>(null);
+  const [profile360StudentId, setProfile360StudentId] = useState<string | null>(null);
 
   // Filter / sort state
   const [searchQuery, setSearchQuery] = useState("");
@@ -147,7 +195,9 @@ export function GradebookPanel({
     const headers = [
       t.teacher.gbStudentCol,
       ...gradebook.assignments.map((a) => `${pick(a.titleZh, a.titleEn)} (/${a.maxScore})`),
+      isEn ? "Weighted Total (%)" : "加权总评 (%)",
       `${t.teacher.gbAverageCol} (%)`,
+      ...ASSESSMENT_CATEGORIES.map((c) => `${isEn ? c.en : c.zh} (%)`),
       `${t.teacher.gbCompletionCol} (%)`,
       t.teacher.gbMasteryCol,
     ];
@@ -160,7 +210,20 @@ export function GradebookPanel({
         if (cell?.status === "submitted") return t.common.submissionSubmitted;
         return "";
       }),
-      st.averageScore !== null ? st.averageScore : "",
+      st.weightedAverageScore !== null && st.weightedAverageScore !== undefined
+        ? st.weightedAverageScore
+        : st.averageScore !== null
+          ? st.averageScore
+          : "",
+      st.equalAverageScore !== null && st.equalAverageScore !== undefined
+        ? st.equalAverageScore
+        : st.averageScore !== null
+          ? st.averageScore
+          : "",
+      ...ASSESSMENT_CATEGORIES.map((c) => {
+        const val = st.categoryAverages?.[c.key];
+        return val !== null && val !== undefined ? val : "";
+      }),
       st.completionRate,
       masteryText(st.masteryLevel),
     ]);
@@ -178,6 +241,56 @@ export function GradebookPanel({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
+  }
+
+  function handleOpenWeightsModal() {
+    const cfg = gradebook?.weightConfig;
+    setWeightDraft({
+      homework: cfg?.weights?.homework ?? DEFAULT_WEIGHTS.homework,
+      quiz: cfg?.weights?.quiz ?? DEFAULT_WEIGHTS.quiz,
+      midterm: cfg?.weights?.midterm ?? DEFAULT_WEIGHTS.midterm,
+      final: cfg?.weights?.final ?? DEFAULT_WEIGHTS.final,
+      participation: cfg?.weights?.participation ?? DEFAULT_WEIGHTS.participation,
+    });
+    setMissingPolicyDraft(cfg?.missingCategoryPolicy ?? "normalize");
+    setWeightsError(null);
+    setWeightsModalOpen(true);
+  }
+
+  const totalWeightPercent = useMemo(
+    () =>
+      ASSESSMENT_CATEGORIES.reduce(
+        (acc, cat) => acc + (Number(weightDraft[cat.key]) || 0),
+        0,
+      ),
+    [weightDraft],
+  );
+
+  async function handleSaveWeights(e: SubmitEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!selectedClassId) return;
+    if (Math.round(totalWeightPercent * 100) !== 10000) {
+      setWeightsError(
+        isEn
+          ? `Weights must sum to 100% (currently ${totalWeightPercent}%)`
+          : `各类别权重之和必须等于 100%（当前为 ${totalWeightPercent}%）`,
+      );
+      return;
+    }
+    setSavingWeights(true);
+    setWeightsError(null);
+    try {
+      await updateGradebookWeightsApi(selectedClassId, {
+        weights: weightDraft,
+        missingCategoryPolicy: missingPolicyDraft,
+      });
+      setWeightsModalOpen(false);
+      await loadGradebook(selectedClassId);
+    } catch (err) {
+      setWeightsError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setSavingWeights(false);
+    }
   }
 
   async function handleSaveInlineGrade(e: SubmitEvent<HTMLFormElement>) {
@@ -427,6 +540,15 @@ export function GradebookPanel({
           </select>
           <button
             type="button"
+            disabled={!gradebook}
+            onClick={handleOpenWeightsModal}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>{isEn ? "Weights" : "权重配置"}</span>
+          </button>
+          <button
+            type="button"
             disabled={!gradebook || filteredStudents.length === 0}
             onClick={handleExportCsv}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
@@ -596,25 +718,53 @@ export function GradebookPanel({
                       <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-slate-50 px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
                         {t.teacher.gbStudentCol}
                       </th>
-                      {gradebook.assignments.map((asg) => (
-                        <th key={asg.id} className="px-3 py-3 font-semibold">
-                          <button
-                            type="button"
-                            onClick={() => onOpenAssignmentGrading?.(asg.id)}
-                            className="group max-w-[140px] truncate text-left hover:text-indigo-700"
-                            title={pick(asg.titleZh, asg.titleEn)}
-                          >
-                            {pick(asg.titleZh, asg.titleEn)}
-                          </button>
-                          <div className="text-[10px] font-normal text-slate-400 tabular-nums">
-                            /{asg.maxScore} ·{" "}
-                            {asg.averageScore !== null
-                              ? `${t.common.avgPrefix} ${asg.averageScore}`
-                              : "—"}
-                          </div>
-                        </th>
-                      ))}
-                      <th className="px-3 py-3 font-semibold">{t.teacher.gbAverageCol}</th>
+                      {gradebook.assignments.map((asg) => {
+                        const catMeta = ASSESSMENT_CATEGORIES.find(
+                          (c) => c.key === (asg.assignmentType || "homework"),
+                        );
+                        return (
+                          <th key={asg.id} className="px-3 py-3 font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => onOpenAssignmentGrading?.(asg.id)}
+                              className="group max-w-[140px] truncate text-left hover:text-indigo-700"
+                              title={pick(asg.titleZh, asg.titleEn)}
+                            >
+                              {pick(asg.titleZh, asg.titleEn)}
+                            </button>
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-slate-400 tabular-nums">
+                              <span>
+                                /{asg.maxScore} ·{" "}
+                                {asg.averageScore !== null
+                                  ? `${t.common.avgPrefix} ${asg.averageScore}`
+                                  : "—"}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex items-center gap-1">
+                              {catMeta && (
+                                <span className="rounded bg-slate-200/70 px-1 py-0.5 text-[9px] font-medium text-slate-600">
+                                  {isEn ? catMeta.en : catMeta.zh}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setAnalyticsAssignmentId(asg.id)}
+                                className="inline-flex items-center gap-0.5 rounded border border-indigo-200 bg-indigo-50/70 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                title={isEn ? "Per-question analytics" : "查看逐题作答分析"}
+                              >
+                                <BarChart3 className="h-2.5 w-2.5" />
+                                <span>{isEn ? "Items" : "逐题分析"}</span>
+                              </button>
+                            </div>
+                          </th>
+                        );
+                      })}
+                      <th className="px-3 py-3 font-semibold">
+                        <div>{isEn ? "Weighted" : "加权总评"}</div>
+                        <div className="text-[10px] font-normal text-slate-400">
+                          {isEn ? "vs Equal" : "含等权均分"}
+                        </div>
+                      </th>
                       <th className="px-3 py-3 font-semibold">{t.teacher.gbCompletionCol}</th>
                       <th className="px-4 py-3 font-semibold">{t.teacher.gbMasteryCol}</th>
                     </tr>
@@ -624,14 +774,24 @@ export function GradebookPanel({
                       <tr key={st.studentId} className="group hover:bg-slate-50/70">
                         <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-slate-50">
                           <div className="flex items-center gap-1.5">
-                            <span>{pick(st.displayName, st.displayNameEn)}</span>
+                            <button
+                              type="button"
+                              onClick={() => setProfile360StudentId(st.studentId)}
+                              className="inline-flex items-center gap-1 text-left font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                              title={isEn ? "Open 360° student profile" : "查看学生 360° 档案"}
+                            >
+                              <User className="h-3 w-3 shrink-0 text-slate-400" />
+                              <span>{pick(st.displayName, st.displayNameEn)}</span>
+                            </button>
                             {st.isOutlier && (
-                              <span
-                                title={`Z-Score: ${st.zScore ?? ""}`}
-                                className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 tabular-nums"
+                              <button
+                                type="button"
+                                onClick={() => setProfile360StudentId(st.studentId)}
+                                title={`Z-Score: ${st.zScore ?? ""} (${isEn ? "Click for 360° profile" : "点击查看 360° 档案"})`}
+                                className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 tabular-nums hover:bg-rose-200"
                               >
                                 Z={st.zScore}
-                              </span>
+                              </button>
                             )}
                           </div>
                         </td>
@@ -711,8 +871,40 @@ export function GradebookPanel({
                             </td>
                           );
                         })}
-                        <td className="px-3 py-3 font-semibold text-indigo-700 tabular-nums">
-                          {st.averageScore !== null ? `${st.averageScore}%` : "—"}
+                        <td className="px-3 py-3 tabular-nums">
+                          <div className="font-bold text-indigo-700">
+                            {st.weightedAverageScore !== null &&
+                            st.weightedAverageScore !== undefined
+                              ? `${st.weightedAverageScore}%`
+                              : st.averageScore !== null
+                                ? `${st.averageScore}%`
+                                : "—"}
+                          </div>
+                          {st.equalAverageScore !== null &&
+                            st.equalAverageScore !== undefined &&
+                            st.equalAverageScore !== st.weightedAverageScore && (
+                              <div className="text-[10px] text-slate-400">
+                                {isEn ? "Eq:" : "等权"} {st.equalAverageScore}%
+                              </div>
+                            )}
+                          {st.categoryAverages &&
+                            Object.keys(st.categoryAverages).length > 0 && (
+                              <div className="mt-0.5 flex flex-wrap gap-0.5">
+                                {ASSESSMENT_CATEGORIES.map((cat) => {
+                                  const val = st.categoryAverages?.[cat.key];
+                                  if (val === null || val === undefined) return null;
+                                  return (
+                                    <span
+                                      key={cat.key}
+                                      className="rounded bg-slate-100 px-1 py-0.2 text-[9px] text-slate-500"
+                                      title={`${isEn ? cat.en : cat.zh}: ${val}%`}
+                                    >
+                                      {(isEn ? cat.en[0] : cat.zh[0])}:{val}
+                                    </span>
+                                  );
+                                })}
+                              </div>
+                            )}
                         </td>
                         <td className="px-3 py-3 text-slate-600 tabular-nums">
                           {st.completionRate}%
@@ -923,6 +1115,158 @@ export function GradebookPanel({
           </div>
         )}
       </Dialog>
+
+      {/* Weighted Gradebook Configuration Modal */}
+      <Dialog
+        open={weightsModalOpen}
+        onClose={() => setWeightsModalOpen(false)}
+        labelledBy={weightsModalTitleId}
+        maxWidthClassName="max-w-md"
+      >
+        <div className="p-5">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+            <div>
+              <h3 id={weightsModalTitleId} className="text-sm font-bold text-slate-900">
+                {isEn ? "Gradebook Category Weights" : "班级成绩册权重配置"}
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {isEn
+                  ? "Configure weights across 5 assessment categories (must total 100%)."
+                  : "配置 5 类考核权重，总计须为 100%，保存后自动重新计算加权总评。"}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWeightsModalOpen(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <form onSubmit={handleSaveWeights} className="mt-4 space-y-3">
+            <div className="space-y-2">
+              {ASSESSMENT_CATEGORIES.map((cat) => (
+                <div key={cat.key} className="flex items-center justify-between gap-3">
+                  <label className="text-xs font-medium text-slate-700">
+                    {isEn ? cat.en : cat.zh}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={weightDraft[cat.key]}
+                      onChange={(e) =>
+                        setWeightDraft((prev) => ({
+                          ...prev,
+                          [cat.key]: Number(e.target.value) || 0,
+                        }))
+                      }
+                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    />
+                    <span className="text-xs text-slate-400">%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
+              <span className="font-medium text-slate-600">
+                {isEn ? "Total Weight" : "权重总计"}
+              </span>
+              <span
+                className={`font-bold tabular-nums ${
+                  Math.round(totalWeightPercent * 100) === 10000
+                    ? "text-emerald-700"
+                    : "text-rose-600"
+                }`}
+              >
+                {totalWeightPercent}%
+              </span>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-slate-700">
+                {isEn ? "Missing Category Policy" : "缺失类别计分策略"}
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMissingPolicyDraft("normalize")}
+                  className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    missingPolicyDraft === "normalize"
+                      ? "border-indigo-500 bg-indigo-50 font-semibold text-indigo-700"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <div>{isEn ? "Normalize (Default)" : "按已有类别归一化"}</div>
+                  <div className="mt-0.5 text-[10px] font-normal opacity-80">
+                    {isEn ? "Ignore empty categories" : "暂无期中/期末时不拉低总评"}
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMissingPolicyDraft("zero")}
+                  className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
+                    missingPolicyDraft === "zero"
+                      ? "border-indigo-500 bg-indigo-50 font-semibold text-indigo-700"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
+                >
+                  <div>{isEn ? "Count as Zero" : "缺失类别按 0 分计"}</div>
+                  <div className="mt-0.5 text-[10px] font-normal opacity-80">
+                    {isEn ? "Strict fixed denominator" : "严格按 100% 满分分母计算"}
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {weightsError && <p className="text-xs font-medium text-rose-600">{weightsError}</p>}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setWeightsModalOpen(false)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                {t.confirm.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={savingWeights || Math.round(totalWeightPercent * 100) !== 10000}
+                className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {savingWeights ? t.common.saving : isEn ? "Save Weights" : "保存权重"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </Dialog>
+
+      {/* Per-Question Analytics Modal */}
+      <QuestionAnalyticsModal
+        open={Boolean(analyticsAssignmentId)}
+        assignmentId={analyticsAssignmentId}
+        locale={locale}
+        onClose={() => setAnalyticsAssignmentId(null)}
+        onCreateRemediationLesson={
+          onCreateRemediationLesson
+            ? (topic) => onCreateRemediationLesson(topic, selectedClassId)
+            : undefined
+        }
+      />
+
+      {/* Lazy-Loaded Student 360° Profile Drawer */}
+      <StudentProfile360Drawer
+        open={Boolean(profile360StudentId)}
+        classId={selectedClassId || null}
+        studentId={profile360StudentId}
+        locale={locale}
+        onClose={() => setProfile360StudentId(null)}
+        onGoToParentLinkCode={onGoToParentLinkCode}
+        onCreateRemediationAssignment={onCreateRemediationAssignment}
+      />
     </div>
   );
 }

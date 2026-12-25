@@ -142,7 +142,11 @@ func (s *TextbookService) UpsertStudentChapterProgress(ctx context.Context, user
 // ==================== Knowledge Graph & BKT ====================
 
 func (s *TextbookService) GetStudentKnowledgeGraph(ctx context.Context, user *auth.AuthUser, subject string) (map[string]any, error) {
-	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, user.ID, subject)
+	return s.GetStudentKnowledgeGraphForStudent(ctx, user.ID, subject)
+}
+
+func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context, studentID, subject string) (map[string]any, error) {
+	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, studentID, subject)
 	if err != nil {
 		return nil, err
 	}

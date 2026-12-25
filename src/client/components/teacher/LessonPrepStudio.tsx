@@ -4,12 +4,16 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Download,
   Eye,
+  FilePlus2,
   FileText,
+  Layers,
   Loader2,
   Paperclip,
   Pencil,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Sparkles,
@@ -18,11 +22,14 @@ import {
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type SubmitEvent } from "react";
 import type {
+  AssignmentQuestion,
   ClientAISettings,
   K12Stage,
   LessonPlanExercise,
   LessonPlanFlowStep,
   LessonPlanItem,
+  LessonPlanLayeredData,
+  LessonPlanToAssignmentDraft,
   SchoolClassSummary,
   StorageObjectSummary,
   TextbookDocumentItem,
@@ -64,6 +71,7 @@ interface LessonPrepStudioProps {
   onConsumeLaunchContext?: () => void;
   remediationContext?: { topic: string; classId?: string } | null;
   onConsumeRemediationContext?: () => void;
+  onConvertToAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
 }
 
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -85,6 +93,7 @@ export function LessonPrepStudio({
   onConsumeLaunchContext,
   remediationContext,
   onConsumeRemediationContext,
+  onConvertToAssignment,
 }: LessonPrepStudioProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -110,6 +119,22 @@ export function LessonPrepStudio({
   const [difficultPointsText, setDifficultPointsText] = useState<string>("");
   const [teachingFlow, setTeachingFlow] = useState<LessonPlanFlowStep[]>([]);
   const [exercises, setExercises] = useState<LessonPlanExercise[]>([]);
+  const [layeredPlan, setLayeredPlan] = useState<LessonPlanLayeredData | null>(null);
+  const [activeLayerTab, setActiveLayerTab] = useState<"general" | "basic" | "standard" | "challenge">("general");
+  const [convertLayerFilter, setConvertLayerFilter] = useState<"all" | "foundation" | "standard" | "challenge">("all");
+  const [printPlanSnapshot, setPrintPlanSnapshot] = useState<{
+    subject: string;
+    gradeLevel: number;
+    topic: string;
+    durationMinutes: number;
+    objectives: string[];
+    keyPoints: string[];
+    difficultPoints: string[];
+    teachingFlow: LessonPlanFlowStep[];
+    exercises: LessonPlanExercise[];
+    layeredPlan?: LessonPlanLayeredData | null;
+    notes: string;
+  } | null>(null);
   const [attachmentKeys, setAttachmentKeys] = useState<string[]>([]);
   const [aiMeta, setAiMeta] = useState<{ provider?: string | null; model?: string | null }>({});
 
@@ -300,6 +325,8 @@ export function LessonPrepStudio({
     setDifficultPointsText("");
     setTeachingFlow([]);
     setExercises([]);
+    setLayeredPlan(null);
+    setActiveLayerTab("general");
     setAttachmentKeys([]);
     setAiMeta({});
     setNotice(null);
@@ -339,6 +366,8 @@ export function LessonPrepStudio({
     setDifficultPointsText(nextDifficult);
     setTeachingFlow(plan.teachingFlow);
     setExercises(plan.differentiatedExercises);
+    setLayeredPlan(plan.layeredPlan ?? null);
+    setActiveLayerTab("general");
     setAttachmentKeys(plan.attachmentKeys);
     setAiMeta({ provider: plan.aiProvider, model: plan.aiModel });
     setNotice(null);
@@ -413,6 +442,7 @@ export function LessonPrepStudio({
       setDifficultPointsText(res.draft.difficultPoints.join("\n"));
       setTeachingFlow(res.draft.teachingFlow);
       setExercises(res.draft.differentiatedExercises);
+      setLayeredPlan(res.draft.layeredPlan ?? null);
       setAiMeta({ provider: res.provider, model: res.model });
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
@@ -451,6 +481,7 @@ export function LessonPrepStudio({
           .filter(Boolean),
         teachingFlow,
         differentiatedExercises: exercises,
+        layeredPlan,
         attachmentKeys,
         notes: notes.trim(),
         aiProvider: aiMeta.provider ?? null,
@@ -592,6 +623,185 @@ export function LessonPrepStudio({
     void handleFileUpload(file);
   }
 
+  function updateLayerContent(
+    tier: "basic" | "standard" | "challenge",
+    patch: { objectives?: string[]; teachingFlowNotes?: string },
+  ) {
+    setLayeredPlan((prev) => {
+      const base: LessonPlanLayeredData = prev ? { ...prev } : {};
+      const current = base[tier] ?? { objectives: [], teachingFlowNotes: "" };
+      base[tier] = {
+        objectives: patch.objectives ?? current.objectives,
+        teachingFlowNotes: patch.teachingFlowNotes ?? current.teachingFlowNotes,
+      };
+      return base;
+    });
+  }
+
+  function buildCurrentPlanSnapshot() {
+    return {
+      subject: subject.trim() || t.common.defaultSubjectMath,
+      gradeLevel,
+      topic: topic.trim() || (locale === "zh-CN" ? "未命名教案" : "Untitled Lesson Plan"),
+      durationMinutes,
+      objectives: objectivesText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      keyPoints: keyPointsText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      difficultPoints: difficultPointsText
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+      teachingFlow,
+      exercises,
+      layeredPlan,
+      notes: notes.trim(),
+    };
+  }
+
+  function exportLessonPlanMarkdown(data: ReturnType<typeof buildCurrentPlanSnapshot>) {
+    const lines: string[] = [];
+    lines.push(`# ${data.topic}`);
+    lines.push("");
+    lines.push(
+      `- **学科**：${data.subject} | **年级**：${formatGradeLevel(data.gradeLevel, locale)} | **课时**：${data.durationMinutes} 分钟`,
+    );
+    lines.push("");
+    if (data.objectives.length > 0) {
+      lines.push("## 一、教学目标");
+      data.objectives.forEach((o, i) => lines.push(`${i + 1}. ${o}`));
+      lines.push("");
+    }
+    if (data.keyPoints.length > 0) {
+      lines.push("## 二、教学重点");
+      data.keyPoints.forEach((k) => lines.push(`- ${k}`));
+      lines.push("");
+    }
+    if (data.difficultPoints.length > 0) {
+      lines.push("## 三、教学难点");
+      data.difficultPoints.forEach((d) => lines.push(`- ${d}`));
+      lines.push("");
+    }
+    if (data.teachingFlow.length > 0) {
+      lines.push("## 四、教学流程");
+      data.teachingFlow.forEach((step, i) => {
+        lines.push(`### ${i + 1}. ${step.phase || `环节 ${i + 1}`}（${step.durationMinutes} 分钟）`);
+        lines.push(step.activity || "");
+        lines.push("");
+      });
+    }
+    if (data.layeredPlan && (data.layeredPlan.basic || data.layeredPlan.standard || data.layeredPlan.challenge)) {
+      lines.push("## 五、分层教学设计（基础 / 进阶 / 挑战）");
+      const tiers: Array<["basic" | "standard" | "challenge", string]> = [
+        ["basic", "基础层"],
+        ["standard", "进阶层"],
+        ["challenge", "挑战层"],
+      ];
+      for (const [key, label] of tiers) {
+        const tier = data.layeredPlan[key];
+        if (!tier) continue;
+        lines.push(`### ${label}`);
+        if (tier.objectives?.length) {
+          lines.push("**分层目标：**");
+          tier.objectives.forEach((o) => lines.push(`- ${o}`));
+        }
+        if (tier.teachingFlowNotes) {
+          lines.push(`**教学调整建议：** ${tier.teachingFlowNotes}`);
+        }
+        lines.push("");
+      }
+    }
+    if (data.exercises.length > 0) {
+      lines.push("## 六、分层练习题");
+      data.exercises.forEach((ex, i) => {
+        const lvl =
+          ex.level === "foundation" ? "基础" : ex.level === "challenge" ? "挑战" : "进阶";
+        lines.push(`${i + 1}. **[${lvl}]** ${ex.prompt}`);
+        if (ex.hint) lines.push(`   - 提示：${ex.hint}`);
+      });
+      lines.push("");
+    }
+    if (data.notes) {
+      lines.push("## 七、教学反思与备注");
+      lines.push(data.notes);
+      lines.push("");
+    }
+
+    const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${data.topic.replace(/[\\/:*?"<>|]/g, "_")}_教案.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
+  function handlePrintHandout(data: ReturnType<typeof buildCurrentPlanSnapshot>) {
+    setPrintPlanSnapshot(data);
+    window.setTimeout(() => {
+      window.print();
+    }, 80);
+  }
+
+  function handleConvertPlanToAssignment(
+    planSource: {
+      id?: string;
+      subject: string;
+      topic: string;
+      textbookId?: string | null;
+      chapterId?: string | null;
+      keyPoints: string[];
+      exercises: LessonPlanExercise[];
+      objectives: string[];
+    },
+    layerFilter: "all" | "foundation" | "standard" | "challenge",
+  ) {
+    if (!onConvertToAssignment) return;
+    const matched =
+      layerFilter === "all"
+        ? planSource.exercises
+        : planSource.exercises.filter((ex) => ex.level === layerFilter);
+    const sourceExercises = matched.length > 0 ? matched : planSource.exercises;
+    const ptsEach = sourceExercises.length > 0 ? Math.max(5, Math.floor(100 / sourceExercises.length)) : 20;
+    const questions: AssignmentQuestion[] = sourceExercises
+      .filter((ex) => ex.prompt.trim().length > 0)
+      .map((ex, idx) => ({
+        id: `lpq_${idx + 1}_${Date.now().toString(36).slice(-4)}`,
+        prompt: ex.hint ? `${ex.prompt}\n（提示：${ex.hint}）` : ex.prompt,
+        points: ptsEach,
+        type: "short-answer",
+      }));
+
+    const tierSuffix =
+      layerFilter === "foundation"
+        ? "（基础层）"
+        : layerFilter === "standard"
+          ? "（进阶层）"
+          : layerFilter === "challenge"
+            ? "（挑战层）"
+            : "";
+
+    onConvertToAssignment({
+      sourceLessonPlanId: planSource.id,
+      titleZh: `${planSource.topic || "课堂练习"}${tierSuffix}作业`,
+      descriptionZh: planSource.objectives.length
+        ? `依据教案《${planSource.topic}》生成，围绕目标：${planSource.objectives.slice(0, 2).join("；")}`
+        : `依据教案《${planSource.topic}》一键转换的课后巩固作业。`,
+      subject: planSource.subject,
+      textbookId: planSource.textbookId ?? null,
+      chapterId: planSource.chapterId ?? null,
+      knowledgePoints: planSource.keyPoints.slice(0, 5),
+      questions,
+      layerFilter,
+    });
+  }
+
   function updateFlowStep(idx: number, patch: Partial<LessonPlanFlowStep>) {
     setTeachingFlow((prev) => prev.map((step, i) => (i === idx ? { ...step, ...patch } : step)));
   }
@@ -661,7 +871,7 @@ export function LessonPrepStudio({
 
   return (
     <div className="space-y-6">
-      <div className="grid gap-6 xl:grid-cols-12">
+      <div className="print-hidden grid gap-6 xl:grid-cols-12">
         {/* Left: Structured AI Lesson Plan Builder */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-7">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
@@ -855,6 +1065,91 @@ export function LessonPrepStudio({
                 <Sparkles className="h-4 w-4" />
                 <span>{generating ? t.teacher.lpGeneratingBtn : t.teacher.lpGenerateBtn}</span>
               </button>
+            </div>
+
+            {/* Layered Lesson Plan Tabs (General / Basic / Standard / Challenge) */}
+            <div className="rounded-xl border border-indigo-100 bg-indigo-50/35 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
+                  <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                  <span>{locale === "zh-CN" ? "分层教学视图" : "Layered Lesson Plan View"}</span>
+                </div>
+                <div className="inline-flex rounded-lg bg-white p-0.5 shadow-2xs ring-1 ring-slate-200">
+                  {(
+                    [
+                      { id: "general", zh: "通用", en: "General" },
+                      { id: "basic", zh: "基础", en: "Basic" },
+                      { id: "standard", zh: "进阶", en: "Standard" },
+                      { id: "challenge", zh: "挑战", en: "Challenge" },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setActiveLayerTab(tab.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
+                        activeLayerTab === tab.id
+                          ? "bg-indigo-600 text-white"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {locale === "zh-CN" ? tab.zh : tab.en}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {activeLayerTab !== "general" && (
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      {locale === "zh-CN"
+                        ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学目标（每行一条）`
+                        : `${activeLayerTab} tier objectives (one per line)`}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={(layeredPlan?.[activeLayerTab]?.objectives ?? []).join("\n")}
+                      onChange={(e) =>
+                        updateLayerContent(activeLayerTab, {
+                          objectives: e.target.value
+                            .split("\n")
+                            .map((s) => s.trim())
+                            .filter(Boolean),
+                        })
+                      }
+                      placeholder={
+                        locale === "zh-CN"
+                          ? "输入该层级学生的具体达成目标..."
+                          : "Enter tier-specific learning objectives..."
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                      {locale === "zh-CN"
+                        ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学流程调整备注`
+                        : `${activeLayerTab} tier teaching flow notes`}
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={layeredPlan?.[activeLayerTab]?.teachingFlowNotes ?? ""}
+                      onChange={(e) =>
+                        updateLayerContent(activeLayerTab, {
+                          teachingFlowNotes: e.target.value,
+                        })
+                      }
+                      placeholder={
+                        locale === "zh-CN"
+                          ? "说明讲授节奏、脚手架提示或拓展探究要求..."
+                          : "Describe pacing adjustments, scaffolding, or extension tasks..."
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Objectives, Key Points, Difficult Points */}
@@ -1185,7 +1480,7 @@ export function LessonPrepStudio({
               />
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
               <div>
                 {notice && (
                   <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -1195,20 +1490,83 @@ export function LessonPrepStudio({
                 )}
                 {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
               </div>
-              <button
-                type="submit"
-                disabled={saving || !subject.trim() || !topic.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
-              >
-                <Save className="h-4 w-4" />
-                <span>
-                  {saving
-                    ? t.common.saving
-                    : editingId
-                      ? t.teacher.lpUpdateBtn
-                      : t.teacher.lpSaveBtn}
-                </span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={!topic.trim()}
+                  onClick={() => exportLessonPlanMarkdown(buildCurrentPlanSnapshot())}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{locale === "zh-CN" ? "导出 Markdown" : "Export .md"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!topic.trim()}
+                  onClick={() => handlePrintHandout(buildCurrentPlanSnapshot())}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>{locale === "zh-CN" ? "打印讲义 / PDF" : "Print / PDF"}</span>
+                </button>
+                {onConvertToAssignment && (
+                  <div className="inline-flex items-center overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50">
+                    <select
+                      value={convertLayerFilter}
+                      onChange={(e) =>
+                        setConvertLayerFilter(
+                          e.target.value as "all" | "foundation" | "standard" | "challenge",
+                        )
+                      }
+                      aria-label={locale === "zh-CN" ? "选择转为作业的练习层级" : "Exercise layer filter"}
+                      className="border-r border-emerald-200 bg-transparent px-2 py-2 text-xs font-medium text-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <option value="all">{locale === "zh-CN" ? "全部练习" : "All"}</option>
+                      <option value="foundation">{locale === "zh-CN" ? "仅基础" : "Basic"}</option>
+                      <option value="standard">{locale === "zh-CN" ? "仅进阶" : "Standard"}</option>
+                      <option value="challenge">{locale === "zh-CN" ? "仅挑战" : "Challenge"}</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!topic.trim()}
+                      onClick={() => {
+                        const snap = buildCurrentPlanSnapshot();
+                        handleConvertPlanToAssignment(
+                          {
+                            id: editingId ?? undefined,
+                            subject: snap.subject,
+                            topic: snap.topic,
+                            textbookId,
+                            chapterId,
+                            keyPoints: snap.keyPoints,
+                            exercises: snap.exercises,
+                            objectives: snap.objectives,
+                          },
+                          convertLayerFilter,
+                        );
+                      }}
+                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5" />
+                      <span>{locale === "zh-CN" ? "转为作业" : "To Assignment"}</span>
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={saving || !subject.trim() || !topic.trim()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" />
+                  <span>
+                    {saving
+                      ? t.common.saving
+                      : editingId
+                        ? t.teacher.lpUpdateBtn
+                        : t.teacher.lpSaveBtn}
+                  </span>
+                </button>
+              </div>
             </div>
           </form>
         </section>
@@ -1290,6 +1648,52 @@ export function LessonPrepStudio({
                         )}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
+                        {onConvertToAssignment && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleConvertPlanToAssignment(
+                                {
+                                  id: plan.id,
+                                  subject: plan.subject,
+                                  topic: plan.topic,
+                                  textbookId: plan.textbookId,
+                                  chapterId: plan.chapterId,
+                                  keyPoints: plan.keyPoints,
+                                  exercises: plan.differentiatedExercises,
+                                  objectives: plan.objectives,
+                                },
+                                "all",
+                              )
+                            }
+                            title={locale === "zh-CN" ? "一键转为作业" : "Convert to Assignment"}
+                            className="rounded-lg border border-emerald-200 bg-emerald-50 p-1.5 text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <FilePlus2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportLessonPlanMarkdown({
+                              subject: plan.subject,
+                              gradeLevel: plan.gradeLevel,
+                              topic: plan.topic,
+                              durationMinutes: plan.durationMinutes,
+                              objectives: plan.objectives,
+                              keyPoints: plan.keyPoints,
+                              difficultPoints: plan.difficultPoints,
+                              teachingFlow: plan.teachingFlow,
+                              exercises: plan.differentiatedExercises,
+                              layeredPlan: plan.layeredPlan ?? null,
+                              notes: plan.notes,
+                            })
+                          }
+                          title={locale === "zh-CN" ? "导出 Markdown" : "Export Markdown"}
+                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleLoadPlanWithGuard(plan)}
@@ -1432,6 +1836,78 @@ export function LessonPrepStudio({
             onClose={() => setPreviewDocId(null)}
           />
         </Suspense>
+      )}
+
+      {/* Print-Only Structured Lesson Plan Handout */}
+      {printPlanSnapshot && (
+        <div className="lesson-plan-print-only p-6 text-slate-900">
+          <h1 className="text-2xl font-bold">{printPlanSnapshot.topic}</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            {printPlanSnapshot.subject} · {formatGradeLevel(printPlanSnapshot.gradeLevel, locale)} ·{" "}
+            {printPlanSnapshot.durationMinutes} {t.teacher.lpMinutesUnit}
+          </p>
+          {printPlanSnapshot.objectives.length > 0 && (
+            <section className="lesson-plan-print-section mt-4">
+              <h2 className="text-base font-semibold">教学目标</h2>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-sm">
+                {printPlanSnapshot.objectives.map((item, i) => (
+                  <li key={i}>{item}</li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {(printPlanSnapshot.keyPoints.length > 0 || printPlanSnapshot.difficultPoints.length > 0) && (
+            <section className="lesson-plan-print-section mt-3 grid grid-cols-2 gap-4">
+              <div>
+                <h2 className="text-sm font-semibold">教学重点</h2>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                  {printPlanSnapshot.keyPoints.map((k, i) => (
+                    <li key={i}>{k}</li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold">教学难点</h2>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs">
+                  {printPlanSnapshot.difficultPoints.map((d, i) => (
+                    <li key={i}>{d}</li>
+                  ))}
+                </ul>
+              </div>
+            </section>
+          )}
+          {printPlanSnapshot.teachingFlow.length > 0 && (
+            <section className="lesson-plan-print-section mt-3">
+              <h2 className="text-base font-semibold">教学流程</h2>
+              <div className="mt-2 space-y-2 text-sm">
+                {printPlanSnapshot.teachingFlow.map((step, i) => (
+                  <div key={i}>
+                    <strong>
+                      {i + 1}. {step.phase} ({step.durationMinutes} 分钟)
+                    </strong>
+                    <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-700">{step.activity}</p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          {printPlanSnapshot.exercises.length > 0 && (
+            <section className="lesson-plan-print-section mt-3">
+              <h2 className="text-base font-semibold">课堂分层练习</h2>
+              <ol className="mt-1.5 list-decimal space-y-1.5 pl-5 text-sm">
+                {printPlanSnapshot.exercises.map((ex, i) => (
+                  <li key={i}>
+                    <span className="font-semibold">
+                      [{ex.level === "foundation" ? "基础" : ex.level === "challenge" ? "挑战" : "进阶"}]
+                    </span>{" "}
+                    {ex.prompt}
+                    {ex.hint ? <div className="text-xs text-slate-500">提示：{ex.hint}</div> : null}
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+        </div>
       )}
     </div>
   );
