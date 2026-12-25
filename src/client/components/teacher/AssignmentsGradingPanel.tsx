@@ -216,6 +216,20 @@ export function AssignmentsGradingPanel({
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
   const drawerTitleId = useId();
+  const onConsumeInitialTargetRef = useRef(onConsumeInitialTarget);
+  onConsumeInitialTargetRef.current = onConsumeInitialTarget;
+  const initialTargetRef = useRef<{
+    assignmentId?: string | null;
+    studentId?: string | null;
+  }>({
+    assignmentId: initialAssignmentId,
+    studentId: initialStudentId,
+  });
+  initialTargetRef.current = {
+    assignmentId: initialAssignmentId,
+    studentId: initialStudentId,
+  };
+  const lastConsumedInitialTargetRef = useRef<string | null>(null);
 
   const [selectedClassId, setSelectedClassId] = useSelectedClassId({
     classes,
@@ -747,11 +761,14 @@ export function AssignmentsGradingPanel({
         if (signal?.aborted) return;
         setAssignments(res.assignments);
         // Auto-select initial target or first published assignment
-        if (initialAssignmentId) {
-          const target = res.assignments.find((a) => a.id === initialAssignmentId);
+        const pendingAssignmentId = initialTargetRef.current.assignmentId;
+        const pendingStudentId = initialTargetRef.current.studentId;
+        if (pendingAssignmentId) {
+          const target = res.assignments.find((a) => a.id === pendingAssignmentId);
           if (target) {
-            void handleInspectSubmissions(target, initialStudentId);
-            onConsumeInitialTarget?.();
+            lastConsumedInitialTargetRef.current = `${pendingAssignmentId}::${pendingStudentId ?? ""}`;
+            void handleInspectSubmissions(target, pendingStudentId);
+            onConsumeInitialTargetRef.current?.();
             return;
           }
         }
@@ -773,8 +790,23 @@ export function AssignmentsGradingPanel({
         }
       }
     },
-    [handleInspectSubmissions, initialAssignmentId, initialStudentId, onConsumeInitialTarget, t],
+    [handleInspectSubmissions, t],
   );
+
+  useEffect(() => {
+    if (!initialAssignmentId) {
+      lastConsumedInitialTargetRef.current = null;
+      return;
+    }
+    if (assignments.length === 0) return;
+    const targetKey = `${initialAssignmentId}::${initialStudentId ?? ""}`;
+    if (lastConsumedInitialTargetRef.current === targetKey) return;
+    const target = assignments.find((a) => a.id === initialAssignmentId);
+    if (!target) return;
+    lastConsumedInitialTargetRef.current = targetKey;
+    void handleInspectSubmissions(target, initialStudentId);
+    onConsumeInitialTargetRef.current?.();
+  }, [assignments, handleInspectSubmissions, initialAssignmentId, initialStudentId]);
 
   useEffect(() => {
     if (!selectedClassId) {
@@ -785,7 +817,7 @@ export function AssignmentsGradingPanel({
     const controller = new AbortController();
     void loadAssignments(selectedClassId, controller.signal);
     Promise.all([
-      listClassStudents(selectedClassId).catch(() => ({ students: [] })),
+      listClassStudents(selectedClassId, controller.signal).catch(() => ({ students: [] })),
       listClassStudyGroups(selectedClassId, controller.signal).catch(() => ({ studyGroups: [] })),
     ]).then(([stuRes, grpRes]) => {
       if (controller.signal.aborted) return;

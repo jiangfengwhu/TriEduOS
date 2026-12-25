@@ -759,6 +759,10 @@ export function TeacherWorkspace({
     onChangeTab?.("grading");
   }
 
+  const handleConsumeInitialTarget = useCallback(() => {
+    setGradingTarget(null);
+  }, []);
+
   function handleCreateRemediationLesson(topic: string, classId: string) {
     setSelectedClassId(classId);
     setRemediationContext({ topic, classId });
@@ -1948,7 +1952,7 @@ export function TeacherWorkspace({
                 onSelectClassId={setSelectedClassId}
                 initialAssignmentId={gradingTarget?.assignmentId}
                 initialStudentId={gradingTarget?.studentId}
-                onConsumeInitialTarget={() => setGradingTarget(null)}
+                onConsumeInitialTarget={handleConsumeInitialTarget}
                 openCreateDrawerSignal={createAssignmentSignal}
                 launchContext={assignmentLaunchContext}
                 onConsumeLaunchContext={() => setAssignmentLaunchContext(null)}
