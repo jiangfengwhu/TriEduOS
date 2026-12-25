@@ -36,6 +36,7 @@ import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics"
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
 import { EChartsBox } from "../charts/EChartsBox";
+import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
@@ -279,27 +280,22 @@ function getLastWeekRange(): { start: string; end: string } {
   return { start: formatDateIso(startDate), end: formatDateIso(endDate) };
 }
 
-async function copyTextWithFallback(text: string): Promise<boolean> {
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to legacy textarea copy
-    }
+export async function copyTextToClipboard(
+  text: string,
+  clipboard?: Pick<Clipboard, "writeText"> | null,
+): Promise<boolean> {
+  const target =
+    clipboard !== undefined
+      ? clipboard
+      : typeof navigator !== "undefined"
+        ? navigator.clipboard
+        : null;
+  if (!target?.writeText) {
+    return false;
   }
-  if (typeof document === "undefined") return false;
   try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.setAttribute("readonly", "");
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
-    textarea.select();
-    const ok = document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return ok;
+    await target.writeText(text);
+    return true;
   } catch {
     return false;
   }
@@ -647,7 +643,7 @@ export function ParentWeeklyReportPanel({
       `【${t.parent.weeklyReportTipsTitle}】`,
       ...actionItems.map((act) => `- ${act.title} (~${act.durationMinutes}${isEn ? "m" : "分钟"})`),
     ];
-    const ok = await copyTextWithFallback(lines.join("\n"));
+    const ok = await copyTextToClipboard(lines.join("\n"));
     if (ok) {
       setCopied(true);
       setCopyFailed(false);
@@ -1111,12 +1107,30 @@ export function ParentWeeklyReportPanel({
                 )}
               </div>
 
+              {/* Gentle Fallback Notice when AI narrative service was unavailable */}
+              {activeReport.usedFallback && (
+                <div
+                  role="status"
+                  data-testid="parent-weekly-report-fallback-note"
+                  className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/60 px-4 py-3 text-xs leading-relaxed text-amber-900"
+                >
+                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <span>
+                    {isEn
+                      ? "Gentle note: This report was assembled directly from your child's real weekly attendance, assignment, and mistake records while AI narrative generation was unavailable. You can regenerate anytime for richer commentary."
+                      : "温馨提示：本次周报由系统基于孩子本周真实出勤、作业与错题数据自动汇总生成（AI 深度解读服务暂未就绪），待网络或模型恢复后可随时重新生成个性化解读。"}
+                  </span>
+                </div>
+              )}
+
               {/* Editorial Summary Pullquote */}
               <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] p-4 sm:p-5">
                 <h4 className="text-xs font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
                   {t.parent.weeklyReportSummaryTitle}
                 </h4>
-                <p className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">{activeReport.summary}</p>
+                <div className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">
+                  <RichContentRenderer content={activeReport.summary} />
+                </div>
               </div>
 
               {/* 3 Structured Warm Insight Cards (Low-Anxiety Palette) */}
@@ -1403,7 +1417,9 @@ function InsightListCard({
         {items.map((item, idx) => (
           <li key={idx} className="flex items-start gap-2">
             <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ink-muted)]" />
-            <span>{item}</span>
+            <div className="min-w-0 flex-1">
+              <RichContentRenderer content={item} />
+            </div>
           </li>
         ))}
       </ul>

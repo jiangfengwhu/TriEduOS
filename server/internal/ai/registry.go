@@ -319,6 +319,7 @@ func (r *Registry) prepareChatRequest(req ChatRequest) (preparedRequest, error) 
 	normalized.Role = role
 	normalized.Locale = locale
 	normalized.Messages = injectK12SystemPrompt(req.Messages, role, locale)
+	normalized.Messages, _ = TrimMessagesToBudget(normalized.Messages, adapter.Capabilities().MaxContextTokens, normalized.MaxTokens, false)
 
 	isConfigured := adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL)
 
@@ -356,6 +357,7 @@ func buildChatResponse(
 		Reply:             res.Reply,
 		ToolCalls:         res.ToolCalls,
 		FinishReason:      res.FinishReason,
+		Truncated:         res.FinishReason == "length",
 		ToolTrace:         toolTrace,
 		UsedFallback:      usedFallback,
 		FallbackReason:    fallbackReason,
@@ -422,6 +424,7 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 		backupReq.Model = ""
 		backupReq.APIKey = ""
 		backupReq.BaseURL = ""
+		backupReq.Messages, _ = TrimMessagesToBudget(backupReq.Messages, backup.Capabilities().MaxContextTokens, backupReq.MaxTokens, false)
 		candidates = append(candidates, failoverCandidate{
 			adapter:      backup,
 			req:          backupReq,
@@ -467,6 +470,11 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (ChatResponse, err
 		}
 
 		res, callErr := cand.adapter.Chat(ctx, cand.req)
+		if callErr != nil && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(callErr) {
+			compressedReq := cand.req
+			compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+			res, callErr = cand.adapter.Chat(ctx, compressedReq)
+		}
 		if callErr == nil {
 			if useBreaker {
 				r.breakers.RecordSuccess(cand.adapter.ID())
@@ -570,14 +578,20 @@ func (r *Registry) ChatStream(
 		}
 
 		emitted := false
-		res, streamErr := cand.adapter.ChatStream(ctx, cand.req, func(chunk string) {
+		emitChunk := func(chunk string) {
 			if chunk != "" {
 				emitted = true
 				if onDelta != nil {
 					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
 				}
 			}
-		})
+		}
+		res, streamErr := cand.adapter.ChatStream(ctx, cand.req, emitChunk)
+		if streamErr != nil && !emitted && cand.adapter.ID() != ProviderMock && ctx.Err() == nil && IsContextLengthExceededError(streamErr) {
+			compressedReq := cand.req
+			compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+			res, streamErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+		}
 		if streamErr == nil {
 			if useBreaker {
 				r.breakers.RecordSuccess(cand.adapter.ID())
@@ -736,10 +750,17 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 // chatToolStep invokes a single tool-planning turn, automatically falling back to the ReAct JSON
 // protocol when the active adapter lacks native tool calling or rejects native tool parameters,
 // and failing over across healthy configured external providers before falling back to mock.
-func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReactByProvider map[ProviderID]bool) (ChatResponse, bool, error) {
+// When onDelta is non-nil and the adapter supports native tool-calling over SSE (OpenAI/Custom),
+// natural-language final replies are streamed live without waiting for the entire turn.
+func (r *Registry) chatToolStep(
+	ctx context.Context,
+	req ChatRequest,
+	forceReactByProvider map[ProviderID]bool,
+	onDelta func(delta string, meta StreamDeltaMeta),
+) (ChatResponse, bool, bool, error) {
 	prep, err := r.prepareChatRequest(req)
 	if err != nil {
-		return ChatResponse{}, false, err
+		return ChatResponse{}, false, false, err
 	}
 
 	candidates := r.buildFailoverCandidates(prep, req)
@@ -748,7 +769,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 	for _, cand := range candidates {
 		if !cand.isConfigured {
 			if !prep.allowFallback {
-				return ChatResponse{}, false, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
+				return ChatResponse{}, false, false, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
 			}
 			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
 			continue
@@ -758,7 +779,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 		if cand.adapter.ID() == ProviderMock {
 			res, chatErr := cand.adapter.Chat(ctx, cand.req)
 			if chatErr != nil {
-				return ChatResponse{}, false, chatErr
+				return ChatResponse{}, false, false, chatErr
 			}
 			return buildChatResponse(
 				prep.sessionID,
@@ -769,7 +790,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 				"",
 				prep.startedAt,
 				nil,
-			), res.UsedReactFallback, nil
+			), res.UsedReactFallback, false, nil
 		}
 
 		useBreaker := !cand.hasOverride && r.breakers != nil
@@ -780,7 +801,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 			if !allowed {
 				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
 				if !prep.allowFallback {
-					return ChatResponse{}, false, fmt.Errorf("%s", reason)
+					return ChatResponse{}, false, false, fmt.Errorf("%s", reason)
 				}
 				failureReasons = append(failureReasons, reason)
 				continue
@@ -804,6 +825,10 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 			reactReq.ToolChoice = nil
 			reactReq.Messages = BuildReactPromptMessages(cand.req.Messages, cand.req.Tools, cand.req.ToolChoice)
 			res, reactErr := cand.adapter.Chat(ctx, reactReq)
+			if reactErr != nil && ctx.Err() == nil && IsContextLengthExceededError(reactErr) {
+				reactReq.Messages, _ = TrimMessagesToBudget(reactReq.Messages, cand.adapter.Capabilities().MaxContextTokens, reactReq.MaxTokens, true)
+				res, reactErr = cand.adapter.Chat(ctx, reactReq)
+			}
 			if reactErr != nil {
 				safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey)
 				if useBreaker {
@@ -844,17 +869,44 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 			if tryNext {
 				continue
 			}
-			return resp, usedReact, callErr
+			return resp, usedReact, false, callErr
 		}
 
-		res, chatErr := cand.adapter.Chat(ctx, cand.req)
+		var res InvocationResult
+		var chatErr error
+		emittedLive := false
+		canStreamTools := onDelta != nil && cand.adapter.Capabilities().Streaming &&
+			(cand.adapter.ID() == ProviderOpenAI || cand.adapter.ID() == ProviderCustom)
+
+		if canStreamTools {
+			emitChunk := func(chunk string) {
+				if chunk != "" {
+					emittedLive = true
+					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
+				}
+			}
+			res, chatErr = cand.adapter.ChatStream(ctx, cand.req, emitChunk)
+			if chatErr != nil && !emittedLive && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
+				compressedReq := cand.req
+				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+				res, chatErr = cand.adapter.ChatStream(ctx, compressedReq, emitChunk)
+			}
+		} else {
+			res, chatErr = cand.adapter.Chat(ctx, cand.req)
+			if chatErr != nil && ctx.Err() == nil && IsContextLengthExceededError(chatErr) {
+				compressedReq := cand.req
+				compressedReq.Messages, _ = TrimMessagesToBudget(cand.req.Messages, cand.adapter.Capabilities().MaxContextTokens, cand.req.MaxTokens, true)
+				res, chatErr = cand.adapter.Chat(ctx, compressedReq)
+			}
+		}
+
 		if chatErr != nil {
-			if IsToolProtocolUnsupportedError(chatErr) {
+			if !emittedLive && IsToolProtocolUnsupportedError(chatErr) {
 				resp, usedReact, reactErr, tryNext := invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
 				if tryNext {
 					continue
 				}
-				return resp, usedReact, reactErr
+				return resp, usedReact, false, reactErr
 			}
 			safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey)
 			if useBreaker {
@@ -864,8 +916,8 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 					r.breakers.CancelProbe(cand.adapter.ID())
 				}
 			}
-			if !prep.allowFallback || ctx.Err() != nil {
-				return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
+			if emittedLive || !prep.allowFallback || ctx.Err() != nil {
+				return ChatResponse{}, false, emittedLive, fmt.Errorf("%s", safeReason)
 			}
 			failureReasons = append(failureReasons, safeReason)
 			continue
@@ -883,12 +935,12 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 			buildReason(""),
 			prep.startedAt,
 			nil,
-		), res.UsedReactFallback, nil
+		), res.UsedReactFallback, emittedLive, nil
 	}
 
 	fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
 	if fbErr != nil {
-		return ChatResponse{}, false, fbErr
+		return ChatResponse{}, false, false, fbErr
 	}
 	var mockReason string
 	if !prep.isConfigured && len(candidates) == 1 {
@@ -908,7 +960,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReact
 		mockReason,
 		prep.startedAt,
 		nil,
-	), true, nil
+	), true, false, nil
 }
 
 // ChatWithTools provides the multi-step tool-calling loop with native Tool Calling and automatic ReAct JSON fallback.
@@ -991,7 +1043,7 @@ func (r *Registry) ChatWithToolsStream(
 			stepReq.ToolChoice = "auto"
 		}
 
-		stepResp, stepUsedReact, err := r.chatToolStep(ctx, stepReq, forceReactByProvider)
+		stepResp, stepUsedReact, streamedLive, err := r.chatToolStep(ctx, stepReq, forceReactByProvider, onDelta)
 		if err != nil {
 			return ChatResponse{}, err
 		}
@@ -1028,7 +1080,7 @@ func (r *Registry) ChatWithToolsStream(
 				TotalTokens:      totalTokens,
 				LatencyMs:        maxLatency(startedAt),
 			}
-			if onDelta != nil && stepResp.Reply != "" {
+			if onDelta != nil && !streamedLive && stepResp.Reply != "" {
 				EmitTextInChunks(ctx, stepResp.Reply, 24, func(chunk string) {
 					onDelta(chunk, StreamDeltaMeta{Provider: stepResp.Provider})
 				})
@@ -1226,6 +1278,7 @@ func executeSingleToolCall(
 	}
 
 	safeOut := SanitizeSecret(outcome.Output, apiKey)
+	boundedOut := TruncateToolOutput(safeOut, defaultMaxToolOutputRunes)
 	stepEntry := ToolExecutionTraceStep{
 		Step:              step,
 		ToolCallID:        tc.ID,
@@ -1235,9 +1288,9 @@ func executeSingleToolCall(
 		UsedReactFallback: stepUsedReact,
 	}
 	if outcome.IsError {
-		stepEntry.Error = safeOut
+		stepEntry.Error = boundedOut
 	} else {
-		stepEntry.Result = safeOut
+		stepEntry.Result = boundedOut
 	}
 	return toolCallExecResult{
 		traceStep: stepEntry,
@@ -1245,7 +1298,7 @@ func executeSingleToolCall(
 			Role:       "tool",
 			ToolCallID: tc.ID,
 			ToolName:   tc.Name,
-			Content:    safeOut,
+			Content:    boundedOut,
 		},
 		stopLoop: outcome.StopLoop,
 	}

@@ -82,6 +82,26 @@ import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { useSelectedClassId } from "./useSelectedClassId";
 
+export function computeAdoptedTotalScore(
+  sug: Pick<AIGradeSuggestion, "suggestedScore" | "rubricScores">,
+): number {
+  if (Array.isArray(sug.rubricScores) && sug.rubricScores.length > 0) {
+    const sum = sug.rubricScores.reduce(
+      (acc, rs) => acc + (Number.isFinite(rs.score) ? rs.score : 0),
+      0,
+    );
+    return Math.round(sum * 10) / 10;
+  }
+  const score = Number.isFinite(sug.suggestedScore) ? sug.suggestedScore : 0;
+  return Math.round(score * 10) / 10;
+}
+
+export function shouldAutoApplyBatchSuggestion(
+  sug: Pick<AIGradeSuggestion, "usedFallback"> | null | undefined,
+): boolean {
+  return Boolean(sug && !sug.usedFallback);
+}
+
 const STEM_SNIPPETS = {
   mafs: "\n```mafs\n{\"title\":\"函数图像\",\"xDomain\":[-5,5],\"yDomain\":[-4,6],\"functions\":[{\"expr\":\"x^2 - 2*x\",\"color\":\"#4f46e5\",\"label\":\"f(x)=x²-2x\"}],\"points\":[{\"x\":1,\"y\":-1,\"label\":\"顶点(1,-1)\"}]}\n```\n",
   jsxgraph: "\n```jsxgraph\n{\"title\":\"几何作图\",\"boundingBox\":[-5,5,5,-5],\"points\":[{\"id\":\"A\",\"x\":-3,\"y\":-1,\"name\":\"A\"},{\"id\":\"B\",\"x\":3,\"y\":-1,\"name\":\"B\"},{\"id\":\"C\",\"x\":0,\"y\":3,\"name\":\"C\"}],\"segments\":[{\"from\":\"A\",\"to\":\"B\"},{\"from\":\"B\",\"to\":\"C\"},{\"from\":\"C\",\"to\":\"A\"}]}\n```\n",
@@ -868,9 +888,13 @@ export function AssignmentsGradingPanel({
       });
       setAiSuggestions((prev) => ({ ...prev, [sub.id]: suggestion }));
       setGradeNotice(
-        locale === "zh-CN"
-          ? "AI 建议已生成，请在下方对比卡片中选择性采纳"
-          : "AI suggestion ready — review and adopt selectively below",
+        suggestion.usedFallback
+          ? locale === "zh-CN"
+            ? "AI 服务降级：已返回参考模板，请结合学生作答人工核对后再决定是否采纳"
+            : "AI fallback template returned — please review manually before adopting"
+          : locale === "zh-CN"
+            ? "AI 建议已生成，请在下方对比卡片中选择性采纳"
+            : "AI suggestion ready — review and adopt selectively below",
       );
     } catch (err) {
       setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
@@ -880,7 +904,8 @@ export function AssignmentsGradingPanel({
   }
 
   function handleAdoptAIGradeAll(sub: SubmissionItem, sug: AIGradeSuggestion) {
-    setDraftScores((prev) => ({ ...prev, [sub.id]: String(sug.suggestedScore) }));
+    const adoptedTotal = computeAdoptedTotalScore(sug);
+    setDraftScores((prev) => ({ ...prev, [sub.id]: String(adoptedTotal) }));
     setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: sug.feedback }));
     if (sug.rubricScores && sug.rubricScores.length > 0) {
       const map: Record<string, string> = {};
@@ -895,13 +920,12 @@ export function AssignmentsGradingPanel({
   function handleAdoptAIRubricOnly(sub: SubmissionItem, sug: AIGradeSuggestion) {
     if (!sug.rubricScores || sug.rubricScores.length === 0) return;
     const map: Record<string, string> = {};
-    let total = 0;
     for (const rs of sug.rubricScores) {
       map[rs.criterion] = String(rs.score);
-      total += rs.score;
     }
+    const total = computeAdoptedTotalScore(sug);
     setDraftRubricScores((prev) => ({ ...prev, [sub.id]: map }));
-    setDraftScores((prev) => ({ ...prev, [sub.id]: String(Math.round(total * 10) / 10) }));
+    setDraftScores((prev) => ({ ...prev, [sub.id]: String(total) }));
     setGradeNotice(locale === "zh-CN" ? "已采纳 AI Rubric 维度分并更新总分草稿" : "Adopted AI rubric scores");
   }
 
@@ -1248,6 +1272,8 @@ export function AssignmentsGradingPanel({
     const providerCfg = getActiveProviderRequestConfig(aiSettings);
     let cursor = 0;
     let completed = 0;
+    let appliedCount = 0;
+    let fallbackCount = 0;
 
     async function worker() {
       while (cursor < candidates.length && !batchCancelRef.current) {
@@ -1259,8 +1285,21 @@ export function AssignmentsGradingPanel({
           });
           if (batchCancelRef.current) break;
           setAiSuggestions((prev) => ({ ...prev, [sub.id]: suggestion }));
-          setDraftScores((prev) => ({ ...prev, [sub.id]: String(suggestion.suggestedScore) }));
-          setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: suggestion.feedback }));
+          if (shouldAutoApplyBatchSuggestion(suggestion)) {
+            appliedCount += 1;
+            const totalScore = computeAdoptedTotalScore(suggestion);
+            setDraftScores((prev) => ({ ...prev, [sub.id]: String(totalScore) }));
+            setDraftFeedbacks((prev) => ({ ...prev, [sub.id]: suggestion.feedback }));
+            if (suggestion.rubricScores && suggestion.rubricScores.length > 0) {
+              const rubricMap: Record<string, string> = {};
+              for (const rs of suggestion.rubricScores) {
+                rubricMap[rs.criterion] = String(rs.score);
+              }
+              setDraftRubricScores((prev) => ({ ...prev, [sub.id]: rubricMap }));
+            }
+          } else {
+            fallbackCount += 1;
+          }
         } catch (err) {
           setActionError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
         } finally {
@@ -1272,6 +1311,13 @@ export function AssignmentsGradingPanel({
 
     await Promise.all([worker(), worker()]);
     setBatchAiProgress(null);
+    if (!batchCancelRef.current && fallbackCount > 0) {
+      setGradeNotice(
+        locale === "zh-CN"
+          ? `批量预批改完成：已填入 ${appliedCount} 份有效 AI 建议；另有 ${fallbackCount} 份因 AI 降级未自动覆盖草稿，请人工核对。`
+          : `Batch pre-grading finished: applied ${appliedCount} valid AI suggestion(s); skipped auto-fill for ${fallbackCount} fallback template(s) requiring manual review.`,
+      );
+    }
   }
 
   // Batch Confirm all submissions that have valid draft scores and unsaved changes
@@ -2455,6 +2501,20 @@ export function AssignmentsGradingPanel({
                     {/* AI Grade Suggestion Side-by-Side Comparison Card (Non-Destructive) */}
                     {aiSug && (
                       <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs">
+                        {aiSug.usedFallback && (
+                          <div
+                            role="alert"
+                            data-testid="ai-grade-fallback-banner"
+                            className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900"
+                          >
+                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            <span>
+                              {locale === "zh-CN"
+                                ? "当前为 AI 降级参考模板（模型服务不可用或输出未通过结构校验），请勿直接作为最终评分，建议结合学生作答人工核对。"
+                                : "AI fallback template (provider unavailable or output failed schema validation). Please review the student's submission manually before adopting."}
+                            </span>
+                          </div>
+                        )}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 font-bold text-indigo-900">
                             <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
