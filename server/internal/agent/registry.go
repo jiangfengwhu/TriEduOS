@@ -183,8 +183,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
 	}
 
-	// 3. JSON Schema validation
-	validation := ValidateJSONSchema(tool.InputSchema, rawArgs)
+	// 3. Context-aware parameter completion + JSON Schema validation
+	enrichedArgs := enrichToolArgsFromContext(tool, rawArgs, opts.AgentContext, verifiedUser)
+	validation := ValidateJSONSchema(tool.InputSchema, enrichedArgs)
 	if !validation.OK {
 		card := ResultCard{
 			CardType:         "error",
@@ -219,6 +220,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		Locale:            locale,
 		RequestID:         opts.RequestID,
 		MaxListItems:      maxList,
+		AgentContext:      opts.AgentContext,
 	}
 
 	// 4. Data isolation guard
@@ -339,6 +341,53 @@ func NewDefaultToolRegistry() *ToolRegistry {
 	reg.RegisterMany(StudentLearningTools())
 	reg.RegisterMany(TimetableAnnouncementTools())
 	return reg
+}
+
+// enrichToolArgsFromContext fills missing context-backed defaults (e.g. classId, studentId)
+// from the structured AgentContextPayload without mutating the original map. All populated values
+// still pass strict JSON Schema validation and RBAC/multi-tenant Guard checks.
+func enrichToolArgsFromContext(
+	tool *ToolDefinition,
+	rawArgs any,
+	agentCtx *ai.AgentContextPayload,
+	user *auth.AuthUser,
+) any {
+	if tool == nil || agentCtx == nil || len(tool.InputSchema.Properties) == 0 {
+		return rawArgs
+	}
+	var src map[string]any
+	if rawArgs == nil {
+		src = map[string]any{}
+	} else if m, ok := rawArgs.(map[string]any); ok {
+		src = m
+	} else {
+		return rawArgs
+	}
+
+	cloned := make(map[string]any, len(src)+2)
+	for k, v := range src {
+		cloned[k] = v
+	}
+
+	if _, hasProp := tool.InputSchema.Properties["classId"]; hasProp {
+		if strArg(cloned, "classId") == "" {
+			if cid := strings.TrimSpace(agentCtx.ClassID); cid != "" {
+				cloned["classId"] = cid
+			}
+		}
+	}
+
+	if _, hasProp := tool.InputSchema.Properties["studentId"]; hasProp {
+		if strArg(cloned, "studentId") == "" {
+			if sid := strings.TrimSpace(agentCtx.StudentID); sid != "" {
+				if user == nil || user.Role != "student" || sid == user.ID {
+					cloned["studentId"] = sid
+				}
+			}
+		}
+	}
+
+	return cloned
 }
 
 // -------------------- Shared Helpers --------------------

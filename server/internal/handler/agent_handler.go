@@ -155,6 +155,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		BaseURL:       strings.TrimSpace(in.BaseURL),
 		AllowFallback: allowFallback,
 		MaxSteps:      in.MaxSteps,
+		AgentContext:  in.AgentContext,
 	})
 
 	c.JSON(http.StatusAccepted, res)
@@ -179,10 +180,15 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 	wantsSSE := wantsSSEStream(c, false)
 	var notifyCh <-chan struct{}
+	var deltaCh <-chan agent.RunDeltaEvent
 	if wantsSSE {
 		var unsub func()
 		notifyCh, unsub = h.runtime.SubscribeRun(runID)
 		defer unsub()
+
+		var unsubDelta func()
+		deltaCh, unsubDelta = h.runtime.SubscribeRunDeltas(runID)
+		defer unsubDelta()
 	}
 
 	initial, err := h.runtime.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
@@ -249,13 +255,28 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 				"lastSeq": latest.LastSeq,
 			})
 			return
+		case ev := <-deltaCh:
+			sse.send("delta", ev)
+			continue
 		case <-notifyCh:
 		case <-pollTicker.C:
 		}
 
 		detail, fetchErr := h.runtime.GetRunDetail(c.Request.Context(), user, runID, cursor)
 		if fetchErr != nil {
-			sse.send("error", gin.H{"message": fetchErr.Error()})
+			_, code, msg := agent.ExtractErrorInfo(fetchErr)
+			if code == "" {
+				code = "STREAM_ERROR"
+			}
+			if msg == "" {
+				msg = fetchErr.Error()
+			}
+			sse.send("error", gin.H{
+				"error": gin.H{
+					"code":    code,
+					"message": msg,
+				},
+			})
 			return
 		}
 		for _, step := range detail.Steps {

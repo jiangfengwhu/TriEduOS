@@ -6,6 +6,8 @@ import (
 	"math"
 	"sort"
 	"strings"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 func KnowledgeCoursewareTools() []*ToolDefinition {
@@ -13,6 +15,7 @@ func KnowledgeCoursewareTools() []*ToolDefinition {
 		queryStudentKnowledgeGraphTool(),
 		searchTextbookCurriculumTool(),
 		searchCoursewareDocumentsTool(),
+		createAndSaveLessonPlanTool(),
 	}
 }
 
@@ -353,6 +356,140 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 					"documents": docs,
 					"aiContext": aiContext,
 				},
+			}, nil
+		},
+	}
+}
+
+func createAndSaveLessonPlanTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:                 "create_and_save_lesson_plan",
+		Description:          "创建并保存一份结构化教案到教师备课室（需人工确认后落库）。",
+		Category:             CategoryKnowledgeCourseware,
+		AllowedRoles:         []string{"teacher", "admin"},
+		RiskLevel:            RiskWrite,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"subject", "topic"},
+			Properties: map[string]*JSONSchema{
+				"classId":         {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联的任教班级 ID"},
+				"stage":           {Type: "string", Enum: []any{"elementary", "middle", "high"}, Description: "学段：elementary / middle / high，默认 middle"},
+				"gradeLevel":      {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(12), Description: "年级（1-12），默认 8"},
+				"subject":         {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(80), Description: "学科名称"},
+				"topic":           {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "教案课题名称"},
+				"durationMinutes": {Type: "integer", Minimum: Float64Ptr(10), Maximum: Float64Ptr(240), Description: "课时时长（分钟），默认 45"},
+				"objectives":      {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学目标列表"},
+				"keyPoints":       {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学重点列表"},
+				"difficultPoints": {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学难点列表"},
+				"teachingFlow": {
+					Type:     "array",
+					MaxItems: IntPtr(15),
+					Items: &JSONSchema{
+						Type: "object",
+					},
+					Description: "教学环节安排列表",
+				},
+				"differentiatedExercises": {
+					Type:     "array",
+					MaxItems: IntPtr(15),
+					Items: &JSONSchema{
+						Type: "object",
+					},
+					Description: "分层练习题列表",
+				},
+				"notes":      {Type: "string", MaxLength: IntPtr(4000), Description: "教案备注与板书/反思"},
+				"textbookId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联教材 ID"},
+				"chapterId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联章节 ID"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if cid := strArg(args, "classId"); cid != "" {
+				return AssertTeacherOwnsClass(ctx, execCtx, cid)
+			}
+			return nil
+		},
+		BuildConfirmationPreview: func(_ context.Context, args map[string]any, _ *ToolExecutionContext) (ConfirmationPreview, error) {
+			subj := strArg(args, "subject")
+			topic := strArg(args, "topic")
+			dur := intArg(args, "durationMinutes", 45)
+			return ConfirmationPreview{
+				Title:   fmt.Sprintf("确认保存教案：《%s》", topic),
+				Summary: fmt.Sprintf("将在备课室保存 %s 教案《%s》（%d 分钟），确认前不会写入数据库。", subj, topic, dur),
+			}, nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			var classPtr, tbPtr, chPtr *string
+			if cid := strArg(args, "classId"); cid != "" {
+				classPtr = &cid
+			}
+			if tb := strArg(args, "textbookId"); tb != "" {
+				tbPtr = &tb
+			}
+			if ch := strArg(args, "chapterId"); ch != "" {
+				chPtr = &ch
+			}
+			stage := strArg(args, "stage")
+			if stage == "" {
+				stage = "middle"
+			}
+			gradeLevel := intArg(args, "gradeLevel", 8)
+			duration := intArg(args, "durationMinutes", 45)
+
+			var flow []map[string]any
+			if rawFlow, ok := toAnySlice(args["teachingFlow"]); ok {
+				for _, f := range rawFlow {
+					if m, ok := f.(map[string]any); ok {
+						flow = append(flow, m)
+					}
+				}
+			}
+			var exercises []map[string]any
+			if rawEx, ok := toAnySlice(args["differentiatedExercises"]); ok {
+				for _, e := range rawEx {
+					if m, ok := e.(map[string]any); ok {
+						exercises = append(exercises, m)
+					}
+				}
+			}
+
+			saved, err := execCtx.Services.AssignmentSvc.CreateLessonPlan(ctx, execCtx.User, service.LessonPlanInput{
+				ClassID:                 classPtr,
+				Stage:                   stage,
+				GradeLevel:              gradeLevel,
+				Subject:                 strArg(args, "subject"),
+				Topic:                   strArg(args, "topic"),
+				DurationMinutes:         duration,
+				Objectives:              strSliceArg(args, "objectives"),
+				KeyPoints:               strSliceArg(args, "keyPoints"),
+				DifficultPoints:         strSliceArg(args, "difficultPoints"),
+				TeachingFlow:            flow,
+				DifferentiatedExercises: exercises,
+				Notes:                   strArg(args, "notes"),
+				TextbookID:              tbPtr,
+				ChapterID:               chPtr,
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			return ToolHandlerResult{
+				CardType: "lesson_plan",
+				Title:    fmt.Sprintf("教案已保存：《%s》", saved.Topic),
+				Summary:  fmt.Sprintf("已保存 %s（%d 年级 · %d 分钟）教案《%s》到备课室。", saved.Subject, saved.GradeLevel, saved.DurationMinutes, saved.Topic),
+				Metrics: []ResultCardMetric{
+					{Label: "教案 ID", Value: saved.ID},
+					{Label: "课时时长", Value: saved.DurationMinutes, Unit: "分钟"},
+					{Label: "教学目标", Value: len(saved.Objectives), Unit: "项", Tone: "success"},
+				},
+				Items: []ResultCardItem{{
+					ID:       saved.ID,
+					Title:    saved.Topic,
+					Subtitle: fmt.Sprintf("%s · %d 年级 · %d 分钟", saved.Subject, saved.GradeLevel, saved.DurationMinutes),
+					Badge:    "已保存",
+					Meta:     map[string]any{"lessonPlanId": saved.ID, "classId": saved.ClassID},
+				}},
+				Data: map[string]any{"lessonPlan": saved},
 			}, nil
 		},
 	}

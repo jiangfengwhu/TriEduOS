@@ -117,9 +117,13 @@ export interface ParentTextbookTeacherLaunchPayload {
 
 interface TextbookLibraryPanelProps {
   role: WorkspaceRole;
+  currentUserId?: string;
   classes?: SchoolClassSummary[];
   studentId?: string;
   weakKnowledgePoints?: string[];
+  initialTextbookId?: string | null;
+  initialSubjectCode?: string | null;
+  onConsumeInitialSelection?: () => void;
   onPrepLesson?: (payload: TextbookPrepLaunchPayload) => void;
   onAssignFromChapter?: (payload: TextbookPrepLaunchPayload) => void;
   onStartTutor?: (payload: TextbookTutorLaunchPayload) => void;
@@ -143,9 +147,13 @@ const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = [
 
 export function TextbookLibraryPanel({
   role,
+  currentUserId,
   classes = [],
   studentId,
   weakKnowledgePoints = [],
+  initialTextbookId,
+  initialSubjectCode,
+  onConsumeInitialSelection,
   onPrepLesson,
   onAssignFromChapter,
   onStartTutor,
@@ -520,6 +528,17 @@ export function TextbookLibraryPanel({
     return t.textbooks.gradeFormat.replace("{grade}", String(grade));
   }
 
+  useEffect(() => {
+    if (!initialTextbookId && !initialSubjectCode) return;
+    if (initialSubjectCode) {
+      setSubjectFilter(initialSubjectCode);
+    }
+    if (initialTextbookId) {
+      setSelectedTextbookId(initialTextbookId);
+    }
+    onConsumeInitialSelection?.();
+  }, [initialTextbookId, initialSubjectCode, onConsumeInitialSelection]);
+
   function handleSelectTextbookCard(tbId: string) {
     setSelectedTextbookId(tbId);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
@@ -552,7 +571,10 @@ export function TextbookLibraryPanel({
   }
 
   async function handleUnbind(binding: ClassTextbookBindingItem) {
-    const title = pick(binding.textbook.titleZh, binding.textbook.titleEn);
+    const tb = binding.textbook;
+    const title = tb
+      ? pick(tb.titleZh, tb.titleEn)
+      : binding.subjectZh || binding.textbookId;
     const ok = await confirm({
       title: t.textbooks.unbindConfirmTitle,
       description: t.textbooks.unbindConfirmDesc.replace("{title}", title),
@@ -912,46 +934,79 @@ export function TextbookLibraryPanel({
           <p className="mt-2 text-xs text-slate-500">{boundBannerEmptyCopy}</p>
         ) : (
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {bindings.map((binding) => (
-              <div
-                key={binding.id}
-                className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition hover:border-[var(--role-primary)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleSelectTextbookCard(binding.textbookId)}
-                  className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] rounded-lg"
+            {bindings.map((binding) => {
+              const tb = binding.textbook;
+              const fallbackFlat = binding as unknown as {
+                titleZh?: string;
+                titleEn?: string;
+                editionName?: string;
+                publisher?: string;
+                regionCode?: string;
+              };
+              const regionLabel = tb
+                ? pick(tb.regionNameZh, tb.regionNameEn)
+                : fallbackFlat.regionCode || "";
+              const schoolSystemLabel = tb?.schoolSystem
+                ? formatSchoolSystem(tb.schoolSystem)
+                : "";
+              const metaRight = [regionLabel, schoolSystemLabel].filter(Boolean).join(" · ");
+              const titleText = tb
+                ? pick(tb.titleZh, tb.titleEn)
+                : pick(
+                    fallbackFlat.titleZh || binding.subjectZh || binding.textbookId,
+                    fallbackFlat.titleEn || fallbackFlat.titleZh || binding.subjectZh || binding.textbookId,
+                  );
+              const editionLine = [
+                tb?.editionName || fallbackFlat.editionName || "",
+                tb?.publisher || fallbackFlat.publisher || "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+
+              return (
+                <div
+                  key={binding.id}
+                  className="flex flex-col justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 transition hover:border-[var(--role-primary)]"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
-                      {pick(binding.className, binding.classNameEn)}
-                    </span>
-                    <span className="text-[11px] font-medium text-slate-500">
-                      {pick(binding.textbook.regionNameZh, binding.textbook.regionNameEn)} ·{" "}
-                      {formatSchoolSystem(binding.textbook.schoolSystem)}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-sm font-semibold text-slate-900">
-                    {pick(binding.textbook.titleZh, binding.textbook.titleEn)}
-                  </p>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    {binding.textbook.editionName} · {binding.textbook.publisher}
-                  </p>
-                </button>
-                {role === "teacher" && (
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => void handleUnbind(binding)}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      {t.textbooks.unbindBtn}
-                    </button>
-                  </div>
-                )}
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectTextbookCard(binding.textbookId)}
+                    className="text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] rounded-lg"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+                        {pick(binding.className, binding.classNameEn)}
+                      </span>
+                      {metaRight && (
+                        <span className="text-[11px] font-medium text-slate-500">
+                          {metaRight}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-1.5 text-sm font-semibold text-slate-900">
+                      {titleText}
+                    </p>
+                    {editionLine && (
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {editionLine}
+                      </p>
+                    )}
+                  </button>
+                  {role === "teacher" && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => void handleUnbind(binding)}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {t.textbooks.unbindBtn}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1835,6 +1890,7 @@ export function TextbookLibraryPanel({
         >
           <LazyPdfAnnotatorViewer
             documentId={activeReaderDocId}
+            currentUserId={currentUserId}
             canRunOcr={role === "teacher"}
             locale={locale}
             onClose={() => setActiveReaderDocId(null)}

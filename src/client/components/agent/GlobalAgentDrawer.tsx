@@ -1,19 +1,24 @@
 import {
+  Archive,
   Bot,
   History,
   Loader2,
   Maximize2,
   MessageSquarePlus,
+  RefreshCw,
+  Settings2,
   ShieldAlert,
   Sparkles,
   StopCircle,
   User,
+  WifiOff,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { CourseItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
+import { buildDynamicQuickPrompts } from "../../lib/agent-prompts";
 import { isRunActiveStatus } from "../../lib/agent-store";
 import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
@@ -48,7 +53,7 @@ export function GlobalAgentDrawer({
   studentCourses = [],
   studentAssignments = [],
 }: GlobalAgentDrawerProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const {
     role,
     drawerOpen,
@@ -57,6 +62,8 @@ export function GlobalAgentDrawer({
     activeSessionId,
     runs,
     stepsByRunId,
+    streamingDraftByRunId,
+    connectionStateByRunId,
     pendingActions,
     runningCount,
     pendingActionCount,
@@ -79,8 +86,11 @@ export function GlobalAgentDrawer({
     closeDrawer,
     sendMessage,
     cancelRun,
+    reconnectRun,
     selectSession,
+    archiveSession,
     startNewSession,
+    openAISettings,
     confirmAction,
     cancelAction,
     clearRestoredNotice,
@@ -201,6 +211,15 @@ export function GlobalAgentDrawer({
     }
   }, [drawerOpen, focusedActionId, focusedRunId, runs.length, pendingActions.length]);
 
+  const quickPrompts = useMemo(
+    () =>
+      buildDynamicQuickPrompts(role, agentContext, locale, [
+        t.ai.quickPromptStudent1,
+        t.ai.quickPromptStudent2,
+      ]),
+    [role, agentContext, locale, t.ai.quickPromptStudent1, t.ai.quickPromptStudent2],
+  );
+
   if (!drawerOpen) return null;
 
   const drawerSubtitle =
@@ -216,13 +235,6 @@ export function GlobalAgentDrawer({
       : role === "student"
         ? t.ai.chatPlaceholderStudent
         : t.ai.chatPlaceholderParent;
-
-  const quickPrompts =
-    role === "teacher"
-      ? [t.ai.quickPromptTeacher1, t.ai.quickPromptTeacher2]
-      : role === "student"
-        ? [t.ai.quickPromptStudent1, t.ai.quickPromptStudent2]
-        : [t.ai.quickPromptParent1, t.ai.quickPromptParent2];
 
   const handleSubmit = () => {
     void sendMessage().then(() => scrollToBottom("smooth"));
@@ -289,6 +301,18 @@ export function GlobalAgentDrawer({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {openAISettings && (
+              <button
+                type="button"
+                data-testid="agent-drawer-ai-settings-btn"
+                onClick={openAISettings}
+                title={t.agent.aiSettingsShortcut}
+                aria-label={t.agent.aiSettingsShortcut}
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <Settings2 className="h-4 w-4" />
+              </button>
+            )}
             {drawerMode === "agent" && (
               <>
                 <button
@@ -395,24 +419,41 @@ export function GlobalAgentDrawer({
                 {sessions.map((s) => {
                   const active = s.id === activeSessionId;
                   return (
-                    <button
+                    <div
                       key={s.id}
-                      type="button"
-                      onClick={() => {
-                        void selectSession(s.id);
-                        setShowSessionsMenu(false);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs transition ${
+                      className={`flex items-center gap-1 rounded-xl transition ${
                         active
                           ? "bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
                           : "bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                       }`}
                     >
-                      <span className="truncate">{s.title}</span>
-                      <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
-                        {new Date(s.updatedAt).toLocaleDateString()}
-                      </span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void selectSession(s.id);
+                          setShowSessionsMenu(false);
+                        }}
+                        className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left text-xs"
+                      >
+                        <span className="truncate">{s.title}</span>
+                        <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
+                          {new Date(s.updatedAt).toLocaleDateString()}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`archive-session-${s.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void archiveSession(s.id);
+                        }}
+                        title={t.agent.archiveSessionBtn}
+                        aria-label={t.agent.archiveSessionBtn}
+                        className="mr-1.5 shrink-0 rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-black/5 hover:text-rose-600"
+                      >
+                        <Archive className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -526,6 +567,8 @@ export function GlobalAgentDrawer({
                     const runSteps = stepsByRunId[run.id] ?? [];
                     const runActions = pendingActions.filter((a) => a.runId === run.id);
                     const isActive = isRunActiveStatus(run.status);
+                    const streamingDraft = streamingDraftByRunId[run.id] ?? "";
+                    const connState = connectionStateByRunId[run.id] ?? "idle";
 
                     return (
                       <div
@@ -586,10 +629,21 @@ export function GlobalAgentDrawer({
                               <AgentResultCardView cards={run.resultCards} />
                             )}
 
-                            {/* Final Assistant Output */}
+                            {/* Final Assistant Output or Live Streaming Draft */}
                             {run.finalOutput ? (
                               <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm">
                                 <RichContentRenderer content={run.finalOutput} />
+                              </div>
+                            ) : isActive && streamingDraft ? (
+                              <div
+                                data-testid={`agent-streaming-draft-${run.id}`}
+                                className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm"
+                              >
+                                <p className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium text-[var(--role-primary)]">
+                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                  <span>{t.agent.streamingLabel}</span>
+                                </p>
+                                <RichContentRenderer content={streamingDraft} />
                               </div>
                             ) : isActive ? (
                               <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
@@ -598,6 +652,44 @@ export function GlobalAgentDrawer({
                                 {run.errorMessage}
                               </div>
                             ) : null}
+
+                            {/* SSE Reconnecting / Disconnected Recovery Banner */}
+                            {isActive &&
+                              (connState === "reconnecting" || connState === "disconnected") && (
+                                <div
+                                  data-testid={`agent-conn-banner-${run.id}`}
+                                  data-conn-state={connState}
+                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                                    connState === "disconnected"
+                                      ? "border-rose-200 bg-rose-50 text-rose-800"
+                                      : "border-amber-200 bg-amber-50 text-amber-800"
+                                  }`}
+                                >
+                                  <span className="inline-flex items-center gap-1.5 font-medium">
+                                    {connState === "disconnected" ? (
+                                      <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                                    ) : (
+                                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                                    )}
+                                    <span>
+                                      {connState === "disconnected"
+                                        ? t.agent.disconnectedBanner
+                                        : t.agent.reconnectingBanner}
+                                    </span>
+                                  </span>
+                                  {connState === "disconnected" && (
+                                    <button
+                                      type="button"
+                                      data-testid={`agent-reconnect-btn-${run.id}`}
+                                      onClick={() => reconnectRun(run.id)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-700"
+                                    >
+                                      <RefreshCw className="h-3 w-3" />
+                                      <span>{t.agent.reconnectBtn}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              )}
 
                             {isActive && (
                               <div className="flex justify-end">

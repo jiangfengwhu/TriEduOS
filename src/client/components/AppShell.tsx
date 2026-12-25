@@ -597,19 +597,18 @@ export function AppShell({
               />
             )}
 
-            {role === "teacher" && (
-              <button
-                type="button"
-                onClick={onOpenAIModal}
-                title={t.ai.friendlyEngineName}
-                aria-label={t.ai.friendlyEngineName}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
-              >
-                {providerIsReady && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
-                <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                <span className="hidden md:inline">{t.ai.friendlyEngineName}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              data-testid="topbar-ai-settings-btn"
+              onClick={onOpenAIModal}
+              title={t.ai.friendlyEngineName}
+              aria-label={t.ai.friendlyEngineName}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
+            >
+              {providerIsReady && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
+              <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+              <span className="hidden md:inline">{t.ai.friendlyEngineName}</span>
+            </button>
 
             {/* Tablet Top-Bar Compact Theme Cycle Button (Mobile < sm uses drawer) */}
             <button

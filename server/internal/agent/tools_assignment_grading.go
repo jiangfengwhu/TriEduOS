@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"sort"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -13,6 +15,8 @@ import (
 func AssignmentGradingTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		listClassAssignmentsTool(),
+		listAssignmentSubmissionsTool(),
+		getClassGradebookAnalyticsTool(),
 		createClassAssignmentTool(),
 		gradeAssignmentSubmissionTool(),
 		remindMissingSubmissionsTool(),
@@ -481,6 +485,315 @@ func remindMissingSubmissionsTool() *ToolDefinition {
 					{Label: "已提醒跳过", Value: skipped},
 				},
 				Data: res,
+			}, nil
+		},
+	}
+}
+
+func listAssignmentSubmissionsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_assignment_submissions",
+		Description:  "查询指定作业下所有学生的提交状态、得分与 submissionId，便于后续定向批改或催交。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"assignmentId"},
+			Properties: map[string]*JSONSchema{
+				"assignmentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业 ID"},
+				"status":       {Type: "string", Enum: []any{"pending", "submitted", "graded", "returned"}, Description: "可选，按提交状态筛选"},
+				"limit":        {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if execCtx.Services == nil || execCtx.Services.Pool == nil {
+				return nil
+			}
+			asgID := strArg(args, "assignmentId")
+			var classID, schoolID string
+			err := execCtx.Services.Pool.QueryRow(ctx, `
+				SELECT a.class_id, gc.school_id
+				FROM assignments a
+				JOIN grades_classes gc ON gc.id = a.class_id
+				WHERE a.id = $1 LIMIT 1`, asgID).Scan(&classID, &schoolID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Assignment %q was not found`, asgID))
+				}
+				return err
+			}
+			if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`assignment %q`, asgID)); err != nil {
+				return err
+			}
+			return AssertTeacherOwnsClass(ctx, execCtx, classID)
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			asgID := strArg(args, "assignmentId")
+			statusFilter := strArg(args, "status")
+			limit := intArg(args, "limit", execCtx.MaxListItems)
+			if limit > execCtx.MaxListItems {
+				limit = execCtx.MaxListItems
+			}
+
+			res, err := execCtx.Services.AssignmentSvc.ListAssignmentSubmissions(ctx, execCtx.User, asgID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			rawSubs, _ := toAnySlice(res["submissions"])
+			pendingCount, submittedCount, gradedCount, returnedCount := 0, 0, 0, 0
+			filtered := make([]map[string]any, 0, len(rawSubs))
+			mapped := make([]ResultCardItem, 0, len(rawSubs))
+			for _, item := range rawSubs {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				st := mapStr(m, "status")
+				switch st {
+				case "graded":
+					gradedCount++
+				case "submitted":
+					submittedCount++
+				case "returned":
+					returnedCount++
+				default:
+					pendingCount++
+				}
+				if statusFilter != "" && st != statusFilter {
+					continue
+				}
+				subID := mapStr(m, "id")
+				stuID := mapStr(m, "studentId")
+				stuName := mapStr(m, "studentName")
+				if stuName == "" {
+					stuName = stuID
+				}
+				scoreText := "未评分"
+				if sc, ok := toFloat64(m["score"]); ok {
+					scoreText = fmt.Sprintf("%.1f 分", sc)
+				}
+				filtered = append(filtered, map[string]any{
+					"submissionId": subID,
+					"studentId":    stuID,
+					"studentName":  stuName,
+					"status":       st,
+					"score":        m["score"],
+					"submittedAt":  m["submittedAt"],
+				})
+				mapped = append(mapped, ResultCardItem{
+					ID:       subID,
+					Title:    stuName,
+					Subtitle: fmt.Sprintf("状态 %s · %s · submissionId=%s", st, scoreText, subID),
+					Badge:    st,
+					Meta:     map[string]any{"submissionId": subID, "studentId": stuID, "score": m["score"]},
+				})
+			}
+
+			items, total, truncated := TruncateItems(mapped, limit)
+			tCopy := total
+			var sliceSubs []map[string]any
+			if len(filtered) > limit {
+				sliceSubs = filtered[:limit]
+			} else {
+				sliceSubs = filtered
+			}
+			pendingTone := "success"
+			if pendingCount > 0 {
+				pendingTone = "warning"
+			}
+			return ToolHandlerResult{
+				CardType: "submission_list",
+				Title:    "作业提交明细",
+				Summary:  fmt.Sprintf("作业 %s 共匹配 %d 条提交记录（已批改 %d / 待批改 %d / 待订正 %d / 未交 %d）。", asgID, total, gradedCount, submittedCount, returnedCount, pendingCount),
+				Metrics: []ResultCardMetric{
+					{Label: "已批改", Value: gradedCount, Tone: "success"},
+					{Label: "待批改", Value: submittedCount},
+					{Label: "未提交", Value: pendingCount, Tone: pendingTone},
+					{Label: "待订正", Value: returnedCount},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data: map[string]any{
+					"assignmentId": asgID,
+					"submissions":  sliceSubs,
+					"counts": map[string]int{
+						"graded":    gradedCount,
+						"submitted": submittedCount,
+						"pending":   pendingCount,
+						"returned":  returnedCount,
+					},
+				},
+			}, nil
+		},
+	}
+}
+
+func getClassGradebookAnalyticsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "get_class_gradebook_analytics",
+		Description:  "查询班级成绩册的多维统计分析，包括平均分、中位数、及格率、分数段分布与预警学生名单。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"classId"},
+			Properties: map[string]*JSONSchema{
+				"classId":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
+				"warningThreshold": {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(100), Description: "预警分数线（百分制，默认 60）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			return AssertTeacherOwnsClass(ctx, execCtx, strArg(args, "classId"))
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			classID := strArg(args, "classId")
+			warningThreshold := 60.0
+			if th, ok := floatArg(args, "warningThreshold"); ok && th >= 0 && th <= 100 {
+				warningThreshold = th
+			}
+
+			gb, err := execCtx.Services.AssignmentSvc.GetClassGradebook(ctx, execCtx.User, classID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			className := mapStr(gb, "className")
+			if className == "" {
+				className = classID
+			}
+			totalStudents := mapInt(gb, "totalStudents")
+			overallCompletion, _ := toFloat64(gb["overallCompletionRate"])
+
+			rawStudents, _ := toAnySlice(gb["students"])
+			scores := make([]float64, 0, len(rawStudents))
+			band90, band80, band60, bandLow := 0, 0, 0, 0
+			atRiskItems := make([]ResultCardItem, 0)
+			atRiskData := make([]map[string]any, 0)
+
+			for _, rs := range rawStudents {
+				m, ok := rs.(map[string]any)
+				if !ok {
+					continue
+				}
+				var avg float64
+				var hasScore bool
+				if v, ok := toFloat64(m["weightedAveragePercent"]); ok {
+					avg, hasScore = v, true
+				} else if v, ok := toFloat64(m["averagePercent"]); ok {
+					avg, hasScore = v, true
+				}
+				if !hasScore {
+					continue
+				}
+				scores = append(scores, avg)
+				switch {
+				case avg >= 90:
+					band90++
+				case avg >= 80:
+					band80++
+				case avg >= 60:
+					band60++
+				default:
+					bandLow++
+				}
+				if avg < warningThreshold {
+					stuID := mapStr(m, "studentId")
+					stuName := mapStr(m, "displayName")
+					if stuName == "" {
+						stuName = stuID
+					}
+					atRiskData = append(atRiskData, map[string]any{
+						"studentId":   stuID,
+						"displayName": stuName,
+						"average":     math.Round(avg*10) / 10,
+						"trend":       mapStr(m, "trend"),
+					})
+					atRiskItems = append(atRiskItems, ResultCardItem{
+						ID:       stuID,
+						Title:    stuName,
+						Subtitle: fmt.Sprintf("均分 %.1f%% · 趋势 %s", avg, mapStr(m, "trend")),
+						Badge:    "需关注",
+						Meta:     map[string]any{"studentId": stuID, "average": avg},
+					})
+				}
+			}
+
+			sort.Float64s(scores)
+			avgVal := 0.0
+			medianVal := 0.0
+			passRate := 0.0
+			if len(scores) > 0 {
+				sum := 0.0
+				passCount := 0
+				for _, sc := range scores {
+					sum += sc
+					if sc >= 60.0 {
+						passCount++
+					}
+				}
+				avgVal = math.Round((sum/float64(len(scores)))*10) / 10
+				mid := len(scores) / 2
+				if len(scores)%2 == 0 {
+					medianVal = math.Round(((scores[mid-1]+scores[mid])/2.0)*10) / 10
+				} else {
+					medianVal = math.Round(scores[mid]*10) / 10
+				}
+				passRate = math.Round((float64(passCount)/float64(len(scores)))*1000) / 10
+			}
+
+			items, totalRisk, truncated := TruncateItems(atRiskItems, execCtx.MaxListItems)
+			tCopy := totalRisk
+
+			passTone := "success"
+			if passRate < 60 {
+				passTone = "danger"
+			} else if passRate < 80 {
+				passTone = "warning"
+			}
+			riskTone := "success"
+			if totalRisk > 0 {
+				riskTone = "warning"
+			}
+
+			bands := map[string]int{
+				"90+":   band90,
+				"80-89": band80,
+				"60-79": band60,
+				"<60":   bandLow,
+			}
+
+			return ToolHandlerResult{
+				CardType: "gradebook_analytics",
+				Title:    fmt.Sprintf("%s 成绩分析", className),
+				Summary:  fmt.Sprintf("%s 共 %d 名学生（已评 %d 人）：平均分 %.1f%%，中位数 %.1f%%，及格率 %.1f%%，低于 %.0f 分预警学生 %d 人。", className, totalStudents, len(scores), avgVal, medianVal, passRate, warningThreshold, totalRisk),
+				Metrics: []ResultCardMetric{
+					{Label: "班级均分", Value: avgVal, Unit: "%"},
+					{Label: "中位数", Value: medianVal, Unit: "%"},
+					{Label: "及格率", Value: passRate, Unit: "%", Tone: passTone},
+					{Label: "预警学生", Value: totalRisk, Unit: "人", Tone: riskTone},
+					{Label: "作业完成率", Value: overallCompletion, Unit: "%"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data: map[string]any{
+					"classId":          classID,
+					"className":        className,
+					"totalStudents":    totalStudents,
+					"evaluatedCount":   len(scores),
+					"averagePercent":   avgVal,
+					"medianPercent":    medianVal,
+					"passRatePercent":  passRate,
+					"scoreBands":       bands,
+					"atRiskStudents":   atRiskData,
+					"weakPoints":       gb["weakPoints"],
+					"warningThreshold": warningThreshold,
+				},
 			}, nil
 		},
 	}

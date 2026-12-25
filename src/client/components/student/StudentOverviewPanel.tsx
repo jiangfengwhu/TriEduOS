@@ -203,8 +203,8 @@ export function StudentOverviewPanel({
             <div>
               <p className="text-sm font-bold text-[var(--ink-primary)]">
                 {locale === "en"
-                  ? `${dueMistakeCount} mistake(s) due for FSRS spaced review today`
-                  : `今日有 ${dueMistakeCount} 道到期错题待 FSRS 间隔复习`}
+                  ? `${dueMistakeCount} mistake(s) due for smart spaced review today`
+                  : `今日有 ${dueMistakeCount} 道到期错题待智能间隔复习`}
               </p>
               <p className="text-xs text-[var(--ink-secondary)]">
                 {locale === "en"

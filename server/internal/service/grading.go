@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -352,7 +353,24 @@ type AutoObjectiveSummary struct {
 	TotalObjective int                           `json:"totalObjective"`
 	TotalQuestions int                           `json:"totalQuestions"`
 	AllObjective   bool                          `json:"allObjective"`
+	BKTRecorded    bool                          `json:"bktRecorded,omitempty"`
 	Items          []AutoObjectiveQuestionResult `json:"items"`
+}
+
+// ShouldRecordQuizBKT ensures objective quiz BKT write-back is idempotent across retries/resubmissions.
+// It returns true on first objective grading or after a teacher returns a submission for revision.
+func ShouldRecordQuizBKT(prevStatus string, prevAutoSummaryJSON *string) bool {
+	if prevStatus == "returned" {
+		return true
+	}
+	if prevAutoSummaryJSON == nil || strings.TrimSpace(*prevAutoSummaryJSON) == "" {
+		return true
+	}
+	var prev AutoObjectiveSummary
+	if err := json.Unmarshal([]byte(*prevAutoSummaryJSON), &prev); err != nil {
+		return true
+	}
+	return !prev.BKTRecorded
 }
 
 // ObjectiveEvalResult holds the complete outcome of evaluating objective questions on submission.

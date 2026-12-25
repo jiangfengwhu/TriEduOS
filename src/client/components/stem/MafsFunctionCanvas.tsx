@@ -1,6 +1,7 @@
 import "mafs/core.css";
 import { Coordinates, Mafs, Plot, Point, Theme, useMovablePoint, Vector } from "mafs";
 import { useMemo } from "react";
+import { useI18n } from "../../i18n/context";
 import { compileSafeMathExpression } from "../../lib/math-expression";
 
 export interface MafsCanvasConfig {
@@ -46,6 +47,8 @@ function resolveColor(c?: string, fallback = Theme.blue): string {
 }
 
 export default function MafsFunctionCanvas({ config }: { config: MafsCanvasConfig }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const initialPt = config.movablePoint?.initial ?? [1, 1];
   const movable = useMovablePoint(initialPt, { color: Theme.pink });
 
@@ -96,20 +99,20 @@ export default function MafsFunctionCanvas({ config }: { config: MafsCanvasConfi
   const height = Math.min(460, Math.max(220, config.height ?? 300));
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-indigo-200/80 bg-white shadow-2xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-indigo-50/50 px-3.5 py-2 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-indigo-900">
+    <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-info-border)] bg-[var(--surface-card)] shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-info-bg)] px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-2 font-semibold text-[var(--tone-info-ink)]">
           <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            Mafs
+            {isEn ? "Function Lab" : "函数图像"}
           </span>
-          <span>{config.title || "交互式函数坐标系"}</span>
+          <span>{config.title || (isEn ? "Interactive Function Grapher" : "交互式函数坐标系")}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600 tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
           <span>
-            控制点 P({mx.toFixed(2)}, {my.toFixed(2)})
+            {isEn ? "Control Point" : "控制点"} P({mx.toFixed(2)}, {my.toFixed(2)})
           </span>
           {Number.isFinite(firstY) && (
-            <span className="rounded bg-white px-1.5 py-0.5 text-indigo-700">
+            <span className="rounded bg-[var(--surface-card)] px-1.5 py-0.5 text-[var(--tone-info-ink)]">
               f({mx.toFixed(2)}) = {firstY.toFixed(2)}
             </span>
           )}
@@ -159,11 +162,15 @@ export default function MafsFunctionCanvas({ config }: { config: MafsCanvasConfi
         </Mafs>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-3.5 py-1.5 text-[11px] text-slate-500">
-        <span>拖动粉色控制点可实时观察函数与坐标变化</span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-1.5 text-[11px] text-[var(--ink-secondary)]">
+        <span>
+          {isEn
+            ? "Drag the pink control point to observe live function & coordinate changes"
+            : "拖动粉色控制点可实时观察函数与坐标变化"}
+        </span>
         <div className="flex flex-wrap gap-2">
           {compiledFunctions.map((fn, idx) => (
-            <span key={idx} className="font-mono text-slate-700">
+            <span key={idx} className="font-mono text-[var(--ink-primary)]">
               {fn.label || `y = ${fn.expr}`}
             </span>
           ))}

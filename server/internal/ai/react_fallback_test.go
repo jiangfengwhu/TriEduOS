@@ -185,3 +185,89 @@ func TestChatWithTools_AutomaticReActFallbackOnUnsupportedUpstream(t *testing.T)
 		t.Fatalf("expected 2 ReAct upstream calls (plan + summarize), got %d", reactCalls.Load())
 	}
 }
+
+func TestBuildMockReactPlanWithContext_AutoFillsIDsAndNoDebugPrefix(t *testing.T) {
+	tools := []ToolDefinition{
+		{
+			Name:        "get_class_gradebook_analytics",
+			Description: "查询班级成绩分析",
+			Parameters: ToolParameterSchema{
+				Type:     "object",
+				Required: []string{"classId"},
+				Properties: map[string]map[string]any{
+					"classId": {"type": "string"},
+				},
+			},
+		},
+	}
+
+	parsed := BuildMockReactPlanWithContext(
+		[]Message{{Role: "user", Content: "帮我分析一下当前班级的成绩"}},
+		tools,
+		nil,
+		"zh-CN",
+		&AgentContextPayload{
+			Role:    "teacher",
+			ClassID: "cls-math-8a",
+		},
+	)
+	if parsed.FinishReason != "tool_calls" || len(parsed.ToolCalls) != 1 {
+		t.Fatalf("expected tool_call plan, got %+v", parsed)
+	}
+	if parsed.ToolCalls[0].Arguments["classId"] != "cls-math-8a" {
+		t.Fatalf("expected auto-filled classId=cls-math-8a, got %+v", parsed.ToolCalls[0].Arguments)
+	}
+
+	// After tool execution, summary must not contain debug prefix
+	summary := BuildMockReactPlanWithContext(
+		[]Message{
+			{Role: "user", Content: "帮我分析一下当前班级的成绩"},
+			{Role: "tool", ToolName: "get_class_gradebook_analytics", Content: "平均分 84.5%"},
+		},
+		tools,
+		nil,
+		"zh-CN",
+		nil,
+	)
+	if strings.Contains(summary.Reply, "[TriEduOS Local ReAct Summary]") || strings.Contains(summary.Reply, "【TriEduOS 本地 ReAct 规划总结】") {
+		t.Fatalf("summary must not contain internal debug prefix: %q", summary.Reply)
+	}
+}
+
+func TestInjectK12SystemPrompt_ParentLowAnxietyCompanion(t *testing.T) {
+	msgs := injectK12SystemPrompt(
+		[]Message{{Role: "user", Content: "孩子数学成绩退步了怎么办"}},
+		"parent",
+		"zh-CN",
+	)
+	if len(msgs) < 2 || msgs[0].Role != "system" {
+		t.Fatalf("expected system prompt injected first, got %+v", msgs)
+	}
+	sys := msgs[0].Content
+	if !strings.Contains(sys, "low-anxiety") || !strings.Contains(sys, "10-15") || !strings.Contains(sys, "NEVER give away") {
+		t.Fatalf("expected parent system prompt to include low-anxiety, 10-15 min companion guidance, and no direct answers rule, got %q", sys)
+	}
+}
+
+func TestChatWithToolsStream_EmitsIncrementalDeltas(t *testing.T) {
+	reg := NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	var deltas []string
+	resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
+		Provider: ProviderMock,
+		Locale:   "zh-CN",
+		Role:     "parent",
+		Messages: []Message{{Role: "user", Content: "如何陪孩子复习分数加减法？"}},
+	}, nil, func(delta string, _ StreamDeltaMeta) {
+		deltas = append(deltas, delta)
+	})
+	if err != nil {
+		t.Fatalf("ChatWithToolsStream failed: %v", err)
+	}
+	if len(deltas) == 0 {
+		t.Fatalf("expected at least one streamed delta chunk")
+	}
+	joined := strings.Join(deltas, "")
+	if joined != resp.Reply {
+		t.Fatalf("expected joined deltas (%q) to equal final reply (%q)", joined, resp.Reply)
+	}
+}

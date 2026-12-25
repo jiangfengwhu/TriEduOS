@@ -54,6 +54,10 @@ export function StudentWorkspace({
   const [hubError, setHubError] = useState<string | null>(null);
   const [tutorLaunchContext, setTutorLaunchContext] = useState<TutorLaunchContext | null>(null);
   const [targetAssignmentId, setTargetAssignmentId] = useState<string | null>(null);
+  const [targetTextbookSelection, setTargetTextbookSelection] = useState<{
+    textbookId?: string | null;
+    subjectCode?: string | null;
+  } | null>(null);
   const [targetMistakeViewMode, setTargetMistakeViewMode] = useState<"all" | "due" | undefined>(
     undefined,
   );
@@ -422,6 +426,10 @@ export function StudentWorkspace({
       {activeTab === "textbooks" && (
         <TextbookLibraryPanel
           role="student"
+          currentUserId={dashboard.currentUser.id}
+          initialTextbookId={targetTextbookSelection?.textbookId}
+          initialSubjectCode={targetTextbookSelection?.subjectCode}
+          onConsumeInitialSelection={() => setTargetTextbookSelection(null)}
           onStartTutor={({ textbook, chapter, knowledgePoint }) => {
             const tbTitle = pick(textbook.titleZh, textbook.titleEn);
             const chTitle = pick(chapter.titleZh, chapter.titleEn);
@@ -476,7 +484,15 @@ export function StudentWorkspace({
         />
       )}
 
-      {activeTab === "progress" && <StudentProgressPanel />}
+      {activeTab === "progress" && (
+        <StudentProgressPanel
+          onOpenTextbookChapter={({ textbookId, subjectCode }) => {
+            setTargetTextbookSelection({ textbookId, subjectCode });
+            onChangeTab?.("textbooks");
+          }}
+          onStartTutor={handleStartTutor}
+        />
+      )}
       </ErrorBoundary>
     </div>
   );

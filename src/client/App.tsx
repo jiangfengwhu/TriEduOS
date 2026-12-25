@@ -490,6 +490,7 @@ function TriEduOSAppInner() {
       aiSettings={aiSettings}
       onChangeTab={setActiveTab}
       onSelectChild={(studentId) => setSelectedChildId(studentId)}
+      onOpenAISettings={() => setAIModalOpen(true)}
     >
       <AppShell
         authUser={authUser}
@@ -596,7 +597,7 @@ function TriEduOSAppInner() {
         </ErrorBoundary>
       ) : null}
 
-      {role === "teacher" && aiModalOpen && (
+      {aiModalOpen && (
         <Suspense fallback={null}>
           <LazyAIProviderModal
             open={aiModalOpen}

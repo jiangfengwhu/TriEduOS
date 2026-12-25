@@ -4,17 +4,21 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
-func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
+func TestNewDefaultToolRegistry_HasAll27Tools(t *testing.T) {
 	reg := NewDefaultToolRegistry()
 	all := reg.ListAll()
 	expected := []string{
 		"get_timetable",
+		"list_pending_leaves_and_announcements",
 		"publish_announcement",
 		"remind_unread_parents",
 		"list_class_assignments",
+		"list_assignment_submissions",
+		"get_class_gradebook_analytics",
 		"create_class_assignment",
 		"grade_assignment_submission",
 		"remind_missing_submissions",
@@ -28,15 +32,17 @@ func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
 		"generate_weak_point_practice",
 		"add_student_mistake",
 		"get_child_companion_overview",
+		"list_class_students_and_parents",
 		"send_home_school_message",
 		"list_and_ack_notifications",
 		"query_student_knowledge_graph",
 		"search_textbook_curriculum",
 		"search_courseware_documents",
+		"create_and_save_lesson_plan",
 	}
 
-	if len(all) != 22 {
-		t.Fatalf("expected 22 registered tools, got %d", len(all))
+	if len(all) != 27 {
+		t.Fatalf("expected 27 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
@@ -47,6 +53,7 @@ func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
 	// Verify student-only tools are NOT visible to teacher or parent, and add_student_mistake requires HITL confirmation.
 	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
 	parent := &auth.AuthUser{ID: "p-1", Role: "parent", SchoolID: "sch-1"}
+	student := &auth.AuthUser{ID: "s-1", Role: "student", SchoolID: "sch-1"}
 	studentOnly := map[string]bool{
 		"start_or_resume_socratic_tutor": true,
 		"generate_weak_point_practice":   true,
@@ -59,6 +66,44 @@ func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
 			}
 		}
 	}
+
+	// Verify 5 new teacher tools are visible to teacher/admin and NOT visible to student/parent
+	newTeacherTools := map[string]bool{
+		"list_class_students_and_parents":       true,
+		"list_assignment_submissions":           true,
+		"list_pending_leaves_and_announcements": true,
+		"create_and_save_lesson_plan":           true,
+		"get_class_gradebook_analytics":         true,
+	}
+	teacherVisible := map[string]bool{}
+	for _, vt := range reg.ListToolsForUser(teacher) {
+		teacherVisible[vt.Name] = true
+	}
+	for name := range newTeacherTools {
+		if !teacherVisible[name] {
+			t.Fatalf("expected teacher to see new tool %q", name)
+		}
+	}
+	for _, u := range []*auth.AuthUser{student, parent} {
+		for _, vt := range reg.ListToolsForUser(u) {
+			if newTeacherTools[vt.Name] {
+				t.Fatalf("role %s must not see teacher tool %q", u.Role, vt.Name)
+			}
+		}
+	}
+
+	// Verify create_and_save_lesson_plan requires HITL confirmation
+	lpPolicy := EvaluateHitlPolicy(reg.Get("create_and_save_lesson_plan"), map[string]any{
+		"subject": "数学",
+		"topic":   "一次函数与图像",
+	})
+	if !lpPolicy.RequiresConfirmation || lpPolicy.EffectiveRiskLevel != RiskWrite {
+		t.Fatalf("expected create_and_save_lesson_plan to require write confirmation, got %+v", lpPolicy)
+	}
+	if len(lpPolicy.EditableFields) == 0 {
+		t.Fatalf("expected create_and_save_lesson_plan to expose editable fields")
+	}
+
 	addPolicy := EvaluateHitlPolicy(reg.Get("add_student_mistake"), map[string]any{
 		"subject":        "数学",
 		"knowledgePoint": "二次函数",
@@ -66,6 +111,41 @@ func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
 	})
 	if !addPolicy.RequiresConfirmation || addPolicy.EffectiveRiskLevel != RiskWrite {
 		t.Fatalf("expected add_student_mistake to require write confirmation, got %+v", addPolicy)
+	}
+}
+
+func TestEnrichToolArgsFromContext(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
+	parent := &auth.AuthUser{ID: "p-1", Role: "parent", SchoolID: "sch-1"}
+
+	// Auto-fill classId for teacher tool from AgentContext
+	gbTool := reg.Get("get_class_gradebook_analytics")
+	enriched, _ := enrichToolArgsFromContext(gbTool, map[string]any{}, &ai.AgentContextPayload{
+		Role:    "teacher",
+		ClassID: "cls-8a",
+	}, teacher).(map[string]any)
+	if enriched["classId"] != "cls-8a" {
+		t.Fatalf("expected classId=cls-8a from AgentContext, got %+v", enriched)
+	}
+
+	// Do not overwrite explicit classId
+	explicit, _ := enrichToolArgsFromContext(gbTool, map[string]any{"classId": "cls-9b"}, &ai.AgentContextPayload{
+		Role:    "teacher",
+		ClassID: "cls-8a",
+	}, teacher).(map[string]any)
+	if explicit["classId"] != "cls-9b" {
+		t.Fatalf("expected explicit classId=cls-9b to be preserved, got %+v", explicit)
+	}
+
+	// Auto-fill studentId for parent tool from AgentContext
+	compTool := reg.Get("get_child_companion_overview")
+	pEnriched, _ := enrichToolArgsFromContext(compTool, map[string]any{}, &ai.AgentContextPayload{
+		Role:      "parent",
+		StudentID: "stu-child-1",
+	}, parent).(map[string]any)
+	if pEnriched["studentId"] != "stu-child-1" {
+		t.Fatalf("expected studentId=stu-child-1 from AgentContext, got %+v", pEnriched)
 	}
 }
 

@@ -1963,12 +1963,14 @@ export interface KnowledgeGraphNode {
   nameEn: string;
   stage: K12Stage;
   gradeLevel: number;
+  textbookId?: string | null;
+  chapterId?: string | null;
   difficulty: MistakeDifficulty;
   description: string;
   pKnow: number;
   attempts: number;
   correctCount: number;
-  mistakeCount: number;
+  mistakeCount?: number;
   masteryBand: "mastered" | "developing" | "weak";
 }
 
@@ -1983,7 +1985,14 @@ export interface KnowledgeGraphEdge {
 export interface KnowledgeGraphResponse {
   nodes: KnowledgeGraphNode[];
   edges: KnowledgeGraphEdge[];
-  weakRootCauses: Record<string, string[]>;
+  weakPrerequisites?: Record<string, string[]>;
+  weakRootCauses?: Record<string, string[]>;
+  summary?: {
+    totalNodes: number;
+    mastered: number;
+    developing: number;
+    weak: number;
+  };
 }
 
 export interface OerSourceItem {
@@ -2012,6 +2021,30 @@ export interface OerQuestionItem {
   knowledgePointRoutes: string[];
   knowledgeNodeId: string | null;
   locale: Locale;
+}
+
+export interface AttemptOerQuestionRequest {
+  answer: string;
+  symbolicMatched?: boolean;
+}
+
+export interface AttemptOerQuestionResponse {
+  questionId: string;
+  isCorrect: boolean;
+  answerKey: string;
+  explanation: string;
+  knowledgeNodeId?: string;
+  pKnow?: number;
+  masteryBand?: "mastered" | "developing" | "weak";
+  attempts?: number;
+  correctCount?: number;
+  mastery?: {
+    nodeId: string;
+    pKnow: number;
+    masteryBand: "mastered" | "developing" | "weak";
+    attempts: number;
+    correctCount: number;
+  };
 }
 
 export interface ImportOerSourceRequest {
@@ -2205,11 +2238,15 @@ export interface DocumentChunkItem {
   createdAt: string;
 }
 
-export interface DocumentAnnotationRect {
+export interface DocumentAnnotationRectBox {
   x: number;
   y: number;
   width: number;
   height: number;
+}
+
+export interface DocumentAnnotationRect extends DocumentAnnotationRectBox {
+  rects?: DocumentAnnotationRectBox[];
 }
 
 export interface TextbookAnnotationItem {
@@ -2218,6 +2255,7 @@ export interface TextbookAnnotationItem {
   schoolId: string;
   userId: string;
   authorName?: string;
+  userName?: string;
   pageNumber: number;
   highlightText: string;
   noteContent: string;

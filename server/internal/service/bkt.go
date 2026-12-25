@@ -156,12 +156,19 @@ func FindWeakPrerequisites(targetNodeID string, edges []DAGEdge, masteryMap map[
 	return weak
 }
 
+// Unified mastery thresholds matching src/shared/bkt-engine.ts.
+const (
+	MasteryThresholdMastered   = 0.80
+	MasteryThresholdDeveloping = 0.55
+	WeakPrerequisiteThreshold  = 0.60
+)
+
 // ClassifyMasteryBand returns "mastered", "developing", or "weak".
 func ClassifyMasteryBand(pKnow float64) string {
-	if pKnow >= 0.75 {
+	if pKnow >= MasteryThresholdMastered {
 		return "mastered"
 	}
-	if pKnow >= 0.5 {
+	if pKnow >= MasteryThresholdDeveloping {
 		return "developing"
 	}
 	return "weak"

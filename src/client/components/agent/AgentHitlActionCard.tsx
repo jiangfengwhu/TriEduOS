@@ -17,13 +17,63 @@ interface AgentHitlActionCardProps {
   onCancel: (actionId: string, reason?: string) => Promise<boolean>;
 }
 
+const READONLY_FIELD_LABELS: Record<string, { zh: string; en: string }> = {
+  classId: { zh: "目标班级", en: "Class" },
+  studentId: { zh: "目标学生", en: "Student" },
+  submissionId: { zh: "作业提交", en: "Submission" },
+  assignmentId: { zh: "关联作业", en: "Assignment" },
+  requestId: { zh: "请假单", en: "Leave Request" },
+  announcementId: { zh: "关联公告", en: "Announcement" },
+  parentId: { zh: "目标家长", en: "Parent" },
+  teacherId: { zh: "目标教师", en: "Teacher" },
+  action: { zh: "执行方式", en: "Action" },
+  decision: { zh: "审批结果", en: "Decision" },
+  leaveType: { zh: "请假类型", en: "Leave Type" },
+  priority: { zh: "优先级", en: "Priority" },
+  audience: { zh: "受众范围", en: "Audience" },
+  textbookId: { zh: "关联教材", en: "Textbook" },
+  chapterId: { zh: "关联章节", en: "Chapter" },
+};
+
+function formatReadonlyValue(val: unknown, isEn: boolean): string {
+  if (typeof val === "boolean") {
+    return val ? (isEn ? "Yes" : "是") : isEn ? "No" : "否";
+  }
+  if (Array.isArray(val)) {
+    return isEn ? `${val.length} items` : `共 ${val.length} 项`;
+  }
+  if (typeof val === "object" && val !== null) {
+    return isEn ? "Structured object" : "结构化数据";
+  }
+  const str = String(val);
+  const enumMap: Record<string, { zh: string; en: string }> = {
+    grade: { zh: "评分批改", en: "Grade" },
+    return: { zh: "打回订正", en: "Return for revision" },
+    approved: { zh: "批准", en: "Approved" },
+    rejected: { zh: "驳回", en: "Rejected" },
+    sick: { zh: "病假", en: "Sick leave" },
+    personal: { zh: "事假", en: "Personal leave" },
+    normal: { zh: "普通", en: "Normal" },
+    important: { zh: "重要", en: "Important" },
+    urgent: { zh: "紧急", en: "Urgent" },
+    all: { zh: "全员", en: "All" },
+    parents: { zh: "家长", en: "Parents" },
+    students: { zh: "学生", en: "Students" },
+    teachers: { zh: "教师", en: "Teachers" },
+  };
+  const mapped = enumMap[str];
+  if (mapped) return isEn ? mapped.en : mapped.zh;
+  return str.length > 40 ? `${str.slice(0, 38)}…` : str;
+}
+
 export function AgentHitlActionCard({
   action,
   highlighted = false,
   onConfirm,
   onCancel,
 }: AgentHitlActionCardProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isEn = locale === "en";
   const [draftValues, setDraftValues] = useState<Record<string, string | boolean>>(() =>
     buildInitialHitlDraftValues(action),
   );
@@ -70,7 +120,7 @@ export function AgentHitlActionCard({
     setValidationError(null);
     setSubmitting("cancel");
     try {
-      await onCancel(action.id, "用户在确认卡片中主动取消");
+      await onCancel(action.id, t.agent.hitlDefaultCancelReason);
     } finally {
       setSubmitting(null);
     }
@@ -155,22 +205,37 @@ export function AgentHitlActionCard({
         </div>
       )}
 
-      {/* Locked Read-Only Target Parameters */}
+      {/* Locked Read-Only Target Parameters (Human-Readable) */}
       {readonlyEntries.length > 0 && (
         <div className="mt-2.5">
           <p className="mb-1 text-[10px] font-semibold tracking-wide text-slate-500 uppercase">
             {t.agent.hitlReadonlyTargetLabel}
           </p>
           <div className="flex flex-wrap gap-1.5">
-            {readonlyEntries.map(([key, val]) => (
-              <span
-                key={key}
-                className="rounded-lg border border-slate-200 bg-white/90 px-2 py-0.5 font-mono text-[10px] text-slate-600"
-              >
-                {key}: {typeof val === "object" ? JSON.stringify(val) : String(val)}
-              </span>
-            ))}
+            {readonlyEntries.map(([key, val]) => {
+              const labelInfo = READONLY_FIELD_LABELS[key];
+              const label = labelInfo ? (isEn ? labelInfo.en : labelInfo.zh) : key;
+              return (
+                <span
+                  key={key}
+                  className="rounded-lg border border-slate-200 bg-white/90 px-2 py-0.5 text-[11px] text-slate-700"
+                >
+                  <span className="text-slate-500">{label}：</span>
+                  <span className="font-medium text-slate-900">
+                    {formatReadonlyValue(val, isEn)}
+                  </span>
+                </span>
+              );
+            })}
           </div>
+          <details className="mt-2 rounded-lg border border-slate-200/70 bg-white/60 px-2.5 py-1.5">
+            <summary className="cursor-pointer text-[10px] font-medium text-slate-500 hover:text-slate-700">
+              {t.agent.hitlTechnicalDetails}
+            </summary>
+            <pre className="mt-1.5 max-h-36 overflow-auto rounded bg-slate-900/95 p-2 font-mono text-[10px] leading-relaxed text-slate-100">
+              {JSON.stringify(action.paramsSnapshot, null, 2)}
+            </pre>
+          </details>
         </div>
       )}
 

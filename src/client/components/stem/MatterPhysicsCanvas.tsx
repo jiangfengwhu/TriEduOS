@@ -1,5 +1,6 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { useI18n } from "../../i18n/context";
 
 export interface MatterPhysicsConfig {
   title?: string;
@@ -10,7 +11,39 @@ export interface MatterPhysicsConfig {
   height?: number;
 }
 
+interface CanvasThemePalette {
+  bg: string;
+  grid: string;
+  staticFill: string;
+  staticStroke: string;
+  stringStroke: string;
+  anchorFill: string;
+}
+
+function readCanvasThemePalette(): CanvasThemePalette {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return {
+      bg: "#f8fafc",
+      grid: "#e2e8f0",
+      staticFill: "#cbd5e1",
+      staticStroke: "#64748b",
+      stringStroke: "#475569",
+      anchorFill: "#0f172a",
+    };
+  }
+  const style = window.getComputedStyle(document.documentElement);
+  const bg = style.getPropertyValue("--surface-card").trim() || "#f8fafc";
+  const grid = style.getPropertyValue("--chart-grid").trim() || "#e2e8f0";
+  const staticFill = style.getPropertyValue("--surface-muted").trim() || "#cbd5e1";
+  const staticStroke = style.getPropertyValue("--surface-border").trim() || "#64748b";
+  const stringStroke = style.getPropertyValue("--ink-secondary").trim() || "#475569";
+  const anchorFill = style.getPropertyValue("--ink-primary").trim() || "#0f172a";
+  return { bg, grid, staticFill, staticStroke, stringStroke, anchorFill };
+}
+
 export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsConfig }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const preset = config.preset ?? "inclined-plane";
   const [angleDeg, setAngleDeg] = useState(config.angleDeg ?? 25);
   const [friction, setFriction] = useState(config.friction ?? 0.08);
@@ -19,10 +52,24 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
   const [telemetry, setTelemetry] = useState({ speed: 0, x: 0, y: 0 });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runningRef = useRef(running);
+  const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
 
   useEffect(() => {
     runningRef.current = running;
   }, [running]);
+
+  useEffect(() => {
+    paletteRef.current = readCanvasThemePalette();
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      paletteRef.current = readCanvasThemePalette();
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "class"],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   const height = Math.min(420, Math.max(240, config.height ?? 300));
   const width = 560;
@@ -153,12 +200,13 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
         }
 
         if (ctx) {
+          const pal = paletteRef.current;
           ctx.clearRect(0, 0, width, height);
-          ctx.fillStyle = "#f8fafc";
+          ctx.fillStyle = pal.bg;
           ctx.fillRect(0, 0, width, height);
 
           // Subtle grid
-          ctx.strokeStyle = "#e2e8f0";
+          ctx.strokeStyle = pal.grid;
           ctx.lineWidth = 1;
           for (let gx = 40; gx < width; gx += 40) {
             ctx.beginPath();
@@ -175,13 +223,13 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
 
           // Draw pendulum string
           if (pendulumConstraint && pendulumConstraint.pointA && pendulumConstraint.bodyB) {
-            ctx.strokeStyle = "#475569";
+            ctx.strokeStyle = pal.stringStroke;
             ctx.lineWidth = 2;
             ctx.beginPath();
             ctx.moveTo(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y);
             ctx.lineTo(pendulumConstraint.bodyB.position.x, pendulumConstraint.bodyB.position.y);
             ctx.stroke();
-            ctx.fillStyle = "#0f172a";
+            ctx.fillStyle = pal.anchorFill;
             ctx.beginPath();
             ctx.arc(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y, 5, 0, Math.PI * 2);
             ctx.fill();
@@ -197,12 +245,12 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
             }
             ctx.closePath();
             ctx.fillStyle = body.isStatic
-              ? "#cbd5e1"
+              ? pal.staticFill
               : body.label === "ballB"
                 ? "#0ea5e9"
                 : "#4f46e5";
             ctx.fill();
-            ctx.strokeStyle = body.isStatic ? "#64748b" : "#312e81";
+            ctx.strokeStyle = body.isStatic ? pal.staticStroke : "#312e81";
             ctx.lineWidth = 1.5;
             ctx.stroke();
           }
@@ -249,33 +297,39 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
   }, [preset, angleDeg, friction, resetTick, config.gravity, height]);
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-amber-200/80 bg-white shadow-2xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-amber-50/60 px-3.5 py-2 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-amber-900">
+    <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-warning-border)] bg-[var(--surface-card)] shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-2 font-semibold text-[var(--tone-warning-ink)]">
           <span className="rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            Matter.js
+            {isEn ? "Physics Lab" : "物理仿真"}
           </span>
           <span>
             {config.title ||
               (preset === "elastic-collision"
-                ? "2D 弹性碰撞实验"
+                ? isEn
+                  ? "2D Elastic Collision Experiment"
+                  : "2D 弹性碰撞实验"
                 : preset === "pendulum"
-                  ? "单摆简谐运动仿真"
-                  : "斜面滑块受力分析仿真")}
+                  ? isEn
+                    ? "Simple Pendulum Simulation"
+                    : "单摆简谐运动仿真"
+                  : isEn
+                    ? "Inclined Plane Force Simulation"
+                    : "斜面滑块受力分析仿真")}
           </span>
         </div>
 
         <div className="flex items-center gap-1.5">
-          <span className="rounded bg-white px-2 py-0.5 font-mono text-[11px] text-slate-600 tabular-nums">
+          <span className="rounded bg-[var(--surface-card)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-secondary)] tabular-nums">
             v = {telemetry.speed} m/s
           </span>
           <button
             type="button"
             onClick={() => setRunning((r) => !r)}
-            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] hover:opacity-90"
           >
             {running ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-            <span>{running ? "暂停" : "继续"}</span>
+            <span>{running ? (isEn ? "Pause" : "暂停") : isEn ? "Resume" : "继续"}</span>
           </button>
           <button
             type="button"
@@ -283,27 +337,36 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
               setResetTick((t) => t + 1);
               setRunning(true);
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-muted)]"
           >
             <RotateCcw className="h-3 w-3" />
-            <span>重置</span>
+            <span>{isEn ? "Reset" : "重置"}</span>
           </button>
         </div>
       </div>
 
-      <div className="flex justify-center bg-slate-50/60 p-2">
+      <div className="flex justify-center bg-[var(--surface-muted)] p-2">
         <canvas
           ref={canvasRef}
           width={width}
           height={height}
-          className="max-w-full rounded-lg border border-slate-200 bg-white"
+          className="max-w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)]"
         />
       </div>
 
       {preset !== "elastic-collision" && (
-        <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px] text-slate-700">
+        <div className="flex flex-wrap items-center gap-4 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-[11px] text-[var(--ink-primary)]">
           <label className="flex items-center gap-2">
-            <span>{preset === "pendulum" ? "释放角度 θ" : "斜面倾角 θ"}:</span>
+            <span>
+              {preset === "pendulum"
+                ? isEn
+                  ? "Release Angle θ"
+                  : "释放角度 θ"
+                : isEn
+                  ? "Slope Angle θ"
+                  : "斜面倾角 θ"}
+              :
+            </span>
             <input
               type="range"
               min={5}
@@ -316,7 +379,7 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
           </label>
           {preset === "inclined-plane" && (
             <label className="flex items-center gap-2">
-              <span>动摩擦因数 μ:</span>
+              <span>{isEn ? "Friction μ" : "动摩擦因数 μ"}:</span>
               <input
                 type="range"
                 min={0}
