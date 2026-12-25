@@ -107,6 +107,23 @@ jobs:
 
           echo "skip=false" >> "${GITHUB_OUTPUT}"
 
+      - name: Checkout repository for Post-Deploy Smoke
+        if: steps.check_secrets.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js on GitHub Actions runner
+        if: steps.check_secrets.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install smoke runner dependencies & Chromium (runner only)
+        if: steps.check_secrets.outputs.skip != 'true'
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
       - name: Download bare-metal release bundle
         if: steps.check_secrets.outputs.skip != 'true'
         uses: actions/download-artifact@v4
@@ -128,7 +145,7 @@ jobs:
           chmod 600 ~/.ssh/id_baremetal
           ssh-keyscan -p "${PORT}" -H "${BAREMETAL_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Sync artifacts to /opt/trieduos & perform smooth restart
+      - name: Sync artifacts to /opt/trieduos/staging & perform backup + atomic switch
         if: steps.check_secrets.outputs.skip != 'true'
         env:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
@@ -142,13 +159,13 @@ jobs:
 
           chmod 0755 release-bundle/dist/trieduos-server release-bundle/deploy/baremetal/deploy.sh
 
-          # 确保物理机目标目录存在
+          # 确保物理机目标与暂存目录存在（先同步至 staging，由 deploy.sh 备份旧版本后再原子切换）
           ssh ${SSH_OPTS} "${TARGET}" \
-            "mkdir -p /opt/trieduos/staging /opt/trieduos/dist/client /opt/trieduos/migrations /opt/trieduos/deploy/baremetal"
+            "mkdir -p /opt/trieduos/staging/dist/client /opt/trieduos/dist/client /opt/trieduos/migrations /opt/trieduos/deploy/baremetal /opt/trieduos/backups"
 
-          # 同步前端静态产物、PostgreSQL 迁移脚本、部署脚本与预编译二进制
+          # 同步前端静态产物到 staging、PostgreSQL 迁移脚本、部署脚本与预编译二进制
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
-            release-bundle/dist/client/ "${TARGET}:/opt/trieduos/dist/client/"
+            release-bundle/dist/client/ "${TARGET}:/opt/trieduos/staging/dist/client/"
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
             release-bundle/server/migrations/ "${TARGET}:/opt/trieduos/migrations/"
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
@@ -156,6 +173,55 @@ jobs:
           rsync -az -e "ssh ${SSH_OPTS}" \
             release-bundle/dist/trieduos-server "${TARGET}:/opt/trieduos/staging/trieduos-server"
 
-          # 远端原子切换二进制、重启 systemd 服务并校验 /api/health 返回 db:true & storage:true
+          # 远端自动备份上一版本至 /opt/trieduos/backups/prev/，原子切换二进制与 dist/client，重启 systemd 并校验 /api/health
           ssh ${SSH_OPTS} "${TARGET}" \
-            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server"
+            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client"
+
+      - name: Post-Deploy Live Tri-Role Smoke
+        id: post_deploy_smoke
+        if: steps.check_secrets.outputs.skip != 'true'
+        continue-on-error: true
+        env:
+          SMOKE_BASE_URL: https://eduos.297782.xyz
+          SMOKE_OUTPUT_DIR: e2e/artifacts
+        run: npm run test:smoke:live
+
+      - name: Upload Post-Deploy Smoke Artifacts
+        if: steps.check_secrets.outputs.skip != 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: post-deploy-live-smoke-artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+          path: e2e/artifacts
+
+      - name: Auto-Rollback on Post-Deploy Smoke Failure
+        if: steps.check_secrets.outputs.skip != 'true' && steps.post_deploy_smoke.outcome == 'failure'
+        env:
+          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
+          BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
+          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${BAREMETAL_PORT:-22}"
+          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${PORT} -o StrictHostKeyChecking=yes"
+          TARGET="${BAREMETAL_USER}@${BAREMETAL_HOST}"
+
+          echo "::error::发布后实机三端 18 入口冒烟失败，正在自动触发物理机回滚 (deploy.sh --rollback)..."
+          ssh ${SSH_OPTS} "${TARGET}" \
+            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --rollback"
+
+          echo "回滚健康检查已通过，正在复验线上三端 18 入口冒烟..."
+          SMOKE_BASE_URL=https://eduos.297782.xyz SMOKE_OUTPUT_DIR=e2e/artifacts-rollback npm run test:smoke:live || true
+
+          echo "::error::已自动回滚至上一可用版本，本次发布标记为失败，请排查 post-deploy-live-smoke-artifacts 报告与截图。"
+          exit 1
+
+      - name: Upload Post-Rollback Smoke Artifacts
+        if: steps.check_secrets.outputs.skip != 'true' && steps.post_deploy_smoke.outcome == 'failure' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: post-rollback-live-smoke-artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+          path: e2e/artifacts-rollback

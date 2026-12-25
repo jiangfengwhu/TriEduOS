@@ -1,0 +1,51 @@
+name: Live Production Tri-Role Smoke Monitor (eduos.297782.xyz)
+
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "目标巡检域名（默认 https://eduos.297782.xyz）"
+        required: false
+        default: "https://eduos.297782.xyz"
+
+concurrency:
+  group: live-smoke-monitor
+  cancel-in-progress: false
+
+jobs:
+  live-trirole-smoke:
+    name: Hourly Read-Only 18-Entry Smoke Monitor
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Live Tri-Role 18-Entry Smoke Check
+        env:
+          SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
+          SMOKE_OUTPUT_DIR: e2e/artifacts
+        run: npm run test:smoke:live
+
+      - name: Upload Live Smoke Report & Failure Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-smoke-monitor-artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+          path: e2e/artifacts
