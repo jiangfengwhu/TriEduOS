@@ -1487,34 +1487,729 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	}, nil
 }
 
-func (s *AssignmentService) GetWorkspaceDashboard(ctx context.Context, user *auth.AuthUser, role string) (map[string]any, error) {
-	classes, _ := s.classRepo.ListClassesForUser(ctx, user)
-	anns, _ := s.commRepo.ListAnnouncements(ctx, user, "")
-	if classes == nil {
-		classes = make([]repository.SchoolClassSummary, 0)
-	}
-	if anns == nil {
-		anns = make([]repository.AnnouncementItem, 0)
+type WorkspaceSchool struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	NameEn string `json:"nameEn"`
+	Code   string `json:"code"`
+}
+
+type WorkspaceCurrentUser struct {
+	ID            string `json:"id"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	Role          string `json:"role"`
+	ClassName     string `json:"className,omitempty"`
+	ClassNameEn   string `json:"classNameEn,omitempty"`
+}
+
+type WorkspaceStats struct {
+	PrimaryCount    int    `json:"primaryCount"`
+	SecondaryCount  int    `json:"secondaryCount"`
+	TertiaryValue   string `json:"tertiaryValue"`
+	QuaternaryCount int    `json:"quaternaryCount"`
+}
+
+type WorkspaceCourseSchedule struct {
+	Day  string `json:"day"`
+	Time string `json:"time"`
+	Room string `json:"room"`
+}
+
+type WorkspaceCourseItem struct {
+	ID            string                    `json:"id"`
+	ClassID       string                    `json:"classId"`
+	Code          string                    `json:"code"`
+	NameZh        string                    `json:"nameZh"`
+	NameEn        string                    `json:"nameEn"`
+	Stage         string                    `json:"stage"`
+	TeacherName   string                    `json:"teacherName"`
+	TeacherNameEn string                    `json:"teacherNameEn"`
+	Schedule      []WorkspaceCourseSchedule `json:"schedule"`
+}
+
+type WorkspaceAssignmentItem struct {
+	ID               string   `json:"id"`
+	CourseID         string   `json:"courseId"`
+	ClassID          string   `json:"classId"`
+	CourseNameZh     string   `json:"courseNameZh"`
+	CourseNameEn     string   `json:"courseNameEn"`
+	TitleZh          string   `json:"titleZh"`
+	TitleEn          string   `json:"titleEn"`
+	DescriptionZh    string   `json:"descriptionZh"`
+	DescriptionEn    string   `json:"descriptionEn"`
+	AssignmentType   string   `json:"assignmentType"`
+	AttachmentKey    *string  `json:"attachmentKey"`
+	DueAt            string   `json:"dueAt"`
+	PublishAt        *string  `json:"publishAt"`
+	IsScheduled      bool     `json:"isScheduled"`
+	MaxScore         int      `json:"maxScore"`
+	Status           string   `json:"status"`
+	SubmissionStatus string   `json:"submissionStatus"`
+	Score            *float64 `json:"score"`
+	Feedback         *string  `json:"feedback"`
+	SubmittedCount   int      `json:"submittedCount"`
+	TotalStudents    int      `json:"totalStudents"`
+}
+
+type WorkspaceAnnouncementItem struct {
+	ID             string  `json:"id"`
+	ClassID        *string `json:"classId"`
+	Audience       string  `json:"audience"`
+	TitleZh        string  `json:"titleZh"`
+	TitleEn        string  `json:"titleEn"`
+	BodyZh         string  `json:"bodyZh"`
+	BodyEn         string  `json:"bodyEn"`
+	Priority       string  `json:"priority"`
+	IsPinned       bool    `json:"isPinned"`
+	AuthorID       string  `json:"authorId"`
+	AuthorName     string  `json:"authorName"`
+	AuthorNameEn   string  `json:"authorNameEn"`
+	PublishedAt    string  `json:"publishedAt"`
+	UpdatedAt      *string `json:"updatedAt"`
+	LastRemindedAt *string `json:"lastRemindedAt"`
+	AttachmentKey  *string `json:"attachmentKey"`
+	AttachmentName *string `json:"attachmentName"`
+	AttachmentMime *string `json:"attachmentMime"`
+}
+
+type WorkspaceMessageItem struct {
+	ID              string `json:"id"`
+	SenderID        string `json:"senderId"`
+	SenderName      string `json:"senderName"`
+	SenderNameEn    string `json:"senderNameEn"`
+	SenderRole      string `json:"senderRole"`
+	RecipientID     string `json:"recipientId"`
+	RecipientName   string `json:"recipientName"`
+	RecipientNameEn string `json:"recipientNameEn"`
+	Subject         string `json:"subject"`
+	Body            string `json:"body"`
+	CreatedAt       string `json:"createdAt"`
+}
+
+type WorkspaceChildSummary struct {
+	StudentID            string  `json:"studentId"`
+	DisplayName          string  `json:"displayName"`
+	DisplayNameEn        string  `json:"displayNameEn"`
+	ClassName            string  `json:"className"`
+	ClassNameEn          string  `json:"classNameEn"`
+	AttendanceRate       float64 `json:"attendanceRate"`
+	AverageScore         int     `json:"averageScore"`
+	CompletedAssignments int     `json:"completedAssignments"`
+	TotalAssignments     int     `json:"totalAssignments"`
+}
+
+type WorkspaceDashboardResponse struct {
+	Role            string                            `json:"role"`
+	DataSource      string                            `json:"dataSource"`
+	School          WorkspaceSchool                   `json:"school"`
+	CurrentUser     WorkspaceCurrentUser              `json:"currentUser"`
+	Stats           WorkspaceStats                    `json:"stats"`
+	Classes         []repository.SchoolClassSummary   `json:"classes"`
+	Courses         []WorkspaceCourseItem             `json:"courses"`
+	Assignments     []WorkspaceAssignmentItem         `json:"assignments"`
+	Attendance      []repository.AttendanceItem       `json:"attendance"`
+	Announcements   []WorkspaceAnnouncementItem       `json:"announcements"`
+	Messages        []WorkspaceMessageItem            `json:"messages"`
+	Materials       []storage.ObjectSummary           `json:"materials"`
+	ParentLinkCodes *[]repository.ParentLinkCodeInfo  `json:"parentLinkCodes,omitempty"`
+	LinkedChildren  *[]repository.LinkedChildSummary  `json:"linkedChildren,omitempty"`
+	ChildSummary    *WorkspaceChildSummary            `json:"childSummary,omitempty"`
+}
+
+func (s *AssignmentService) GetWorkspaceDashboard(
+	ctx context.Context,
+	user *auth.AuthUser,
+	role string,
+	selectedStudentID string,
+) (*WorkspaceDashboardResponse, error) {
+	pool := s.repo.Pool()
+	if err := repository.RequirePool(pool); err != nil {
+		return nil, err
 	}
 
-	var assignments []map[string]any
-	if user.Role == "student" {
-		assignments, _ = s.ListStudentAssignments(ctx, user)
-	} else if len(classes) > 0 {
-		assignments, _ = s.ListClassAssignments(ctx, user, classes[0].ID)
-	}
-	if assignments == nil {
-		assignments = make([]map[string]any, 0)
+	authRepo := repository.NewAuthRepository(pool)
+	selectedStudentID = strings.TrimSpace(selectedStudentID)
+	isUnrestricted := user.Role == "admin"
+
+	// Parent authorization check when ?studentId= is explicitly provided
+	if role == "parent" && selectedStudentID != "" && !isUnrestricted {
+		linked, err := authRepo.IsParentLinkedToStudent(ctx, user.ID, selectedStudentID)
+		if err != nil {
+			return nil, apierror.Internal("Failed to verify parent-student relationship")
+		}
+		if !linked {
+			return nil, apierror.Forbidden("FORBIDDEN", "You are not authorized to access this student's records")
+		}
 	}
 
-	return map[string]any{
-		"role":          role,
-		"user":          user,
-		"classes":       classes,
-		"courses":       make([]any, 0),
-		"assignments":   assignments,
-		"announcements": anns,
-		"attendance":    make([]any, 0),
-		"messages":      make([]any, 0),
+	// 1. School metadata
+	school := WorkspaceSchool{
+		ID:     user.SchoolID,
+		Name:   "星辰实验学校（小初高十二年一贯制）",
+		NameEn: "Starlight Experimental K12 School",
+		Code:   "STARLIGHT-K12",
+	}
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
+		user.SchoolID,
+	).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code); err != nil {
+		_ = pool.QueryRow(
+			ctx,
+			`SELECT id, name, name_en, code FROM schools LIMIT 1`,
+		).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code)
+	}
+
+	// 2. Current user profile + primary class
+	currentUser := WorkspaceCurrentUser{
+		ID:            user.ID,
+		DisplayName:   user.DisplayName,
+		DisplayNameEn: user.DisplayNameEn,
+		Role:          user.Role,
+	}
+	var userClassName, userClassNameEn *string
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
+		 FROM users u
+		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+		 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+		 WHERE u.id = $1
+		 LIMIT 1`,
+		user.ID,
+	).Scan(
+		&currentUser.ID, &currentUser.DisplayName, &currentUser.DisplayNameEn, &currentUser.Role,
+		&userClassName, &userClassNameEn,
+	); err == nil {
+		if userClassName != nil {
+			currentUser.ClassName = *userClassName
+		}
+		if userClassNameEn != nil {
+			currentUser.ClassNameEn = *userClassNameEn
+		}
+	}
+
+	// 3. Role-scoped classes, parentLinkCodes, linkedChildren & activeChild
+	classes := make([]repository.SchoolClassSummary, 0)
+	var parentLinkCodesPtr *[]repository.ParentLinkCodeInfo
+	var linkedChildrenPtr *[]repository.LinkedChildSummary
+	var activeChild *repository.LinkedChildSummary
+
+	switch role {
+	case "student":
+		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
+			classes = cls
+		}
+		codes, err := authRepo.ListActiveParentLinkCodes(ctx, user.ID, time.Now().UTC())
+		if err != nil || codes == nil {
+			codes = make([]repository.ParentLinkCodeInfo, 0)
+		}
+		parentLinkCodesPtr = &codes
+
+	case "parent":
+		children, err := authRepo.ListLinkedChildren(ctx, user.ID)
+		if err != nil || children == nil {
+			children = make([]repository.LinkedChildSummary, 0)
+		}
+		linkedChildrenPtr = &children
+
+		if selectedStudentID != "" {
+			for i := range children {
+				if children[i].StudentID == selectedStudentID {
+					activeChild = &children[i]
+					break
+				}
+			}
+		} else if len(children) > 0 {
+			activeChild = &children[0]
+		}
+
+		if activeChild != nil {
+			cRows, err := pool.Query(
+				ctx,
+				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
+				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
+				        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
+				 FROM class_enrollments ce
+				 JOIN grades_classes gc ON gc.id = ce.class_id
+				 WHERE ce.student_user_id = $1
+				 ORDER BY gc.grade_level ASC`,
+				activeChild.StudentID,
+			)
+			if err == nil {
+				for cRows.Next() {
+					var c repository.SchoolClassSummary
+					if cRows.Scan(
+						&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
+						&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
+					) == nil {
+						classes = append(classes, c)
+					}
+				}
+				cRows.Close()
+			}
+		} else if isUnrestricted {
+			if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
+				classes = cls
+			}
+		}
+
+	default: // teacher or admin
+		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
+			classes = cls
+		}
+	}
+
+	if currentUser.ClassName == "" && len(classes) > 0 {
+		currentUser.ClassName = classes[0].ClassName
+	}
+	if currentUser.ClassNameEn == "" && len(classes) > 0 {
+		currentUser.ClassNameEn = classes[0].ClassNameEn
+	}
+
+	scopedClassIDs := make([]string, 0, len(classes))
+	seenClass := make(map[string]struct{}, len(classes))
+	for _, c := range classes {
+		if _, ok := seenClass[c.ID]; !ok {
+			seenClass[c.ID] = struct{}{}
+			scopedClassIDs = append(scopedClassIDs, c.ID)
+		}
+	}
+	hasScopedClasses := len(scopedClassIDs) > 0
+
+	targetStudentID := ""
+	switch role {
+	case "student":
+		targetStudentID = user.ID
+	case "parent":
+		if activeChild != nil {
+			targetStudentID = activeChild.StudentID
+		}
+	}
+
+	// 4. Courses
+	courses := make([]WorkspaceCourseItem, 0)
+	{
+		var (
+			cRows pgx.Rows
+			cErr  error
+		)
+		baseCourseSQL := `
+			SELECT sc.id, sc.class_id, sc.code, sc.name_zh, sc.name_en, sc.stage, sc.schedule_json,
+			       u.display_name AS teacher_name, u.display_name_en AS teacher_name_en
+			FROM subjects_courses sc
+			JOIN users u ON u.id = sc.teacher_user_id
+		`
+		switch {
+		case isUnrestricted:
+			cRows, cErr = pool.Query(ctx, baseCourseSQL+` WHERE sc.school_id = $1 ORDER BY sc.id ASC`, school.ID)
+		case role == "teacher":
+			if hasScopedClasses {
+				cRows, cErr = pool.Query(
+					ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND (sc.teacher_user_id = $2 OR sc.class_id = ANY($3)) ORDER BY sc.id ASC`,
+					school.ID, user.ID, scopedClassIDs,
+				)
+			} else {
+				cRows, cErr = pool.Query(
+					ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND sc.teacher_user_id = $2 ORDER BY sc.id ASC`,
+					school.ID, user.ID,
+				)
+			}
+		case hasScopedClasses:
+			cRows, cErr = pool.Query(
+				ctx,
+				baseCourseSQL+` WHERE sc.school_id = $1 AND sc.class_id = ANY($2) ORDER BY sc.id ASC`,
+				school.ID, scopedClassIDs,
+			)
+		}
+		if cErr == nil && cRows != nil {
+			for cRows.Next() {
+				var (
+					item         WorkspaceCourseItem
+					scheduleJSON string
+				)
+				if cRows.Scan(
+					&item.ID, &item.ClassID, &item.Code, &item.NameZh, &item.NameEn,
+					&item.Stage, &scheduleJSON, &item.TeacherName, &item.TeacherNameEn,
+				) == nil {
+					sched := make([]WorkspaceCourseSchedule, 0)
+					if scheduleJSON != "" {
+						_ = json.Unmarshal([]byte(scheduleJSON), &sched)
+						if sched == nil {
+							sched = make([]WorkspaceCourseSchedule, 0)
+						}
+					}
+					item.Schedule = sched
+					courses = append(courses, item)
+				}
+			}
+			cRows.Close()
+		}
+	}
+
+	// 5. Assignments (CTE bounded pre-aggregation matching historical TypeScript semantics)
+	assignments := make([]WorkspaceAssignmentItem, 0)
+	{
+		buildAsgSQL := func(whereClause string, subParamIdx int) string {
+			return fmt.Sprintf(`
+				WITH scoped_assignments AS (
+					SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en,
+					       a.description_zh, a.description_en, a.assignment_type,
+					       a.attachment_key, a.due_at, a.publish_at, a.max_score, a.status,
+					       sc.name_zh AS course_name_zh, sc.name_en AS course_name_en
+					FROM assignments a
+					JOIN subjects_courses sc ON sc.id = a.course_id
+					WHERE %s
+					ORDER BY a.due_at ASC
+					LIMIT 100
+				),
+				sub_counts AS (
+					SELECT sub.assignment_id, COUNT(*) AS submitted_count
+					FROM submissions sub
+					WHERE sub.assignment_id IN (SELECT id FROM scoped_assignments)
+					  AND sub.status IN ('submitted', 'graded', 'late')
+					GROUP BY sub.assignment_id
+				),
+				enr_counts AS (
+					SELECT ce.class_id, COUNT(DISTINCT ce.student_user_id) AS enrolled_count
+					FROM class_enrollments ce
+					WHERE ce.class_id IN (SELECT DISTINCT class_id FROM scoped_assignments)
+					GROUP BY ce.class_id
+				)
+				SELECT sa.id, sa.course_id, sa.class_id, sa.course_name_zh, sa.course_name_en,
+				       sa.title_zh, sa.title_en, sa.description_zh, sa.description_en, sa.assignment_type,
+				       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status,
+				       s.status AS submission_status, s.score, s.feedback,
+				       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
+				       COALESCE(enr_counts.enrolled_count, 0) AS enrolled_count
+				FROM scoped_assignments sa
+				LEFT JOIN submissions s ON s.assignment_id = sa.id AND s.student_user_id = $%d
+				LEFT JOIN sub_counts ON sub_counts.assignment_id = sa.id
+				LEFT JOIN enr_counts ON enr_counts.class_id = sa.class_id
+				ORDER BY sa.due_at ASC`, whereClause, subParamIdx)
+		}
+
+		now := time.Now().UTC()
+		var (
+			aRows pgx.Rows
+			aErr  error
+		)
+		switch {
+		case isUnrestricted:
+			aRows, aErr = pool.Query(ctx, buildAsgSQL("sc.school_id = $1", 2), school.ID, targetStudentID)
+		case role == "teacher":
+			if hasScopedClasses {
+				aRows, aErr = pool.Query(
+					ctx,
+					buildAsgSQL("sc.school_id = $1 AND (a.teacher_user_id = $2 OR a.class_id = ANY($3))", 4),
+					school.ID, user.ID, scopedClassIDs, targetStudentID,
+				)
+			} else {
+				aRows, aErr = pool.Query(
+					ctx,
+					buildAsgSQL("sc.school_id = $1 AND a.teacher_user_id = $2", 3),
+					school.ID, user.ID, targetStudentID,
+				)
+			}
+		case hasScopedClasses:
+			aRows, aErr = pool.Query(
+				ctx,
+				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2)", 3),
+				scopedClassIDs, now, targetStudentID,
+			)
+		}
+		if aErr == nil && aRows != nil {
+			for aRows.Next() {
+				var (
+					item          WorkspaceAssignmentItem
+					dueAt         time.Time
+					publishAt     *time.Time
+					subStatus     *string
+					enrolledCount int
+				)
+				if aRows.Scan(
+					&item.ID, &item.CourseID, &item.ClassID, &item.CourseNameZh, &item.CourseNameEn,
+					&item.TitleZh, &item.TitleEn, &item.DescriptionZh, &item.DescriptionEn, &item.AssignmentType,
+					&item.AttachmentKey, &dueAt, &publishAt, &item.MaxScore, &item.Status,
+					&subStatus, &item.Score, &item.Feedback, &item.SubmittedCount, &enrolledCount,
+				) == nil {
+					item.DueAt = repository.FormatISO(dueAt)
+					item.PublishAt = repository.FormatISOPtr(publishAt)
+					item.IsScheduled = item.Status == "published" && publishAt != nil && publishAt.After(now)
+					if subStatus != nil && *subStatus != "" {
+						item.SubmissionStatus = *subStatus
+					} else {
+						item.SubmissionStatus = "pending"
+					}
+					if enrolledCount > item.SubmittedCount {
+						item.TotalStudents = enrolledCount
+					} else {
+						item.TotalStudents = item.SubmittedCount
+					}
+					assignments = append(assignments, item)
+				}
+			}
+			aRows.Close()
+		}
+	}
+
+	// 6. Attendance (limit 30)
+	attendance := make([]repository.AttendanceItem, 0)
+	{
+		var (
+			attRows pgx.Rows
+			attErr  error
+		)
+		baseAttSQL := `
+			SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+			       u.display_name AS student_name, u.display_name_en AS student_name_en
+			FROM attendance_records ar
+			JOIN users u ON u.id = ar.student_user_id
+		`
+		switch {
+		case isUnrestricted:
+			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE u.school_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, school.ID)
+		case role == "teacher":
+			if hasScopedClasses {
+				attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
+			}
+		case targetStudentID != "":
+			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
+		}
+		if attErr == nil && attRows != nil {
+			for attRows.Next() {
+				var item repository.AttendanceItem
+				if attRows.Scan(
+					&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate, &item.Status,
+					&item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
+				) == nil {
+					attendance = append(attendance, item)
+				}
+			}
+			attRows.Close()
+		}
+	}
+
+	// 7. Announcements (limit 30)
+	announcements := make([]WorkspaceAnnouncementItem, 0)
+	{
+		conds := []string{"an.school_id = $1"}
+		args := []any{school.ID}
+		argIdx := 2
+		if role == "student" {
+			conds = append(conds, "an.audience IN ('all', 'students')")
+		} else if role == "parent" {
+			conds = append(conds, "an.audience IN ('all', 'parents')")
+		}
+		if !isUnrestricted {
+			if hasScopedClasses {
+				conds = append(conds, fmt.Sprintf("(an.class_id IS NULL OR an.class_id = ANY($%d))", argIdx))
+				args = append(args, scopedClassIDs)
+				argIdx++
+			} else {
+				conds = append(conds, "an.class_id IS NULL")
+			}
+		}
+		annQuery := fmt.Sprintf(`
+			SELECT an.id, an.class_id, an.author_user_id, an.audience, an.title_zh, an.title_en,
+			       an.body_zh, an.body_en, an.priority, an.is_pinned, an.published_at,
+			       an.attachment_key, an.attachment_name, an.attachment_mime, an.updated_at, an.last_reminded_at,
+			       u.display_name AS author_name, u.display_name_en AS author_name_en
+			FROM announcements an
+			JOIN users u ON u.id = an.author_user_id
+			WHERE %s
+			ORDER BY an.is_pinned DESC, an.published_at DESC
+			LIMIT 30`, strings.Join(conds, " AND "))
+		if annRows, err := pool.Query(ctx, annQuery, args...); err == nil {
+			for annRows.Next() {
+				var (
+					item           WorkspaceAnnouncementItem
+					isPinnedInt    int
+					publishedAt    time.Time
+					updatedAt      *time.Time
+					lastRemindedAt *time.Time
+				)
+				if annRows.Scan(
+					&item.ID, &item.ClassID, &item.AuthorID, &item.Audience, &item.TitleZh, &item.TitleEn,
+					&item.BodyZh, &item.BodyEn, &item.Priority, &isPinnedInt, &publishedAt,
+					&item.AttachmentKey, &item.AttachmentName, &item.AttachmentMime, &updatedAt, &lastRemindedAt,
+					&item.AuthorName, &item.AuthorNameEn,
+				) == nil {
+					item.IsPinned = isPinnedInt == 1
+					item.PublishedAt = repository.FormatISO(publishedAt)
+					item.UpdatedAt = repository.FormatISOPtr(updatedAt)
+					item.LastRemindedAt = repository.FormatISOPtr(lastRemindedAt)
+					announcements = append(announcements, item)
+				}
+			}
+			annRows.Close()
+		}
+	}
+
+	// 8. Home-school messages (limit 20)
+	messages := make([]WorkspaceMessageItem, 0)
+	{
+		conds := []string{"m.school_id = $1"}
+		args := []any{school.ID}
+		argIdx := 2
+		if !isUnrestricted {
+			conds = append(conds, fmt.Sprintf("(m.sender_user_id = $%d OR m.recipient_user_id = $%d)", argIdx, argIdx))
+			args = append(args, user.ID)
+			argIdx++
+			if role == "parent" && targetStudentID != "" {
+				conds = append(conds, fmt.Sprintf("(m.student_user_id IS NULL OR m.student_user_id = $%d)", argIdx))
+				args = append(args, targetStudentID)
+				argIdx++
+			}
+		}
+		msgQuery := fmt.Sprintf(`
+			SELECT m.id, m.sender_user_id, m.recipient_user_id, m.subject, m.body, m.created_at,
+			       s.display_name AS sender_name, s.display_name_en AS sender_name_en, s.role AS sender_role,
+			       r.display_name AS recipient_name, r.display_name_en AS recipient_name_en
+			FROM home_school_messages m
+			JOIN users s ON s.id = m.sender_user_id
+			JOIN users r ON r.id = m.recipient_user_id
+			WHERE %s
+			ORDER BY m.created_at DESC
+			LIMIT 20`, strings.Join(conds, " AND "))
+		if msgRows, err := pool.Query(ctx, msgQuery, args...); err == nil {
+			for msgRows.Next() {
+				var (
+					item      WorkspaceMessageItem
+					createdAt time.Time
+				)
+				if msgRows.Scan(
+					&item.ID, &item.SenderID, &item.RecipientID, &item.Subject, &item.Body, &createdAt,
+					&item.SenderName, &item.SenderNameEn, &item.SenderRole,
+					&item.RecipientName, &item.RecipientNameEn,
+				) == nil {
+					item.CreatedAt = repository.FormatISO(createdAt)
+					messages = append(messages, item)
+				}
+			}
+			msgRows.Close()
+		}
+	}
+
+	// 9. Materials from storage
+	materials := make([]storage.ObjectSummary, 0)
+	if s.store != nil {
+		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
+			materials = items
+		}
+	}
+
+	// 10. Aggregate stats & parent childSummary
+	var (
+		scoreSum       float64
+		scoredCount    int
+		publishedCount int
+		pendingCount   int
+		completedCount int
+	)
+	for _, a := range assignments {
+		if a.Score != nil {
+			scoreSum += *a.Score
+			scoredCount++
+		}
+		if a.Status == "published" {
+			publishedCount++
+		}
+		if a.SubmissionStatus == "pending" {
+			pendingCount++
+		}
+		if a.SubmissionStatus == "submitted" || a.SubmissionStatus == "graded" {
+			completedCount++
+		}
+	}
+	avgScore := 0
+	if scoredCount > 0 {
+		avgScore = int(math.Round(scoreSum / float64(scoredCount)))
+	}
+
+	presentCount := 0
+	for _, att := range attendance {
+		if att.Status == "present" {
+			presentCount++
+		}
+	}
+	attendanceRate := 100.0
+	if len(attendance) > 0 {
+		attendanceRate = math.Round((float64(presentCount)/float64(len(attendance)))*1000) / 10
+	}
+	attendanceRateStr := fmt.Sprintf("%g%%", attendanceRate)
+
+	var stats WorkspaceStats
+	switch role {
+	case "student":
+		tertiary := "—"
+		if avgScore > 0 {
+			tertiary = fmt.Sprintf("%d", avgScore)
+		}
+		stats = WorkspaceStats{
+			PrimaryCount:    len(courses),
+			SecondaryCount:  pendingCount,
+			TertiaryValue:   tertiary,
+			QuaternaryCount: completedCount,
+		}
+	case "parent":
+		if activeChild != nil {
+			stats = WorkspaceStats{
+				PrimaryCount:    avgScore,
+				SecondaryCount:  completedCount,
+				TertiaryValue:   attendanceRateStr,
+				QuaternaryCount: len(messages),
+			}
+		} else {
+			stats = WorkspaceStats{
+				PrimaryCount:    0,
+				SecondaryCount:  0,
+				TertiaryValue:   "—",
+				QuaternaryCount: len(messages),
+			}
+		}
+	default: // teacher / admin
+		stats = WorkspaceStats{
+			PrimaryCount:    len(classes),
+			SecondaryCount:  publishedCount,
+			TertiaryValue:   attendanceRateStr,
+			QuaternaryCount: len(announcements),
+		}
+	}
+
+	var childSummary *WorkspaceChildSummary
+	if role == "parent" && activeChild != nil {
+		childSummary = &WorkspaceChildSummary{
+			StudentID:            activeChild.StudentID,
+			DisplayName:          activeChild.DisplayName,
+			DisplayNameEn:        activeChild.DisplayNameEn,
+			ClassName:            activeChild.ClassName,
+			ClassNameEn:          activeChild.ClassNameEn,
+			AttendanceRate:       attendanceRate,
+			AverageScore:         avgScore,
+			CompletedAssignments: completedCount,
+			TotalAssignments:     len(assignments),
+		}
+	}
+
+	return &WorkspaceDashboardResponse{
+		Role:            role,
+		DataSource:      "postgres",
+		School:          school,
+		CurrentUser:     currentUser,
+		Stats:           stats,
+		Classes:         classes,
+		Courses:         courses,
+		Assignments:     assignments,
+		Attendance:      attendance,
+		Announcements:   announcements,
+		Messages:        messages,
+		Materials:       materials,
+		ParentLinkCodes: parentLinkCodesPtr,
+		LinkedChildren:  linkedChildrenPtr,
+		ChildSummary:    childSummary,
 	}, nil
 }
