@@ -1724,6 +1724,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 				 WHERE a.class_id = ANY($2) AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+				   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 				 ORDER BY a.due_at DESC LIMIT 40`,
 				studentID, classIDs,
 			)

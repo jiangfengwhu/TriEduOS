@@ -49,6 +49,12 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/classes/:classId/students/import", h.authenticator.RequireAuth("teacher", "admin"), h.BatchImportStudents)
 	api.GET("/classes/:classId/pre-invites", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassPreInvites)
 	api.DELETE("/classes/:classId/pre-invites/:preInviteId", h.authenticator.RequireAuth("teacher", "admin"), h.RevokeClassPreInvite)
+
+	// Class Study Groups
+	api.GET("/classes/:classId/study-groups", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassStudyGroups)
+	api.POST("/classes/:classId/study-groups", h.authenticator.RequireAuth("teacher", "admin"), h.CreateClassStudyGroup)
+	api.PUT("/classes/:classId/study-groups/:groupId", h.authenticator.RequireAuth("teacher", "admin"), h.UpdateClassStudyGroup)
+	api.DELETE("/classes/:classId/study-groups/:groupId", h.authenticator.RequireAuth("teacher", "admin"), h.DeleteClassStudyGroup)
 }
 
 func (h *ClassHandler) ListClasses(c *gin.Context) {
@@ -156,4 +162,38 @@ func (h *ClassHandler) RevokeClassPreInvite(c *gin.Context) {
 	preInviteID := c.Param("preInviteId")
 	err := h.classSvc.RevokeClassPreInvite(c.Request.Context(), user, classID, preInviteID)
 	h.writeJSON(c, http.StatusOK, gin.H{"revoked": true, "classId": classID, "preInviteId": preInviteID}, err)
+}
+
+func (h *ClassHandler) ListClassStudyGroups(c *gin.Context) {
+	user := h.currentUser(c)
+	groups, err := h.classSvc.ListClassStudyGroups(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"studyGroups": groups}, err)
+}
+
+func (h *ClassHandler) CreateClassStudyGroup(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.StudyGroupInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	group, err := h.classSvc.CreateClassStudyGroup(c.Request.Context(), user, c.Param("classId"), body)
+	h.writeJSON(c, http.StatusCreated, gin.H{"studyGroup": group}, err)
+}
+
+func (h *ClassHandler) UpdateClassStudyGroup(c *gin.Context) {
+	user := h.currentUser(c)
+	var body service.StudyGroupInput
+	if !h.bindJSON(c, &body, false) {
+		return
+	}
+	group, err := h.classSvc.UpdateClassStudyGroup(c.Request.Context(), user, c.Param("classId"), c.Param("groupId"), body)
+	h.writeJSON(c, http.StatusOK, gin.H{"studyGroup": group}, err)
+}
+
+func (h *ClassHandler) DeleteClassStudyGroup(c *gin.Context) {
+	user := h.currentUser(c)
+	classID := c.Param("classId")
+	groupID := c.Param("groupId")
+	err := h.classSvc.DeleteClassStudyGroup(c.Request.Context(), user, classID, groupID)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "classId": classID, "groupId": groupID}, err)
 }

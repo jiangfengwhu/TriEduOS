@@ -95,6 +95,7 @@ func main() {
 	var agentRuntime *agent.RuntimeService
 	var obsService *service.ObservabilityService
 	var aiMeteringService *service.AIMeteringService
+	var assignmentService *service.AssignmentService
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
@@ -109,6 +110,9 @@ func main() {
 		},
 		OnAIMeteringReady: func(metering *service.AIMeteringService) {
 			aiMeteringService = metering
+		},
+		OnAssignmentReady: func(asg *service.AssignmentService) {
+			assignmentService = asg
 		},
 	})
 
@@ -127,6 +131,12 @@ func main() {
 			slog.String("interval", cfg.ObsCleanupInterval.String()),
 			slog.Int("event_retention_days", cfg.ObsEventRetentionDays),
 			slog.Int("group_retention_days", cfg.ObsGroupRetentionDays),
+		)
+	}
+	if assignmentService != nil {
+		assignmentService.StartAutoRemindLoop(ctx, cfg.AssignmentAutoRemindInterval)
+		logger.Info("assignment auto-reminder scheduler started",
+			slog.String("interval", cfg.AssignmentAutoRemindInterval.String()),
 		)
 	}
 
@@ -164,6 +174,11 @@ func main() {
 	if aiMeteringService != nil {
 		if err := aiMeteringService.Shutdown(shutdownCtx); err != nil {
 			logger.Error("ai metering service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+	}
+	if assignmentService != nil {
+		if err := assignmentService.Shutdown(shutdownCtx); err != nil {
+			logger.Error("assignment service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 	}
 }

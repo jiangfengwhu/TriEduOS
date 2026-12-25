@@ -40,8 +40,9 @@ const (
 	DefaultObsEventRetentionDays = 30
 	DefaultObsGroupRetentionDays = 90
 	DefaultObsCleanupInterval    = 6 * time.Hour
-	DefaultObsCleanupBatchSize   = 500
-	DefaultObsCleanupBudget      = 30 * time.Second
+	DefaultObsCleanupBatchSize          = 500
+	DefaultObsCleanupBudget             = 30 * time.Second
+	DefaultAssignmentAutoRemindInterval = 1 * time.Minute
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -118,9 +119,10 @@ type Config struct {
 	ObsEventRetentionDays int
 	ObsGroupRetentionDays int
 	ObsCleanupInterval    time.Duration
-	ObsCleanupBatchSize   int
-	ObsCleanupBudget      time.Duration
-	AI                    AIConfig
+	ObsCleanupBatchSize          int
+	ObsCleanupBudget             time.Duration
+	AssignmentAutoRemindInterval time.Duration
+	AI                           AIConfig
 	Mail                  MailConfig
 }
 
@@ -202,6 +204,7 @@ func Load() Config {
 	obsCleanupInterval := parsePositiveDuration(os.Getenv("OBS_CLEANUP_INTERVAL"), DefaultObsCleanupInterval)
 	obsCleanupBatchSize := int(parsePositiveInt32(os.Getenv("OBS_CLEANUP_BATCH_SIZE"), int32(DefaultObsCleanupBatchSize)))
 	obsCleanupBudget := parsePositiveDuration(os.Getenv("OBS_CLEANUP_BUDGET"), DefaultObsCleanupBudget)
+	assignmentAutoRemindInterval := parsePositiveDuration(os.Getenv("ASSIGNMENT_AUTO_REMIND_INTERVAL"), DefaultAssignmentAutoRemindInterval)
 
 	return Config{
 		ListenAddr:            listenAddr,
@@ -226,9 +229,10 @@ func Load() Config {
 		ObsEventRetentionDays: obsEventRetentionDays,
 		ObsGroupRetentionDays: obsGroupRetentionDays,
 		ObsCleanupInterval:    obsCleanupInterval,
-		ObsCleanupBatchSize:   obsCleanupBatchSize,
-		ObsCleanupBudget:      obsCleanupBudget,
-		AI:                    aiCfg,
+		ObsCleanupBatchSize:          obsCleanupBatchSize,
+		ObsCleanupBudget:             obsCleanupBudget,
+		AssignmentAutoRemindInterval: assignmentAutoRemindInterval,
+		AI:                           aiCfg,
 		Mail:                  mailCfg,
 	}
 }

@@ -438,6 +438,15 @@ export interface AssignmentItem {
   chapterTitle?: string | null;
   chapterTitleEn?: string | null;
   knowledgePoints?: string[];
+  targetStudentIds?: string[];
+  targetGroupIds?: string[];
+  latePolicy?: AssignmentLatePolicy;
+  lateWindowMinutes?: number;
+  lateDeductPercent?: number;
+  autoRemindBeforeMinutes?: number | null;
+  autoRemindedAt?: string | null;
+  isLate?: boolean;
+  latePenaltyApplied?: number;
 }
 
 export interface AttendanceItem {
@@ -653,6 +662,30 @@ export interface CreateLessonPlanRequest {
 
 export type UpdateLessonPlanRequest = Partial<CreateLessonPlanRequest>;
 
+export type StudyGroupTier = "foundation" | "standard" | "challenge" | "custom";
+
+export type AssignmentLatePolicy = "allow" | "block" | "window" | "deduct";
+
+export interface ClassStudyGroup {
+  id: string;
+  schoolId: string;
+  classId: string;
+  name: string;
+  tier: StudyGroupTier;
+  description: string;
+  studentIds: string[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudyGroupUpsertRequest {
+  name: string;
+  tier: StudyGroupTier;
+  description?: string;
+  studentIds: string[];
+}
+
 export interface CreateAssignmentRequest {
   courseId?: string;
   titleZh?: string;
@@ -664,6 +697,12 @@ export interface CreateAssignmentRequest {
   publishAt?: string | null;
   timeLimitMinutes?: number | null;
   targetClassIds?: string[];
+  targetStudentIds?: string[];
+  targetGroupIds?: string[];
+  latePolicy?: AssignmentLatePolicy;
+  lateWindowMinutes?: number;
+  lateDeductPercent?: number;
+  autoRemindBeforeMinutes?: number | null;
   maxScore?: number;
   status?: "draft" | "published" | "closed";
   attachmentKey?: string | null;
@@ -686,9 +725,12 @@ export interface CloneAssignmentRequest {
 export interface RemindMissingSubmissionsResponse {
   assignmentId: string;
   remindedStudents: number;
+  remindedParents?: number;
   notifiedParents: number;
   skippedWithoutParent: number;
   alreadyRemindedCount: number;
+  remindedCount?: number;
+  remindedStudentIds?: string[];
 }
 
 export interface GenerateAssignmentAIRequest extends AIRequestProviderConfig {
@@ -786,6 +828,8 @@ export interface SubmissionItem {
   score: number | null;
   feedback: string | null;
   status: SubmissionStatus;
+  isLate?: boolean;
+  latePenaltyApplied?: number;
   submittedAt: string | null;
   gradedAt: string | null;
   returnedAt?: string | null;
@@ -2658,6 +2702,10 @@ export interface LessonPlanToAssignmentDraft {
   knowledgePoints?: string[];
   questions: AssignmentQuestion[];
   layerFilter?: "all" | "foundation" | "standard" | "challenge";
+  targetClassId?: string;
+  targetStudentIds?: string[];
+  targetGroupIds?: string[];
+  lockedTargetStudent?: { id: string; name: string };
 }
 
 export interface SchoolQuestionItem {

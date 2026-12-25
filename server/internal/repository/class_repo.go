@@ -998,3 +998,212 @@ func (r *ClassRepository) RedeemPreInvitesForStudent(ctx context.Context, studen
 	}
 	return enrolledClassIDs, nil
 }
+
+// ==================== Class Study Groups ====================
+
+type ClassStudyGroup struct {
+	ID          string   `json:"id"`
+	SchoolID    string   `json:"schoolId"`
+	ClassID     string   `json:"classId"`
+	Name        string   `json:"name"`
+	Tier        string   `json:"tier"`
+	Description string   `json:"description"`
+	StudentIDs  []string `json:"studentIds"`
+	CreatedBy   string   `json:"createdBy"`
+	CreatedAt   string   `json:"createdAt"`
+	UpdatedAt   string   `json:"updatedAt"`
+}
+
+func scanClassStudyGroup(row pgx.Row) (*ClassStudyGroup, error) {
+	var (
+		g              ClassStudyGroup
+		studentIDsJSON string
+		ca, ua         time.Time
+	)
+	if err := row.Scan(
+		&g.ID, &g.SchoolID, &g.ClassID, &g.Name, &g.Tier, &g.Description,
+		&studentIDsJSON, &g.CreatedBy, &ca, &ua,
+	); err != nil {
+		return nil, err
+	}
+	g.StudentIDs = make([]string, 0)
+	_ = json.Unmarshal([]byte(studentIDsJSON), &g.StudentIDs)
+	if g.StudentIDs == nil {
+		g.StudentIDs = make([]string, 0)
+	}
+	g.CreatedAt = FormatISO(ca)
+	g.UpdatedAt = FormatISO(ua)
+	return &g, nil
+}
+
+func (r *ClassRepository) ListClassStudyGroups(ctx context.Context, schoolID, classID string) ([]ClassStudyGroup, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+		 FROM class_study_groups
+		 WHERE school_id = $1 AND class_id = $2
+		 ORDER BY
+		   CASE tier
+		     WHEN 'foundation' THEN 1
+		     WHEN 'standard' THEN 2
+		     WHEN 'challenge' THEN 3
+		     ELSE 4
+		   END ASC,
+		   updated_at DESC`,
+		schoolID, classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ClassStudyGroup, 0)
+	for rows.Next() {
+		g, err := scanClassStudyGroup(rows)
+		if err == nil {
+			out = append(out, *g)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *ClassRepository) ListStudyGroupsByIDs(ctx context.Context, classID string, groupIDs []string) ([]ClassStudyGroup, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if len(groupIDs) == 0 {
+		return []ClassStudyGroup{}, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+		 FROM class_study_groups
+		 WHERE class_id = $1 AND id = ANY($2)`,
+		classID, groupIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ClassStudyGroup, 0, len(groupIDs))
+	for rows.Next() {
+		g, err := scanClassStudyGroup(rows)
+		if err == nil {
+			out = append(out, *g)
+		}
+	}
+	return out, rows.Err()
+}
+
+func (r *ClassRepository) GetClassStudyGroupByID(ctx context.Context, schoolID, classID, groupID string) (*ClassStudyGroup, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	g, err := scanClassStudyGroup(r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+		 FROM class_study_groups
+		 WHERE id = $1 AND school_id = $2 AND class_id = $3
+		 LIMIT 1`,
+		groupID, schoolID, classID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return g, err
+}
+
+func (r *ClassRepository) CreateClassStudyGroup(ctx context.Context, schoolID, classID, name, tier, description string, studentIDs []string, createdBy string) (*ClassStudyGroup, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if studentIDs == nil {
+		studentIDs = make([]string, 0)
+	}
+	b, _ := json.Marshal(studentIDs)
+	id := auth.NewID("grp", 10)
+	g, err := scanClassStudyGroup(r.pool.QueryRow(
+		ctx,
+		`INSERT INTO class_study_groups (
+		   id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
+		 RETURNING id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at`,
+		id, schoolID, classID, name, tier, description, string(b), createdBy,
+	))
+	return g, err
+}
+
+func (r *ClassRepository) UpdateClassStudyGroup(ctx context.Context, schoolID, classID, groupID, name, tier, description string, studentIDs []string) (*ClassStudyGroup, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if studentIDs == nil {
+		studentIDs = make([]string, 0)
+	}
+	b, _ := json.Marshal(studentIDs)
+	g, err := scanClassStudyGroup(r.pool.QueryRow(
+		ctx,
+		`UPDATE class_study_groups
+		 SET name = $1, tier = $2, description = $3, student_ids_json = $4, updated_at = NOW()
+		 WHERE id = $5 AND school_id = $6 AND class_id = $7
+		 RETURNING id, school_id, class_id, name, tier, description, student_ids_json, created_by, created_at, updated_at`,
+		name, tier, description, string(b), groupID, schoolID, classID,
+	))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return g, err
+}
+
+func (r *ClassRepository) DeleteClassStudyGroup(ctx context.Context, schoolID, classID, groupID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM class_study_groups WHERE id = $1 AND school_id = $2 AND class_id = $3`,
+		groupID, schoolID, classID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+func (r *ClassRepository) FindInvalidClassStudentIDs(ctx context.Context, classID string, studentIDs []string) ([]string, error) {
+	if len(studentIDs) == 0 {
+		return nil, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT student_user_id FROM class_enrollments WHERE class_id = $1 AND student_user_id = ANY($2)`,
+		classID, studentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	enrolled := make(map[string]struct{}, len(studentIDs))
+	for rows.Next() {
+		var sid string
+		if rows.Scan(&sid) == nil {
+			enrolled[sid] = struct{}{}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	invalid := make([]string, 0)
+	for _, sid := range studentIDs {
+		if _, ok := enrolled[sid]; !ok {
+			invalid = append(invalid, sid)
+		}
+	}
+	return invalid, nil
+}
+

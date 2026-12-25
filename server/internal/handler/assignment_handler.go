@@ -39,6 +39,7 @@ func (h *AssignmentHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Assignments & Distribution
 	api.GET("/classes/:classId/assignments", anyAuth, h.listClassAssignments)
 	api.POST("/classes/:classId/assignments", teacherOrAdmin, h.createClassAssignment)
+	api.GET("/assignments/:assignmentId", anyAuth, h.getAssignmentDetail)
 	api.POST("/assignments/:assignmentId/clone", teacherOrAdmin, h.cloneAssignment)
 	api.POST("/assignments/:assignmentId/remind-missing", teacherOrAdmin, h.remindMissing)
 	api.PUT("/assignments/:assignmentId", teacherOrAdmin, h.updateAssignment)
@@ -111,6 +112,12 @@ func (h *AssignmentHandler) listClassAssignments(c *gin.Context) {
 	user := h.currentUser(c)
 	items, err := h.svc.ListClassAssignments(c.Request.Context(), user, c.Param("classId"))
 	h.writeJSON(c, http.StatusOK, gin.H{"assignments": items}, err)
+}
+
+func (h *AssignmentHandler) getAssignmentDetail(c *gin.Context) {
+	user := h.currentUser(c)
+	item, err := h.svc.GetAssignmentDetail(c.Request.Context(), user, c.Param("assignmentId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"assignment": item}, err)
 }
 
 func (h *AssignmentHandler) createClassAssignment(c *gin.Context) {

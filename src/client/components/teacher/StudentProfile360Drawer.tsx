@@ -146,6 +146,12 @@ export function StudentProfile360Drawer({
         : `针对 ${profile.student.displayName} 同学的近期学情定向补救练习。`,
       knowledgePoints: topPoints,
       questions,
+      targetClassId: classId,
+      targetStudentIds: [profile.student.studentId],
+      lockedTargetStudent: {
+        id: profile.student.studentId,
+        name: profile.student.displayName,
+      },
     });
     onClose();
   };
