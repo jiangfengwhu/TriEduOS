@@ -22,7 +22,32 @@ const (
 	DefaultStaticDir           = "dist/client"
 	DefaultJWTSecret           = "trieduos-dev-jwt-secret-change-in-production"
 	DefaultSessionCookieName   = "trieduos_session"
+	DefaultAIDefaultProvider   = "openai"
+	DefaultOpenAIBaseURL       = "https://api.openai.com/v1"
+	DefaultOpenAIModel         = "gpt-4o-mini"
+	DefaultGeminiBaseURL       = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultGeminiModel         = "gemini-2.0-flash"
+	DefaultAnthropicBaseURL    = "https://api.anthropic.com/v1"
+	DefaultAnthropicModel      = "claude-3-5-sonnet-latest"
+	DefaultCustomAIModel       = "gpt-4o-mini"
 )
+
+// AIConfig holds server-side default credentials and model settings for external AI providers.
+type AIConfig struct {
+	DefaultProvider  string
+	OpenAIAPIKey     string
+	OpenAIBaseURL    string
+	OpenAIModel      string
+	GeminiAPIKey     string
+	GeminiBaseURL    string
+	GeminiModel      string
+	AnthropicAPIKey  string
+	AnthropicBaseURL string
+	AnthropicModel   string
+	CustomAIAPIKey   string
+	CustomAIBaseURL  string
+	CustomAIModel    string
+}
 
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
 type Config struct {
@@ -41,6 +66,7 @@ type Config struct {
 	JWTSecret           string
 	SessionCookieName   string
 	CORSAllowOrigins    []string
+	AI                  AIConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -68,6 +94,22 @@ func Load() Config {
 		corsOrigins = defaultCORSOrigins(appDomain, appEnv)
 	}
 
+	aiCfg := AIConfig{
+		DefaultProvider:  firstNonEmpty(os.Getenv("AI_DEFAULT_PROVIDER"), DefaultAIDefaultProvider),
+		OpenAIAPIKey:     strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		OpenAIBaseURL:    firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), DefaultOpenAIBaseURL),
+		OpenAIModel:      firstNonEmpty(os.Getenv("OPENAI_MODEL"), DefaultOpenAIModel),
+		GeminiAPIKey:     strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),
+		GeminiBaseURL:    firstNonEmpty(os.Getenv("GEMINI_BASE_URL"), DefaultGeminiBaseURL),
+		GeminiModel:      firstNonEmpty(os.Getenv("GEMINI_MODEL"), DefaultGeminiModel),
+		AnthropicAPIKey:  strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")),
+		AnthropicBaseURL: firstNonEmpty(os.Getenv("ANTHROPIC_BASE_URL"), DefaultAnthropicBaseURL),
+		AnthropicModel:   firstNonEmpty(os.Getenv("ANTHROPIC_MODEL"), DefaultAnthropicModel),
+		CustomAIAPIKey:   strings.TrimSpace(os.Getenv("CUSTOM_AI_API_KEY")),
+		CustomAIBaseURL:  strings.TrimSpace(os.Getenv("CUSTOM_AI_BASE_URL")),
+		CustomAIModel:    firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
+	}
+
 	return Config{
 		ListenAddr:          listenAddr,
 		AppEnv:              appEnv,
@@ -84,6 +126,7 @@ func Load() Config {
 		JWTSecret:           jwtSecret,
 		SessionCookieName:   sessionCookieName,
 		CORSAllowOrigins:    corsOrigins,
+		AI:                  aiCfg,
 	}
 }
 

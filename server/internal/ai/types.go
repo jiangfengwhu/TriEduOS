@@ -1,0 +1,433 @@
+package ai
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+)
+
+// ProviderID identifies a supported AI engine provider (Cloudflare Workers AI is intentionally omitted).
+type ProviderID string
+
+const (
+	ProviderOpenAI    ProviderID = "openai"
+	ProviderGemini    ProviderID = "gemini"
+	ProviderAnthropic ProviderID = "anthropic"
+	ProviderCustom    ProviderID = "custom"
+	ProviderMock      ProviderID = "mock"
+)
+
+// NormalizeProviderID maps supported provider strings (including openai_compatible alias) to canonical ProviderID.
+func NormalizeProviderID(raw string) (ProviderID, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "openai":
+		return ProviderOpenAI, true
+	case "gemini":
+		return ProviderGemini, true
+	case "anthropic":
+		return ProviderAnthropic, true
+	case "custom", "openai_compatible", "openai-compatible":
+		return ProviderCustom, true
+	case "mock":
+		return ProviderMock, true
+	default:
+		return "", false
+	}
+}
+
+// IsValidProviderID returns true when raw is a supported provider identifier.
+func IsValidProviderID(raw string) bool {
+	_, ok := NormalizeProviderID(raw)
+	return ok
+}
+
+type ProviderCapabilities struct {
+	Chat             bool `json:"chat"`
+	Streaming        bool `json:"streaming"`
+	SystemPrompt     bool `json:"systemPrompt"`
+	MaxContextTokens int  `json:"maxContextTokens"`
+	ToolCalling      bool `json:"toolCalling,omitempty"`
+	StructuredOutput bool `json:"structuredOutput,omitempty"`
+}
+
+type ProviderStatus struct {
+	ID           ProviderID           `json:"id"`
+	Name         string               `json:"name"`
+	Model        string               `json:"model"`
+	Configured   bool                 `json:"configured"`
+	Healthy      bool                 `json:"healthy"`
+	IsDefault    bool                 `json:"isDefault"`
+	Mode         string               `json:"mode"` // "external-api" | "local-fallback"
+	Capabilities ProviderCapabilities `json:"capabilities"`
+	Reason       string               `json:"reason,omitempty"`
+}
+
+type ProvidersResponse struct {
+	DefaultProvider ProviderID       `json:"defaultProvider"`
+	ActiveProvider  ProviderID       `json:"activeProvider"`
+	Providers       []ProviderStatus `json:"providers"`
+}
+
+type ToolParameterSchema struct {
+	Type                 string                    `json:"type"`
+	Properties           map[string]map[string]any `json:"properties,omitempty"`
+	Required             []string                  `json:"required,omitempty"`
+	AdditionalProperties *bool                     `json:"additionalProperties,omitempty"`
+}
+
+type ToolDefinition struct {
+	Name        string              `json:"name"`
+	Description string              `json:"description"`
+	Parameters  ToolParameterSchema `json:"parameters"`
+}
+
+type ToolCall struct {
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Arguments    map[string]any `json:"arguments"`
+	RawArguments string         `json:"rawArguments,omitempty"`
+}
+
+type ToolExecutionTraceStep struct {
+	Step              int            `json:"step"`
+	ToolCallID        string         `json:"toolCallId"`
+	ToolName          string         `json:"toolName"`
+	Arguments         map[string]any `json:"arguments"`
+	Result            string         `json:"result,omitempty"`
+	Error             string         `json:"error,omitempty"`
+	DurationMs        int64          `json:"durationMs"`
+	UsedReactFallback bool           `json:"usedReactFallback,omitempty"`
+}
+
+type MultiStepConfig struct {
+	MaxSteps          int `json:"maxSteps,omitempty"`
+	MaxDuplicateCalls int `json:"maxDuplicateCalls,omitempty"`
+}
+
+type Message struct {
+	Role       string     `json:"role"` // "system" | "user" | "assistant" | "tool"
+	Content    string     `json:"content"`
+	ToolCallID string     `json:"toolCallId,omitempty"`
+	ToolName   string     `json:"toolName,omitempty"`
+	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`
+}
+
+type ParentChatContext struct {
+	WeekStart  string         `json:"weekStart,omitempty"`
+	WeekEnd    string         `json:"weekEnd,omitempty"`
+	Summary    string         `json:"summary,omitempty"`
+	Highlights []string       `json:"highlights,omitempty"`
+	WeakPoints []string       `json:"weakPoints,omitempty"`
+	Metrics    map[string]any `json:"metrics,omitempty"`
+}
+
+type AgentFocusedEntity struct {
+	Type     string         `json:"type"`
+	ID       string         `json:"id"`
+	Label    string         `json:"label"`
+	Sublabel string         `json:"sublabel,omitempty"`
+	Metadata map[string]any `json:"metadata,omitempty"`
+}
+
+type AgentContextPayload struct {
+	Role          string               `json:"role"`
+	ActiveTab     string               `json:"activeTab"`
+	TabLabel      string               `json:"tabLabel,omitempty"`
+	ClassID       string               `json:"classId,omitempty"`
+	ClassName     string               `json:"className,omitempty"`
+	StudentID     string               `json:"studentId,omitempty"`
+	StudentName   string               `json:"studentName,omitempty"`
+	Entities      []AgentFocusedEntity `json:"entities,omitempty"`
+	Summary       string               `json:"summary,omitempty"`
+	ParentContext *ParentChatContext   `json:"parentContext,omitempty"`
+}
+
+// RequestProviderConfig represents optional request-level LLM override credentials.
+type RequestProviderConfig struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	Locale   string `json:"locale,omitempty"`
+}
+
+type ChatRequest struct {
+	Provider       ProviderID           `json:"provider,omitempty"`
+	Model          string               `json:"model,omitempty"`
+	APIKey         string               `json:"apiKey,omitempty"`
+	BaseURL        string               `json:"baseUrl,omitempty"`
+	Role           string               `json:"role,omitempty"`   // "teacher" | "student" | "parent"
+	Locale         string               `json:"locale,omitempty"` // "zh-CN" | "en"
+	SessionID      string               `json:"sessionId,omitempty"`
+	AllowFallback  *bool                `json:"allowFallback,omitempty"`
+	Stream         bool                 `json:"stream,omitempty"`
+	StudentID      string               `json:"studentId,omitempty"`
+	ParentContext  *ParentChatContext   `json:"parentContext,omitempty"`
+	AgentContext   *AgentContextPayload `json:"agentContext,omitempty"`
+	Messages       []Message            `json:"messages"`
+	Tools          []ToolDefinition     `json:"tools,omitempty"`
+	ToolChoice     any                  `json:"toolChoice,omitempty"` // "auto" | "none" | "required" | map{"type":"function","name":"..."}
+	MaxSteps       int                  `json:"maxSteps,omitempty"`
+	ToolLoopConfig *MultiStepConfig     `json:"toolLoopConfig,omitempty"`
+}
+
+type UsageMetrics struct {
+	PromptTokens     int   `json:"promptTokens"`
+	CompletionTokens int   `json:"completionTokens"`
+	TotalTokens      int   `json:"totalTokens"`
+	LatencyMs        int64 `json:"latencyMs"`
+}
+
+type ChatResponse struct {
+	ID                string                   `json:"id"`
+	SessionID         string                   `json:"sessionId"`
+	Provider          ProviderID               `json:"provider"`
+	RequestedProvider ProviderID               `json:"requestedProvider"`
+	Model             string                   `json:"model"`
+	Reply             string                   `json:"reply"`
+	ToolCalls         []ToolCall               `json:"toolCalls,omitempty"`
+	FinishReason      string                   `json:"finishReason,omitempty"`
+	ToolTrace         []ToolExecutionTraceStep `json:"toolTrace,omitempty"`
+	UsedFallback      bool                     `json:"usedFallback"`
+	FallbackReason    string                   `json:"fallbackReason,omitempty"`
+	Usage             UsageMetrics             `json:"usage"`
+	CreatedAt         string                   `json:"createdAt"`
+}
+
+type TestConnectionRequest struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model,omitempty"`
+	APIKey   string `json:"apiKey,omitempty"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+}
+
+type TestConnectionResponse struct {
+	OK        bool       `json:"ok"`
+	Provider  ProviderID `json:"provider"`
+	Model     string     `json:"model"`
+	LatencyMs int64      `json:"latencyMs"`
+	Message   string     `json:"message,omitempty"`
+	Error     string     `json:"error,omitempty"`
+}
+
+// InvocationResult is the normalized output returned by a single ProviderAdapter call.
+type InvocationResult struct {
+	Reply             string
+	Model             string
+	PromptTokens      int
+	CompletionTokens  int
+	TotalTokens       int
+	ToolCalls         []ToolCall
+	FinishReason      string
+	UsedReactFallback bool
+}
+
+// DeltaCallback receives streamed text chunks from a provider.
+type DeltaCallback func(delta string)
+
+// StreamDeltaMeta carries metadata about the active provider emitting a chunk.
+type StreamDeltaMeta struct {
+	Provider ProviderID
+}
+
+// ToolExecutionOutcome is returned by a ToolExecutor in ChatWithTools (Phase 3B extension point).
+type ToolExecutionOutcome struct {
+	Output   string
+	IsError  bool
+	StopLoop bool
+}
+
+// ToolExecutor executes a single model-requested tool call.
+type ToolExecutor func(ctx context.Context, tc ToolCall, step int, sessionID string) (ToolExecutionOutcome, error)
+
+// ProviderAdapter is the unified interface implemented by all LLM vendor adapters.
+type ProviderAdapter interface {
+	ID() ProviderID
+	Name() string
+	Mode() string
+	DefaultModel() string
+	Capabilities() ProviderCapabilities
+	IsConfigured() bool
+	IsConfiguredForRequest(apiKey, baseURL string) bool
+	GetStatus(isDefault bool) ProviderStatus
+	Chat(ctx context.Context, req ChatRequest) (InvocationResult, error)
+	ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error)
+}
+
+func BoolPtr(v bool) *bool { return &v }
+
+func RandomHex(bytesLen int) string {
+	b := make([]byte, bytesLen)
+	if _, err := rand.Read(b); err != nil {
+		return "00000000"
+	}
+	return hex.EncodeToString(b)
+}
+
+func NormalizeBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	return strings.TrimRight(trimmed, "/")
+}
+
+func SanitizeSecret(text, secret string) string {
+	s := strings.TrimSpace(secret)
+	if s == "" {
+		return text
+	}
+	return strings.ReplaceAll(text, s, "[REDACTED]")
+}
+
+func EstimateTokens(text string) int {
+	if text == "" {
+		return 0
+	}
+	return int(math.Ceil(float64(len([]rune(text))) / 3.5))
+}
+
+func EstimatePromptTokens(messages []Message) int {
+	sum := 0
+	for _, m := range messages {
+		sum += EstimateTokens(m.Content)
+		if len(m.ToolCalls) > 0 {
+			if b, err := json.Marshal(m.ToolCalls); err == nil {
+				sum += EstimateTokens(string(b))
+			}
+		}
+	}
+	return sum
+}
+
+func buildInvocationResult(reply, model string, messages []Message, promptTokens, completionTokens, totalTokens int, toolCalls []ToolCall, finishReason string) InvocationResult {
+	if promptTokens <= 0 {
+		promptTokens = EstimatePromptTokens(messages)
+	}
+	if completionTokens <= 0 {
+		if reply != "" {
+			completionTokens = EstimateTokens(reply)
+		} else if len(toolCalls) > 0 {
+			if b, err := json.Marshal(toolCalls); err == nil {
+				completionTokens = EstimateTokens(string(b))
+			}
+		}
+	}
+	if totalTokens <= 0 {
+		totalTokens = promptTokens + completionTokens
+	}
+	return InvocationResult{
+		Reply:            reply,
+		Model:            model,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		TotalTokens:      totalTokens,
+		ToolCalls:        toolCalls,
+		FinishReason:     finishReason,
+	}
+}
+
+func buildProviderStatus(adapter ProviderAdapter, isDefault bool, configuredMsg, unconfiguredMsg string) ProviderStatus {
+	configured := adapter.IsConfigured()
+	reason := unconfiguredMsg
+	if configured {
+		reason = configuredMsg
+	}
+	return ProviderStatus{
+		ID:           adapter.ID(),
+		Name:         adapter.Name(),
+		Model:        adapter.DefaultModel(),
+		Configured:   configured,
+		Healthy:      configured,
+		IsDefault:    isDefault,
+		Mode:         adapter.Mode(),
+		Capabilities: adapter.Capabilities(),
+		Reason:       reason,
+	}
+}
+
+// EmitTextInChunks splits text into rune-safe chunks and emits each via onDelta.
+func EmitTextInChunks(ctx context.Context, text string, chunkSize int, onDelta DeltaCallback) {
+	if text == "" || onDelta == nil {
+		return
+	}
+	if chunkSize <= 0 {
+		chunkSize = 24
+	}
+	runes := []rune(text)
+	for i := 0; i < len(runes); i += chunkSize {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
+		end := i + chunkSize
+		if end > len(runes) {
+			end = len(runes)
+		}
+		onDelta(string(runes[i:end]))
+	}
+}
+
+// ExtractJSONObject parses the first valid JSON object from an LLM reply (handling markdown code fences).
+func ExtractJSONObject(raw string) map[string]any {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return nil
+	}
+	// Strip ```json ... ``` fences if present
+	if strings.HasPrefix(cleaned, "```") {
+		lines := strings.Split(cleaned, "\n")
+		if len(lines) >= 2 {
+			lines = lines[1:]
+			if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "```" {
+				lines = lines[:len(lines)-1]
+			}
+			cleaned = strings.TrimSpace(strings.Join(lines, "\n"))
+		}
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(cleaned), &obj); err == nil && obj != nil {
+		return obj
+	}
+
+	start := strings.IndexByte(cleaned, '{')
+	end := strings.LastIndexByte(cleaned, '}')
+	if start >= 0 && end > start {
+		sub := cleaned[start : end+1]
+		if err := json.Unmarshal([]byte(sub), &obj); err == nil && obj != nil {
+			return obj
+		}
+	}
+	return nil
+}
+
+func parseToolCallArgs(raw any) (map[string]any, string) {
+	if raw == nil {
+		return map[string]any{}, ""
+	}
+	switch v := raw.(type) {
+	case map[string]any:
+		return v, ""
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return map[string]any{}, ""
+		}
+		var out map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &out); err == nil && out != nil {
+			return out, ""
+		}
+		return map[string]any{}, trimmed
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return map[string]any{}, fmt.Sprintf("%v", v)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(b, &out); err == nil && out != nil {
+			return out, ""
+		}
+		return map[string]any{}, string(b)
+	}
+}

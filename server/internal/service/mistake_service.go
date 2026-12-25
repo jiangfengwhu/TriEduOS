@@ -9,17 +9,23 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
 type MistakeService struct {
-	repo *repository.MistakeRepository
+	repo       *repository.MistakeRepository
+	aiRegistry *ai.Registry
 }
 
-func NewMistakeService(repo *repository.MistakeRepository) *MistakeService {
-	return &MistakeService{repo: repo}
+func NewMistakeService(repo *repository.MistakeRepository, aiRegistry ...*ai.Registry) *MistakeService {
+	var reg *ai.Registry
+	if len(aiRegistry) > 0 {
+		reg = aiRegistry[0]
+	}
+	return &MistakeService{repo: repo, aiRegistry: reg}
 }
 
 func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
@@ -565,6 +571,7 @@ func (s *MistakeService) ListPracticeSessions(ctx context.Context, student *auth
 }
 
 type SubmitPracticeInput struct {
+	ai.RequestProviderConfig
 	Answers []struct {
 		QuestionID string `json:"questionId"`
 		Answer     string `json:"answer"`
@@ -600,7 +607,7 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 		var isCorrect bool
 		var earned int
 		var feedback string
-		if q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "true_false" {
+		if q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "multiple-choice" || q.Type == "true_false" {
 			isCorrect = GradeMultipleChoiceAnswer(studentAns, q.ReferenceAnswer, q.Options)
 			if isCorrect {
 				earned = pts
@@ -609,16 +616,36 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 				feedback = "参考答案：" + q.ReferenceAnswer
 			}
 		} else {
-			isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
+			usedAI := false
+			if s.aiRegistry != nil && strings.TrimSpace(studentAns) != "" {
+				if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(ctx, s.aiRegistry, ai.PracticeSubjectiveGradeInput{
+					RequestProviderConfig: in.RequestProviderConfig,
+					Subject:               sess.Subject,
+					QuestionPrompt:        q.Prompt,
+					ReferenceAnswer:       q.ReferenceAnswer,
+					Explanation:           q.Explanation,
+					StudentAnswer:         studentAns,
+					MaxPoints:             pts,
+				}); aiGraded != nil {
+					isCorrect = aiGraded.IsCorrect
+					earned = aiGraded.EarnedPoints
+					feedback = aiGraded.Feedback
+					usedAI = true
+				}
+			}
+			if !usedAI {
+				isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
+			}
 		}
 		totalEarned += earned
 		gradedAnswers = append(gradedAnswers, map[string]any{
-			"questionId":   q.ID,
-			"answer":       studentAns,
-			"isCorrect":    isCorrect,
-			"earnedPoints": earned,
-			"maxPoints":    pts,
-			"feedback":     feedback,
+			"questionId":    q.ID,
+			"studentAnswer": studentAns,
+			"answer":        studentAns,
+			"isCorrect":     isCorrect,
+			"earnedPoints":  earned,
+			"maxPoints":     pts,
+			"feedback":      feedback,
 		})
 	}
 
@@ -643,14 +670,25 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 	}
 
 	// If linked to a mistake, automatically apply FSRS review based on score ratio
+	var updatedMistake map[string]any
 	if sess.MistakeID != nil && *sess.MistakeID != "" {
 		rating := ScoreRatioToFSRSRating(ratio)
-		_, _ = s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice")
+		if rev, revErr := s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice"); revErr == nil {
+			if m, ok := rev["mistake"].(map[string]any); ok {
+				updatedMistake = m
+			}
+		}
 	}
 
 	updated, err := s.repo.GetPracticeSessionByID(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	return repository.FormatPracticeSessionJSON(*updated), nil
+	res := map[string]any{
+		"session": repository.FormatPracticeSessionJSON(*updated),
+	}
+	if updatedMistake != nil {
+		res["updatedMistake"] = updatedMistake
+	}
+	return res, nil
 }

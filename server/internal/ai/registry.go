@@ -1,0 +1,706 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+)
+
+const (
+	defaultMaxToolSteps      = 5
+	maxAllowedToolSteps      = 10
+	defaultMaxDuplicateCalls = 2
+)
+
+// Registry manages configured AI provider adapters, fallback routing, streaming, and tool execution loops.
+type Registry struct {
+	order           []ProviderID
+	providers       map[ProviderID]ProviderAdapter
+	defaultProvider ProviderID
+	mockProvider    *MockAIProvider
+	cfg             config.AIConfig
+	client          *http.Client
+}
+
+// NewRegistry builds the standard multi-vendor Registry (OpenAI, Gemini, Anthropic, Custom, Mock).
+func NewRegistry(cfg config.AIConfig, client *http.Client) *Registry {
+	if client == nil {
+		client = defaultHTTPClient()
+	}
+	mock := NewMockAIProvider()
+	adapters := []ProviderAdapter{
+		NewOpenAIProvider(cfg, client),
+		NewGeminiProvider(cfg, client),
+		NewAnthropicProvider(cfg, client),
+		NewCustomOpenAIProvider(cfg, client),
+		mock,
+	}
+
+	defProvider, ok := NormalizeProviderID(cfg.DefaultProvider)
+	if !ok {
+		defProvider = ProviderOpenAI
+	}
+
+	order := make([]ProviderID, 0, len(adapters))
+	m := make(map[ProviderID]ProviderAdapter, len(adapters))
+	for _, a := range adapters {
+		order = append(order, a.ID())
+		m[a.ID()] = a
+	}
+
+	return &Registry{
+		order:           order,
+		providers:       m,
+		defaultProvider: defProvider,
+		mockProvider:    mock,
+		cfg:             cfg,
+		client:          client,
+	}
+}
+
+func (r *Registry) DefaultProviderID() ProviderID {
+	return r.defaultProvider
+}
+
+func (r *Registry) ExplicitMockMode() bool {
+	return r.defaultProvider == ProviderMock
+}
+
+func (r *Registry) OpenAIDefaults() (apiKey, baseURL, model string) {
+	baseURL = NormalizeBaseURL(r.cfg.OpenAIBaseURL)
+	if baseURL == "" {
+		baseURL = config.DefaultOpenAIBaseURL
+	}
+	model = strings.TrimSpace(r.cfg.OpenAIModel)
+	if model == "" {
+		model = config.DefaultOpenAIModel
+	}
+	return strings.TrimSpace(r.cfg.OpenAIAPIKey), baseURL, model
+}
+
+func (r *Registry) HTTPClient() *http.Client {
+	if r.client != nil {
+		return r.client
+	}
+	return defaultHTTPClient()
+}
+
+func (r *Registry) GetActiveProviderID() ProviderID {
+	if pref, ok := r.providers[r.defaultProvider]; ok && pref.IsConfigured() {
+		return pref.ID()
+	}
+	for _, id := range r.order {
+		if id == ProviderMock {
+			continue
+		}
+		if adapter := r.providers[id]; adapter != nil && adapter.IsConfigured() {
+			return id
+		}
+	}
+	return ProviderMock
+}
+
+func (r *Registry) ListProviders() ProvidersResponse {
+	list := make([]ProviderStatus, 0, len(r.order))
+	for _, id := range r.order {
+		if adapter := r.providers[id]; adapter != nil {
+			list = append(list, adapter.GetStatus(id == r.defaultProvider))
+		}
+	}
+	return ProvidersResponse{
+		DefaultProvider: r.defaultProvider,
+		ActiveProvider:  r.GetActiveProviderID(),
+		Providers:       list,
+	}
+}
+
+type preparedRequest struct {
+	startedAt         time.Time
+	requestedProvider ProviderID
+	adapter           ProviderAdapter
+	allowFallback     bool
+	sessionID         string
+	normalized        ChatRequest
+	isConfigured      bool
+}
+
+func (r *Registry) prepareChatRequest(req ChatRequest) (preparedRequest, error) {
+	startedAt := time.Now()
+	requested := req.Provider
+	if requested == "" {
+		requested = r.defaultProvider
+	} else if norm, ok := NormalizeProviderID(string(requested)); ok {
+		requested = norm
+	}
+
+	adapter, ok := r.providers[requested]
+	if !ok {
+		return preparedRequest{}, fmt.Errorf("Unknown AI provider: %s", requested)
+	}
+
+	allowFallback := true
+	if req.AllowFallback != nil {
+		allowFallback = *req.AllowFallback
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = "ais_" + RandomHex(6)
+	}
+
+	role := req.Role
+	if role != "teacher" && role != "parent" {
+		role = "student"
+	}
+	locale := req.Locale
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	normalized := req
+	normalized.Provider = requested
+	normalized.SessionID = sessionID
+	normalized.Role = role
+	normalized.Locale = locale
+	normalized.Messages = injectK12SystemPrompt(req.Messages, role, locale)
+
+	isConfigured := adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL)
+
+	return preparedRequest{
+		startedAt:         startedAt,
+		requestedProvider: requested,
+		adapter:           adapter,
+		allowFallback:     allowFallback,
+		sessionID:         sessionID,
+		normalized:        normalized,
+		isConfigured:      isConfigured,
+	}, nil
+}
+
+func buildChatResponse(
+	sessionID string,
+	provider ProviderID,
+	requested ProviderID,
+	res InvocationResult,
+	usedFallback bool,
+	fallbackReason string,
+	startedAt time.Time,
+	toolTrace []ToolExecutionTraceStep,
+) ChatResponse {
+	latencyMs := time.Since(startedAt).Milliseconds()
+	if latencyMs < 1 {
+		latencyMs = 1
+	}
+	return ChatResponse{
+		ID:                "msg_" + RandomHex(6),
+		SessionID:         sessionID,
+		Provider:          provider,
+		RequestedProvider: requested,
+		Model:             res.Model,
+		Reply:             res.Reply,
+		ToolCalls:         res.ToolCalls,
+		FinishReason:      res.FinishReason,
+		ToolTrace:         toolTrace,
+		UsedFallback:      usedFallback,
+		FallbackReason:    fallbackReason,
+		Usage: UsageMetrics{
+			PromptTokens:     res.PromptTokens,
+			CompletionTokens: res.CompletionTokens,
+			TotalTokens:      res.TotalTokens,
+			LatencyMs:        latencyMs,
+		},
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+}
+
+func (r *Registry) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+	prep, err := r.prepareChatRequest(req)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+
+	if !prep.isConfigured {
+		if !prep.allowFallback {
+			return ChatResponse{}, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
+		}
+		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+		if fbErr != nil {
+			return ChatResponse{}, fbErr
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			fallbackRes,
+			true,
+			fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider),
+			prep.startedAt,
+			nil,
+		), nil
+	}
+
+	res, err := prep.adapter.Chat(ctx, prep.normalized)
+	if err != nil {
+		safeReason := SanitizeSecret(err.Error(), req.APIKey)
+		if !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
+			return ChatResponse{}, fmt.Errorf("%s", safeReason)
+		}
+		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+		if fbErr != nil {
+			return ChatResponse{}, fbErr
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			fallbackRes,
+			true,
+			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
+			prep.startedAt,
+			nil,
+		), nil
+	}
+
+	return buildChatResponse(
+		prep.sessionID,
+		prep.adapter.ID(),
+		prep.requestedProvider,
+		res,
+		prep.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock,
+		"",
+		prep.startedAt,
+		nil,
+	), nil
+}
+
+// ChatStream streams text deltas from the selected provider (or falls back to mock if unconfigured/failed before emitting).
+func (r *Registry) ChatStream(
+	ctx context.Context,
+	req ChatRequest,
+	onDelta func(delta string, meta StreamDeltaMeta),
+) (ChatResponse, error) {
+	prep, err := r.prepareChatRequest(req)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+
+	if prep.isConfigured {
+		emitted := false
+		res, streamErr := prep.adapter.ChatStream(ctx, prep.normalized, func(chunk string) {
+			if chunk != "" {
+				emitted = true
+				if onDelta != nil {
+					onDelta(chunk, StreamDeltaMeta{Provider: prep.adapter.ID()})
+				}
+			}
+		})
+		if streamErr == nil {
+			if !emitted && res.Reply != "" && onDelta != nil {
+				EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
+					onDelta(chunk, StreamDeltaMeta{Provider: prep.adapter.ID()})
+				})
+			}
+			return buildChatResponse(
+				prep.sessionID,
+				prep.adapter.ID(),
+				prep.requestedProvider,
+				res,
+				prep.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock,
+				"",
+				prep.startedAt,
+				nil,
+			), nil
+		}
+
+		safeReason := SanitizeSecret(streamErr.Error(), req.APIKey)
+		if emitted || !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
+			return ChatResponse{}, fmt.Errorf("%s", safeReason)
+		}
+
+		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+		if fbErr != nil {
+			return ChatResponse{}, fbErr
+		}
+		if onDelta != nil {
+			EmitTextInChunks(ctx, fallbackRes.Reply, 24, func(chunk string) {
+				onDelta(chunk, StreamDeltaMeta{Provider: ProviderMock})
+			})
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			fallbackRes,
+			true,
+			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
+			prep.startedAt,
+			nil,
+		), nil
+	}
+
+	resp, err := r.Chat(ctx, req)
+	if err != nil {
+		return ChatResponse{}, err
+	}
+	if onDelta != nil {
+		EmitTextInChunks(ctx, resp.Reply, 24, func(chunk string) {
+			onDelta(chunk, StreamDeltaMeta{Provider: resp.Provider})
+		})
+	}
+	return resp, nil
+}
+
+// TestConnection verifies live connectivity to a specific AI provider.
+func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest) TestConnectionResponse {
+	startedAt := time.Now()
+	providerID, ok := NormalizeProviderID(req.Provider)
+	if !ok {
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  ProviderID(req.Provider),
+			Model:     req.Model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     fmt.Sprintf("Unknown AI provider: %s", req.Provider),
+		}
+	}
+
+	adapter, exists := r.providers[providerID]
+	if !exists {
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  providerID,
+			Model:     req.Model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     fmt.Sprintf("Unknown AI provider: %s", providerID),
+		}
+	}
+
+	model := strings.TrimSpace(req.Model)
+	if model == "" {
+		model = adapter.DefaultModel()
+	}
+
+	if !adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL) {
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  providerID,
+			Model:     model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     fmt.Sprintf(`AI provider "%s" is not configured`, providerID),
+		}
+	}
+
+	res, err := adapter.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         model,
+		APIKey:        req.APIKey,
+		BaseURL:       req.BaseURL,
+		AllowFallback: BoolPtr(false),
+		Messages:      []Message{{Role: "user", Content: "Reply with OK."}},
+	})
+	if err != nil {
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  providerID,
+			Model:     model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     SanitizeSecret(err.Error(), req.APIKey),
+		}
+	}
+
+	msg := res.Reply
+	if len([]rune(msg)) > 120 {
+		msg = string([]rune(msg)[:120])
+	}
+	return TestConnectionResponse{
+		OK:        true,
+		Provider:  providerID,
+		Model:     res.Model,
+		LatencyMs: maxLatency(startedAt),
+		Message:   msg,
+	}
+}
+
+// ChatWithTools provides the multi-step tool-calling loop foundation for Phase 3B Agent Runtime.
+func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor ToolExecutor) (ChatResponse, error) {
+	if len(req.Tools) == 0 || req.ToolChoice == "none" || executor == nil {
+		return r.Chat(ctx, req)
+	}
+
+	startedAt := time.Now()
+	maxSteps := defaultMaxToolSteps
+	if req.ToolLoopConfig != nil && req.ToolLoopConfig.MaxSteps > 0 {
+		maxSteps = req.ToolLoopConfig.MaxSteps
+	} else if req.MaxSteps > 0 {
+		maxSteps = req.MaxSteps
+	}
+	if maxSteps > maxAllowedToolSteps {
+		maxSteps = maxAllowedToolSteps
+	}
+	maxDup := defaultMaxDuplicateCalls
+	if req.ToolLoopConfig != nil && req.ToolLoopConfig.MaxDuplicateCalls > 0 {
+		maxDup = req.ToolLoopConfig.MaxDuplicateCalls
+	}
+
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = "ais_" + RandomHex(6)
+	}
+	requested := req.Provider
+	if requested == "" {
+		requested = r.defaultProvider
+	}
+	locale := req.Locale
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+	role := req.Role
+	if role != "teacher" && role != "parent" {
+		role = "student"
+	}
+
+	allowed := make(map[string]ToolDefinition, len(req.Tools))
+	for _, t := range req.Tools {
+		allowed[t.Name] = t
+	}
+
+	conv := make([]Message, 0, len(req.Messages)+4)
+	conv = append(conv, injectK12SystemPrompt(req.Messages, role, locale)...)
+
+	var trace []ToolExecutionTraceStep
+	var totalPrompt, totalCompletion, totalTokens int
+	lastProvider := requested
+	lastModel := req.Model
+	usedFallback := false
+	fallbackReason := ""
+	lastBatchSig := ""
+	dupCount := 0
+
+	for step := 1; step <= maxSteps; step++ {
+		stepReq := req
+		stepReq.SessionID = sessionID
+		stepReq.Messages = conv
+		if step > 1 {
+			stepReq.ToolChoice = "auto"
+		}
+
+		stepResp, err := r.Chat(ctx, stepReq)
+		if err != nil {
+			return ChatResponse{}, err
+		}
+		totalPrompt += stepResp.Usage.PromptTokens
+		totalCompletion += stepResp.Usage.CompletionTokens
+		totalTokens += stepResp.Usage.TotalTokens
+		lastProvider = stepResp.Provider
+		lastModel = stepResp.Model
+		if stepResp.UsedFallback {
+			usedFallback = true
+			if stepResp.FallbackReason != "" {
+				fallbackReason = SanitizeSecret(stepResp.FallbackReason, req.APIKey)
+			}
+		}
+
+		if len(stepResp.ToolCalls) == 0 {
+			stepResp.SessionID = sessionID
+			stepResp.RequestedProvider = requested
+			stepResp.Reply = SanitizeSecret(stepResp.Reply, req.APIKey)
+			if stepResp.FinishReason == "" {
+				stepResp.FinishReason = "stop"
+			}
+			stepResp.ToolTrace = trace
+			stepResp.UsedFallback = usedFallback
+			stepResp.FallbackReason = fallbackReason
+			stepResp.Usage = UsageMetrics{
+				PromptTokens:     totalPrompt,
+				CompletionTokens: totalCompletion,
+				TotalTokens:      totalTokens,
+				LatencyMs:        maxLatency(startedAt),
+			}
+			return stepResp, nil
+		}
+
+		sig := buildToolBatchSignature(stepResp.ToolCalls)
+		if sig == lastBatchSig {
+			dupCount++
+			if dupCount >= maxDup {
+				return ChatResponse{
+					ID:                "msg_" + RandomHex(6),
+					SessionID:         sessionID,
+					Provider:          lastProvider,
+					RequestedProvider: requested,
+					Model:             lastModel,
+					Reply:             "Stopped tool execution loop because repeated identical calls were detected.",
+					FinishReason:      "loop_detected",
+					ToolTrace:         trace,
+					UsedFallback:      usedFallback,
+					FallbackReason:    fallbackReason,
+					Usage: UsageMetrics{
+						PromptTokens:     totalPrompt,
+						CompletionTokens: totalCompletion,
+						TotalTokens:      totalTokens,
+						LatencyMs:        maxLatency(startedAt),
+					},
+					CreatedAt: time.Now().UTC().Format(time.RFC3339),
+				}, nil
+			}
+		} else {
+			lastBatchSig = sig
+			dupCount = 0
+		}
+
+		conv = append(conv, Message{
+			Role:      "assistant",
+			Content:   stepResp.Reply,
+			ToolCalls: stepResp.ToolCalls,
+		})
+
+		for _, tc := range stepResp.ToolCalls {
+			callStart := time.Now()
+			if _, ok := allowed[tc.Name]; !ok {
+				errMsg := fmt.Sprintf(`Tool "%s" is not in the allowed tool list.`, tc.Name)
+				trace = append(trace, ToolExecutionTraceStep{
+					Step:       step,
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Arguments:  tc.Arguments,
+					Error:      errMsg,
+					DurationMs: time.Since(callStart).Milliseconds(),
+				})
+				conv = append(conv, Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Content:    fmt.Sprintf(`{"ok":false,"error":"UNKNOWN_TOOL","message":%q}`, errMsg),
+				})
+				continue
+			}
+
+			outcome, execErr := executor(ctx, tc, step, sessionID)
+			dur := time.Since(callStart).Milliseconds()
+			if execErr != nil {
+				safeErr := SanitizeSecret(execErr.Error(), req.APIKey)
+				trace = append(trace, ToolExecutionTraceStep{
+					Step:       step,
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Arguments:  tc.Arguments,
+					Error:      safeErr,
+					DurationMs: dur,
+				})
+				conv = append(conv, Message{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					ToolName:   tc.Name,
+					Content:    fmt.Sprintf(`{"ok":false,"error":"TOOL_EXECUTION_ERROR","message":%q}`, safeErr),
+				})
+				continue
+			}
+
+			safeOut := SanitizeSecret(outcome.Output, req.APIKey)
+			stepEntry := ToolExecutionTraceStep{
+				Step:       step,
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Arguments:  tc.Arguments,
+				DurationMs: dur,
+			}
+			if outcome.IsError {
+				stepEntry.Error = safeOut
+			} else {
+				stepEntry.Result = safeOut
+			}
+			trace = append(trace, stepEntry)
+			conv = append(conv, Message{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				ToolName:   tc.Name,
+				Content:    safeOut,
+			})
+
+			if outcome.StopLoop {
+				stepResp.SessionID = sessionID
+				stepResp.RequestedProvider = requested
+				stepResp.FinishReason = "tool_calls"
+				stepResp.ToolTrace = trace
+				stepResp.UsedFallback = usedFallback
+				stepResp.FallbackReason = fallbackReason
+				stepResp.Usage = UsageMetrics{
+					PromptTokens:     totalPrompt,
+					CompletionTokens: totalCompletion,
+					TotalTokens:      totalTokens,
+					LatencyMs:        maxLatency(startedAt),
+				}
+				return stepResp, nil
+			}
+		}
+	}
+
+	return ChatResponse{
+		ID:                "msg_" + RandomHex(6),
+		SessionID:         sessionID,
+		Provider:          lastProvider,
+		RequestedProvider: requested,
+		Model:             lastModel,
+		Reply:             fmt.Sprintf("Stopped tool execution after reaching the maximum step limit (%d steps).", maxSteps),
+		FinishReason:      "max_steps",
+		ToolTrace:         trace,
+		UsedFallback:      usedFallback,
+		FallbackReason:    fallbackReason,
+		Usage: UsageMetrics{
+			PromptTokens:     totalPrompt,
+			CompletionTokens: totalCompletion,
+			TotalTokens:      totalTokens,
+			LatencyMs:        maxLatency(startedAt),
+		},
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}, nil
+}
+
+func buildToolBatchSignature(toolCalls []ToolCall) string {
+	parts := make([]string, 0, len(toolCalls))
+	for _, tc := range toolCalls {
+		b, _ := json.Marshal(tc.Arguments)
+		parts = append(parts, tc.Name+":"+string(b))
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "|")
+}
+
+func maxLatency(startedAt time.Time) int64 {
+	ms := time.Since(startedAt).Milliseconds()
+	if ms < 1 {
+		return 1
+	}
+	return ms
+}
+
+func injectK12SystemPrompt(messages []Message, role, locale string) []Message {
+	for _, m := range messages {
+		if m.Role == "system" {
+			return messages
+		}
+	}
+	langDirective := "Respond in clear, encouraging Simplified Chinese."
+	if locale == "en" {
+		langDirective = "Respond in clear, encouraging English."
+	}
+	var roleDirective string
+	switch role {
+	case "teacher":
+		roleDirective = "You are TriEduOS Teacher Copilot, assisting K12 educators with lesson design, differentiated exercises, grading rubrics, and class management."
+	case "parent":
+		roleDirective = "You are TriEduOS Parent Advisor, helping parents understand learning progress and offering constructive, stress-free home support tips."
+	default:
+		roleDirective = "You are TriEduOS AI Tutor for K12 students. Guide students step-by-step with Socratic hints instead of simply giving away final answers."
+	}
+	out := make([]Message, 0, len(messages)+1)
+	out = append(out, Message{Role: "system", Content: roleDirective + " " + langDirective})
+	out = append(out, messages...)
+	return out
+}

@@ -1,0 +1,613 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+)
+
+func boolPtr(v bool) *bool { return &v }
+
+func TestNormalizeProviderID(t *testing.T) {
+	cases := []struct {
+		in     string
+		want   ProviderID
+		wantOK bool
+	}{
+		{"openai", ProviderOpenAI, true},
+		{"OPENAI", ProviderOpenAI, true},
+		{"gemini", ProviderGemini, true},
+		{"anthropic", ProviderAnthropic, true},
+		{"custom", ProviderCustom, true},
+		{"openai_compatible", ProviderCustom, true},
+		{"openai-compatible", ProviderCustom, true},
+		{"mock", ProviderMock, true},
+		{"workers-ai", "", false},
+		{"unknown", "", false},
+	}
+	for _, tc := range cases {
+		got, ok := NormalizeProviderID(tc.in)
+		if ok != tc.wantOK || got != tc.want {
+			t.Fatalf("NormalizeProviderID(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+		}
+	}
+}
+
+func TestOpenAIProvider_ChatAndStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sk-test-openai-secret" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if stream, _ := payload["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			chunks := []string{
+				`{"model":"gpt-4o-mini","choices":[{"delta":{"content":"你好，"}}]}`,
+				`{"model":"gpt-4o-mini","choices":[{"delta":{"content":"欢迎来到 TriEduOS！"},"finish_reason":"stop"}]}`,
+				`{"model":"gpt-4o-mini","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":8,"total_tokens":20}}`,
+			}
+			for _, c := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", c)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			if flusher != nil {
+				flusher.Flush()
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{
+					"message":       map[string]any{"role": "assistant", "content": "二次函数顶点式为 y = a(x-h)^2 + k。"},
+					"finish_reason": "stop",
+				},
+			},
+			"usage": map[string]any{"prompt_tokens": 15, "completion_tokens": 18, "total_tokens": 33},
+		})
+	}))
+	defer srv.Close()
+
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-test-openai-secret",
+		OpenAIBaseURL:   srv.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, srv.Client())
+
+	// 1. Standard Chat
+	res, err := reg.Chat(context.Background(), ChatRequest{
+		Provider: ProviderOpenAI,
+		Role:     "student",
+		Locale:   "zh-CN",
+		Messages: []Message{{Role: "user", Content: "讲讲二次函数"}},
+	})
+	if err != nil {
+		t.Fatalf("OpenAI Chat failed: %v", err)
+	}
+	if res.Provider != ProviderOpenAI || res.UsedFallback {
+		t.Fatalf("expected direct OpenAI response, got provider=%s fallback=%v", res.Provider, res.UsedFallback)
+	}
+	if !strings.Contains(res.Reply, "顶点式") || res.Usage.TotalTokens != 33 {
+		t.Fatalf("unexpected OpenAI response: %+v", res)
+	}
+
+	// 2. Real SSE Streaming
+	var deltas []string
+	streamRes, err := reg.ChatStream(context.Background(), ChatRequest{
+		Provider: ProviderOpenAI,
+		Role:     "student",
+		Locale:   "zh-CN",
+		Messages: []Message{{Role: "user", Content: "打个招呼"}},
+	}, func(delta string, meta StreamDeltaMeta) {
+		if meta.Provider != ProviderOpenAI {
+			t.Errorf("expected delta provider openai, got %s", meta.Provider)
+		}
+		deltas = append(deltas, delta)
+	})
+	if err != nil {
+		t.Fatalf("OpenAI ChatStream failed: %v", err)
+	}
+	if strings.Join(deltas, "") != "你好，欢迎来到 TriEduOS！" || streamRes.Reply != "你好，欢迎来到 TriEduOS！" {
+		t.Fatalf("unexpected streamed deltas=%v reply=%q", deltas, streamRes.Reply)
+	}
+	if streamRes.Usage.TotalTokens != 20 {
+		t.Fatalf("expected streamed usage total=20, got %+v", streamRes.Usage)
+	}
+}
+
+func TestGeminiProvider_ChatAndStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("key") != "gem-secret-key" {
+			http.Error(w, "invalid key", http.StatusForbidden)
+			return
+		}
+		if strings.Contains(r.URL.Path, ":streamGenerateContent") {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			chunks := []string{
+				`{"candidates":[{"content":{"parts":[{"text":"Step 1: "}]}}]}`,
+				`{"candidates":[{"content":{"parts":[{"text":"Isolate x."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":6,"totalTokenCount":16}}`,
+			}
+			for _, c := range chunks {
+				fmt.Fprintf(w, "data: %s\n\n", c)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"candidates": []map[string]any{
+				{
+					"content":      map[string]any{"parts": []map[string]any{{"text": "Gemini reply ok"}}},
+					"finishReason": "STOP",
+				},
+			},
+			"usageMetadata": map[string]any{"promptTokenCount": 9, "candidatesTokenCount": 5, "totalTokenCount": 14},
+		})
+	}))
+	defer srv.Close()
+
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider: "gemini",
+		GeminiAPIKey:    "gem-secret-key",
+		GeminiBaseURL:   srv.URL,
+		GeminiModel:     "gemini-2.0-flash",
+	}, srv.Client())
+
+	res, err := reg.Chat(context.Background(), ChatRequest{
+		Provider: ProviderGemini,
+		Role:     "teacher",
+		Locale:   "en",
+		Messages: []Message{{Role: "user", Content: "Hello Gemini"}},
+	})
+	if err != nil {
+		t.Fatalf("Gemini Chat failed: %v", err)
+	}
+	if res.Reply != "Gemini reply ok" || res.Usage.TotalTokens != 14 {
+		t.Fatalf("unexpected Gemini response: %+v", res)
+	}
+
+	var buf strings.Builder
+	streamRes, err := reg.ChatStream(context.Background(), ChatRequest{
+		Provider: ProviderGemini,
+		Role:     "student",
+		Locale:   "en",
+		Messages: []Message{{Role: "user", Content: "Solve 2x = 6"}},
+	}, func(delta string, _ StreamDeltaMeta) {
+		buf.WriteString(delta)
+	})
+	if err != nil {
+		t.Fatalf("Gemini ChatStream failed: %v", err)
+	}
+	if buf.String() != "Step 1: Isolate x." || streamRes.Usage.TotalTokens != 16 {
+		t.Fatalf("unexpected Gemini stream: buf=%q res=%+v", buf.String(), streamRes)
+	}
+}
+
+func TestAnthropicProvider_ChatAndStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/messages" {
+			http.Error(w, "not found", http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("x-api-key") != "ant-secret-key" || r.Header.Get("anthropic-version") == "" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var payload map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		if stream, _ := payload["stream"].(bool); stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			events := []string{
+				`{"type":"message_start","message":{"model":"claude-3-5-sonnet-latest","usage":{"input_tokens":11}}}`,
+				`{"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude "}}`,
+				`{"type":"content_block_delta","delta":{"type":"text_delta","text":"streaming works."}}`,
+				`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}`,
+			}
+			for _, e := range events {
+				fmt.Fprintf(w, "data: %s\n\n", e)
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model":       "claude-3-5-sonnet-latest",
+			"stop_reason": "end_turn",
+			"content":     []map[string]any{{"type": "text", "text": "Anthropic reply ok"}},
+			"usage":       map[string]any{"input_tokens": 10, "output_tokens": 4},
+		})
+	}))
+	defer srv.Close()
+
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider:  "anthropic",
+		AnthropicAPIKey:  "ant-secret-key",
+		AnthropicBaseURL: srv.URL,
+		AnthropicModel:   "claude-3-5-sonnet-latest",
+	}, srv.Client())
+
+	res, err := reg.Chat(context.Background(), ChatRequest{
+		Provider: ProviderAnthropic,
+		Role:     "parent",
+		Locale:   "en",
+		Messages: []Message{{Role: "user", Content: "Hi Claude"}},
+	})
+	if err != nil {
+		t.Fatalf("Anthropic Chat failed: %v", err)
+	}
+	if res.Reply != "Anthropic reply ok" || res.Usage.TotalTokens != 14 {
+		t.Fatalf("unexpected Anthropic response: %+v", res)
+	}
+
+	var buf strings.Builder
+	streamRes, err := reg.ChatStream(context.Background(), ChatRequest{
+		Provider: ProviderAnthropic,
+		Role:     "parent",
+		Locale:   "en",
+		Messages: []Message{{Role: "user", Content: "Stream please"}},
+	}, func(delta string, _ StreamDeltaMeta) {
+		buf.WriteString(delta)
+	})
+	if err != nil {
+		t.Fatalf("Anthropic ChatStream failed: %v", err)
+	}
+	if buf.String() != "Claude streaming works." || streamRes.Usage.TotalTokens != 18 {
+		t.Fatalf("unexpected Anthropic stream: buf=%q res=%+v", buf.String(), streamRes)
+	}
+}
+
+func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
+	secretKey := "sk-super-secret-9999"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+secretKey {
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprintf(w, "upstream failed with key %s", secretKey)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "deepseek-chat",
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": "Custom provider ok"}, "finish_reason": "stop"},
+			},
+			"usage": map[string]any{"prompt_tokens": 5, "completion_tokens": 5, "total_tokens": 10},
+		})
+	}))
+	defer srv.Close()
+
+	// Unconfigured server defaults -> request-level override succeeds via openai_compatible alias.
+	reg := NewRegistry(config.AIConfig{DefaultProvider: "openai"}, srv.Client())
+	if active := reg.GetActiveProviderID(); active != ProviderMock {
+		t.Fatalf("expected active provider mock when unconfigured, got %s", active)
+	}
+	providersResp := reg.ListProviders()
+	if len(providersResp.Providers) != 5 {
+		t.Fatalf("expected 5 providers (no workers-ai), got %d", len(providersResp.Providers))
+	}
+
+	normCustom, ok := NormalizeProviderID("openai_compatible")
+	if !ok || normCustom != ProviderCustom {
+		t.Fatalf("expected openai_compatible -> custom")
+	}
+
+	okRes, err := reg.Chat(context.Background(), ChatRequest{
+		Provider: normCustom,
+		APIKey:   "valid-custom-key",
+		BaseURL:  srv.URL,
+		Model:    "deepseek-chat",
+		Messages: []Message{{Role: "user", Content: "ping"}},
+	})
+	if err != nil || okRes.Reply != "Custom provider ok" || okRes.Provider != ProviderCustom {
+		t.Fatalf("expected custom request override to succeed, got res=%+v err=%v", okRes, err)
+	}
+
+	// Upstream error with allowFallback=false -> must redact secretKey!
+	_, err = reg.Chat(context.Background(), ChatRequest{
+		Provider:      ProviderCustom,
+		APIKey:        secretKey,
+		BaseURL:       srv.URL,
+		Model:         "deepseek-chat",
+		AllowFallback: boolPtr(false),
+		Messages:      []Message{{Role: "user", Content: "ping"}},
+	})
+	if err == nil {
+		t.Fatalf("expected error when upstream fails with allowFallback=false")
+	}
+	if strings.Contains(err.Error(), secretKey) || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("expected secretKey to be redacted in error, got: %q", err.Error())
+	}
+
+	// Upstream error with allowFallback=true -> must fall back to mock and redact secretKey in FallbackReason!
+	fbRes, err := reg.Chat(context.Background(), ChatRequest{
+		Provider:      ProviderCustom,
+		APIKey:        secretKey,
+		BaseURL:       srv.URL,
+		Model:         "deepseek-chat",
+		AllowFallback: boolPtr(true),
+		Role:          "student",
+		Locale:        "zh-CN",
+		Messages:      []Message{{Role: "user", Content: "二次函数怎么求顶点？"}},
+	})
+	if err != nil {
+		t.Fatalf("expected fallback to mock, got err=%v", err)
+	}
+	if !fbRes.UsedFallback || fbRes.Provider != ProviderMock {
+		t.Fatalf("expected fallback mock response, got %+v", fbRes)
+	}
+	if strings.Contains(fbRes.FallbackReason, secretKey) {
+		t.Fatalf("FallbackReason leaked secretKey: %q", fbRes.FallbackReason)
+	}
+
+	// TestConnection
+	testOK := reg.TestConnection(context.Background(), TestConnectionRequest{
+		Provider: "custom",
+		APIKey:   "valid-custom-key",
+		BaseURL:  srv.URL,
+		Model:    "deepseek-chat",
+	})
+	if !testOK.OK || testOK.Provider != ProviderCustom {
+		t.Fatalf("expected TestConnection ok, got %+v", testOK)
+	}
+	testFail := reg.TestConnection(context.Background(), TestConnectionRequest{
+		Provider: "custom",
+		APIKey:   secretKey,
+		BaseURL:  srv.URL,
+		Model:    "deepseek-chat",
+	})
+	if testFail.OK || strings.Contains(testFail.Error, secretKey) {
+		t.Fatalf("expected sanitized TestConnection failure, got %+v", testFail)
+	}
+}
+
+func TestRegistry_ChatWithTools_LoopExecution(t *testing.T) {
+	var step atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := step.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if n == 1 {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "",
+							"tool_calls": []map[string]any{
+								{
+									"id":   "call_1",
+									"type": "function",
+									"function": map[string]any{
+										"name":      "get_student_score",
+										"arguments": `{"studentId":"stu-1"}`,
+									},
+								},
+							},
+						},
+						"finish_reason": "tool_calls",
+					},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{
+					"message":       map[string]any{"role": "assistant", "content": "该生数学成绩为 92 分。"},
+					"finish_reason": "stop",
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	reg := NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-tool-test",
+		OpenAIBaseURL:   srv.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, srv.Client())
+
+	res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+		Provider: ProviderOpenAI,
+		Role:     "teacher",
+		Locale:   "zh-CN",
+		Messages: []Message{{Role: "user", Content: "查询 stu-1 成绩"}},
+		Tools: []ToolDefinition{
+			{
+				Name:        "get_student_score",
+				Description: "Get student score",
+				Parameters:  ToolParameterSchema{Type: "object"},
+			},
+		},
+	}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+		if tc.Name != "get_student_score" {
+			t.Errorf("unexpected tool name: %s", tc.Name)
+		}
+		return ToolExecutionOutcome{Output: `{"score":92}`}, nil
+	})
+	if err != nil {
+		t.Fatalf("ChatWithTools failed: %v", err)
+	}
+	if !strings.Contains(res.Reply, "92") || len(res.ToolTrace) != 1 || res.ToolTrace[0].ToolName != "get_student_score" {
+		t.Fatalf("unexpected ChatWithTools result: %+v", res)
+	}
+}
+
+func TestStructuredGenerators_FallbackAndUpstream(t *testing.T) {
+	reg := NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	ctx := context.Background()
+
+	lp, err := GenerateStructuredLessonPlan(ctx, reg, GenerateLessonPlanInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		GradeLevel:            8,
+		Topic:                 "勾股定理",
+		DurationMinutes:       45,
+	})
+	if err != nil || lp.Draft.Topic != "勾股定理" || len(lp.Draft.TeachingFlow) == 0 {
+		t.Fatalf("GenerateStructuredLessonPlan failed: res=%+v err=%v", lp, err)
+	}
+
+	asgn, err := GenerateStructuredAssignmentContent(ctx, reg, GenerateAssignmentInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		GradeLevel:            8,
+		Topic:                 "勾股定理",
+		QuestionCount:         3,
+	})
+	if err != nil || asgn.TitleZh == "" || !strings.Contains(asgn.DescriptionZh, "勾股定理") {
+		t.Fatalf("GenerateStructuredAssignmentContent failed: res=%+v err=%v", asgn, err)
+	}
+
+	grade, err := GenerateSubmissionAIGrade(ctx, reg, SubmissionGradeInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		AssignmentTitle:       "勾股定理练习",
+		AssignmentDescription: "求直角三角形斜边长",
+		StudentName:           "李小明",
+		SubmissionContent:     "解：根据勾股定理 a^2 + b^2 = c^2，得 c = 5。",
+	})
+	if err != nil || grade.SuggestedScore < 0 || grade.SuggestedScore > 100 || grade.Feedback == "" {
+		t.Fatalf("GenerateSubmissionAIGrade failed: res=%+v err=%v", grade, err)
+	}
+
+	prac, err := GenerateTargetedPracticeQuestions(ctx, reg, TargetedPracticeInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		KnowledgePoint:        "勾股定理",
+		QuestionCount:         3,
+	})
+	if err != nil || len(prac.Questions) != 3 {
+		t.Fatalf("GenerateTargetedPracticeQuestions failed: res=%+v err=%v", prac, err)
+	}
+
+	// In mock mode, GradePracticeSubjectiveAnswer returns (nil, nil) so callers use deterministic rule grading.
+	subjMock, err := GradePracticeSubjectiveAnswer(ctx, reg, PracticeSubjectiveGradeInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		QuestionPrompt:        "请简述勾股定理的应用条件",
+		ReferenceAnswer:       "直角三角形",
+		StudentAnswer:         "适用于直角三角形，两直角边平方和等于斜边平方",
+		MaxPoints:             20,
+	})
+	if err != nil || subjMock != nil {
+		t.Fatalf("expected (nil, nil) in mock mode for GradePracticeSubjectiveAnswer, got res=%+v err=%v", subjMock, err)
+	}
+
+	// With an upstream OpenAI-compatible server, GradePracticeSubjectiveAnswer parses JSON grading.
+	gradeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gpt-4o-mini",
+			"choices": []map[string]any{
+				{
+					"message":       map[string]any{"role": "assistant", "content": `{"isCorrect":true,"earnedPoints":20,"feedback":"回答准确，指出了直角三角形条件。"}`},
+					"finish_reason": "stop",
+				},
+			},
+		})
+	}))
+	defer gradeSrv.Close()
+	upReg := NewRegistry(config.AIConfig{
+		DefaultProvider: "openai",
+		OpenAIAPIKey:    "sk-grade-test",
+		OpenAIBaseURL:   gradeSrv.URL,
+		OpenAIModel:     "gpt-4o-mini",
+	}, gradeSrv.Client())
+	subjGrade, err := GradePracticeSubjectiveAnswer(ctx, upReg, PracticeSubjectiveGradeInput{
+		RequestProviderConfig: RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+		Subject:               "math",
+		QuestionPrompt:        "请简述勾股定理的应用条件",
+		ReferenceAnswer:       "直角三角形",
+		StudentAnswer:         "适用于直角三角形，两直角边平方和等于斜边平方",
+		MaxPoints:             20,
+	})
+	if err != nil || subjGrade == nil || !subjGrade.IsCorrect || subjGrade.EarnedPoints != 20 {
+		t.Fatalf("GradePracticeSubjectiveAnswer upstream failed: res=%+v err=%v", subjGrade, err)
+	}
+
+	tutorReply, err := GenerateSocraticTutorReply(ctx, reg, SocraticTutorInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		ContextSummary:        "勾股定理",
+		History:               []Message{{Role: "user", Content: "斜边怎么算？"}},
+		StudentMessage:        "斜边怎么算？",
+	})
+	if err != nil || tutorReply.Reply == "" {
+		t.Fatalf("GenerateSocraticTutorReply failed: res=%+v err=%v", tutorReply, err)
+	}
+
+	var tutorBuf strings.Builder
+	tutorStream, err := GenerateSocraticTutorReplyStream(ctx, reg, SocraticTutorInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		Subject:               "math",
+		ContextSummary:        "勾股定理",
+		History:               []Message{{Role: "user", Content: "斜边怎么算？"}},
+		StudentMessage:        "斜边怎么算？",
+	}, func(delta string) {
+		tutorBuf.WriteString(delta)
+	})
+	if err != nil || tutorBuf.String() == "" || tutorStream.Reply != tutorBuf.String() {
+		t.Fatalf("GenerateSocraticTutorReplyStream failed: buf=%q res=%+v err=%v", tutorBuf.String(), tutorStream, err)
+	}
+
+	avg := 89.5
+	report, err := GenerateParentWeeklyReport(ctx, reg, ParentWeeklyReportInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		StudentName:           "李小明",
+		WeekStart:             "2026-04-01",
+		WeekEnd:               "2026-04-07",
+		Metrics: ParentWeeklyReportMetrics{
+			CompletedAssignments: 4,
+			TotalAssignments:     4,
+			AverageScore:         &avg,
+			AttendanceRate:       100,
+			TotalMistakes:        3,
+			MasteredMistakes:     2,
+		},
+		WeakKnowledgePoints: []string{"二次函数"},
+	})
+	if err != nil || report.Summary == "" || len(report.ParentTips) == 0 {
+		t.Fatalf("GenerateParentWeeklyReport failed: res=%+v err=%v", report, err)
+	}
+
+	// RecognizeMistakePhoto when unconfigured -> deterministic fallback with Recognized=false
+	ocrFallback := RecognizeMistakePhoto(ctx, reg, RecognizeMistakePhotoInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
+		ImageDataURL:          "data:image/png;base64,iVBORw0KGgo=",
+		Subject:               "math",
+	})
+	if ocrFallback.Recognized || ocrFallback.Reason == "" {
+		t.Fatalf("expected unconfigured RecognizeMistakePhoto fallback, got res=%+v", ocrFallback)
+	}
+}

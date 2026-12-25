@@ -154,10 +154,10 @@ func (h *MistakeHandler) submitPractice(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
-	session, err := h.svc.SubmitPracticeSession(c.Request.Context(), user, c.Param("sessionId"), in)
+	res, err := h.svc.SubmitPracticeSession(c.Request.Context(), user, c.Param("sessionId"), in)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"session": session})
+	c.JSON(http.StatusOK, res)
 }
