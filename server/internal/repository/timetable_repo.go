@@ -1,0 +1,322 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// TimetableRepository handles PostgreSQL persistence for class_timetable_slots.
+type TimetableRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewTimetableRepository(pool *pgxpool.Pool) *TimetableRepository {
+	return &TimetableRepository{pool: pool}
+}
+
+type TimetableSlot struct {
+	ID            string `json:"id"`
+	ClassID       string `json:"classId"`
+	ClassName     string `json:"className,omitempty"`
+	ClassNameEn   string `json:"classNameEn,omitempty"`
+	TeacherUserID string `json:"teacherUserId"`
+	TeacherName   string `json:"teacherName,omitempty"`
+	TeacherNameEn string `json:"teacherNameEn,omitempty"`
+	DayOfWeek     string `json:"dayOfWeek"`
+	PeriodLabel   string `json:"periodLabel"`
+	StartTime     string `json:"startTime"`
+	EndTime       string `json:"endTime"`
+	Subject       string `json:"subject"`
+	Room          string `json:"room"`
+	Note          string `json:"note"`
+	CreatedAt     string `json:"createdAt"`
+	UpdatedAt     string `json:"updatedAt"`
+}
+
+type TimetableSlotInsert struct {
+	ID            string
+	SchoolID      string
+	ClassID       string
+	TeacherUserID string
+	DayOfWeek     string
+	PeriodLabel   string
+	StartTime     string
+	EndTime       string
+	Subject       string
+	Room          string
+	Note          string
+}
+
+func scanTimetableSlotWithJoins(row pgx.Row) (*TimetableSlot, error) {
+	var (
+		s         TimetableSlot
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := row.Scan(
+		&s.ID, &s.ClassID, &s.TeacherUserID, &s.DayOfWeek, &s.PeriodLabel,
+		&s.StartTime, &s.EndTime, &s.Subject, &s.Room, &s.Note, &createdAt, &updatedAt,
+		&s.ClassName, &s.ClassNameEn, &s.TeacherName, &s.TeacherNameEn,
+	)
+	if err != nil {
+		return nil, err
+	}
+	s.CreatedAt = FormatISO(createdAt)
+	s.UpdatedAt = FormatISO(updatedAt)
+	return &s, nil
+}
+
+const timetableJoinSelect = `
+SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
+       ts.start_time, ts.end_time, ts.subject, ts.room, ts.note, ts.created_at, ts.updated_at,
+       COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+       COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
+FROM class_timetable_slots ts
+LEFT JOIN grades_classes gc ON gc.id = ts.class_id
+LEFT JOIN users u ON u.id = ts.teacher_user_id`
+
+func (r *TimetableRepository) ListClassTimetable(ctx context.Context, classID string) ([]TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, class_id, teacher_user_id, day_of_week, period_label,
+		        start_time, end_time, subject, room, note, created_at, updated_at
+		 FROM class_timetable_slots
+		 WHERE class_id = $1
+		 ORDER BY start_time ASC`,
+		classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slots := make([]TimetableSlot, 0)
+	for rows.Next() {
+		var (
+			s         TimetableSlot
+			createdAt time.Time
+			updatedAt time.Time
+		)
+		if err := rows.Scan(
+			&s.ID, &s.ClassID, &s.TeacherUserID, &s.DayOfWeek, &s.PeriodLabel,
+			&s.StartTime, &s.EndTime, &s.Subject, &s.Room, &s.Note, &createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		s.CreatedAt = FormatISO(createdAt)
+		s.UpdatedAt = FormatISO(updatedAt)
+		slots = append(slots, s)
+	}
+	return slots, rows.Err()
+}
+
+func (r *TimetableRepository) ListSchoolTimetable(
+	ctx context.Context,
+	schoolID, classID, teacherUserID, room string,
+) ([]TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	conditions := []string{"ts.school_id = $1"}
+	args := []any{schoolID}
+	argIdx := 2
+
+	if classID != "" {
+		conditions = append(conditions, fmt.Sprintf("ts.class_id = $%d", argIdx))
+		args = append(args, classID)
+		argIdx++
+	}
+	if teacherUserID != "" {
+		conditions = append(conditions, fmt.Sprintf("ts.teacher_user_id = $%d", argIdx))
+		args = append(args, teacherUserID)
+		argIdx++
+	}
+	if room != "" {
+		conditions = append(conditions, fmt.Sprintf("LOWER(ts.room) = LOWER($%d)", argIdx))
+		args = append(args, room)
+		argIdx++
+	}
+
+	sql := timetableJoinSelect + " WHERE " + strings.Join(conditions, " AND ") + " ORDER BY ts.start_time ASC"
+	rows, err := r.pool.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slots := make([]TimetableSlot, 0)
+	for rows.Next() {
+		s, err := scanTimetableSlotWithJoins(rows)
+		if err != nil {
+			return nil, err
+		}
+		slots = append(slots, *s)
+	}
+	return slots, rows.Err()
+}
+
+func (r *TimetableRepository) ListSchoolDaySlots(ctx context.Context, schoolID, dayOfWeek string) ([]TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		timetableJoinSelect+` WHERE ts.school_id = $1 AND ts.day_of_week = $2`,
+		schoolID, dayOfWeek,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	slots := make([]TimetableSlot, 0)
+	for rows.Next() {
+		s, err := scanTimetableSlotWithJoins(rows)
+		if err != nil {
+			return nil, err
+		}
+		slots = append(slots, *s)
+	}
+	return slots, rows.Err()
+}
+
+func (r *TimetableRepository) FindSlotByID(ctx context.Context, slotID string) (*TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		s         TimetableSlot
+		createdAt time.Time
+		updatedAt time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, class_id, teacher_user_id, day_of_week, period_label,
+		        start_time, end_time, subject, room, note, created_at, updated_at
+		 FROM class_timetable_slots WHERE id = $1 LIMIT 1`,
+		slotID,
+	).Scan(
+		&s.ID, &s.ClassID, &s.TeacherUserID, &s.DayOfWeek, &s.PeriodLabel,
+		&s.StartTime, &s.EndTime, &s.Subject, &s.Room, &s.Note, &createdAt, &updatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.CreatedAt = FormatISO(createdAt)
+	s.UpdatedAt = FormatISO(updatedAt)
+	return &s, nil
+}
+
+func (r *TimetableRepository) CreateSlot(ctx context.Context, in TimetableSlotInsert, now time.Time) (*TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO class_timetable_slots (
+			id, school_id, class_id, teacher_user_id, day_of_week, period_label,
+			start_time, end_time, subject, room, note, created_at, updated_at
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		in.ID, in.SchoolID, in.ClassID, in.TeacherUserID, in.DayOfWeek, in.PeriodLabel,
+		in.StartTime, in.EndTime, in.Subject, in.Room, in.Note, now.UTC(), now.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return r.FindSlotByID(ctx, in.ID)
+}
+
+func (r *TimetableRepository) UpdateSlot(
+	ctx context.Context,
+	slotID, teacherUserID, dayOfWeek, periodLabel, startTime, endTime, subject, room, note string,
+	now time.Time,
+) (*TimetableSlot, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE class_timetable_slots SET
+			teacher_user_id = $1, day_of_week = $2, period_label = $3,
+			start_time = $4, end_time = $5, subject = $6, room = $7, note = $8, updated_at = $9
+		 WHERE id = $10`,
+		teacherUserID, dayOfWeek, periodLabel, startTime, endTime, subject, room, note, now.UTC(), slotID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return r.FindSlotByID(ctx, slotID)
+}
+
+func (r *TimetableRepository) DeleteSlot(ctx context.Context, slotID string) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(ctx, `DELETE FROM class_timetable_slots WHERE id = $1`, slotID)
+	return err
+}
+
+func (r *TimetableRepository) BulkReplaceAndInsert(
+	ctx context.Context,
+	schoolID string,
+	replaceClassIDs []string,
+	slots []TimetableSlotInsert,
+	now time.Time,
+) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, cid := range replaceClassIDs {
+		if _, err := tx.Exec(
+			ctx,
+			`DELETE FROM class_timetable_slots WHERE school_id = $1 AND class_id = $2`,
+			schoolID, cid,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	insertedIDs := make([]string, 0, len(slots))
+	for _, s := range slots {
+		id := s.ID
+		if id == "" {
+			id = auth.NewID("tt", 10)
+		}
+		insertedIDs = append(insertedIDs, id)
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_timetable_slots (
+				id, school_id, class_id, teacher_user_id, day_of_week, period_label,
+				start_time, end_time, subject, room, note, created_at, updated_at
+			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			id, schoolID, s.ClassID, s.TeacherUserID, s.DayOfWeek, s.PeriodLabel,
+			s.StartTime, s.EndTime, s.Subject, s.Room, s.Note, now.UTC(), now.UTC(),
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return insertedIDs, nil
+}

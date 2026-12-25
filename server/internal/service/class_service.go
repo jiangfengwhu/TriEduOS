@@ -1,0 +1,381 @@
+package service
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+// ClassService handles class CRUD, invite codes, student enrollment,
+// class roster management, batch CSV email import, and roster audit logs.
+type ClassService struct {
+	classRepo *repository.ClassRepository
+	now       func() time.Time
+}
+
+func NewClassService(classRepo *repository.ClassRepository) *ClassService {
+	return &ClassService{
+		classRepo: classRepo,
+		now:       func() time.Time { return time.Now().UTC() },
+	}
+}
+
+type CreateClassInput struct {
+	ClassName    string `json:"className"`
+	ClassNameEn  string `json:"classNameEn"`
+	GradeLevel   int    `json:"gradeLevel"`
+	Stage        string `json:"stage"`
+	Subject      string `json:"subject"`
+	AcademicYear string `json:"academicYear"`
+}
+
+type UpdateInviteCodeInput struct {
+	IsActive  *bool                   `json:"isActive"`
+	MaxUses   apierror.OptionalInt    `json:"maxUses"`
+	ExpiresAt apierror.OptionalString `json:"expiresAt"`
+}
+
+type JoinClassResult struct {
+	SchoolClass     *repository.SchoolClassSummary
+	AlreadyEnrolled bool
+}
+
+type BatchImportStudentsResult struct {
+	Added           []repository.ClassStudentSummary `json:"added"`
+	AlreadyEnrolled []string                         `json:"alreadyEnrolled"`
+	NotFound        []string                         `json:"notFound"`
+	TotalProcessed  int                              `json:"totalProcessed"`
+}
+
+func inferStageFromGrade(gradeLevel int) string {
+	if gradeLevel <= 6 {
+		return "elementary"
+	}
+	if gradeLevel <= 9 {
+		return "middle"
+	}
+	return "high"
+}
+
+func (s *ClassService) EnsureTeacherOwnsClass(ctx context.Context, user *auth.AuthUser, classID string) error {
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	if err != nil {
+		return err
+	}
+	if !owns {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	return nil
+}
+
+func (s *ClassService) ListClassesForUser(ctx context.Context, user *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+	return s.classRepo.ListClassesForUser(ctx, user)
+}
+
+func (s *ClassService) CreateClass(ctx context.Context, teacher *auth.AuthUser, input CreateClassInput) (*repository.SchoolClassSummary, *repository.ClassInviteCodeInfo, error) {
+	className := strings.TrimSpace(input.ClassName)
+	if className == "" {
+		return nil, nil, apierror.BadRequest("INVALID_CLASS_NAME", "Class name is required")
+	}
+	if input.GradeLevel < 1 || input.GradeLevel > 12 {
+		return nil, nil, apierror.BadRequest("INVALID_GRADE", "Grade level must be an integer between 1 and 12")
+	}
+
+	stage := strings.TrimSpace(input.Stage)
+	if stage != "elementary" && stage != "middle" && stage != "high" {
+		stage = inferStageFromGrade(input.GradeLevel)
+	}
+	classNameEn := strings.TrimSpace(input.ClassNameEn)
+	if classNameEn == "" {
+		classNameEn = className
+	}
+	subject := strings.TrimSpace(input.Subject)
+	academicYear := strings.TrimSpace(input.AcademicYear)
+	if academicYear == "" {
+		academicYear = "2025-2026"
+	}
+
+	code, err := auth.GenerateShareCode("CLS", 6)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return s.classRepo.CreateClassWithInvite(
+		ctx,
+		teacher.SchoolID,
+		auth.NewID("cls", 8),
+		stage,
+		input.GradeLevel,
+		className,
+		classNameEn,
+		subject,
+		academicYear,
+		teacher.ID,
+		auth.NewID("inv", 10),
+		code,
+	)
+}
+
+func (s *ClassService) GetOrCreateClassInviteCode(ctx context.Context, teacher *auth.AuthUser, classID string) (*repository.ClassInviteCodeInfo, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
+		return nil, err
+	}
+	existing, err := s.classRepo.FindLatestInviteCode(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return existing, nil
+	}
+	return s.RotateClassInviteCode(ctx, teacher, classID)
+}
+
+func (s *ClassService) RotateClassInviteCode(ctx context.Context, teacher *auth.AuthUser, classID string) (*repository.ClassInviteCodeInfo, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
+		return nil, err
+	}
+	code, err := auth.GenerateShareCode("CLS", 6)
+	if err != nil {
+		return nil, err
+	}
+	return s.classRepo.RotateInviteCode(ctx, classID, auth.NewID("inv", 10), code, teacher.ID)
+}
+
+func (s *ClassService) UpdateClassInviteCode(ctx context.Context, teacher *auth.AuthUser, classID string, input UpdateInviteCodeInput) (*repository.ClassInviteCodeInfo, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
+		return nil, err
+	}
+
+	if input.MaxUses.Set && !input.MaxUses.Null {
+		if input.MaxUses.Value < 1 || input.MaxUses.Value > 10000 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "maxUses must be a positive integer (1..10000) or null")
+		}
+	}
+
+	var parsedExpiresAt *time.Time
+	expiresUpdated := false
+	if input.ExpiresAt.Set {
+		expiresUpdated = true
+		if !input.ExpiresAt.Null && strings.TrimSpace(input.ExpiresAt.Value) != "" {
+			parsed, err := parseISO8601(strings.TrimSpace(input.ExpiresAt.Value))
+			if err != nil {
+				return nil, apierror.BadRequest("VALIDATION_ERROR", "expiresAt must be a valid ISO-8601 timestamp or null")
+			}
+			t := parsed.UTC()
+			parsedExpiresAt = &t
+		}
+	}
+
+	current, err := s.GetOrCreateClassInviteCode(ctx, teacher, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	nextIsActive := current.IsActive
+	if input.IsActive != nil {
+		nextIsActive = *input.IsActive
+	}
+
+	nextMaxUses := current.MaxUses
+	if input.MaxUses.Set {
+		if input.MaxUses.Null {
+			nextMaxUses = nil
+		} else {
+			v := input.MaxUses.Value
+			nextMaxUses = &v
+		}
+	}
+
+	var nextExpiresAt *time.Time
+	if expiresUpdated {
+		nextExpiresAt = parsedExpiresAt
+	} else if current.ExpiresAt != nil {
+		if t, err := parseISO8601(*current.ExpiresAt); err == nil {
+			u := t.UTC()
+			nextExpiresAt = &u
+		}
+	}
+
+	if err := s.classRepo.UpdateInviteCode(ctx, current.ID, nextIsActive, nextMaxUses, nextExpiresAt); err != nil {
+		return nil, err
+	}
+
+	nextExpiresStr := repository.FormatISOPtr(nextExpiresAt)
+	s.classRepo.InsertRosterAuditLog(ctx, teacher.SchoolID, classID, teacher.ID, nil, "invite_updated", map[string]any{
+		"inviteId":  current.ID,
+		"code":      current.Code,
+		"isActive":  nextIsActive,
+		"maxUses":   nextMaxUses,
+		"expiresAt": nextExpiresStr,
+	})
+
+	updated := *current
+	updated.IsActive = nextIsActive
+	updated.MaxUses = nextMaxUses
+	updated.ExpiresAt = nextExpiresStr
+	return &updated, nil
+}
+
+func (s *ClassService) JoinClassByCode(ctx context.Context, student *auth.AuthUser, rawCode string) (*JoinClassResult, error) {
+	code := strings.ToUpper(strings.TrimSpace(rawCode))
+	if code == "" {
+		return nil, apierror.BadRequest("INVALID_CODE", "Invite code is required")
+	}
+
+	invite, err := s.classRepo.FindActiveInviteByCode(ctx, code)
+	if err != nil {
+		return nil, err
+	}
+	if invite == nil {
+		return nil, apierror.NotFound("INVALID_INVITE_CODE", "Invite code is invalid or expired")
+	}
+	if invite.ExpiresAt != nil && !invite.ExpiresAt.After(s.now()) {
+		return nil, apierror.BadRequest("INVITE_EXPIRED", "Invite code has expired")
+	}
+	if invite.MaxUses != nil && invite.UseCount >= *invite.MaxUses {
+		return nil, apierror.BadRequest("INVITE_LIMIT_REACHED", "Invite code usage limit reached")
+	}
+
+	alreadyEnrolled, err := s.classRepo.EnrollStudentByInvite(ctx, auth.NewID("enr", 10), invite.ClassID, student.ID, invite.ID, code)
+	if err != nil {
+		return nil, err
+	}
+
+	cls, err := s.classRepo.GetClassSummaryByID(ctx, invite.ClassID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	return &JoinClassResult{
+		SchoolClass:     cls,
+		AlreadyEnrolled: alreadyEnrolled,
+	}, nil
+}
+
+func (s *ClassService) ListClassStudents(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassStudentSummary, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	return s.classRepo.ListClassStudents(ctx, classID)
+}
+
+func (s *ClassService) RemoveStudentFromClass(ctx context.Context, user *auth.AuthUser, classID, studentID string) error {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return err
+	}
+	found, fallbackClassID, err := s.classRepo.RemoveStudentFromClass(ctx, classID, studentID)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return apierror.NotFound("STUDENT_NOT_IN_CLASS", "Student is not enrolled in this class")
+	}
+
+	target := studentID
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, &target, "student_removed", map[string]any{
+		"fallbackClassId": fallbackClassID,
+	})
+	return nil
+}
+
+func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.AuthUser, classID string, rawEmails []string) (*BatchImportStudentsResult, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	if len(rawEmails) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "emails must be a non-empty array")
+	}
+	if len(rawEmails) > 100 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Batch import supports at most 100 emails per request")
+	}
+
+	seen := make(map[string]struct{}, len(rawEmails))
+	normalized := make([]string, 0, len(rawEmails))
+	for _, raw := range rawEmails {
+		clean := strings.ToLower(strings.TrimSpace(raw))
+		if clean == "" {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		normalized = append(normalized, clean)
+	}
+	if len(normalized) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "No valid emails provided")
+	}
+
+	matchedRows, err := s.classRepo.FindSchoolStudentsByEmails(ctx, user.SchoolID, normalized)
+	if err != nil {
+		return nil, err
+	}
+	userByEmail := make(map[string]repository.MatchedStudentRow, len(matchedRows))
+	for _, row := range matchedRows {
+		userByEmail[strings.ToLower(row.Email)] = row
+	}
+
+	enrolledSet, err := s.classRepo.ListEnrolledStudentIDs(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	added := make([]repository.ClassStudentSummary, 0)
+	alreadyEnrolled := make([]string, 0)
+	notFound := make([]string, 0)
+	toInsertIDs := make([]string, 0)
+	nowISO := repository.FormatISO(s.now())
+
+	for _, email := range normalized {
+		matched, ok := userByEmail[email]
+		if !ok {
+			notFound = append(notFound, email)
+			continue
+		}
+		if _, exists := enrolledSet[matched.ID]; exists {
+			alreadyEnrolled = append(alreadyEnrolled, email)
+			continue
+		}
+		enrolledSet[matched.ID] = struct{}{}
+		toInsertIDs = append(toInsertIDs, matched.ID)
+		added = append(added, repository.ClassStudentSummary{
+			StudentID:     matched.ID,
+			DisplayName:   matched.DisplayName,
+			DisplayNameEn: matched.DisplayNameEn,
+			Email:         matched.Email,
+			EnrolledAt:    nowISO,
+		})
+	}
+
+	if err := s.classRepo.BatchEnrollStudents(ctx, classID, toInsertIDs); err != nil {
+		return nil, err
+	}
+
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "batch_imported", map[string]any{
+		"totalProcessed":       len(normalized),
+		"addedCount":           len(added),
+		"alreadyEnrolledCount": len(alreadyEnrolled),
+		"notFoundCount":        len(notFound),
+	})
+
+	return &BatchImportStudentsResult{
+		Added:           added,
+		AlreadyEnrolled: alreadyEnrolled,
+		NotFound:        notFound,
+		TotalProcessed:  len(normalized),
+	}, nil
+}
+
+func parseISO8601(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, raw)
+}

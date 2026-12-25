@@ -1,0 +1,312 @@
+package handler
+
+import (
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+)
+
+// AuthHandler serves /api/auth/*, /api/parent-links/*, and /api/parent/children*.
+type AuthHandler struct {
+	authSvc               *service.AuthService
+	authenticator         *auth.Authenticator
+	isProduction          bool
+	onPasswordResetIssued func(email, token string)
+}
+
+func NewAuthHandler(
+	authSvc *service.AuthService,
+	authenticator *auth.Authenticator,
+	isProduction bool,
+	onPasswordResetIssued func(email, token string),
+) *AuthHandler {
+	return &AuthHandler{
+		authSvc:               authSvc,
+		authenticator:         authenticator,
+		isProduction:          isProduction,
+		onPasswordResetIssued: onPasswordResetIssued,
+	}
+}
+
+func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
+	// Auth & Sessions
+	api.POST("/auth/register", h.Register)
+	api.POST("/auth/login", h.Login)
+	api.POST("/auth/demo", h.LoginDemo)
+	api.POST("/auth/logout", h.Logout)
+	api.GET("/auth/me", h.authenticator.RequireAuth(), h.Me)
+	api.POST("/auth/forgot-password", h.ForgotPassword)
+	api.POST("/auth/reset-password", h.ResetPassword)
+	api.POST("/auth/change-password", h.authenticator.RequireAuth(), h.ChangePassword)
+	api.PATCH("/auth/profile", h.authenticator.RequireAuth(), h.UpdateProfile)
+	api.GET("/auth/sessions", h.authenticator.RequireAuth(), h.ListSessions)
+	api.POST("/auth/sessions/revoke-all", h.authenticator.RequireAuth(), h.RevokeAllSessions)
+
+	// Parent-Student Link Codes & Multi-Child Management
+	api.POST("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.CreateParentLinkCode)
+	api.GET("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.ListParentLinkCodes)
+	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), h.RedeemParentLinkCode)
+	api.GET("/parent/children", h.authenticator.RequireAuth("parent"), h.ListLinkedChildren)
+	api.PATCH("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UpdateChildRelationship)
+	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
+}
+
+func (h *AuthHandler) Register(c *gin.Context) {
+	var body service.RegisterInput
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	user, token, err := h.authSvc.Register(c.Request.Context(), body)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	c.JSON(http.StatusCreated, gin.H{"user": user, "token": token})
+}
+
+func (h *AuthHandler) Login(c *gin.Context) {
+	var body service.LoginInput
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	user, token, err := h.authSvc.Login(c.Request.Context(), body)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
+}
+
+func (h *AuthHandler) LoginDemo(c *gin.Context) {
+	var body struct {
+		Role string `json:"role"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	user, token, err := h.authSvc.LoginDemo(c.Request.Context(), body.Role)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
+	c.JSON(http.StatusOK, gin.H{"user": user, "token": token})
+}
+
+func (h *AuthHandler) Logout(c *gin.Context) {
+	token := h.authenticator.ExtractToken(c.Request)
+	if token != "" {
+		_ = h.authSvc.RevokeSession(c.Request.Context(), token)
+	}
+	c.Header("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) Me(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	c.JSON(http.StatusOK, gin.H{"user": user})
+}
+
+func (h *AuthHandler) ForgotPassword(c *gin.Context) {
+	var body struct {
+		Email string `json:"email"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+
+	clientIP := strings.TrimSpace(c.GetHeader("CF-Connecting-IP"))
+	if clientIP == "" {
+		if xff := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xff != "" {
+			clientIP = strings.TrimSpace(strings.Split(xff, ",")[0])
+		}
+	}
+
+	res, err := h.authSvc.RequestPasswordReset(c.Request.Context(), body.Email, clientIP)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	if res.Issued && res.Token != "" {
+		if h.onPasswordResetIssued != nil {
+			h.onPasswordResetIssued(res.Email, res.Token)
+		} else if !h.isProduction {
+			log.Printf("[PasswordReset] issued reset token for %s", res.Email)
+		}
+	}
+	// Uniform response to prevent account enumeration
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) ResetPassword(c *gin.Context) {
+	var body struct {
+		Token       string `json:"token"`
+		NewPassword string `json:"newPassword"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	if err := h.authSvc.ResetPassword(c.Request.Context(), body.Token, body.NewPassword); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) ChangePassword(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var body struct {
+		CurrentPassword string `json:"currentPassword"`
+		NewPassword     string `json:"newPassword"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	currentToken := h.authenticator.ExtractToken(c.Request)
+	if err := h.authSvc.ChangePassword(c.Request.Context(), user, body.CurrentPassword, body.NewPassword, currentToken); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) UpdateProfile(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var body service.UpdateProfileInput
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	updated, err := h.authSvc.UpdateUserProfile(c.Request.Context(), user, body)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"user": updated})
+}
+
+func (h *AuthHandler) ListSessions(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	currentToken := h.authenticator.ExtractToken(c.Request)
+	res, err := h.authSvc.ListActiveSessions(c.Request.Context(), user, currentToken)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var body struct {
+		KeepCurrent bool `json:"keepCurrent"`
+	}
+	// Optional JSON body (ignore invalid/empty body just like src/worker/index.ts)
+	_ = apierror.BindJSON(c, &body, true)
+
+	currentToken := h.authenticator.ExtractToken(c.Request)
+	if err := h.authSvc.RevokeAllUserSessions(c.Request.Context(), user, body.KeepCurrent, currentToken); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	if !body.KeepCurrent {
+		c.Header("Set-Cookie", auth.BuildClearSessionCookie(h.authenticator.CookieName(), c.Request))
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true, "keepCurrent": body.KeepCurrent})
+}
+
+func (h *AuthHandler) CreateParentLinkCode(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var body struct {
+		StudentID string `json:"studentId"`
+	}
+	if err := apierror.BindJSON(c, &body, true); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	linkCode, err := h.authSvc.CreateParentLinkCode(c.Request.Context(), user, body.StudentID)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusCreated, gin.H{"linkCode": linkCode})
+}
+
+func (h *AuthHandler) ListParentLinkCodes(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	studentID := c.Query("studentId")
+	linkCodes, err := h.authSvc.ListParentLinkCodes(c.Request.Context(), user, studentID)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"linkCodes": linkCodes})
+}
+
+func (h *AuthHandler) RedeemParentLinkCode(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var body struct {
+		Code         string `json:"code"`
+		Relationship string `json:"relationship"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	child, err := h.authSvc.RedeemParentLinkCode(c.Request.Context(), user, body.Code, body.Relationship)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"child": child, "linked": true})
+}
+
+func (h *AuthHandler) ListLinkedChildren(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	children, err := h.authSvc.ListLinkedChildren(c.Request.Context(), user)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"children": children})
+}
+
+func (h *AuthHandler) UpdateChildRelationship(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	studentID := c.Param("studentId")
+	var body struct {
+		Relationship string `json:"relationship"`
+	}
+	if err := apierror.BindJSON(c, &body, false); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	if err := h.authSvc.UpdateParentChildRelationship(c.Request.Context(), user, studentID, body.Relationship); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"studentId": studentID, "relationship": body.Relationship})
+}
+
+func (h *AuthHandler) UnlinkChild(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	studentID := c.Param("studentId")
+	if err := h.authSvc.UnlinkParentChild(c.Request.Context(), user, studentID); err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"unlinked": true, "studentId": studentID})
+}

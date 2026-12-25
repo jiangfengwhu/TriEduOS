@@ -9,20 +9,24 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 // Dependencies groups the core services injected into the Gin router.
 type Dependencies struct {
-	Config        config.Config
-	DB            *pgxpool.Pool
-	DBHealth      db.HealthChecker // Optional override for health check testing; defaults to DB pool.
-	Storage       storage.Store
-	Authenticator *auth.Authenticator
+	Config                config.Config
+	DB                    *pgxpool.Pool
+	DBHealth              db.HealthChecker // Optional override for health check testing; defaults to DB pool.
+	Storage               storage.Store
+	Authenticator         *auth.Authenticator
+	OnPasswordResetIssued func(email, token string) // Optional hook for email delivery or integration testing.
 }
 
 // New constructs and configures the Gin HTTP engine with core middleware,
-// /api/health endpoint, and SPA static hosting with history fallback.
+// /api/health endpoint, Phase 2A business routes, and SPA static hosting with history fallback.
 func New(deps Dependencies) *gin.Engine {
 	if deps.Config.IsProduction() {
 		gin.SetMode(gin.ReleaseMode)
@@ -46,9 +50,34 @@ func New(deps Dependencies) *gin.Engine {
 		dbHealth = db.PoolHealthChecker{Pool: deps.DB}
 	}
 
+	// Phase 2A repositories, services, and handlers
+	authRepo := repository.NewAuthRepository(deps.DB)
+	classRepo := repository.NewClassRepository(deps.DB)
+	attRepo := repository.NewAttendanceRepository(deps.DB)
+	ttRepo := repository.NewTimetableRepository(deps.DB)
+	storageAuthRepo := repository.NewStorageAuthRepository(deps.DB)
+
+	authSvc := service.NewAuthService(authRepo, classRepo)
+	classSvc := service.NewClassService(classRepo)
+	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
+	ttSvc := service.NewTimetableService(ttRepo, classRepo)
+	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
+
+	isProd := deps.Config.IsProduction()
+	authHandler := handler.NewAuthHandler(authSvc, deps.Authenticator, isProd, deps.OnPasswordResetIssued)
+	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
+	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
+	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
+	ttHandler := handler.NewTimetableHandler(ttSvc, deps.Authenticator, isProd)
+
 	api := engine.Group("/api")
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
+		authHandler.RegisterRoutes(api)
+		storageHandler.RegisterRoutes(api)
+		classHandler.RegisterRoutes(api)
+		attHandler.RegisterRoutes(api)
+		ttHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.

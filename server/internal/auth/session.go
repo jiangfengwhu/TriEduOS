@@ -78,5 +78,6 @@ LIMIT 1
 		}
 		return nil, err
 	}
+	user.IsDemo = IsDemoUserID(user.ID)
 	return &user, nil
 }

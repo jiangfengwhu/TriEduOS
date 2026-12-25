@@ -1,0 +1,827 @@
+package repository
+
+import (
+	"context"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// AuthRepository handles PostgreSQL persistence for users, credentials, sessions,
+// password reset tokens, and parent-student links.
+type AuthRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewAuthRepository(pool *pgxpool.Pool) *AuthRepository {
+	return &AuthRepository{pool: pool}
+}
+
+type UserWithCredentials struct {
+	User         auth.AuthUser
+	Status       string
+	PasswordHash string
+	PasswordSalt string
+	Iterations   int
+}
+
+type SessionRow struct {
+	ID        string
+	TokenHash string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
+type PasswordResetRow struct {
+	ID        string
+	UserID    string
+	ExpiresAt time.Time
+	UsedAt    *time.Time
+}
+
+type ParentLinkCodeInfo struct {
+	ID            string `json:"id"`
+	StudentUserID string `json:"studentUserId"`
+	Code          string `json:"code"`
+	IsUsed        bool   `json:"isUsed"`
+	ExpiresAt     string `json:"expiresAt"`
+	CreatedAt     string `json:"createdAt"`
+}
+
+type LinkedChildSummary struct {
+	StudentID            string  `json:"studentId"`
+	DisplayName          string  `json:"displayName"`
+	DisplayNameEn        string  `json:"displayNameEn"`
+	Relationship         string  `json:"relationship"`
+	ClassName            string  `json:"className"`
+	ClassNameEn          string  `json:"classNameEn"`
+	AttendanceRate       float64 `json:"attendanceRate"`
+	AverageScore         int     `json:"averageScore"`
+	CompletedAssignments int     `json:"completedAssignments"`
+	TotalAssignments     int     `json:"totalAssignments"`
+}
+
+func (r *AuthRepository) EnsureDefaultSchool(ctx context.Context) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	var id string
+	err := r.pool.QueryRow(ctx, `SELECT id FROM schools LIMIT 1`).Scan(&id)
+	if err == nil && id != "" {
+		return id, nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+
+	_, err = r.pool.Exec(
+		ctx,
+		`INSERT INTO schools (id, name, name_en, code, stage_range, timezone, default_locale)
+		 VALUES ($1, '星辰实验学校（小初高十二年一贯制）', 'Starlight Experimental K12 School', 'STARLIGHT-K12', 'k12', 'Asia/Shanghai', 'zh-CN')
+		 ON CONFLICT (id) DO NOTHING`,
+		auth.DefaultSchoolID,
+	)
+	if err != nil {
+		return "", err
+	}
+	return auth.DefaultSchoolID, nil
+}
+
+func (r *AuthRepository) EmailExists(ctx context.Context, lowerEmail string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var id string
+	err := r.pool.QueryRow(ctx, `SELECT id FROM users WHERE LOWER(email) = $1 LIMIT 1`, lowerEmail).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *AuthRepository) CreateUserWithCredentials(
+	ctx context.Context,
+	user auth.AuthUser,
+	profileID string,
+	cred auth.PasswordHashResult,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, preferred_locale)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		user.ID, user.SchoolID, user.Email, user.DisplayName, user.DisplayNameEn, user.Role, user.PreferredLocale,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, user_id, role) VALUES ($1, $2, $3)`,
+		profileID, user.ID, user.Role,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations)
+		 VALUES ($1, $2, $3, $4)`,
+		user.ID, cred.Hash, cred.Salt, cred.Iterations,
+	)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *AuthRepository) FindUserWithCredentialsByEmail(ctx context.Context, lowerEmail string) (*UserWithCredentials, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var res UserWithCredentials
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT u.id, u.school_id, u.email, COALESCE(u.phone, ''), COALESCE(u.avatar_key, ''),
+		        u.display_name, u.display_name_en, u.role, u.preferred_locale, u.status,
+		        c.password_hash, c.password_salt, c.iterations
+		 FROM users u
+		 JOIN user_credentials c ON c.user_id = u.id
+		 WHERE LOWER(u.email) = $1
+		 LIMIT 1`,
+		lowerEmail,
+	).Scan(
+		&res.User.ID,
+		&res.User.SchoolID,
+		&res.User.Email,
+		&res.User.Phone,
+		&res.User.AvatarKey,
+		&res.User.DisplayName,
+		&res.User.DisplayNameEn,
+		&res.User.Role,
+		&res.User.PreferredLocale,
+		&res.Status,
+		&res.PasswordHash,
+		&res.PasswordSalt,
+		&res.Iterations,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	res.User.IsDemo = auth.IsDemoUserID(res.User.ID)
+	return &res, nil
+}
+
+func (r *AuthRepository) FindActiveUserByEmail(ctx context.Context, lowerEmail string) (*auth.AuthUser, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var u auth.AuthUser
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+		        display_name, display_name_en, role, preferred_locale
+		 FROM users
+		 WHERE LOWER(email) = $1 AND status = 'active'
+		 LIMIT 1`,
+		lowerEmail,
+	).Scan(
+		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
+		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.IsDemo = auth.IsDemoUserID(u.ID)
+	return &u, nil
+}
+
+func (r *AuthRepository) FindUserByID(ctx context.Context, userID string) (*auth.AuthUser, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var u auth.AuthUser
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+		        display_name, display_name_en, role, preferred_locale
+		 FROM users WHERE id = $1 LIMIT 1`,
+		userID,
+	).Scan(
+		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
+		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.IsDemo = auth.IsDemoUserID(u.ID)
+	return &u, nil
+}
+
+func (r *AuthRepository) EnsureDemoUser(ctx context.Context, demoUser auth.AuthUser) (*auth.AuthUser, error) {
+	existing, err := r.FindUserByID(ctx, demoUser.ID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		existing.IsDemo = true
+		return existing, nil
+	}
+
+	schoolID, err := r.EnsureDefaultSchool(ctx)
+	if err != nil {
+		return nil, err
+	}
+	demoUser.SchoolID = schoolID
+
+	_, err = r.pool.Exec(
+		ctx,
+		`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, preferred_locale)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		 ON CONFLICT (id) DO NOTHING`,
+		demoUser.ID, schoolID, demoUser.Email, demoUser.DisplayName, demoUser.DisplayNameEn, demoUser.Role, demoUser.PreferredLocale,
+	)
+	if err != nil {
+		return nil, err
+	}
+	_, err = r.pool.Exec(
+		ctx,
+		`INSERT INTO role_profiles (id, user_id, role)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT (user_id) DO NOTHING`,
+		"prf_"+demoUser.ID, demoUser.ID, demoUser.Role,
+	)
+	if err != nil {
+		return nil, err
+	}
+	demoUser.IsDemo = true
+	return &demoUser, nil
+}
+
+func (r *AuthRepository) CreateSession(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO user_sessions (id, user_id, token_hash, expires_at) VALUES ($1, $2, $3, $4)`,
+		id, userID, tokenHash, expiresAt.UTC(),
+	)
+	return err
+}
+
+func (r *AuthRepository) RevokeSessionByHash(ctx context.Context, tokenHash string, now time.Time) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE user_sessions SET revoked_at = $1 WHERE token_hash = $2`,
+		now.UTC(), tokenHash,
+	)
+	return err
+}
+
+func (r *AuthRepository) RevokeUserSessions(ctx context.Context, userID, exceptTokenHash string, now time.Time) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	if exceptTokenHash != "" {
+		_, err := r.pool.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1
+			 WHERE user_id = $2 AND revoked_at IS NULL AND token_hash != $3`,
+			now.UTC(), userID, exceptTokenHash,
+		)
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE user_sessions SET revoked_at = $1
+		 WHERE user_id = $2 AND revoked_at IS NULL`,
+		now.UTC(), userID,
+	)
+	return err
+}
+
+func (r *AuthRepository) ListActiveSessions(ctx context.Context, userID string, now time.Time) ([]SessionRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, token_hash, created_at, expires_at
+		 FROM user_sessions
+		 WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > $2
+		 ORDER BY created_at DESC`,
+		userID, now.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var result []SessionRow
+	for rows.Next() {
+		var s SessionRow
+		if err := rows.Scan(&s.ID, &s.TokenHash, &s.CreatedAt, &s.ExpiresAt); err != nil {
+			return nil, err
+		}
+		result = append(result, s)
+	}
+	return result, rows.Err()
+}
+
+func (r *AuthRepository) UpdateUserProfile(
+	ctx context.Context,
+	userID, displayName, displayNameEn string,
+	phone, avatarKey *string,
+	now time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE users
+		 SET display_name = $1, display_name_en = $2, phone = $3, avatar_key = $4, updated_at = $5
+		 WHERE id = $6`,
+		displayName, displayNameEn, phone, avatarKey, now.UTC(), userID,
+	)
+	return err
+}
+
+func (r *AuthRepository) CreatePasswordResetToken(
+	ctx context.Context,
+	id, userID, tokenHash string,
+	expiresAt time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+		 VALUES ($1, $2, $3, $4)`,
+		id, userID, tokenHash, expiresAt.UTC(),
+	)
+	return err
+}
+
+func (r *AuthRepository) FindPasswordResetToken(ctx context.Context, tokenHash string) (*PasswordResetRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var row PasswordResetRow
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, user_id, expires_at, used_at
+		 FROM password_reset_tokens
+		 WHERE token_hash = $1
+		 LIMIT 1`,
+		tokenHash,
+	).Scan(&row.ID, &row.UserID, &row.ExpiresAt, &row.UsedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *AuthRepository) CompletePasswordReset(
+	ctx context.Context,
+	resetID, userID string,
+	cred auth.PasswordHashResult,
+	now time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
+		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT (user_id) DO UPDATE SET
+		   password_hash = EXCLUDED.password_hash,
+		   password_salt = EXCLUDED.password_salt,
+		   iterations = EXCLUDED.iterations,
+		   updated_at = EXCLUDED.updated_at`,
+		userID, cred.Hash, cred.Salt, cred.Iterations, now.UTC(),
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2`,
+		now.UTC(), resetID,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
+		now.UTC(), userID,
+	)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *AuthRepository) GetUserCredentials(ctx context.Context, userID string) (*auth.PasswordHashResult, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var cred auth.PasswordHashResult
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT password_hash, password_salt, iterations
+		 FROM user_credentials
+		 WHERE user_id = $1
+		 LIMIT 1`,
+		userID,
+	).Scan(&cred.Hash, &cred.Salt, &cred.Iterations)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &cred, nil
+}
+
+func (r *AuthRepository) UpdatePasswordAndRevokeOthers(
+	ctx context.Context,
+	userID string,
+	cred auth.PasswordHashResult,
+	keepTokenHash string,
+	now time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(
+		ctx,
+		`UPDATE user_credentials
+		 SET password_hash = $1, password_salt = $2, iterations = $3, updated_at = $4
+		 WHERE user_id = $5`,
+		cred.Hash, cred.Salt, cred.Iterations, now.UTC(), userID,
+	)
+	if err != nil {
+		return err
+	}
+
+	if keepTokenHash != "" {
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1
+			 WHERE user_id = $2 AND revoked_at IS NULL AND token_hash != $3`,
+			now.UTC(), userID, keepTokenHash,
+		)
+	} else {
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE user_sessions SET revoked_at = $1
+			 WHERE user_id = $2 AND revoked_at IS NULL`,
+			now.UTC(), userID,
+		)
+	}
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+// -------------------- Parent-Student Link Codes & Links --------------------
+
+func (r *AuthRepository) CreateParentLinkCode(
+	ctx context.Context,
+	id, studentUserID, code, createdBy string,
+	expiresAt time.Time,
+) (*ParentLinkCodeInfo, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var createdAt time.Time
+	err := r.pool.QueryRow(
+		ctx,
+		`INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, expires_at)
+		 VALUES ($1, $2, $3, $4, 0, $5)
+		 RETURNING created_at`,
+		id, studentUserID, code, createdBy, expiresAt.UTC(),
+	).Scan(&createdAt)
+	if err != nil {
+		return nil, err
+	}
+	return &ParentLinkCodeInfo{
+		ID:            id,
+		StudentUserID: studentUserID,
+		Code:          code,
+		IsUsed:        false,
+		ExpiresAt:     FormatISO(expiresAt),
+		CreatedAt:     FormatISO(createdAt),
+	}, nil
+}
+
+func (r *AuthRepository) ListActiveParentLinkCodes(
+	ctx context.Context,
+	studentUserID string,
+	now time.Time,
+) ([]ParentLinkCodeInfo, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, student_user_id, code, is_used, expires_at, created_at
+		 FROM parent_link_codes
+		 WHERE student_user_id = $1 AND is_used = 0 AND expires_at > $2
+		 ORDER BY created_at DESC
+		 LIMIT 5`,
+		studentUserID, now.UTC(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	result := make([]ParentLinkCodeInfo, 0)
+	for rows.Next() {
+		var (
+			item      ParentLinkCodeInfo
+			isUsedInt int
+			expiresAt time.Time
+			createdAt time.Time
+		)
+		if err := rows.Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &expiresAt, &createdAt); err != nil {
+			return nil, err
+		}
+		item.IsUsed = isUsedInt == 1
+		item.ExpiresAt = FormatISO(expiresAt)
+		item.CreatedAt = FormatISO(createdAt)
+		result = append(result, item)
+	}
+	return result, rows.Err()
+}
+
+type ParentLinkCodeRecord struct {
+	ID            string
+	StudentUserID string
+	IsUsed        bool
+	ExpiresAt     time.Time
+}
+
+func (r *AuthRepository) FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*ParentLinkCodeRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		rec       ParentLinkCodeRecord
+		isUsedInt int
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, student_user_id, is_used, expires_at
+		 FROM parent_link_codes
+		 WHERE UPPER(code) = $1
+		 LIMIT 1`,
+		upperCode,
+	).Scan(&rec.ID, &rec.StudentUserID, &isUsedInt, &rec.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rec.IsUsed = isUsedInt == 1
+	return &rec, nil
+}
+
+func (r *AuthRepository) RedeemParentLinkCode(
+	ctx context.Context,
+	linkID, codeID, parentUserID, studentUserID, relationship string,
+	now time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	_, err = tx.Exec(
+		ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
+		 VALUES ($1, $2, $3, $4, 1)
+		 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
+		linkID, parentUserID, studentUserID, relationship,
+	)
+	if err != nil {
+		return err
+	}
+
+	_, err = tx.Exec(
+		ctx,
+		`UPDATE parent_link_codes
+		 SET is_used = 1, used_by_parent_id = $1, used_at = $2
+		 WHERE id = $3`,
+		parentUserID, now.UTC(), codeID,
+	)
+	if err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
+}
+
+func (r *AuthRepository) IsParentLinkedToStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	var id string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id FROM parent_student_links
+		 WHERE parent_user_id = $1 AND student_user_id = $2
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *AuthRepository) UpdateParentChildRelationship(
+	ctx context.Context,
+	parentUserID, studentUserID, relationship string,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE parent_student_links
+		 SET relationship = $1
+		 WHERE parent_user_id = $2 AND student_user_id = $3`,
+		relationship, parentUserID, studentUserID,
+	)
+	return err
+}
+
+func (r *AuthRepository) UnlinkParentChild(ctx context.Context, parentUserID, studentUserID string) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM parent_student_links
+		 WHERE parent_user_id = $1 AND student_user_id = $2`,
+		parentUserID, studentUserID,
+	)
+	return err
+}
+
+func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID string) ([]LinkedChildSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT u.id AS student_id, u.display_name, u.display_name_en, psl.relationship,
+		        COALESCE(gc.class_name, '未加入班级') AS class_name,
+		        COALESCE(gc.class_name_en, 'Not enrolled yet') AS class_name_en
+		 FROM parent_student_links psl
+		 JOIN users u ON u.id = psl.student_user_id
+		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+		 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+		 WHERE psl.parent_user_id = $1
+		 ORDER BY psl.is_primary DESC, psl.created_at ASC`,
+		parentUserID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type childBase struct {
+		studentID     string
+		displayName   string
+		displayNameEn string
+		relationship  string
+		className     string
+		classNameEn   string
+	}
+	var bases []childBase
+	for rows.Next() {
+		var b childBase
+		if err := rows.Scan(&b.studentID, &b.displayName, &b.displayNameEn, &b.relationship, &b.className, &b.classNameEn); err != nil {
+			return nil, err
+		}
+		bases = append(bases, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	results := make([]LinkedChildSummary, 0, len(bases))
+	for _, b := range bases {
+		var (
+			avgScore     *float64
+			completedCnt int
+			totalAtt     int
+			presentAtt   int
+		)
+		err := r.pool.QueryRow(
+			ctx,
+			`SELECT
+			   (SELECT AVG(score) FROM submissions WHERE student_user_id = $1 AND score IS NOT NULL),
+			   (SELECT COUNT(*) FROM submissions WHERE student_user_id = $1 AND status IN ('submitted', 'graded')),
+			   (SELECT COUNT(*) FROM attendance_records WHERE student_user_id = $1),
+			   (SELECT COUNT(*) FROM attendance_records WHERE student_user_id = $1 AND status = 'present')`,
+			b.studentID,
+		).Scan(&avgScore, &completedCnt, &totalAtt, &presentAtt)
+		if err != nil {
+			return nil, err
+		}
+
+		attendanceRate := 100.0
+		if totalAtt > 0 {
+			attendanceRate = math.Round((float64(presentAtt)/float64(totalAtt))*1000) / 10
+		}
+		scoreInt := 0
+		if avgScore != nil {
+			scoreInt = int(math.Round(*avgScore))
+		}
+		totalAssignments := completedCnt
+		if totalAssignments < 0 {
+			totalAssignments = 0
+		}
+
+		results = append(results, LinkedChildSummary{
+			StudentID:            b.studentID,
+			DisplayName:          b.displayName,
+			DisplayNameEn:        b.displayNameEn,
+			Relationship:         b.relationship,
+			ClassName:            b.className,
+			ClassNameEn:          b.classNameEn,
+			AttendanceRate:       attendanceRate,
+			AverageScore:         scoreInt,
+			CompletedAssignments: completedCnt,
+			TotalAssignments:     totalAssignments,
+		})
+	}
+	return results, nil
+}
