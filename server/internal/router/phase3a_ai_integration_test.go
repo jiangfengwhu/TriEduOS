@@ -9,9 +9,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 )
 
 func TestPhase3A_CoreAIEndpoints_ProvidersTestChatAndSSE(t *testing.T) {
+	t.Cleanup(ai.EnableLoopbackForTest())
 	env := setupPhase2AEnv(t)
 
 	// Upstream OpenAI-compatible mock server supporting both JSON and SSE streaming
@@ -80,12 +83,17 @@ func TestPhase3A_CoreAIEndpoints_ProvidersTestChatAndSSE(t *testing.T) {
 		}
 	}
 
-	// 2. POST /api/ai/test (mock, invalid provider, upstream custom)
-	testMock := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, studentToken)
+	// 2. POST /api/ai/test (student 403; teacher mock, invalid provider, upstream custom)
+	_, teacherToken, _ := env.registerUser("p3a-ai-teacher@school.edu", "Pass1234!", "AI测试教师", "teacher")
+	testStudentForbid := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, studentToken)
+	if testStudentForbid.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for student calling POST /api/ai/test, got %d %s", testStudentForbid.Code, testStudentForbid.Body.String())
+	}
+	testMock := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacherToken)
 	if testMock.Code != http.StatusOK || decodeJSONMap(t, testMock)["ok"] != true {
 		t.Fatalf("POST /api/ai/test mock failed: %d %s", testMock.Code, testMock.Body.String())
 	}
-	testBad := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "workers-ai"}, studentToken)
+	testBad := env.doJSON(http.MethodPost, "/api/ai/test", map[string]any{"provider": "workers-ai"}, teacherToken)
 	if testBad.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unsupported provider workers-ai, got %d %s", testBad.Code, testBad.Body.String())
 	}
@@ -94,7 +102,7 @@ func TestPhase3A_CoreAIEndpoints_ProvidersTestChatAndSSE(t *testing.T) {
 		"apiKey":   "sk-p3a-live-key",
 		"baseUrl":  upstream.URL,
 		"model":    "deepseek-chat",
-	}, studentToken)
+	}, teacherToken)
 	if testUp.Code != http.StatusOK || decodeJSONMap(t, testUp)["ok"] != true {
 		t.Fatalf("POST /api/ai/test upstream failed: %d %s", testUp.Code, testUp.Body.String())
 	}
@@ -234,8 +242,16 @@ func TestPhase3A_TeacherAIEndpoints_LessonAssignmentGradeAndOCR(t *testing.T) {
 	}
 
 	// 3. POST /api/submissions/:submissionId/ai-grade (using seeded class cls_mid_8a with demo teacher & student)
-	demoTeacherTok := decodeJSONMap(t, env.doJSON(http.MethodPost, "/api/auth/demo", map[string]any{"role": "teacher"}, ""))["token"].(string)
-	demoStudentTok := decodeJSONMap(t, env.doJSON(http.MethodPost, "/api/auth/demo", map[string]any{"role": "student"}, ""))["token"].(string)
+	demoTeacherRec := env.doJSON(http.MethodPost, "/api/auth/demo", map[string]any{"role": "teacher"}, "")
+	if demoTeacherRec.Code != http.StatusOK {
+		t.Fatalf("demo teacher login failed: %d %s", demoTeacherRec.Code, demoTeacherRec.Body.String())
+	}
+	demoTeacherTok, _ := decodeJSONMap(t, demoTeacherRec)["token"].(string)
+	demoStudentRec := env.doJSON(http.MethodPost, "/api/auth/demo", map[string]any{"role": "student"}, "")
+	if demoStudentRec.Code != http.StatusOK {
+		t.Fatalf("demo student login failed: %d %s", demoStudentRec.Code, demoStudentRec.Body.String())
+	}
+	demoStudentTok, _ := decodeJSONMap(t, demoStudentRec)["token"].(string)
 
 	createAsgn := env.doJSON(http.MethodPost, "/api/classes/cls_mid_8a/assignments", map[string]any{
 		"titleZh":       "勾股定理作业",
@@ -338,6 +354,7 @@ func TestPhase3A_StudentAIEndpoints_MistakePracticeAndSocraticTutor(t *testing.T
 		})
 	}))
 	defer visionSrv.Close()
+	t.Cleanup(ai.EnableLoopbackForTest())
 
 	_, stu1Token, _ := env.registerUser("p3a-stuA@school.edu", "Pass1234!", "林同学", "student")
 	_, stu2Token, _ := env.registerUser("p3a-stuB@school.edu", "Pass1234!", "周同学", "student")
@@ -512,6 +529,7 @@ func TestPhase3A_ParentReportAndMessageTranslation(t *testing.T) {
 		})
 	}))
 	defer transSrv.Close()
+	t.Cleanup(ai.EnableLoopbackForTest())
 
 	teacherID, teacherToken, _ := env.registerUser("p3a-tr-t@school.edu", "Pass1234!", "刘老师", "teacher")
 	studentID, studentToken, _ := env.registerUser("p3a-tr-s@school.edu", "Pass1234!", "孙同学", "student")

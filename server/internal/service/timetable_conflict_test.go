@@ -264,8 +264,8 @@ func TestBenchDetectBatch900Latency(t *testing.T) {
 	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
 	median := durations[len(durations)/2]
 	t.Logf("DetectBatchTimetableConflicts(900) durations=%v median=%v", durations, median)
-	if median >= 50*time.Millisecond {
-		t.Fatalf("expected median duration well under 50ms (target <10ms), got %v", median)
+	if median >= benchDetectBatch900MaxMedian {
+		t.Fatalf("expected median duration well under %v (target <10ms), got %v", benchDetectBatch900MaxMedian, median)
 	}
 }
 
