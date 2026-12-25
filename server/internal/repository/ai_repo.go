@@ -1275,26 +1275,120 @@ type PeriodAggregation struct {
 	MasteredMistakes       int
 	ReviewingMistakes      int
 	UnmasteredMistakes     int
+	SubjectBreakdown       []ai.ParentWeeklySubjectMetric
 	RecentGradedNotes      []string
 	WeakKnowledgePoints    []string
 	AttendanceNotes        []string
 }
 
-func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID string, classIDs []string, startDate, endDate string) (PeriodAggregation, error) {
+// ResolveLocalizedTitle picks titleEn when locale is "en" and titleEn is non-empty,
+// safely falling back to titleZh (or vice versa for zh-CN).
+func ResolveLocalizedTitle(locale, titleZh, titleEn string) string {
+	zh := strings.TrimSpace(titleZh)
+	en := strings.TrimSpace(titleEn)
+	if locale == "en" {
+		if en != "" {
+			return en
+		}
+		return zh
+	}
+	if zh != "" {
+		return zh
+	}
+	return en
+}
+
+type subjectMetricAcc struct {
+	subjectZh            string
+	subjectEn            string
+	completedAssignments int
+	totalAssignments     int
+	gradedAssignments    int
+	pctSum               float64
+	totalMistakes        int
+	masteredMistakes     int
+}
+
+func finalizeSubjectBreakdown(order []string, byKey map[string]*subjectMetricAcc) []ai.ParentWeeklySubjectMetric {
+	if len(order) == 0 {
+		return nil
+	}
+	out := make([]ai.ParentWeeklySubjectMetric, 0, len(order))
+	for _, k := range order {
+		acc := byKey[k]
+		if acc == nil {
+			continue
+		}
+		var avg *float64
+		if acc.gradedAssignments > 0 {
+			v := math.Round((acc.pctSum/float64(acc.gradedAssignments))*10) / 10
+			avg = &v
+		}
+		subZh := acc.subjectZh
+		subEn := acc.subjectEn
+		if subEn == "" {
+			subEn = subZh
+		}
+		if subZh == "" {
+			subZh = subEn
+		}
+		out = append(out, ai.ParentWeeklySubjectMetric{
+			SubjectZh:            subZh,
+			SubjectEn:            subEn,
+			CompletedAssignments: acc.completedAssignments,
+			TotalAssignments:     acc.totalAssignments,
+			GradedAssignments:    acc.gradedAssignments,
+			AverageScore:         avg,
+			TotalMistakes:        acc.totalMistakes,
+			MasteredMistakes:     acc.masteredMistakes,
+		})
+	}
+	return out
+}
+
+func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID string, classIDs []string, startDate, endDate, locale string) (PeriodAggregation, error) {
 	var agg PeriodAggregation
 	startTS := startDate + "T00:00:00Z"
 	endTS := endDate + "T23:59:59Z"
 
+	subjectOrder := make([]string, 0)
+	subjectMap := make(map[string]*subjectMetricAcc)
+	getSubjectAcc := func(nameZh, nameEn string) *subjectMetricAcc {
+		zh := strings.TrimSpace(nameZh)
+		en := strings.TrimSpace(nameEn)
+		if zh == "" && en == "" {
+			zh = "综合学科"
+			en = "General"
+		}
+		key := strings.ToLower(zh)
+		if key == "" {
+			key = strings.ToLower(en)
+		}
+		if existing, ok := subjectMap[key]; ok {
+			if existing.subjectEn == "" && en != "" {
+				existing.subjectEn = en
+			}
+			if existing.subjectZh == "" && zh != "" {
+				existing.subjectZh = zh
+			}
+			return existing
+		}
+		acc := &subjectMetricAcc{subjectZh: zh, subjectEn: en}
+		subjectMap[key] = acc
+		subjectOrder = append(subjectOrder, key)
+		return acc
+	}
+
 	// Attendance
 	attRows, err := r.pool.Query(ctx,
-		`SELECT status, note_zh FROM attendance_records
+		`SELECT status, COALESCE(note_zh, ''), COALESCE(note_en, '') FROM attendance_records
 		 WHERE student_user_id = $1 AND record_date >= $2 AND record_date <= $3`,
 		studentID, startDate, endDate,
 	)
 	if err == nil {
 		for attRows.Next() {
-			var st, note string
-			if err := attRows.Scan(&st, &note); err == nil {
+			var st, noteZh, noteEn string
+			if err := attRows.Scan(&st, &noteZh, &noteEn); err == nil {
 				agg.AttendanceRecordsCount++
 				switch st {
 				case "present":
@@ -1306,8 +1400,9 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 				case "excused":
 					agg.ExcusedCount++
 				}
-				if strings.TrimSpace(note) != "" {
-					agg.AttendanceNotes = append(agg.AttendanceNotes, strings.TrimSpace(note))
+				note := ResolveLocalizedTitle(locale, noteZh, noteEn)
+				if note != "" {
+					agg.AttendanceNotes = append(agg.AttendanceNotes, note)
 				}
 			}
 		}
@@ -1317,11 +1412,14 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		}
 	}
 
-	// Assignments
+	// Assignments (with course subject & bilingual titles)
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT a.title_zh, COALESCE(s.status, 'pending'), s.score, a.max_score, COALESCE(s.feedback, '')
+			`SELECT COALESCE(a.title_zh, ''), COALESCE(a.title_en, ''),
+			        COALESCE(c.name_zh, ''), COALESCE(c.name_en, ''),
+			        COALESCE(s.status, 'pending'), s.score, a.max_score, COALESCE(s.feedback, '')
 			 FROM assignments a
+			 LEFT JOIN subjects_courses c ON c.id = a.course_id
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
@@ -1332,28 +1430,43 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		if err == nil {
 			var pctSum float64
 			for aRows.Next() {
-				var title, st, fb string
+				var titleZh, titleEn, courseZh, courseEn, st, fb string
 				var sc *float64
 				var maxScore int
-				if err := aRows.Scan(&title, &st, &sc, &maxScore, &fb); err == nil {
+				if err := aRows.Scan(&titleZh, &titleEn, &courseZh, &courseEn, &st, &sc, &maxScore, &fb); err == nil {
+					title := ResolveLocalizedTitle(locale, titleZh, titleEn)
+					subAcc := getSubjectAcc(courseZh, courseEn)
 					agg.TotalAssignments++
+					subAcc.totalAssignments++
 					if st == "submitted" || st == "graded" || st == "late" {
 						agg.CompletedAssignments++
+						subAcc.completedAssignments++
 					}
 					if st == "returned" {
 						note := strings.TrimSpace(fb)
 						if note == "" {
-							note = "已退回订正，建议在家核对并重新提交"
+							if locale == "en" {
+								note = "Returned for revision; review together at home and resubmit."
+							} else {
+								note = "已退回订正，建议在家核对并重新提交"
+							}
 						}
-						agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s（待订正）: %s", title, note))
+						if locale == "en" {
+							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s (Needs Revision): %s", title, note))
+						} else {
+							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s（待订正）: %s", title, note))
+						}
 					}
 					if sc != nil {
 						agg.GradedAssignments++
+						subAcc.gradedAssignments++
 						denom := float64(maxScore)
 						if denom <= 0 {
 							denom = 100
 						}
-						pctSum += (*sc / denom) * 100.0
+						pct := (*sc / denom) * 100.0
+						pctSum += pct
+						subAcc.pctSum += pct
 						if st != "returned" && strings.TrimSpace(fb) != "" {
 							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s: %s", title, strings.TrimSpace(fb)))
 						}
@@ -1380,9 +1493,12 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			var subj, kp, st string
 			if err := mRows.Scan(&subj, &kp, &st); err == nil {
 				agg.TotalMistakes++
+				subAcc := getSubjectAcc(subj, subj)
+				subAcc.totalMistakes++
 				switch st {
 				case "mastered":
 					agg.MasteredMistakes++
+					subAcc.masteredMistakes++
 				case "reviewing":
 					agg.ReviewingMistakes++
 					agg.WeakKnowledgePoints = append(agg.WeakKnowledgePoints, fmt.Sprintf("%s：%s", subj, kp))
@@ -1395,6 +1511,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 		mRows.Close()
 	}
 
+	agg.SubjectBreakdown = finalizeSubjectBreakdown(subjectOrder, subjectMap)
 	return agg, nil
 }
 
@@ -1436,7 +1553,6 @@ func (r *AIRepository) SaveParentWeeklyReport(
 	metrics ai.ParentWeeklyReportMetrics,
 	aiRes ai.ParentWeeklyReportAIResult,
 ) (ParentWeeklyReportItem, error) {
-	id := "pwr_" + ai.RandomHex(6)
 	now := time.Now().UTC()
 
 	hlJSON, _ := json.Marshal(aiRes.Highlights)
@@ -1449,18 +1565,52 @@ func (r *AIRepository) SaveParentWeeklyReport(
 		usedFb = 1
 	}
 
-	_, err := r.pool.Exec(ctx,
-		`INSERT INTO parent_weekly_reports (
-		   id, school_id, student_user_id, parent_user_id, locale, week_start, week_end,
-		   title, summary, highlights_json, weak_points_json, study_habits_json,
-		   parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-		id, schoolID, studentID, parentID, locale, weekStart, weekEnd,
-		aiRes.Title, aiRes.Summary, string(hlJSON), string(wpJSON), string(shJSON),
-		string(ptJSON), string(metJSON), string(aiRes.Provider), aiRes.Model, usedFb, now,
-	)
-	if err != nil {
-		return ParentWeeklyReportItem{}, err
+	var existingID string
+	lookupErr := r.pool.QueryRow(ctx,
+		`SELECT id FROM parent_weekly_reports
+		 WHERE student_user_id = $1 AND parent_user_id = $2 AND week_start = $3 AND week_end = $4
+		 ORDER BY created_at DESC LIMIT 1`,
+		studentID, parentID, weekStart, weekEnd,
+	).Scan(&existingID)
+
+	var id string
+	if lookupErr == nil && existingID != "" {
+		id = existingID
+		_, err := r.pool.Exec(ctx,
+			`UPDATE parent_weekly_reports
+			 SET locale = $1, title = $2, summary = $3,
+			     highlights_json = $4, weak_points_json = $5, study_habits_json = $6,
+			     parent_tips_json = $7, metrics_snapshot_json = $8,
+			     ai_provider = $9, ai_model = $10, used_fallback = $11, created_at = $12
+			 WHERE id = $13`,
+			locale, aiRes.Title, aiRes.Summary,
+			string(hlJSON), string(wpJSON), string(shJSON),
+			string(ptJSON), string(metJSON),
+			string(aiRes.Provider), aiRes.Model, usedFb, now, id,
+		)
+		if err != nil {
+			return ParentWeeklyReportItem{}, err
+		}
+		_, _ = r.pool.Exec(ctx,
+			`DELETE FROM parent_weekly_reports
+			 WHERE student_user_id = $1 AND parent_user_id = $2 AND week_start = $3 AND week_end = $4 AND id != $5`,
+			studentID, parentID, weekStart, weekEnd, id,
+		)
+	} else {
+		id = "pwr_" + ai.RandomHex(6)
+		_, err := r.pool.Exec(ctx,
+			`INSERT INTO parent_weekly_reports (
+			   id, school_id, student_user_id, parent_user_id, locale, week_start, week_end,
+			   title, summary, highlights_json, weak_points_json, study_habits_json,
+			   parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+			id, schoolID, studentID, parentID, locale, weekStart, weekEnd,
+			aiRes.Title, aiRes.Summary, string(hlJSON), string(wpJSON), string(shJSON),
+			string(ptJSON), string(metJSON), string(aiRes.Provider), aiRes.Model, usedFb, now,
+		)
+		if err != nil {
+			return ParentWeeklyReportItem{}, err
+		}
 	}
 
 	var metMap map[string]any

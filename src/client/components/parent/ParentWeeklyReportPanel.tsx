@@ -1,13 +1,17 @@
+import type { EChartsCoreOption } from "echarts/core";
 import {
+  BookOpen,
   Calendar,
   Check,
   CheckCircle2,
+  Clock,
   Compass,
   Copy,
   FileText,
   HeartHandshake,
   Lightbulb,
   Loader2,
+  MessageCircleHeart,
   Printer,
   Sparkles,
   TrendingUp,
@@ -15,10 +19,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   ClientAISettings,
+  Locale,
   ParentAIChatContext,
+  ParentWeeklyActionItem,
   ParentWeeklyReportItem,
+  ParentWeeklyReportMetrics,
   ParentWeeklyReportPreviousMetrics,
 } from "../../../shared/types";
+import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
@@ -27,6 +35,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
+import { EChartsBox } from "../charts/EChartsBox";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
@@ -36,6 +45,217 @@ interface ParentWeeklyReportPanelProps {
   onChildLinked?: (studentId: string) => Promise<void>;
   initialPrompt?: string | null;
   onConsumeInitialPrompt?: () => void;
+}
+
+export type TrendFocusMetric =
+  | "all"
+  | "attendanceRate"
+  | "averageScore"
+  | "completionRate"
+  | "mistakeMasteryRate";
+
+export interface WeeklyTrendPoint {
+  reportId: string;
+  weekStart: string;
+  weekEnd: string;
+  label: string;
+  attendanceRate: number | null;
+  averageScore: number | null;
+  completionRate: number | null;
+  mistakeMasteryRate: number | null;
+}
+
+const CHECKLIST_STORAGE_PREFIX = "trieduos:parent-weekly-checklist:v1";
+
+export function getChecklistStorageKey(studentId: string, reportId: string): string {
+  return `${CHECKLIST_STORAGE_PREFIX}:${studentId}:${reportId}`;
+}
+
+export function loadChecklistState(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+  studentId: string,
+  reportId: string,
+): string[] {
+  if (!storage || !studentId || !reportId) return [];
+  try {
+    const raw = storage.getItem(getChecklistStorageKey(studentId, reportId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item): item is string => typeof item === "string" && item.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function saveChecklistState(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  studentId: string,
+  reportId: string,
+  checkedIds: string[],
+): void {
+  if (!storage || !studentId || !reportId) return;
+  try {
+    storage.setItem(getChecklistStorageKey(studentId, reportId), JSON.stringify(checkedIds));
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+export function computeMistakeMasteryDelta(
+  current: Pick<ParentWeeklyReportMetrics, "masteredMistakes" | "totalMistakes"> | null | undefined,
+  previous:
+    | Pick<ParentWeeklyReportPreviousMetrics, "masteredMistakes" | "totalMistakes">
+    | null
+    | undefined,
+): number | null {
+  if (!current || !previous) return null;
+  if (current.totalMistakes <= 0 || previous.totalMistakes <= 0) return null;
+  const curPct = Math.round((current.masteredMistakes / current.totalMistakes) * 100);
+  const prevPct = Math.round((previous.masteredMistakes / previous.totalMistakes) * 100);
+  return curPct - prevPct;
+}
+
+export function upsertWeeklyReportInList(
+  reports: ParentWeeklyReportItem[],
+  nextReport: ParentWeeklyReportItem,
+): { reports: ParentWeeklyReportItem[]; replaced: boolean } {
+  let replaced = false;
+  const remaining = reports.filter((item) => {
+    const sameId = item.id === nextReport.id;
+    const samePeriod =
+      item.studentUserId === nextReport.studentUserId &&
+      item.weekStart === nextReport.weekStart &&
+      item.weekEnd === nextReport.weekEnd;
+    if (sameId || samePeriod) {
+      replaced = true;
+      return false;
+    }
+    return true;
+  });
+  return {
+    reports: [nextReport, ...remaining],
+    replaced,
+  };
+}
+
+function formatShortPeriodLabel(weekStart: string, weekEnd: string): string {
+  const s = formatIsoDateOnly(weekStart);
+  const e = formatIsoDateOnly(weekEnd);
+  const sShort = s.length >= 10 ? s.slice(5) : s;
+  const eShort = e.length >= 10 ? e.slice(5) : e;
+  return `${sShort}~${eShort}`;
+}
+
+export function buildWeeklyTrendSeries(
+  reports: ParentWeeklyReportItem[],
+  maxWeeks = 8,
+): WeeklyTrendPoint[] {
+  if (reports.length === 0) return [];
+  const byPeriod = new Map<string, ParentWeeklyReportItem>();
+  for (const rep of reports) {
+    const key = `${rep.weekStart}__${rep.weekEnd}`;
+    const existing = byPeriod.get(key);
+    if (!existing || rep.createdAt > existing.createdAt) {
+      byPeriod.set(key, rep);
+    }
+  }
+  const sorted = Array.from(byPeriod.values()).sort((a, b) => {
+    if (a.weekStart !== b.weekStart) return a.weekStart.localeCompare(b.weekStart);
+    if (a.weekEnd !== b.weekEnd) return a.weekEnd.localeCompare(b.weekEnd);
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+  const sliced = sorted.length > maxWeeks ? sorted.slice(sorted.length - maxWeeks) : sorted;
+  return sliced.map((rep) => {
+    const m = rep.metricsSnapshot;
+    const attendanceRate =
+      m.attendanceRecordsCount === 0
+        ? null
+        : Math.round(Math.min(100, Math.max(0, m.attendanceRate)));
+    const averageScore =
+      m.averageScore !== null && Number.isFinite(m.averageScore)
+        ? Math.round(Math.min(100, Math.max(0, m.averageScore)) * 10) / 10
+        : null;
+    const completionRate =
+      m.totalAssignments > 0
+        ? Math.round((m.completedAssignments / m.totalAssignments) * 100)
+        : null;
+    const mistakeMasteryRate =
+      m.totalMistakes > 0 ? Math.round((m.masteredMistakes / m.totalMistakes) * 100) : null;
+    return {
+      reportId: rep.id,
+      weekStart: rep.weekStart,
+      weekEnd: rep.weekEnd,
+      label: formatShortPeriodLabel(rep.weekStart, rep.weekEnd),
+      attendanceRate,
+      averageScore,
+      completionRate,
+      mistakeMasteryRate,
+    };
+  });
+}
+
+function extractDurationMinutes(text: string): number {
+  const match = text.match(/(\d{1,2})\s*(?:分钟|min(?:ute)?s?)/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed) && parsed >= 3 && parsed <= 60) {
+      return parsed;
+    }
+  }
+  return 10;
+}
+
+function buildFallbackOpeningScript(idx: number, locale: Locale): string {
+  if (locale === "en") {
+    const scripts = [
+      "\"Could you walk me through how you solved this? I'd love to learn your way of thinking.\"",
+      "\"I'm proud of how steadily you worked this week — which part felt best to finish?\"",
+      "\"Let's spend 10 calm minutes together picking one small step for tomorrow.\"",
+    ];
+    return scripts[idx % scripts.length];
+  }
+  const scripts = [
+    "“这道题挺有意思，你能当一回小老师，一步一步讲给我听你是怎么想的吗？”",
+    "“这周看你一直在稳稳坚持，特别棒！你自己觉得哪一块最有成就感？”",
+    "“我们今晚花 10 分钟轻松看一个小目标就好，你来决定先从哪一步开始。”",
+  ];
+  return scripts[idx % scripts.length];
+}
+
+export function normalizeParentActionItems(
+  report: Pick<ParentWeeklyReportItem, "parentTips" | "metricsSnapshot">,
+  locale: Locale,
+): ParentWeeklyActionItem[] {
+  const structured = report.metricsSnapshot.parentActionItems;
+  if (Array.isArray(structured) && structured.length > 0) {
+    return structured
+      .filter((item) => item && typeof item.title === "string" && item.title.trim().length > 0)
+      .map((item, idx) => ({
+        id: item.id && item.id.trim() ? item.id.trim() : `act-${idx + 1}`,
+        title: item.title.trim(),
+        durationMinutes:
+          typeof item.durationMinutes === "number" &&
+          item.durationMinutes >= 3 &&
+          item.durationMinutes <= 60
+            ? Math.round(item.durationMinutes)
+            : extractDurationMinutes(item.title),
+        openingScript:
+          typeof item.openingScript === "string" && item.openingScript.trim().length > 0
+            ? item.openingScript.trim()
+            : buildFallbackOpeningScript(idx, locale),
+        subject: item.subject?.trim() || undefined,
+      }));
+  }
+
+  return (report.parentTips ?? [])
+    .filter((tip) => typeof tip === "string" && tip.trim().length > 0)
+    .map((tip, idx) => ({
+      id: `tip-${idx + 1}`,
+      title: tip.trim(),
+      durationMinutes: extractDurationMinutes(tip),
+      openingScript: buildFallbackOpeningScript(idx, locale),
+    }));
 }
 
 function formatDateIso(date: Date): string {
@@ -90,10 +310,12 @@ export function ParentWeeklyReportPanel({
   aiSettings,
   onChildLinked,
   initialPrompt,
-  onConsumeInitialPrompt: _onConsumeInitialPrompt,
+  onConsumeInitialPrompt,
 }: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
+  const agent = useOptionalGlobalAgent();
   const defaults = useMemo(() => getThisWeekRange(), []);
+  const isEn = locale === "en";
 
   const [reports, setReports] = useState<ParentWeeklyReportItem[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
@@ -105,8 +327,22 @@ export function ParentWeeklyReportPanel({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
+  const [trendFocus, setTrendFocus] = useState<TrendFocusMetric>("all");
+  const [checkedActionIds, setCheckedActionIds] = useState<string[]>([]);
+  const [sessionInitialPrompt, setSessionInitialPrompt] = useState<string | null>(null);
+
   const activeStudentIdRef = useRef<string | undefined>(studentId);
   activeStudentIdRef.current = studentId;
+  const consumeInitialPromptRef = useRef(onConsumeInitialPrompt);
+  consumeInitialPromptRef.current = onConsumeInitialPrompt;
+
+  // Consume external initialPrompt once so it does not linger across tab switches
+  useEffect(() => {
+    if (initialPrompt && initialPrompt.trim()) {
+      setSessionInitialPrompt(initialPrompt);
+      consumeInitialPromptRef.current?.();
+    }
+  }, [initialPrompt]);
 
   const isDateRangeInvalid = Boolean(weekStart && weekEnd && weekStart > weekEnd);
 
@@ -163,9 +399,20 @@ export function ParentWeeklyReportPanel({
         weekEnd,
       });
       if (activeStudentIdRef.current !== targetStudentId) return;
-      setReports((prev) => [res.report, ...prev]);
+      let wasReplaced = false;
+      setReports((prev) => {
+        const next = upsertWeeklyReportInList(prev, res.report);
+        wasReplaced = next.replaced;
+        return next.reports;
+      });
       setSelectedReportId(res.report.id);
-      setNotice(t.parent.weeklyReportGeneratedSuccess);
+      setNotice(
+        wasReplaced
+          ? isEn
+            ? "Updated the existing weekly report for this period."
+            : "已原地更新该周期的学情周报。"
+          : t.parent.weeklyReportGeneratedSuccess,
+      );
     } catch (err) {
       if (activeStudentIdRef.current !== targetStudentId) return;
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
@@ -177,6 +424,137 @@ export function ParentWeeklyReportPanel({
   }
 
   const activeReport = reports.find((r) => r.id === selectedReportId) ?? reports[0] ?? null;
+
+  // Load persisted checklist state whenever studentId or activeReport changes
+  useEffect(() => {
+    if (!studentId || !activeReport) {
+      setCheckedActionIds([]);
+      return;
+    }
+    const storage = typeof window !== "undefined" ? window.localStorage : null;
+    setCheckedActionIds(loadChecklistState(storage, studentId, activeReport.id));
+  }, [studentId, activeReport]);
+
+  const handleToggleAction = useCallback(
+    (actionId: string) => {
+      if (!studentId || !activeReport) return;
+      setCheckedActionIds((prev) => {
+        const exists = prev.includes(actionId);
+        const next = exists ? prev.filter((id) => id !== actionId) : [...prev, actionId];
+        const storage = typeof window !== "undefined" ? window.localStorage : null;
+        saveChecklistState(storage, studentId, activeReport.id, next);
+        return next;
+      });
+    },
+    [studentId, activeReport],
+  );
+
+  const actionItems = useMemo(() => {
+    if (!activeReport) return [];
+    return normalizeParentActionItems(activeReport, locale);
+  }, [activeReport, locale]);
+
+  const trendPoints = useMemo(() => buildWeeklyTrendSeries(reports, 8), [reports]);
+
+  const trendChartOption: EChartsCoreOption = useMemo(() => {
+    const labels = trendPoints.map((pt) => pt.label);
+    const seriesDefs: Array<{
+      key: Exclude<TrendFocusMetric, "all">;
+      name: string;
+      color: string;
+      data: Array<number | null>;
+    }> = [
+      {
+        key: "attendanceRate",
+        name: t.parent.statAttendanceRate,
+        color: "#059669",
+        data: trendPoints.map((pt) => pt.attendanceRate),
+      },
+      {
+        key: "averageScore",
+        name: t.parent.statAvgScore,
+        color: "#d97706",
+        data: trendPoints.map((pt) => pt.averageScore),
+      },
+      {
+        key: "completionRate",
+        name: t.parent.statCompletedTasks,
+        color: "#0d9488",
+        data: trendPoints.map((pt) => pt.completionRate),
+      },
+      {
+        key: "mistakeMasteryRate",
+        name: t.parent.statMistakeMastery,
+        color: "#c2410c",
+        data: trendPoints.map((pt) => pt.mistakeMasteryRate),
+      },
+    ];
+
+    const visibleSeries =
+      trendFocus === "all" ? seriesDefs : seriesDefs.filter((s) => s.key === trendFocus);
+
+    return {
+      tooltip: {
+        trigger: "axis",
+        backgroundColor: "rgba(255, 252, 247, 0.96)",
+        borderColor: "#e7ddd1",
+        textStyle: { color: "#292524", fontSize: 12 },
+      },
+      legend: {
+        bottom: 0,
+        textStyle: { color: "#57534e", fontSize: 11 },
+        itemWidth: 12,
+        itemHeight: 8,
+      },
+      grid: {
+        top: 18,
+        left: 36,
+        right: 16,
+        bottom: 36,
+        containLabel: false,
+      },
+      xAxis: {
+        type: "category",
+        boundaryGap: false,
+        data: labels,
+        axisLine: { lineStyle: { color: "#d6d3d1" } },
+        axisLabel: { color: "#57534e", fontSize: 11 },
+      },
+      yAxis: {
+        type: "value",
+        min: 0,
+        max: 100,
+        splitNumber: 4,
+        axisLabel: { color: "#78716c", fontSize: 11, formatter: "{value}%" },
+        splitLine: { lineStyle: { color: "#ede7df", type: "dashed" } },
+      },
+      series: visibleSeries.map((s) => ({
+        name: s.name,
+        type: "line",
+        smooth: 0.35,
+        connectNulls: true,
+        symbol: "circle",
+        symbolSize: trendFocus === "all" ? 6 : 8,
+        lineStyle: { width: trendFocus === "all" ? 2.2 : 3, color: s.color },
+        itemStyle: { color: s.color },
+        areaStyle:
+          trendFocus !== "all"
+            ? {
+                color: s.color,
+                opacity: 0.1,
+              }
+            : undefined,
+        data: s.data,
+      })),
+    };
+  }, [
+    trendPoints,
+    trendFocus,
+    t.parent.statAttendanceRate,
+    t.parent.statAvgScore,
+    t.parent.statCompletedTasks,
+    t.parent.statMistakeMastery,
+  ]);
 
   const parentAiContext: ParentAIChatContext | undefined = useMemo(() => {
     if (!activeReport) return undefined;
@@ -190,22 +568,25 @@ export function ParentWeeklyReportPanel({
     };
   }, [activeReport]);
 
+  const reportTransientEntity = useMemo(() => {
+    if (!activeReport) return undefined;
+    return {
+      type: "weekly_report" as const,
+      id: activeReport.id,
+      label: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
+      sublabel: activeReport.title,
+    };
+  }, [activeReport]);
+
   const weeklyReportBridgeLayer = useMemo(() => {
-    if (!activeReport) return null;
+    if (!activeReport || !reportTransientEntity) return null;
     return {
       studentId,
       parentContext: parentAiContext,
-      entities: [
-        {
-          type: "weekly_report" as const,
-          id: activeReport.id,
-          label: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
-          sublabel: activeReport.title,
-        },
-      ],
+      entities: [reportTransientEntity],
       summary: activeReport.summary,
     };
-  }, [activeReport, parentAiContext, studentId]);
+  }, [activeReport, parentAiContext, reportTransientEntity, studentId]);
 
   useAgentContextBridge("parent-weekly-report", weeklyReportBridgeLayer);
 
@@ -233,6 +614,18 @@ export function ParentWeeklyReportPanel({
     return null;
   }, [activeReport, reports]);
 
+  function handleExpandActionWithAI(action: ParentWeeklyActionItem) {
+    if (!activeReport) return;
+    const prompt = isEn
+      ? `Based on this weekly report (${activeReport.weekStart} ~ ${activeReport.weekEnd}), please break down this family micro-action into gentle, concrete step-by-step guidance (~${action.durationMinutes} min): "${action.title}". Include what to say if my child feels stuck.`
+      : `结合这份学情周报（${activeReport.weekStart} ~ ${activeReport.weekEnd}），请把这条家庭伴学微行动拆解成轻松、可落地的分步陪伴指南（约 ${action.durationMinutes} 分钟）：“${action.title}”。也请给我 1-2 句孩子卡壳时的温和安抚话术。`;
+    agent?.openDrawer({
+      prompt,
+      autoSend: false,
+      transientEntity: reportTransientEntity,
+    });
+  }
+
   async function handleCopySummary() {
     if (!activeReport) return;
     const m = activeReport.metricsSnapshot;
@@ -252,7 +645,7 @@ export function ParentWeeklyReportPanel({
       ...activeReport.weakPoints.map((w) => `- ${w}`),
       "",
       `【${t.parent.weeklyReportTipsTitle}】`,
-      ...activeReport.parentTips.map((tip) => `- ${tip}`),
+      ...actionItems.map((act) => `- ${act.title} (~${act.durationMinutes}${isEn ? "m" : "分钟"})`),
     ];
     const ok = await copyTextWithFallback(lines.join("\n"));
     if (ok) {
@@ -313,6 +706,21 @@ export function ParentWeeklyReportPanel({
     m && m.totalAssignments > 0 && prevCompletionPct !== null
       ? completionPct - prevCompletionPct
       : null;
+
+  const mistakeDelta = computeMistakeMasteryDelta(m, previousMetrics);
+
+  const subjectBreakdown = m?.subjectBreakdown ?? [];
+  const completedActionsCount = actionItems.filter((a) => checkedActionIds.includes(a.id)).length;
+  const allActionsCompleted =
+    actionItems.length > 0 && completedActionsCount === actionItems.length;
+
+  const trendTabs: Array<{ id: TrendFocusMetric; label: string }> = [
+    { id: "all", label: isEn ? "All Metrics" : "全部指标" },
+    { id: "attendanceRate", label: t.parent.statAttendanceRate },
+    { id: "averageScore", label: t.parent.statAvgScore },
+    { id: "completionRate", label: t.parent.statCompletedTasks },
+    { id: "mistakeMasteryRate", label: t.parent.statMistakeMastery },
+  ];
 
   return (
     <div className="space-y-6">
@@ -407,7 +815,7 @@ export function ParentWeeklyReportPanel({
         </div>
 
         {isDateRangeInvalid && (
-          <p className="mt-3 text-xs font-medium text-rose-600">{t.parent.weeklyInvalidDateRange}</p>
+          <p className="mt-3 text-xs font-medium text-amber-700">{t.parent.weeklyInvalidDateRange}</p>
         )}
         {notice && (
           <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
@@ -415,7 +823,7 @@ export function ParentWeeklyReportPanel({
             {notice}
           </p>
         )}
-        {error && <p className="mt-3 text-xs font-medium text-rose-600">{error}</p>}
+        {error && <p className="mt-3 text-xs font-medium text-amber-700">{error}</p>}
       </section>
 
       {/* Main Report Grid */}
@@ -472,7 +880,7 @@ export function ParentWeeklyReportPanel({
               {t.parent.weeklyReportEmpty}
             </section>
           ) : (
-            <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-6 sm:p-7">
+            <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-5 sm:p-7">
               {/* Magazine Header & Copy/Print Actions */}
               <div className="border-b border-[var(--surface-border)] pb-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -564,8 +972,8 @@ export function ParentWeeklyReportPanel({
                     label={t.parent.statMistakeMastery}
                     value={`${m.masteredMistakes}/${m.totalMistakes}`}
                     progressPct={mistakePct}
-                    delta={null}
-                    deltaUnit=""
+                    delta={mistakeDelta}
+                    deltaUnit="%"
                     deltaLabel={t.parent.weeklyDeltaVsPrev}
                     flatLabel={t.parent.weeklyDeltaFlat}
                     subtext={
@@ -577,6 +985,132 @@ export function ParentWeeklyReportPanel({
                 </div>
               </div>
 
+              {/* Multi-Week Longitudinal Growth Trend Card */}
+              <div
+                data-testid="parent-weekly-trend-card"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <TrendingUp className="h-4 w-4 text-[var(--role-primary)]" />
+                      <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+                        {isEn ? "Multi-Week Growth Trajectory" : "近数周纵向成长趋势"}
+                      </h4>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">
+                      {isEn
+                        ? "Tracking your child's own steady progress over recent weeks — no peer rankings."
+                        : "仅记录孩子自身的纵向变化，用温和视角看见长期稳步进步。"}
+                    </p>
+                  </div>
+
+                  {trendPoints.length >= 2 && (
+                    <div
+                      role="tablist"
+                      aria-label={isEn ? "Focus metric" : "切换聚焦指标"}
+                      className="print-hidden flex flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1"
+                    >
+                      {trendTabs.map((tab) => {
+                        const active = trendFocus === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setTrendFocus(tab.id)}
+                            className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                              active
+                                ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                                : "text-[var(--ink-secondary)] hover:bg-[var(--parent-card-sub)] hover:text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {trendPoints.length >= 2 ? (
+                  <div className="mt-4 overflow-hidden rounded-xl border border-[var(--surface-border)]/70 bg-[var(--surface-card)] p-2 sm:p-3">
+                    <EChartsBox
+                      option={trendChartOption}
+                      height={230}
+                      ariaLabel={
+                        isEn
+                          ? "Multi-week longitudinal learning growth trend chart"
+                          : "多周学情纵向成长趋势折线图"
+                      }
+                    />
+                  </div>
+                ) : (
+                  <div className="mt-3 rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-5 text-center">
+                    <p className="text-xs font-medium text-[var(--ink-primary)]">
+                      {isEn
+                        ? "Generate reports across 2 or more weeks to unlock the growth curve"
+                        : "累计生成 2 周及以上周报后，这里将自动呈现孩子的纵向成长曲线"}
+                    </p>
+                    <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
+                      {isEn
+                        ? "Try selecting Last Week above and generating a snapshot to compare progress over time."
+                        : "可以点击上方「上周」生成一份历史周报，立刻对比近期出勤、作业与错题掌握变化。"}
+                    </p>
+                  </div>
+                )}
+
+                {/* Per-Subject Breakdown (Child-Only Longitudinal View) */}
+                {subjectBreakdown.length > 0 && (
+                  <div className="mt-4 border-t border-[var(--surface-border)] pt-4">
+                    <div className="mb-2.5 flex items-center gap-1.5">
+                      <BookOpen className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                      <h5 className="text-xs font-bold text-[var(--ink-primary)]">
+                        {isEn ? "This Week by Subject" : "本周期分学科表现"}
+                      </h5>
+                    </div>
+                    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      {subjectBreakdown.map((sub) => {
+                        const subName = isEn ? sub.subjectEn || sub.subjectZh : sub.subjectZh || sub.subjectEn;
+                        const subCompPct =
+                          sub.totalAssignments > 0
+                            ? Math.round((sub.completedAssignments / sub.totalAssignments) * 100)
+                            : null;
+                        return (
+                          <div
+                            key={`${sub.subjectZh}-${sub.subjectEn}`}
+                            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                                {subName}
+                              </span>
+                              {sub.averageScore !== null && (
+                                <span className="shrink-0 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 tabular-nums">
+                                  {isEn ? `Avg ${sub.averageScore}` : `均分 ${sub.averageScore}`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                              <span>
+                                {isEn ? "Tasks" : "作业"}: {sub.completedAssignments}/{sub.totalAssignments}
+                                {subCompPct !== null ? ` (${subCompPct}%)` : ""}
+                              </span>
+                              {sub.totalMistakes > 0 && (
+                                <span>
+                                  {isEn ? "Mistakes" : "错题"}: {sub.masteredMistakes}/{sub.totalMistakes}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Editorial Summary Pullquote */}
               <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--role-soft)] p-4 sm:p-5">
                 <h4 className="text-xs font-bold tracking-wider text-[var(--parent-soft-pill-ink)] uppercase">
@@ -585,8 +1119,8 @@ export function ParentWeeklyReportPanel({
                 <p className="mt-2 text-sm leading-7 text-[var(--ink-primary)]">{activeReport.summary}</p>
               </div>
 
-              {/* 4 Structured Insight Cards (Zero Indigo Bleed) */}
-              <div className="grid gap-4 md:grid-cols-2">
+              {/* 3 Structured Warm Insight Cards (Low-Anxiety Palette) */}
+              <div className="grid gap-4 md:grid-cols-3">
                 <InsightListCard
                   title={t.parent.weeklyReportHighlightsTitle}
                   icon={<TrendingUp className="h-4 w-4 text-emerald-700" />}
@@ -606,12 +1140,166 @@ export function ParentWeeklyReportPanel({
                   items={activeReport.studyHabits}
                   accent="border-teal-200/70 bg-teal-50/40"
                 />
-                <InsightListCard
-                  title={t.parent.weeklyReportTipsTitle}
-                  icon={<Lightbulb className="h-4 w-4 text-[var(--role-primary)]" />}
-                  items={activeReport.parentTips}
-                  accent="border-amber-200/80 bg-amber-50/45"
-                />
+              </div>
+
+              {/* Actionable Family Companion Micro-Action Checklist */}
+              <div
+                data-testid="parent-weekly-action-checklist"
+                className="rounded-2xl border border-amber-200/80 bg-amber-50/35 p-4 sm:p-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lightbulb className="h-4 w-4 text-[var(--role-primary)]" />
+                    <h4 className="text-sm font-bold text-[var(--ink-primary)]">
+                      {t.parent.weeklyReportTipsTitle}
+                    </h4>
+                  </div>
+                  {actionItems.length > 0 && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                      {isEn
+                        ? `${completedActionsCount}/${actionItems.length} Checked`
+                        : `本周伴学打卡 ${completedActionsCount}/${actionItems.length}`}
+                    </span>
+                  )}
+                </div>
+
+                {actionItems.length > 0 && (
+                  <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-amber-100">
+                    <div
+                      className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.round((completedActionsCount / actionItems.length) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                )}
+
+                {allActionsCompleted ? (
+                  <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>
+                      {isEn
+                        ? "Wonderful! Every micro-action for this week is complete — warm 10-minute check-ins build lasting confidence."
+                        : "太棒了！本周亲子伴学微行动已全部打卡完成，每一次轻松的 10 分钟陪伴都在滋养孩子的自信。"}
+                    </span>
+                  </div>
+                ) : completedActionsCount > 0 ? (
+                  <p className="mt-2.5 text-xs font-medium text-emerald-700">
+                    {isEn
+                      ? `Great start — ${completedActionsCount} completed! Small, calm daily moments matter most.`
+                      : `已打卡 ${completedActionsCount} 项，稳稳的日常陪伴最有力量，继续保持这份轻松节奏。`}
+                  </p>
+                ) : (
+                  <p className="mt-2 text-xs text-[var(--ink-secondary)]">
+                    {isEn
+                      ? "Pick one bite-sized action tonight — check it off as you go or ask AI for a step-by-step script."
+                      : "每晚只需挑 1 条 5–10 分钟的小行动，完成后轻点打卡，也可一键请 AI 展开具体陪伴步骤。"}
+                  </p>
+                )}
+
+                {actionItems.length === 0 ? (
+                  <p className="mt-3 rounded-xl border border-dashed border-amber-200 bg-white/70 p-4 text-center text-xs text-[var(--ink-secondary)]">
+                    {isEn
+                      ? "No family micro-actions listed for this report yet."
+                      : "本周期暂无可打卡的家庭伴学建议。"}
+                  </p>
+                ) : (
+                  <div className="mt-3.5 space-y-3">
+                    {actionItems.map((action) => {
+                      const isChecked = checkedActionIds.includes(action.id);
+                      return (
+                        <div
+                          key={action.id}
+                          className={`rounded-xl border p-3.5 transition ${
+                            isChecked
+                              ? "border-emerald-200/90 bg-emerald-50/50"
+                              : "border-[var(--surface-border)] bg-[var(--surface-card)]"
+                          }`}
+                        >
+                          <div className="flex items-start gap-3">
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={isChecked}
+                              aria-label={
+                                isEn
+                                  ? `Mark "${action.title}" as ${isChecked ? "incomplete" : "complete"}`
+                                  : `将「${action.title}」标记为${isChecked ? "未完成" : "已完成"}`
+                              }
+                              onClick={() => handleToggleAction(action.id)}
+                              className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition ${
+                                isChecked
+                                  ? "border-emerald-600 bg-emerald-600 text-white"
+                                  : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-transparent hover:border-[var(--role-primary)]"
+                              }`}
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p
+                                  className={`text-xs font-semibold leading-5 ${
+                                    isChecked
+                                      ? "text-emerald-900 line-through decoration-emerald-400/70"
+                                      : "text-[var(--ink-primary)]"
+                                  }`}
+                                >
+                                  {action.title}
+                                </p>
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--parent-soft-pill)] px-2 py-0.5 text-[10px] font-semibold text-[var(--parent-soft-pill-ink)] tabular-nums">
+                                  <Clock className="h-3 w-3" />
+                                  {isEn
+                                    ? `~${action.durationMinutes} min`
+                                    : `约 ${action.durationMinutes} 分钟`}
+                                </span>
+                                {action.subject && (
+                                  <span className="inline-flex shrink-0 rounded-full border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                                    {action.subject}
+                                  </span>
+                                )}
+                              </div>
+
+                              {/* Gentle Parent Opening Script */}
+                              <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-[var(--parent-card-sub)] px-2.5 py-2 text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                                <MessageCircleHeart className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
+                                <div>
+                                  <span className="font-semibold text-[var(--ink-primary)]">
+                                    {isEn ? "Gentle opener: " : "亲子开场话术："}
+                                  </span>
+                                  <span>{action.openingScript}</span>
+                                </div>
+                              </div>
+
+                              <div className="print-hidden mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                                {isChecked ? (
+                                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    {isEn ? "Checked off — nicely done!" : "已打卡完成，给今晚的陪伴点个赞"}
+                                  </span>
+                                ) : (
+                                  <span className="text-[11px] text-[var(--ink-muted)]">
+                                    {isEn ? "Tap the box when done" : "完成后勾选记录本次陪伴"}
+                                  </span>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleExpandActionWithAI(action)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-primary)] hover:text-white"
+                                >
+                                  <Sparkles className="h-3 w-3" />
+                                  <span>{isEn ? "Ask AI for Steps" : "问 AI 展开步骤"}</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -625,20 +1313,11 @@ export function ParentWeeklyReportPanel({
           title={t.parent.aiAdvisorTitle}
           subtitle={t.parent.aiAdvisorSubtitle}
           quickPrompts={[
-            ...(initialPrompt ? [initialPrompt] : []),
+            ...(sessionInitialPrompt ? [sessionInitialPrompt] : []),
             t.ai.quickPromptParent1,
             t.ai.quickPromptParent2,
           ]}
-          transientEntity={
-            activeReport
-              ? {
-                  type: "weekly_report",
-                  id: activeReport.id,
-                  label: `${activeReport.weekStart} ~ ${activeReport.weekEnd}`,
-                  sublabel: activeReport.title,
-                }
-              : undefined
-          }
+          transientEntity={reportTransientEntity}
           testId="parent-weekly-report-agent-quick-launch"
         />
       </div>
@@ -677,7 +1356,7 @@ function MetricBadge({
       : delta > 0
         ? "text-emerald-700"
         : delta < 0
-          ? "text-rose-700"
+          ? "text-amber-700"
           : "text-[var(--ink-secondary)]";
 
   return (

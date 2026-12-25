@@ -1177,15 +1177,21 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 	prevEnd := tStart.AddDate(0, 0, -1).Format("2006-01-02")
 	prevStart := tStart.AddDate(0, 0, -days).Format("2006-01-02")
 
+	locale := "zh-CN"
+	if in.Locale == "en" {
+		locale = "en"
+	}
+	in.Locale = locale
+
 	classIDs, classNames, err := s.aiRepo.GetStudentEnrolledClasses(ctx, studentID)
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
-	curAgg, err := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, startDate, endDate)
+	curAgg, err := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, startDate, endDate, locale)
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
-	prevAgg, _ := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, prevStart, prevEnd)
+	prevAgg, _ := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, prevStart, prevEnd, locale)
 	cumTotal, cumMastered, _ := s.aiRepo.GetCumulativeMistakeCounts(ctx, studentID)
 
 	var prevAttRate *float64
@@ -1210,6 +1216,7 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		UnmasteredMistakes:         curAgg.UnmasteredMistakes,
 		CumulativeTotalMistakes:    cumTotal,
 		CumulativeMasteredMistakes: cumMastered,
+		SubjectBreakdown:           curAgg.SubjectBreakdown,
 		PreviousPeriod: &ai.ParentWeeklyReportPreviousMetrics{
 			WeekStart:              prevStart,
 			WeekEnd:                prevEnd,
@@ -1223,12 +1230,6 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		},
 	}
 
-	locale := "zh-CN"
-	if in.Locale == "en" {
-		locale = "en"
-	}
-	in.Locale = locale
-
 	aiRes, err := ai.GenerateParentWeeklyReport(ctx, s.registry, ai.ParentWeeklyReportInput{
 		RequestProviderConfig: in.RequestProviderConfig,
 		StudentName:           name,
@@ -1237,12 +1238,16 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		WeekStart:             startDate,
 		WeekEnd:               endDate,
 		Metrics:               metrics,
+		SubjectBreakdown:      curAgg.SubjectBreakdown,
 		RecentGradedNotes:     curAgg.RecentGradedNotes,
 		WeakKnowledgePoints:   curAgg.WeakKnowledgePoints,
 		AttendanceNotes:       curAgg.AttendanceNotes,
 	})
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, aiBadGatewayError(err, in.APIKey)
+	}
+	if len(aiRes.ParentActionItems) > 0 {
+		metrics.ParentActionItems = aiRes.ParentActionItems
 	}
 
 	report, err := s.aiRepo.SaveParentWeeklyReport(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)

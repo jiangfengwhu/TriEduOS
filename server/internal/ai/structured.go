@@ -1434,6 +1434,25 @@ type ParentWeeklyReportPreviousMetrics struct {
 	MasteredMistakes       int      `json:"masteredMistakes"`
 }
 
+type ParentWeeklySubjectMetric struct {
+	SubjectZh            string   `json:"subjectZh"`
+	SubjectEn            string   `json:"subjectEn"`
+	CompletedAssignments int      `json:"completedAssignments"`
+	TotalAssignments     int      `json:"totalAssignments"`
+	GradedAssignments    int      `json:"gradedAssignments"`
+	AverageScore         *float64 `json:"averageScore"`
+	TotalMistakes        int      `json:"totalMistakes"`
+	MasteredMistakes     int      `json:"masteredMistakes"`
+}
+
+type ParentWeeklyActionItem struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	DurationMinutes int    `json:"durationMinutes"`
+	OpeningScript   string `json:"openingScript"`
+	Subject         string `json:"subject,omitempty"`
+}
+
 type ParentWeeklyReportMetrics struct {
 	AttendanceRate             float64                            `json:"attendanceRate"`
 	AttendanceRecordsCount     int                                `json:"attendanceRecordsCount"`
@@ -1452,6 +1471,8 @@ type ParentWeeklyReportMetrics struct {
 	CumulativeTotalMistakes    int                                `json:"cumulativeTotalMistakes"`
 	CumulativeMasteredMistakes int                                `json:"cumulativeMasteredMistakes"`
 	PreviousPeriod             *ParentWeeklyReportPreviousMetrics `json:"previousPeriod,omitempty"`
+	SubjectBreakdown           []ParentWeeklySubjectMetric        `json:"subjectBreakdown,omitempty"`
+	ParentActionItems          []ParentWeeklyActionItem           `json:"parentActionItems,omitempty"`
 }
 
 type ParentWeeklyReportInput struct {
@@ -1462,21 +1483,23 @@ type ParentWeeklyReportInput struct {
 	WeekStart           string
 	WeekEnd             string
 	Metrics             ParentWeeklyReportMetrics
+	SubjectBreakdown    []ParentWeeklySubjectMetric
 	RecentGradedNotes   []string
 	WeakKnowledgePoints []string
 	AttendanceNotes     []string
 }
 
 type ParentWeeklyReportAIResult struct {
-	Title        string     `json:"title"`
-	Summary      string     `json:"summary"`
-	Highlights   []string   `json:"highlights"`
-	WeakPoints   []string   `json:"weakPoints"`
-	StudyHabits  []string   `json:"studyHabits"`
-	ParentTips   []string   `json:"parentTips"`
-	Provider     ProviderID `json:"provider"`
-	Model        string     `json:"model"`
-	UsedFallback bool       `json:"usedFallback"`
+	Title             string                   `json:"title"`
+	Summary           string                   `json:"summary"`
+	Highlights        []string                 `json:"highlights"`
+	WeakPoints        []string                 `json:"weakPoints"`
+	StudyHabits       []string                 `json:"studyHabits"`
+	ParentTips        []string                 `json:"parentTips"`
+	ParentActionItems []ParentWeeklyActionItem `json:"parentActionItems,omitempty"`
+	Provider          ProviderID               `json:"provider"`
+	Model             string                   `json:"model"`
+	UsedFallback      bool                     `json:"usedFallback"`
 }
 
 func buildFallbackWeeklyReport(in ParentWeeklyReportInput, locale string) ParentWeeklyReportAIResult {
@@ -1488,53 +1511,165 @@ func buildFallbackWeeklyReport(in ParentWeeklyReportInput, locale string) Parent
 		if name == "" {
 			name = in.StudentName
 		}
-		scoreText := "no graded assignments recorded in this period"
+		scoreText := "is building momentum while waiting for upcoming graded feedback"
 		if m.AverageScore != nil {
-			scoreText = fmt.Sprintf("achieved an average score of %.1f across %d graded assignment(s)", *m.AverageScore, m.GradedAssignments)
+			scoreText = fmt.Sprintf("earned an encouraging average of %.1f across %d graded task(s)", *m.AverageScore, m.GradedAssignments)
 		}
-		attText := "no attendance records logged in this period"
+		attText := "no attendance logs were recorded this period"
 		if m.AttendanceRecordsCount > 0 {
-			attText = fmt.Sprintf("maintained %.0f%% attendance (%d present, %d late, %d absent)", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
+			attText = fmt.Sprintf("kept a steady %.0f%% attendance rhythm (%d present, %d late, %d absent)", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
 		}
 		weakPoints := in.WeakKnowledgePoints
 		if len(weakPoints) == 0 {
-			weakPoints = []string{"No major weak points recorded in this period; keep up steady review."}
+			weakPoints = []string{"No new growth blockers logged this week — a gentle weekly review is plenty."}
+		}
+		focusTopic := "one recent example from class"
+		if len(in.WeakKnowledgePoints) > 0 {
+			focusTopic = in.WeakKnowledgePoints[0]
+		}
+		actions := []ParentWeeklyActionItem{
+			{
+				ID:              "act-1",
+				Title:           fmt.Sprintf("10-minute 'Little Teacher' chat on %s", focusTopic),
+				DurationMinutes: 10,
+				OpeningScript:   "\"Could you teach me how you think through this question? I'd love to see your step-by-step trick.\"",
+			},
+			{
+				ID:              "act-2",
+				Title:           "Celebrate one specific effort from this week's assignments",
+				DurationMinutes: 5,
+				OpeningScript:   "\"I noticed you stayed consistent with your tasks this week — which part felt most satisfying to finish?\"",
+			},
+			{
+				ID:              "act-3",
+				Title:           "Set a relaxed 10-minute review & backpack check before bedtime",
+				DurationMinutes: 10,
+				OpeningScript:   "\"Let's pick one small goal for tomorrow together so the morning feels calm and unhurried.\"",
+			},
+		}
+		if m.LateCount > 0 || m.AbsentCount > 0 {
+			actions[2] = ParentWeeklyActionItem{
+				ID:              "act-3",
+				Title:           "Prep the school bag together the night before for a calmer morning",
+				DurationMinutes: 10,
+				OpeningScript:   "\"Let's pack everything tonight and leave an extra 10 minutes tomorrow so you can start the day relaxed.\"",
+			}
+		}
+		tips := make([]string, 0, len(actions))
+		for _, a := range actions {
+			tips = append(tips, a.Title)
 		}
 		return ParentWeeklyReportAIResult{
-			Title:       fmt.Sprintf("%s Weekly Learning Report (%s)", name, periodShort),
-			Summary:     fmt.Sprintf("During %s to %s, %s %s, completed %d/%d assignments, and %s. Mistake notebook updates this period: %d (%d mastered); cumulative mastered: %d/%d.", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
-			Highlights:  []string{fmt.Sprintf("Completed %d/%d assigned tasks in this period.", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("Cumulative mistake notebook mastery reached %d/%d.", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
+			Title:       fmt.Sprintf("%s Weekly Growth Notes (%s)", name, periodShort),
+			Summary:     fmt.Sprintf("From %s to %s, %s %s, finished %d/%d assignments, and %s. In the mistake notebook, %d item(s) were revisited this week (%d mastered), bringing cumulative mastery to %d/%d. Small, steady steps add up wonderfully.", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+			Highlights:  []string{fmt.Sprintf("Completed %d/%d planned assignments this week with steady effort.", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("Cumulative mistake mastery reached %d/%d — every revisited problem builds lasting confidence.", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
 			WeakPoints:  weakPoints,
-			StudyHabits: []string{"Consistent engagement with class assignments and mistake review."},
-			ParentTips:  []string{"Spend 15 minutes reviewing one worked example together and encourage explaining the steps out loud.", "Praise consistent daily study routines to build positive confidence."},
+			StudyHabits: []string{"Showing consistent engagement with homework and mistake reflection; short, relaxed daily check-ins work best."},
+			ParentTips:        tips,
+			ParentActionItems: actions,
 		}
 	}
 
 	name := in.StudentName
-	scoreText := "本周期暂无已批改作业成绩记录"
+	scoreText := "本周期暂无新批改成绩，正处于稳步积累阶段"
 	if m.AverageScore != nil {
-		scoreText = fmt.Sprintf("本周期已批改 %d 项作业，平均分 %.1f 分", m.GradedAssignments, *m.AverageScore)
+		scoreText = fmt.Sprintf("本周期已批改 %d 项作业，平均分 %.1f 分，展现出了扎实的学习状态", m.GradedAssignments, *m.AverageScore)
 	}
-	attText := "本周期暂无考勤记录"
+	attText := "本周期暂无新增考勤记录"
 	if m.AttendanceRecordsCount > 0 {
-		attText = fmt.Sprintf("出勤率 %.0f%%（出勤 %d 次、迟到 %d 次、缺勤 %d 次）", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
+		attText = fmt.Sprintf("保持了 %.0f%% 的出勤节奏（出勤 %d 次、迟到 %d 次、缺勤 %d 次）", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
 	}
 	weakPoints := in.WeakKnowledgePoints
 	if len(weakPoints) == 0 {
-		weakPoints = []string{"本周期暂无新增薄弱知识点，建议保持日常节奏与定时复习。"}
+		weakPoints = []string{"本周期暂无新增待巩固知识点，继续保持轻松稳定的日常复盘节奏就好。"}
 	}
-	tip2 := "及时表扬孩子保持稳定的学习与作息习惯，帮助强化积极的校园归属感。"
+	focusTopic := "本周 1 道印象最深的典型题"
+	if len(in.WeakKnowledgePoints) > 0 {
+		focusTopic = in.WeakKnowledgePoints[0]
+	}
+	action3 := ParentWeeklyActionItem{
+		ID:              "act-3",
+		Title:           "睡前 10 分钟轻松整理明日小目标，给孩子留出自主掌控感",
+		DurationMinutes: 10,
+		OpeningScript:   "“明天我们只需要先搞定哪一个小目标就好？你来定顺序，我给你当后勤。”",
+	}
 	if m.LateCount > 0 || m.AbsentCount > 0 {
-		tip2 = "本周期有迟到或缺勤记录，建议提前一晚共同整理书包并预留充足出门时间。"
+		action3 = ParentWeeklyActionItem{
+			ID:              "act-3",
+			Title:           "提前一晚一起整理书包，早晨多预留 10 分钟从容出门",
+			DurationMinutes: 10,
+			OpeningScript:   "“咱们今晚先一起把书包和明早要穿的衣服准备好，明天早上就能不慌不忙地出门啦。”",
+		}
+	}
+	actions := []ParentWeeklyActionItem{
+		{
+			ID:              "act-1",
+			Title:           fmt.Sprintf("晚间 10 分钟请孩子当“小老师”，讲讲「%s」", focusTopic),
+			DurationMinutes: 10,
+			OpeningScript:   "“这道题看着挺有意思，你能当一回小老师，一步一步讲给我听你是怎么想的吗？”",
+		},
+		{
+			ID:              "act-2",
+			Title:           "睡前 5 分钟具体夸奖本周一个努力细节，少谈分数多谈过程",
+			DurationMinutes: 5,
+			OpeningScript:   "“我看到你这周按时完成了作业，特别不容易！你自己觉得哪一项写得最顺手？”",
+		},
+		action3,
+	}
+	tips := make([]string, 0, len(actions))
+	for _, a := range actions {
+		tips = append(tips, a.Title)
 	}
 	return ParentWeeklyReportAIResult{
-		Title:       fmt.Sprintf("%s 学情周报（%s）", name, periodShort),
-		Summary:     fmt.Sprintf("本周期（%s 至 %s），%s%s，共完成 %d/%d 项作业任务，%s。本周期错题本更新 %d 道（已掌握 %d 道），累计错题基线已掌握 %d/%d 道。", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
-		Highlights:  []string{fmt.Sprintf("本周期按计划完成 %d/%d 项作业任务。", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("累计错题本已掌握 %d/%d 道，复习习惯持续巩固。", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
-		WeakPoints:  weakPoints,
-		StudyHabits: []string{"学习节奏总体平稳，建议继续坚持错题复盘与课堂笔记整理。"},
-		ParentTips:  []string{"每天安排 15 分钟陪伴复盘 1-2 道典型错题，鼓励孩子用“小老师”的方式复述解题思路。", tip2},
+		Title:             fmt.Sprintf("%s 成长伴学周报（%s）", name, periodShort),
+		Summary:           fmt.Sprintf("在 %s 至 %s 这一周里，%s%s，共完成 %d/%d 项作业任务，%s。本周期错题本更新 %d 道（已掌握 %d 道），累计已掌握 %d/%d 道。每一次静下心来的小步复盘，都在悄悄变成孩子的长期底气。", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+		Highlights:        []string{fmt.Sprintf("本周稳步完成了 %d/%d 项作业任务，值得给孩子的坚持点个赞。", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("错题本累计已掌握 %d/%d 道，主动复盘的好习惯正在慢慢扎根。", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
+		WeakPoints:        weakPoints,
+		StudyHabits:       []string{"整体学习节奏平稳向好，建议继续用每天 10 分钟的轻松陪伴替代长时间说教。"},
+		ParentTips:        tips,
+		ParentActionItems: actions,
 	}
+}
+
+func parseParentActionItems(raw any, fallback []ParentWeeklyActionItem) []ParentWeeklyActionItem {
+	arr, ok := raw.([]any)
+	if !ok || len(arr) == 0 {
+		return fallback
+	}
+	out := make([]ParentWeeklyActionItem, 0, len(arr))
+	for i, item := range arr {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		title := strVal(m["title"])
+		if title == "" {
+			continue
+		}
+		dur := intVal(m["durationMinutes"], 10)
+		if dur <= 0 || dur > 60 {
+			dur = 10
+		}
+		script := strVal(m["openingScript"])
+		if script == "" && i < len(fallback) {
+			script = fallback[i].OpeningScript
+		}
+		id := strVal(m["id"])
+		if id == "" {
+			id = fmt.Sprintf("act-%d", i+1)
+		}
+		out = append(out, ParentWeeklyActionItem{
+			ID:              id,
+			Title:           title,
+			DurationMinutes: dur,
+			OpeningScript:   script,
+			Subject:         strVal(m["subject"]),
+		})
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
 }
 
 func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in ParentWeeklyReportInput) (ParentWeeklyReportAIResult, error) {
@@ -1562,13 +1697,32 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 		fmt.Sprintf("- Period Mistake Activity: total=%d, mastered=%d, reviewing=%d, unmastered=%d", m.TotalMistakes, m.MasteredMistakes, m.ReviewingMistakes, m.UnmasteredMistakes),
 		fmt.Sprintf("- Cumulative Mistake Baseline: mastered=%d/%d", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
 	)
+	subjects := in.SubjectBreakdown
+	if len(subjects) == 0 {
+		subjects = m.SubjectBreakdown
+	}
+	if len(subjects) > 0 {
+		parts := make([]string, 0, len(subjects))
+		for _, sub := range subjects {
+			label := sub.SubjectZh
+			if locale == "en" && strings.TrimSpace(sub.SubjectEn) != "" {
+				label = sub.SubjectEn
+			}
+			scorePart := "ungraded"
+			if sub.AverageScore != nil {
+				scorePart = fmt.Sprintf("avg %.1f", *sub.AverageScore)
+			}
+			parts = append(parts, fmt.Sprintf("%s (%d/%d tasks, %s, mistakes %d/%d mastered)", label, sub.CompletedAssignments, sub.TotalAssignments, scorePart, sub.MasteredMistakes, sub.TotalMistakes))
+		}
+		lines = append(lines, "- Subject Breakdown: "+strings.Join(parts, " | "))
+	}
 	if len(in.WeakKnowledgePoints) > 0 {
 		lines = append(lines, "- Weak Knowledge Points: "+strings.Join(in.WeakKnowledgePoints, " | "))
 	}
 	if len(in.RecentGradedNotes) > 0 {
 		lines = append(lines, "- Grading Feedback: "+strings.Join(in.RecentGradedNotes, " | "))
 	}
-	lines = append(lines, `JSON schema: {"title":"string","summary":"string","highlights":["string"],"weakPoints":["string"],"studyHabits":["string"],"parentTips":["string"]}`)
+	lines = append(lines, `JSON schema: {"title":"string","summary":"string","highlights":["string"],"weakPoints":["string"],"studyHabits":["string"],"parentTips":["string"],"parentActionItems":[{"id":"act-1","title":"string","durationMinutes":10,"openingScript":"string","subject":"optional string"}]}`)
 
 	return runStructuredJSON(
 		ctx,
@@ -1598,6 +1752,14 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 			out.WeakPoints = toStringSlice(parsed["weakPoints"], out.WeakPoints)
 			out.StudyHabits = toStringSlice(parsed["studyHabits"], out.StudyHabits)
 			out.ParentTips = toStringSlice(parsed["parentTips"], out.ParentTips)
+			out.ParentActionItems = parseParentActionItems(parsed["parentActionItems"], out.ParentActionItems)
+			if len(out.ParentTips) == 0 && len(out.ParentActionItems) > 0 {
+				tips := make([]string, 0, len(out.ParentActionItems))
+				for _, act := range out.ParentActionItems {
+					tips = append(tips, act.Title)
+				}
+				out.ParentTips = tips
+			}
 		},
 	)
 }

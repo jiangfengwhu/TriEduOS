@@ -31,3 +31,55 @@ func TestAssembleTutorContextWithBudget_PriorityAndStrictTruncation(t *testing.T
 		t.Fatalf("expected overflow courseware section to be truncated with ellipsis, got: %q", out)
 	}
 }
+
+func TestResolveLocalizedTitle_PrefersEnglishAndFallsBackToChinese(t *testing.T) {
+	if got := ResolveLocalizedTitle("en", "一次函数练习", "Linear Function Practice"); got != "Linear Function Practice" {
+		t.Fatalf("expected title_en in en locale, got %q", got)
+	}
+	if got := ResolveLocalizedTitle("en", "一次函数练习", "   "); got != "一次函数练习" {
+		t.Fatalf("expected fallback to title_zh when title_en is blank, got %q", got)
+	}
+	if got := ResolveLocalizedTitle("zh-CN", "一次函数练习", "Linear Function Practice"); got != "一次函数练习" {
+		t.Fatalf("expected title_zh in zh-CN locale, got %q", got)
+	}
+	if got := ResolveLocalizedTitle("zh-CN", "", "Linear Function Practice"); got != "Linear Function Practice" {
+		t.Fatalf("expected fallback to title_en when title_zh is empty, got %q", got)
+	}
+}
+
+func TestFinalizeSubjectBreakdown_ComputesAverageAndFallbacks(t *testing.T) {
+	order := []string{"数学", "英语"}
+	byKey := map[string]*subjectMetricAcc{
+		"数学": {
+			subjectZh:            "数学",
+			subjectEn:            "Math",
+			completedAssignments: 2,
+			totalAssignments:     2,
+			gradedAssignments:    2,
+			pctSum:               185.0,
+			totalMistakes:        3,
+			masteredMistakes:     2,
+		},
+		"英语": {
+			subjectZh:            "英语",
+			subjectEn:            "",
+			completedAssignments: 1,
+			totalAssignments:     2,
+			gradedAssignments:    0,
+		},
+	}
+
+	got := finalizeSubjectBreakdown(order, byKey)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 subject metrics, got %d", len(got))
+	}
+	if got[0].SubjectEn != "Math" || got[0].AverageScore == nil || *got[0].AverageScore != 92.5 {
+		t.Fatalf("unexpected math subject breakdown: %+v", got[0])
+	}
+	if got[0].MasteredMistakes != 2 || got[0].TotalMistakes != 3 {
+		t.Fatalf("unexpected math mistake counts: %+v", got[0])
+	}
+	if got[1].SubjectEn != "英语" || got[1].AverageScore != nil {
+		t.Fatalf("expected English fallback to subjectZh and nil avg score when ungraded, got %+v", got[1])
+	}
+}
