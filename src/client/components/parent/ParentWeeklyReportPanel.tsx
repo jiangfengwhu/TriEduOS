@@ -1,8 +1,8 @@
 import {
-  AlertTriangle,
   Calendar,
   Check,
   CheckCircle2,
+  Compass,
   Copy,
   FileText,
   HeartHandshake,
@@ -571,10 +571,11 @@ export function ParentWeeklyReportPanel({
                   accent="border-emerald-200/70 bg-emerald-50/40"
                 />
                 <InsightListCard
-                  title={t.parent.weeklyReportWeakPointsTitle}
-                  icon={<AlertTriangle className="h-4 w-4 text-rose-700" />}
+                  title={t.parent.weeklyGrowthOpportunitiesTitle}
+                  subtitle={t.parent.weeklyGrowthOpportunitiesHint}
+                  icon={<Compass className="h-4 w-4 text-amber-700" />}
                   items={activeReport.weakPoints}
-                  accent="border-rose-200/70 bg-rose-50/40"
+                  accent="border-amber-200/80 bg-amber-50/40"
                 />
                 <InsightListCard
                   title={t.parent.weeklyReportHabitsTitle}
@@ -676,11 +677,13 @@ function MetricBadge({
 
 function InsightListCard({
   title,
+  subtitle,
   icon,
   items,
   accent,
 }: {
   title: string;
+  subtitle?: string;
   icon: React.ReactNode;
   items: string[];
   accent: string;
@@ -691,6 +694,9 @@ function InsightListCard({
         {icon}
         <h4 className="text-xs font-bold text-[var(--ink-primary)]">{title}</h4>
       </div>
+      {subtitle && (
+        <p className="mb-2.5 text-[11px] leading-relaxed text-[var(--ink-secondary)]">{subtitle}</p>
+      )}
       <ul className="space-y-1.5 text-xs leading-relaxed text-[var(--ink-primary)]">
         {items.map((item, idx) => (
           <li key={idx} className="flex items-start gap-2">

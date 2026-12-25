@@ -774,32 +774,37 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 	// Assignments
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT COALESCE(s.status, 'pending'), s.score
+			`SELECT COALESCE(s.status, 'pending'), s.score, a.max_score
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'`,
 			studentID, classIDs,
 		)
 		if err == nil {
-			var scoreSum float64
+			var pctSum float64
 			graded := 0
 			for aRows.Next() {
 				var st string
 				var sc *float64
-				if err := aRows.Scan(&st, &sc); err == nil {
+				var maxScore int
+				if err := aRows.Scan(&st, &sc, &maxScore); err == nil {
 					out.TotalAssignments++
 					if st == "submitted" || st == "graded" || st == "late" {
 						out.CompletedAssignments++
 					}
 					if sc != nil {
-						scoreSum += *sc
+						denom := float64(maxScore)
+						if denom <= 0 {
+							denom = 100
+						}
+						pctSum += (*sc / denom) * 100.0
 						graded++
 					}
 				}
 			}
 			aRows.Close()
 			if graded > 0 {
-				avg := math.Round((scoreSum/float64(graded))*10) / 10
+				avg := math.Round((pctSum/float64(graded))*10) / 10
 				out.AverageScore = &avg
 			}
 		}
@@ -867,28 +872,41 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 	// Assignments
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT a.title_zh, COALESCE(s.status, 'pending'), s.score, COALESCE(s.feedback, '')
+			`SELECT a.title_zh, COALESCE(s.status, 'pending'), s.score, a.max_score, COALESCE(s.feedback, '')
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
-			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz))`,
+			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz)
+			        OR s.status = 'returned')`,
 			studentID, classIDs, startTS, endTS,
 		)
 		if err == nil {
-			var scoreSum float64
+			var pctSum float64
 			for aRows.Next() {
 				var title, st, fb string
 				var sc *float64
-				if err := aRows.Scan(&title, &st, &sc, &fb); err == nil {
+				var maxScore int
+				if err := aRows.Scan(&title, &st, &sc, &maxScore, &fb); err == nil {
 					agg.TotalAssignments++
 					if st == "submitted" || st == "graded" || st == "late" {
 						agg.CompletedAssignments++
 					}
+					if st == "returned" {
+						note := strings.TrimSpace(fb)
+						if note == "" {
+							note = "已退回订正，建议在家核对并重新提交"
+						}
+						agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s（待订正）: %s", title, note))
+					}
 					if sc != nil {
 						agg.GradedAssignments++
-						scoreSum += *sc
-						if strings.TrimSpace(fb) != "" {
+						denom := float64(maxScore)
+						if denom <= 0 {
+							denom = 100
+						}
+						pctSum += (*sc / denom) * 100.0
+						if st != "returned" && strings.TrimSpace(fb) != "" {
 							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s: %s", title, strings.TrimSpace(fb)))
 						}
 					}
@@ -896,7 +914,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			}
 			aRows.Close()
 			if agg.GradedAssignments > 0 {
-				avg := math.Round((scoreSum/float64(agg.GradedAssignments))*10) / 10
+				avg := math.Round((pctSum/float64(agg.GradedAssignments))*10) / 10
 				agg.AverageScore = &avg
 			}
 		}

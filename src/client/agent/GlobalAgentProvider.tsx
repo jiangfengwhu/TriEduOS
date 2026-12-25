@@ -26,6 +26,7 @@ import {
   buildAgentContextPayload,
   buildAgentScopeKey,
   computeAgentBadges,
+  filterParentPendingActions,
   isRunActiveStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
@@ -253,10 +254,16 @@ export function GlobalAgentProvider({
     });
   }, []);
 
-  const mergeActions = useCallback((incoming: AgentPendingActionItem[]) => {
-    if (incoming.length === 0) return;
-    setPendingActions((prev) => mergePendingActions(prev, incoming));
-  }, []);
+  const mergeActions = useCallback(
+    (incoming: AgentPendingActionItem[]) => {
+      if (incoming.length === 0) return;
+      const scopedIncoming =
+        role === "parent" ? filterParentPendingActions(incoming, selectedChildId) : incoming;
+      if (scopedIncoming.length === 0) return;
+      setPendingActions((prev) => mergePendingActions(prev, scopedIncoming));
+    },
+    [role, selectedChildId],
+  );
 
   // Track a running/queued AgentRun via SSE + incremental afterSeq reconnect until terminal/paused
   const trackRun = useCallback(
@@ -395,6 +402,13 @@ export function GlobalAgentProvider({
       setFocusedEntityKey(null);
     } else {
       // Same user+role, different scopeId (e.g., parent switched child)
+      // Always clear transient focused-card context so sibling cards never leak across scopes
+      setContextLayers((prev) => {
+        if (!("__transient__" in prev)) return prev;
+        const next = { ...prev };
+        delete next["__transient__"];
+        return next;
+      });
       setDetachedContextKeys(new Set());
       setFocusedEntityKey(null);
     }
@@ -428,15 +442,10 @@ export function GlobalAgentProvider({
         if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
 
         setSessions(sessRes.sessions);
-        // Filter pending actions for parent scope if child is selected
+        // Strictly filter pending actions for parent scope: require non-empty studentId === selectedChildId
         const scopedActions =
-          role === "parent" && selectedChildId
-            ? actRes.actions.filter(
-                (a) =>
-                  !a.paramsSnapshot.studentId ||
-                  a.paramsSnapshot.studentId === selectedChildId ||
-                  sessRes.sessions.some((s) => s.id === a.sessionId),
-              )
+          role === "parent"
+            ? filterParentPendingActions(actRes.actions, selectedChildId)
             : actRes.actions;
         setPendingActions(scopedActions);
 

@@ -35,6 +35,7 @@ import {
   shouldSkipDuplicateChildWorkspaceFetch,
   subscribeWindowResume,
 } from "./lib/polling";
+import { resolveParentNotificationTab } from "./lib/parent-hub";
 import { isAbortError } from "./lib/useAsyncResource";
 import { ThemeProvider } from "./theme/context";
 
@@ -402,7 +403,7 @@ function TriEduOSAppInner() {
       setSelectedChildId(childStudentId);
     }
     if (targetView && targetView !== "ai_assistant") {
-      setActiveTab(targetView);
+      setActiveTab(role === "parent" ? resolveParentNotificationTab(targetView) : targetView);
     }
   }
 
