@@ -14,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"golang.org/x/sync/errgroup"
 )
 
 var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
@@ -1018,11 +1019,15 @@ func (s *CommunicationService) GetWeeklyReport(ctx context.Context, parent *auth
 }
 
 func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.AuthUser, studentID string) (map[string]any, error) {
-	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
-		return nil, err
+	if parent.Role != "parent" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only parents can access this resource")
 	}
 	pool := s.repo.Pool()
+	if err := repository.RequirePool(pool); err != nil {
+		return nil, err
+	}
 
+	// Hop 1: Single query verifying parent-student link AND loading child profile
 	var (
 		displayName, displayNameEn, relationship string
 	)
@@ -1041,165 +1046,175 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		return nil, apierror.Internal("Failed to load child profile")
 	}
 
-	// Enrolled classes
-	cRows, err := pool.Query(
-		ctx,
-		`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en, gc.subject,
-		        gc.academic_year, gc.homeroom_teacher_id,
-		        (SELECT COUNT(*) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
-		 FROM class_enrollments ce
-		 JOIN grades_classes gc ON gc.id = ce.class_id
-		 WHERE ce.student_user_id = $1
-		 ORDER BY gc.grade_level ASC, gc.class_name ASC`,
-		studentID,
-	)
-	if err != nil {
-		return nil, apierror.Internal("Failed to load enrolled classes")
+	// Hop 2 (Wave 1): Independent student-scoped queries (max 4 concurrent connections)
+	type mistakeCountRow struct {
+		subject       string
+		masteryStatus string
+		count         int
 	}
-	enrolledClasses := make([]map[string]any, 0)
-	classIDs := make([]string, 0)
-	primaryClassName := "未分班"
-	primaryClassNameEn := "Unassigned"
-	for cRows.Next() {
-		var (
-			id, stage, cname, cnameEn, subj, ay string
-			gradeLevel, sCount                  int
-			homeroomID                          *string
-		)
-		if cRows.Scan(&id, &stage, &gradeLevel, &cname, &cnameEn, &subj, &ay, &homeroomID, &sCount) == nil {
-			if len(enrolledClasses) == 0 {
-				primaryClassName = cname
-				primaryClassNameEn = cnameEn
-			}
-			classIDs = append(classIDs, id)
-			enrolledClasses = append(enrolledClasses, map[string]any{
-				"id": id, "stage": stage, "gradeLevel": gradeLevel,
-				"className": cname, "classNameEn": cnameEn, "subject": subj,
-				"academicYear": ay, "homeroomTeacherId": homeroomID, "studentCount": sCount,
-			})
-		}
+	type weakMistakeRow struct {
+		id             string
+		subject        string
+		knowledgePoint string
+		masteryStatus  string
+		errorReason    string
 	}
-	cRows.Close()
 
-	// Attendance records
-	attRecords := make([]map[string]any, 0)
-	present, late, absent, excused := 0, 0, 0, 0
-	aRows, err := pool.Query(
-		ctx,
-		`SELECT id, class_id, record_date, status, note_zh, note_en
-		 FROM attendance_records WHERE student_user_id = $1 ORDER BY record_date DESC LIMIT 30`,
-		studentID,
+	var (
+		enrolledClasses    = make([]map[string]any, 0)
+		classIDs           = make([]string, 0)
+		primaryClassName   = "未分班"
+		primaryClassNameEn = "Unassigned"
+
+		attRecords = make([]map[string]any, 0)
+		present    = 0
+		late       = 0
+		absent     = 0
+		excused    = 0
+
+		mistakeCountRows = make([]mistakeCountRow, 0)
+		weakMistakeRows  = make([]weakMistakeRow, 0)
 	)
-	if err == nil {
-		for aRows.Next() {
-			var id, cid, rdate, status, nzh, nen string
-			if aRows.Scan(&id, &cid, &rdate, &status, &nzh, &nen) == nil {
-				switch status {
-				case "present":
-					present++
-				case "late":
-					late++
-				case "absent":
-					absent++
-				case "excused":
-					excused++
+
+	wave1, wave1Ctx := errgroup.WithContext(ctx)
+
+	// Enrolled classes (required for Wave 2 classIDs)
+	wave1.Go(func() error {
+		cRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en, gc.subject,
+			        gc.academic_year, gc.homeroom_teacher_id,
+			        (SELECT COUNT(*) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE ce.student_user_id = $1
+			 ORDER BY gc.grade_level ASC, gc.class_name ASC`,
+			studentID,
+		)
+		if err != nil {
+			return apierror.Internal("Failed to load enrolled classes")
+		}
+		defer cRows.Close()
+		localClasses := make([]map[string]any, 0)
+		localIDs := make([]string, 0)
+		localPrimaryZh := "未分班"
+		localPrimaryEn := "Unassigned"
+		for cRows.Next() {
+			var (
+				id, stage, cname, cnameEn, subj, ay string
+				gradeLevel, sCount                  int
+				homeroomID                          *string
+			)
+			if cRows.Scan(&id, &stage, &gradeLevel, &cname, &cnameEn, &subj, &ay, &homeroomID, &sCount) == nil {
+				if len(localClasses) == 0 {
+					localPrimaryZh = cname
+					localPrimaryEn = cnameEn
 				}
-				attRecords = append(attRecords, map[string]any{
-					"id": id, "classId": cid, "studentId": studentID,
-					"studentName": displayName, "studentNameEn": displayNameEn,
-					"recordDate": rdate, "status": status, "noteZh": nzh, "noteEn": nen,
+				localIDs = append(localIDs, id)
+				localClasses = append(localClasses, map[string]any{
+					"id": id, "stage": stage, "gradeLevel": gradeLevel,
+					"className": cname, "classNameEn": cnameEn, "subject": subj,
+					"academicYear": ay, "homeroomTeacherId": homeroomID, "studentCount": sCount,
 				})
 			}
 		}
-		aRows.Close()
-	}
-	attMetrics := ComputeParentAttendanceMetrics(present, late, absent, excused)
+		enrolledClasses = localClasses
+		classIDs = localIDs
+		primaryClassName = localPrimaryZh
+		primaryClassNameEn = localPrimaryEn
+		return nil
+	})
 
-	// Assignments + submissions
-	assignments := make([]map[string]any, 0)
-	completedCount, gradedCount, pendingCount, returnedCount := 0, 0, 0, 0
-	scoreItems := make([]NormalizedScoreItem, 0)
-	if len(classIDs) > 0 {
-		asgRows, err := pool.Query(
-			ctx,
-			`SELECT a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
-			        a.due_at, a.max_score, a.status, gc.class_name, gc.class_name_en,
-			        sc.name_zh, sc.name_en,
-			        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
-			        s.submitted_at, s.graded_at
-			 FROM assignments a
-			 JOIN grades_classes gc ON gc.id = a.class_id
-			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
-			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
-			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
-			   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
-			 ORDER BY a.due_at DESC LIMIT 40`,
-			studentID, classIDs,
+	// Attendance records (degrade to empty on error)
+	wave1.Go(func() error {
+		localRecords := make([]map[string]any, 0)
+		lp, ll, la, le := 0, 0, 0, 0
+		aRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT id, class_id, record_date, status, note_zh, note_en
+			 FROM attendance_records WHERE student_user_id = $1 ORDER BY record_date DESC LIMIT 30`,
+			studentID,
 		)
 		if err == nil {
-			for asgRows.Next() {
-				var (
-					id, cid, courseID, tzh, ten, atype, status, cname, cnameEn string
-					dueAt                                                      time.Time
-					maxScore                                                   int
-					cnzh, cnen, subStatus, feedback, aiFBJSON                  *string
-					score, aiSuggested                                         *float64
-					subAt, gradAt                                              *time.Time
-				)
-				if asgRows.Scan(
-					&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
-					&cname, &cnameEn, &cnzh, &cnen,
-					&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
-				) == nil {
-					st := "pending"
-					if subStatus != nil && *subStatus != "" {
-						st = *subStatus
+			for aRows.Next() {
+				var id, cid, rdate, status, nzh, nen string
+				if aRows.Scan(&id, &cid, &rdate, &status, &nzh, &nen) == nil {
+					switch status {
+					case "present":
+						lp++
+					case "late":
+						ll++
+					case "absent":
+						la++
+					case "excused":
+						le++
 					}
-					switch st {
-					case "submitted", "graded", "late":
-						completedCount++
-					case "returned":
-						returnedCount++
-					case "pending":
-						pendingCount++
-					}
-					if score != nil {
-						gradedCount++
-						scoreCopy := *score
-						scoreItems = append(scoreItems, NormalizedScoreItem{
-							Score:    &scoreCopy,
-							MaxScore: maxScore,
-						})
-					}
-					var aiFB any
-					if aiFBJSON != nil && *aiFBJSON != "" {
-						_ = json.Unmarshal([]byte(*aiFBJSON), &aiFB)
-					}
-					courseNameZh := cname
-					if cnzh != nil && *cnzh != "" {
-						courseNameZh = *cnzh
-					}
-					courseNameEn := cnameEn
-					if cnen != nil && *cnen != "" {
-						courseNameEn = *cnen
-					}
-					assignments = append(assignments, map[string]any{
-						"id": id, "classId": cid, "className": cname, "classNameEn": cnameEn,
-						"courseId": courseID, "courseNameZh": courseNameZh, "courseNameEn": courseNameEn,
-						"titleZh": tzh, "titleEn": ten, "assignmentType": atype,
-						"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
-						"submissionStatus": st, "score": score, "feedback": feedback,
-						"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
-						"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
+					localRecords = append(localRecords, map[string]any{
+						"id": id, "classId": cid, "studentId": studentID,
+						"studentName": displayName, "studentNameEn": displayNameEn,
+						"recordDate": rdate, "status": status, "noteZh": nzh, "noteEn": nen,
 					})
 				}
 			}
-			asgRows.Close()
+			aRows.Close()
 		}
-	}
-	avgScore := ComputeNormalizedAverageScore(scoreItems)
+		attRecords = localRecords
+		present, late, absent, excused = lp, ll, la, le
+		return nil
+	})
 
-	// Mistakes summary
+	// Mistakes summary counts (degrade to empty on error)
+	wave1.Go(func() error {
+		localRows := make([]mistakeCountRow, 0)
+		mRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT subject, mastery_status, COUNT(*) FROM student_mistakes WHERE student_user_id = $1 GROUP BY subject, mastery_status`,
+			studentID,
+		)
+		if err == nil {
+			for mRows.Next() {
+				var r mistakeCountRow
+				if mRows.Scan(&r.subject, &r.masteryStatus, &r.count) == nil {
+					localRows = append(localRows, r)
+				}
+			}
+			mRows.Close()
+		}
+		mistakeCountRows = localRows
+		return nil
+	})
+
+	// Recent unmastered/reviewing weak items (degrade to empty on error)
+	wave1.Go(func() error {
+		localWeak := make([]weakMistakeRow, 0)
+		wRows, err := pool.Query(
+			wave1Ctx,
+			`SELECT id, subject, knowledge_point, mastery_status, error_reason
+			 FROM student_mistakes
+			 WHERE student_user_id = $1 AND mastery_status IN ('unmastered', 'reviewing')
+			 ORDER BY updated_at DESC, created_at DESC`,
+			studentID,
+		)
+		if err == nil {
+			for wRows.Next() {
+				var r weakMistakeRow
+				if wRows.Scan(&r.id, &r.subject, &r.knowledgePoint, &r.masteryStatus, &r.errorReason) == nil {
+					localWeak = append(localWeak, r)
+				}
+			}
+			wRows.Close()
+		}
+		weakMistakeRows = localWeak
+		return nil
+	})
+
+	if err := wave1.Wait(); err != nil {
+		return nil, err
+	}
+
+	attMetrics := ComputeParentAttendanceMetrics(present, late, absent, excused)
+
+	// Merge Wave 1 mistake counts and weak items sequentially (no concurrent map writes)
 	mastered, reviewing, unmastered := 0, 0, 0
 	type subjBreakdown struct {
 		Subject    string           `json:"subject"`
@@ -1210,67 +1225,40 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		WeakItems  []map[string]any `json:"weakItems"`
 	}
 	subjMap := make(map[string]*subjBreakdown)
-	mRows, err := pool.Query(
-		ctx,
-		`SELECT subject, mastery_status, COUNT(*) FROM student_mistakes WHERE student_user_id = $1 GROUP BY subject, mastery_status`,
-		studentID,
-	)
-	if err == nil {
-		for mRows.Next() {
-			var subj, ms string
-			var cnt int
-			if mRows.Scan(&subj, &ms, &cnt) == nil {
-				sb, ok := subjMap[subj]
-				if !ok {
-					sb = &subjBreakdown{Subject: subj, WeakItems: make([]map[string]any, 0)}
-					subjMap[subj] = sb
-				}
-				sb.Total += cnt
-				switch ms {
-				case "mastered":
-					mastered += cnt
-					sb.Mastered += cnt
-				case "reviewing":
-					reviewing += cnt
-					sb.Reviewing += cnt
-				default:
-					unmastered += cnt
-					sb.Unmastered += cnt
-				}
-			}
+	for _, r := range mistakeCountRows {
+		sb, ok := subjMap[r.subject]
+		if !ok {
+			sb = &subjBreakdown{Subject: r.subject, WeakItems: make([]map[string]any, 0)}
+			subjMap[r.subject] = sb
 		}
-		mRows.Close()
+		sb.Total += r.count
+		switch r.masteryStatus {
+		case "mastered":
+			mastered += r.count
+			sb.Mastered += r.count
+		case "reviewing":
+			reviewing += r.count
+			sb.Reviewing += r.count
+		default:
+			unmastered += r.count
+			sb.Unmastered += r.count
+		}
 	}
-	// Populate up to 10 recent unmastered/reviewing weak items per subject
 	const maxWeakItemsPerSubject = 10
-	wRows, err := pool.Query(
-		ctx,
-		`SELECT id, subject, knowledge_point, mastery_status, error_reason
-		 FROM student_mistakes
-		 WHERE student_user_id = $1 AND mastery_status IN ('unmastered', 'reviewing')
-		 ORDER BY updated_at DESC, created_at DESC`,
-		studentID,
-	)
-	if err == nil {
-		for wRows.Next() {
-			var wid, wsubj, wkp, wstatus, wreason string
-			if wRows.Scan(&wid, &wsubj, &wkp, &wstatus, &wreason) == nil {
-				sb, ok := subjMap[wsubj]
-				if !ok {
-					sb = &subjBreakdown{Subject: wsubj, WeakItems: make([]map[string]any, 0)}
-					subjMap[wsubj] = sb
-				}
-				if len(sb.WeakItems) < maxWeakItemsPerSubject {
-					sb.WeakItems = append(sb.WeakItems, map[string]any{
-						"id":             wid,
-						"knowledgePoint": wkp,
-						"masteryStatus":  wstatus,
-						"errorReason":    wreason,
-					})
-				}
-			}
+	for _, r := range weakMistakeRows {
+		sb, ok := subjMap[r.subject]
+		if !ok {
+			sb = &subjBreakdown{Subject: r.subject, WeakItems: make([]map[string]any, 0)}
+			subjMap[r.subject] = sb
 		}
-		wRows.Close()
+		if len(sb.WeakItems) < maxWeakItemsPerSubject {
+			sb.WeakItems = append(sb.WeakItems, map[string]any{
+				"id":             r.id,
+				"knowledgePoint": r.knowledgePoint,
+				"masteryStatus":  r.masteryStatus,
+				"errorReason":    r.errorReason,
+			})
+		}
 	}
 	bySubject := make([]*subjBreakdown, 0, len(subjMap))
 	for _, sb := range subjMap {
@@ -1283,40 +1271,155 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		masteryRate = (mastered * 100) / mistakesTotal
 	}
 
-	// Announcements filtered strictly by current child's enrolled classIDs + school-wide (class_id IS NULL)
-	announcements, _ := s.repo.ListAnnouncementsForClasses(ctx, parent, classIDs)
-	if announcements == nil {
+	// Hop 3 (Wave 2): Class-dependent queries (assignments, announcements, timetable)
+	var (
+		assignments    = make([]map[string]any, 0)
+		completedCount = 0
+		gradedCount    = 0
+		pendingCount   = 0
+		returnedCount  = 0
+		scoreItems     = make([]NormalizedScoreItem, 0)
+
 		announcements = make([]repository.AnnouncementItem, 0)
+		timetable     = make([]map[string]any, 0)
+	)
+
+	wave2, wave2Ctx := errgroup.WithContext(ctx)
+
+	// Assignments + submissions (degrade to empty on error)
+	if len(classIDs) > 0 {
+		wave2.Go(func() error {
+			localAsgs := make([]map[string]any, 0)
+			lc, lg, lp, lr := 0, 0, 0, 0
+			localScores := make([]NormalizedScoreItem, 0)
+			asgRows, err := pool.Query(
+				wave2Ctx,
+				`SELECT a.id, a.class_id, a.course_id, a.title_zh, a.title_en, a.assignment_type,
+				        a.due_at, a.max_score, a.status, gc.class_name, gc.class_name_en,
+				        sc.name_zh, sc.name_en,
+				        s.status, s.score, s.feedback, s.ai_suggested_score, s.ai_feedback_json,
+				        s.submitted_at, s.graded_at
+				 FROM assignments a
+				 JOIN grades_classes gc ON gc.id = a.class_id
+				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
+				 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+				 ORDER BY a.due_at DESC LIMIT 40`,
+				studentID, classIDs,
+			)
+			if err == nil {
+				for asgRows.Next() {
+					var (
+						id, cid, courseID, tzh, ten, atype, status, cname, cnameEn string
+						dueAt                                                      time.Time
+						maxScore                                                   int
+						cnzh, cnen, subStatus, feedback, aiFBJSON                  *string
+						score, aiSuggested                                         *float64
+						subAt, gradAt                                              *time.Time
+					)
+					if asgRows.Scan(
+						&id, &cid, &courseID, &tzh, &ten, &atype, &dueAt, &maxScore, &status,
+						&cname, &cnameEn, &cnzh, &cnen,
+						&subStatus, &score, &feedback, &aiSuggested, &aiFBJSON, &subAt, &gradAt,
+					) == nil {
+						st := "pending"
+						if subStatus != nil && *subStatus != "" {
+							st = *subStatus
+						}
+						switch st {
+						case "submitted", "graded", "late":
+							lc++
+						case "returned":
+							lr++
+						case "pending":
+							lp++
+						}
+						if score != nil {
+							lg++
+							scoreCopy := *score
+							localScores = append(localScores, NormalizedScoreItem{
+								Score:    &scoreCopy,
+								MaxScore: maxScore,
+							})
+						}
+						var aiFB any
+						if aiFBJSON != nil && *aiFBJSON != "" {
+							_ = json.Unmarshal([]byte(*aiFBJSON), &aiFB)
+						}
+						courseNameZh := cname
+						if cnzh != nil && *cnzh != "" {
+							courseNameZh = *cnzh
+						}
+						courseNameEn := cnameEn
+						if cnen != nil && *cnen != "" {
+							courseNameEn = *cnen
+						}
+						localAsgs = append(localAsgs, map[string]any{
+							"id": id, "classId": cid, "className": cname, "classNameEn": cnameEn,
+							"courseId": courseID, "courseNameZh": courseNameZh, "courseNameEn": courseNameEn,
+							"titleZh": tzh, "titleEn": ten, "assignmentType": atype,
+							"dueAt": repository.FormatISO(dueAt), "maxScore": maxScore, "status": status,
+							"submissionStatus": st, "score": score, "feedback": feedback,
+							"aiSuggestedScore": aiSuggested, "aiFeedback": aiFB,
+							"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
+						})
+					}
+				}
+				asgRows.Close()
+			}
+			assignments = localAsgs
+			completedCount, gradedCount, pendingCount, returnedCount = lc, lg, lp, lr
+			scoreItems = localScores
+			return nil
+		})
 	}
 
-	// Timetable
-	timetable := make([]map[string]any, 0)
-	if len(classIDs) > 0 {
-		ttRows, err := pool.Query(
-			ctx,
-			`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
-			        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note,
-			        gc.class_name, gc.class_name_en
-			 FROM class_timetable_slots ts
-			 JOIN grades_classes gc ON gc.id = ts.class_id
-			 WHERE ts.class_id = ANY($1)
-			 ORDER BY ts.start_time ASC`,
-			classIDs,
-		)
-		if err == nil {
-			for ttRows.Next() {
-				var id, cid, tid, dow, pl, st, et, subj, room, note, cn, cne string
-				if ttRows.Scan(&id, &cid, &tid, &dow, &pl, &st, &et, &subj, &room, &note, &cn, &cne) == nil {
-					timetable = append(timetable, map[string]any{
-						"id": id, "classId": cid, "teacherUserId": tid, "dayOfWeek": dow,
-						"periodLabel": pl, "startTime": st, "endTime": et, "subject": subj,
-						"room": room, "note": note, "className": cn, "classNameEn": cne,
-					})
-				}
-			}
-			ttRows.Close()
+	// Announcements filtered strictly by current child's enrolled classIDs + school-wide (class_id IS NULL)
+	wave2.Go(func() error {
+		localAnns, _ := s.repo.ListAnnouncementsForClasses(wave2Ctx, parent, classIDs)
+		if localAnns == nil {
+			localAnns = make([]repository.AnnouncementItem, 0)
 		}
+		announcements = localAnns
+		return nil
+	})
+
+	// Timetable (degrade to empty on error)
+	if len(classIDs) > 0 {
+		wave2.Go(func() error {
+			localTT := make([]map[string]any, 0)
+			ttRows, err := pool.Query(
+				wave2Ctx,
+				`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
+				        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note,
+				        gc.class_name, gc.class_name_en
+				 FROM class_timetable_slots ts
+				 JOIN grades_classes gc ON gc.id = ts.class_id
+				 WHERE ts.class_id = ANY($1)
+				 ORDER BY ts.start_time ASC`,
+				classIDs,
+			)
+			if err == nil {
+				for ttRows.Next() {
+					var id, cid, tid, dow, pl, st, et, subj, room, note, cn, cne string
+					if ttRows.Scan(&id, &cid, &tid, &dow, &pl, &st, &et, &subj, &room, &note, &cn, &cne) == nil {
+						localTT = append(localTT, map[string]any{
+							"id": id, "classId": cid, "teacherUserId": tid, "dayOfWeek": dow,
+							"periodLabel": pl, "startTime": st, "endTime": et, "subject": subj,
+							"room": room, "note": note, "className": cn, "classNameEn": cne,
+						})
+					}
+				}
+				ttRows.Close()
+			}
+			timetable = localTT
+			return nil
+		})
 	}
+
+	_ = wave2.Wait()
+	avgScore := ComputeNormalizedAverageScore(scoreItems)
 
 	// Unified chronological timeline (attendance, graded/returned assignments, announcements)
 	timeline := make([]map[string]any, 0)

@@ -422,32 +422,84 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
 	}
 
-	query := `
-		SELECT id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
-		       attachment_key, due_at, publish_at, max_score, status, assignment_type,
-		       questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-		       time_limit_minutes, created_at
-		FROM assignments
-		WHERE class_id = $1`
+	visibilityFilter := ""
 	if user.Role == "student" || user.Role == "parent" {
-		query += ` AND status != 'draft' AND (publish_at IS NULL OR publish_at <= NOW())`
+		visibilityFilter = ` AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= NOW())`
 	}
-	query += ` ORDER BY due_at DESC, created_at DESC LIMIT 100`
+	query := fmt.Sprintf(`
+		WITH scoped_assignments AS (
+			SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
+			       a.attachment_key, a.due_at, a.publish_at, a.max_score, a.status, a.assignment_type,
+			       a.questions_json, a.rubric_json, a.textbook_id, a.chapter_id, a.knowledge_points_json,
+			       a.time_limit_minutes, a.created_at
+			FROM assignments a
+			WHERE a.class_id = $1%s
+			ORDER BY a.due_at DESC, a.created_at DESC
+			LIMIT 100
+		),
+		sub_counts AS (
+			SELECT sub.assignment_id, COUNT(*) AS submitted_count
+			FROM submissions sub
+			WHERE sub.assignment_id IN (SELECT id FROM scoped_assignments)
+			  AND sub.status IN ('submitted', 'graded', 'late')
+			GROUP BY sub.assignment_id
+		),
+		enr_counts AS (
+			SELECT ce.class_id, COUNT(DISTINCT ce.student_user_id) AS total_students
+			FROM class_enrollments ce
+			WHERE ce.class_id = $1
+			GROUP BY ce.class_id
+		)
+		SELECT sa.id, sa.course_id, sa.class_id, sa.teacher_user_id, sa.title_zh, sa.title_en, sa.description_zh, sa.description_en,
+		       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status, sa.assignment_type,
+		       sa.questions_json, sa.rubric_json, sa.textbook_id, sa.chapter_id, sa.knowledge_points_json,
+		       sa.time_limit_minutes, sa.created_at,
+		       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
+		       COALESCE(enr_counts.total_students, 0) AS total_students,
+		       sc.name_zh AS course_name_zh,
+		       sc.name_en AS course_name_en,
+		       tb.title_zh AS textbook_title,
+		       tb.title_en AS textbook_title_en,
+		       tc.title_zh AS chapter_title,
+		       tc.title_en AS chapter_title_en
+		FROM scoped_assignments sa
+		LEFT JOIN sub_counts ON sub_counts.assignment_id = sa.id
+		LEFT JOIN enr_counts ON enr_counts.class_id = sa.class_id
+		LEFT JOIN subjects_courses sc ON sc.id = sa.course_id
+		LEFT JOIN textbooks tb ON tb.id = sa.textbook_id
+		LEFT JOIN textbook_chapters tc ON tc.id = sa.chapter_id
+		ORDER BY sa.due_at DESC, sa.created_at DESC`, visibilityFilter)
 
 	rows, err := s.repo.Pool().Query(ctx, query, classID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list class assignments")
 	}
-	records := make([]repository.AssignmentRecord, 0)
+	type classAssignmentListRow struct {
+		record          repository.AssignmentRecord
+		submittedCount  int
+		totalStudents   int
+		courseNameZh    *string
+		courseNameEn    *string
+		textbookTitle   *string
+		textbookTitleEn *string
+		chapterTitle    *string
+		chapterTitleEn  *string
+	}
+	records := make([]classAssignmentListRow, 0)
 	for rows.Next() {
-		var a repository.AssignmentRecord
+		var row classAssignmentListRow
+		a := &row.record
 		if rows.Scan(
 			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
 			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
 			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+			&row.submittedCount, &row.totalStudents,
+			&row.courseNameZh, &row.courseNameEn,
+			&row.textbookTitle, &row.textbookTitleEn,
+			&row.chapterTitle, &row.chapterTitleEn,
 		) == nil {
-			records = append(records, a)
+			records = append(records, row)
 		}
 	}
 	rows.Close()
@@ -457,7 +509,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 	if user.Role == "student" && len(records) > 0 {
 		ids := make([]string, len(records))
 		for i, r := range records {
-			ids[i] = r.ID
+			ids[i] = r.record.ID
 		}
 		sRows, err := s.repo.Pool().Query(
 			ctx,
@@ -477,7 +529,16 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 
 	out := make([]map[string]any, 0, len(records))
 	for _, rec := range records {
-		out = append(out, s.formatAssignmentForUser(rec, user, subStatusByAsg[rec.ID]))
+		item := s.formatAssignmentForUser(rec.record, user, subStatusByAsg[rec.record.ID])
+		item["submittedCount"] = rec.submittedCount
+		item["totalStudents"] = rec.totalStudents
+		item["courseNameZh"] = rec.courseNameZh
+		item["courseNameEn"] = rec.courseNameEn
+		item["textbookTitle"] = rec.textbookTitle
+		item["textbookTitleEn"] = rec.textbookTitleEn
+		item["chapterTitle"] = rec.chapterTitle
+		item["chapterTitleEn"] = rec.chapterTitleEn
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -1696,51 +1757,6 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
 
-	var className, classNameEn string
-	_ = s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT class_name, class_name_en FROM grades_classes WHERE id = $1 LIMIT 1`,
-		classID,
-	).Scan(&className, &classNameEn)
-
-	// Load class gradebook weight config if configured
-	var (
-		hasCustomWeights bool
-		weightsMap       map[string]float64
-		missingPolicy    = "normalize"
-		weightsUpdatedAt *time.Time
-	)
-	var weightsJSON string
-	if err := s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
-		classID,
-	).Scan(&weightsJSON, &missingPolicy, &weightsUpdatedAt); err == nil && weightsJSON != "" {
-		var parsed map[string]float64
-		if json.Unmarshal([]byte(weightsJSON), &parsed) == nil && len(parsed) > 0 {
-			weightsMap = parsed
-			hasCustomWeights = true
-		}
-	}
-
-	// Students
-	students, err := s.classRepo.ListClassStudents(ctx, classID)
-	if err != nil {
-		return nil, err
-	}
-
-	// Published assignments
-	aRows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json
-		 FROM assignments
-		 WHERE class_id = $1 AND status != 'draft'
-		 ORDER BY due_at ASC`,
-		classID,
-	)
-	if err != nil {
-		return nil, apierror.Internal("Failed to load class assignments for gradebook")
-	}
 	type asgCol struct {
 		ID             string   `json:"id"`
 		TitleZh        string   `json:"titleZh"`
@@ -1755,20 +1771,99 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		CompletionRate float64  `json:"completionRate"`
 		KnowledgePts   []string `json:"-"`
 	}
-	asgList := make([]asgCol, 0)
-	asgIDs := make([]string, 0)
-	for aRows.Next() {
-		var c asgCol
-		var due time.Time
-		var kpJSON string
-		if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON) == nil {
-			c.DueAt = repository.FormatISO(due)
-			_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
-			asgList = append(asgList, c)
-			asgIDs = append(asgIDs, c.ID)
+
+	var (
+		className        string
+		classNameEn      string
+		hasCustomWeights bool
+		weightsMap       map[string]float64
+		missingPolicy    = "normalize"
+		weightsUpdatedAt *time.Time
+		students         []repository.ClassStudentSummary
+		asgList          = make([]asgCol, 0)
+		asgIDs           = make([]string, 0)
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		var cname, cnameEn string
+		if err := s.repo.Pool().QueryRow(
+			gctx,
+			`SELECT class_name, class_name_en FROM grades_classes WHERE id = $1 LIMIT 1`,
+			classID,
+		).Scan(&cname, &cnameEn); err == nil {
+			className = cname
+			classNameEn = cnameEn
 		}
+		return nil
+	})
+
+	g.Go(func() error {
+		var weightsJSON string
+		var localPolicy string
+		var localUpdatedAt *time.Time
+		if err := s.repo.Pool().QueryRow(
+			gctx,
+			`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
+			classID,
+		).Scan(&weightsJSON, &localPolicy, &localUpdatedAt); err == nil && weightsJSON != "" {
+			if localPolicy != "" {
+				missingPolicy = localPolicy
+			}
+			weightsUpdatedAt = localUpdatedAt
+			var parsed map[string]float64
+			if json.Unmarshal([]byte(weightsJSON), &parsed) == nil && len(parsed) > 0 {
+				weightsMap = parsed
+				hasCustomWeights = true
+			}
+		}
+		return nil
+	})
+
+	g.Go(func() error {
+		st, err := s.classRepo.ListClassStudents(gctx, classID)
+		if err != nil {
+			return err
+		}
+		students = st
+		return nil
+	})
+
+	g.Go(func() error {
+		aRows, err := s.repo.Pool().Query(
+			gctx,
+			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json
+			 FROM assignments
+			 WHERE class_id = $1 AND status != 'draft'
+			 ORDER BY due_at ASC`,
+			classID,
+		)
+		if err != nil {
+			return apierror.Internal("Failed to load class assignments for gradebook")
+		}
+		defer aRows.Close()
+		localAsgs := make([]asgCol, 0)
+		localIDs := make([]string, 0)
+		for aRows.Next() {
+			var c asgCol
+			var due time.Time
+			var kpJSON string
+			if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON) == nil {
+				c.DueAt = repository.FormatISO(due)
+				_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
+				localAsgs = append(localAsgs, c)
+				localIDs = append(localIDs, c.ID)
+			}
+		}
+		asgList = localAsgs
+		asgIDs = localIDs
+		return nil
+	})
+
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
-	aRows.Close()
 
 	// All submissions for these assignments
 	type cellData struct {

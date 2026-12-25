@@ -26,7 +26,7 @@ var forbiddenSQLitePatterns = []struct {
 }
 
 // TestMigrationsStaticValidation runs without PostgreSQL and verifies:
-// 1. All 31 migrations (0001..0031) exist in both server/migrations/ and embed.FS in exact sequential order.
+// 1. All 32 migrations (0001..0032) exist in both server/migrations/ and embed.FS in exact sequential order.
 // 2. No SQLite-specific dialect syntax remains in any PostgreSQL 16 migration file.
 func TestMigrationsStaticValidation(t *testing.T) {
 	diskDir := filepath.Join("..", "..", "migrations")
@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 31 {
-		t.Fatalf("expected exactly 31 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 32 {
+		t.Fatalf("expected exactly 32 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
@@ -127,22 +127,22 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 
 	migrationsDir := filepath.Join("..", "..", "migrations")
 
-	// First run: all 31 migrations should apply cleanly in exact order.
+	// First run: all 32 migrations should apply cleanly in exact order.
 	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total != 31 {
-		t.Fatalf("expected 31 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 32 {
+		t.Fatalf("expected 32 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != 31 {
-		t.Fatalf("expected 31 applied migrations on first run, got %d", len(firstRes.Applied))
+	if len(firstRes.Applied) != 32 {
+		t.Fatalf("expected 32 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[30] != "0031_ai_metering_and_quotas.sql" {
-		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[30])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[31] != "0032_hub_progress_composite_indexes.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[31])
 	}
 
 	// Verify key tables from early, mid, and latest (0027) migrations exist in the isolated schema.
@@ -217,7 +217,38 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 		t.Fatalf("expected notifications.category='agent' to be allowed after migration 0026: %v", err)
 	}
 
-	// Second run: must be completely idempotent (0 applied, 31 skipped).
+	// Verify 0032 composite indexes exist and direct SQL re-execution is idempotent.
+	requiredIndexes := []string{
+		"idx_grades_classes_homeroom_teacher",
+		"idx_student_mistakes_student_textbook_chapter",
+		"idx_assignments_textbook_chapter",
+		"idx_textbook_doc_chunks_doc_page",
+		"idx_knowledge_edges_source_target",
+	}
+	for _, idxName := range requiredIndexes {
+		var exists bool
+		err := pool.QueryRow(
+			ctx,
+			`SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)`,
+			schemaName,
+			idxName,
+		).Scan(&exists)
+		if err != nil || !exists {
+			t.Fatalf("expected index %q to exist in schema %s (exists=%v, err=%v)", idxName, schemaName, exists, err)
+		}
+	}
+	raw0032, err := fs.ReadFile(embeddedmigrations.FS, "0032_hub_progress_composite_indexes.sql")
+	if err != nil {
+		t.Fatalf("read embedded 0032 migration: %v", err)
+	}
+	if _, err := pool.Exec(ctx, string(raw0032)); err != nil {
+		t.Fatalf("direct idempotent re-execution of 0032_hub_progress_composite_indexes.sql failed: %v", err)
+	}
+
+	// Second run: must be completely idempotent (0 applied, 32 skipped).
 	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
@@ -225,8 +256,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != 31 {
-		t.Fatalf("expected 31 skipped migrations on re-run, got %d", len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 32 {
+		t.Fatalf("expected 32 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
 	// Also verify embedded FS re-run is idempotent.
@@ -234,8 +265,8 @@ func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
 	}
-	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 31 {
-		t.Fatalf("expected 0 applied and 31 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 32 {
+		t.Fatalf("expected 0 applied and 32 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
 	}
 
 	// Verify CheckHealth works against the live PostgreSQL 16 pool.
