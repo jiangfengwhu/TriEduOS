@@ -1,11 +1,13 @@
 import type {
   ActiveSessionsResponse,
+  AgentAuditLogItem,
   AgentContextPayload,
   AgentPendingActionItem,
   AgentPendingActionStatus,
   AgentResultCard,
   AgentRunDetailResponse,
   AgentRunItem,
+  AgentRunsListResponse,
   AgentRunStepItem,
   AgentSessionDetailResponse,
   AgentSessionItem,
@@ -48,6 +50,7 @@ import type {
   CreateSchoolQuestionRequest,
   CreateTimetableSlotRequest,
   CreateTutorSessionRequest,
+  RetryAgentRunRequest,
   CurriculumRegionItem,
   DocumentSourceType,
   DueMistakesResponse,
@@ -2326,14 +2329,28 @@ export function deleteDocumentAnnotationApi(
 // -------------------- Wave 2 & 3: Persistent Global Agent Runtime & HITL --------------------
 
 export function listAgentSessionsApi(
-  params?: { studentId?: string; limit?: number },
+  params?: { studentId?: string; q?: string; limit?: number },
   signal?: AbortSignal,
 ): Promise<{ sessions: AgentSessionItem[] }> {
   const qs = new URLSearchParams();
   if (params?.studentId) qs.set("studentId", params.studentId);
+  if (params?.q && params.q.trim()) qs.set("q", params.q.trim());
   if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
   const query = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ sessions: AgentSessionItem[] }>(`/agent/sessions${query}`, { signal });
+}
+
+export function renameAgentSessionApi(
+  sessionId: string,
+  title: string,
+): Promise<{ session: AgentSessionItem }> {
+  return requestJson<{ session: AgentSessionItem }>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    },
+  );
 }
 
 export function createAgentSessionApi(payload?: {
@@ -2692,6 +2709,44 @@ export function cancelAgentRunApi(runId: string): Promise<{ run: AgentRunItem }>
     `/agent/runs/${encodeURIComponent(runId)}/cancel`,
     { method: "POST" },
   );
+}
+
+export function listAgentRunsApi(
+  params?: { status?: string; sessionId?: string; studentId?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<AgentRunsListResponse> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set("status", params.status);
+  if (params?.sessionId) qs.set("sessionId", params.sessionId);
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<AgentRunsListResponse>(`/agent/runs${query}`, { signal });
+}
+
+export function retryAgentRunApi(
+  runId: string,
+  payload: RetryAgentRunRequest = {},
+): Promise<CreateAgentRunResponse> {
+  return requestJson<CreateAgentRunResponse>(
+    `/agent/runs/${encodeURIComponent(runId)}/retry`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function listAgentAuditLogsApi(
+  params?: { runId?: string; toolName?: string; limit?: number },
+  signal?: AbortSignal,
+): Promise<{ logs: AgentAuditLogItem[] }> {
+  const qs = new URLSearchParams();
+  if (params?.runId) qs.set("runId", params.runId);
+  if (params?.toolName) qs.set("toolName", params.toolName);
+  if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
+  const query = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ logs: AgentAuditLogItem[] }>(`/agent/audit-logs${query}`, { signal });
 }
 
 export function listAgentPendingActionsApi(

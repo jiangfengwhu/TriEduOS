@@ -409,14 +409,26 @@ func BuildMockReactPlanWithContext(
 			}
 		}
 		if selectedTool == nil {
-			selectedTool = &tools[0]
+			// Match explicit description keywords (e.g. CJK bigrams) only when clearly intended,
+			// never blindly falling back to &tools[0].
+			bestScore := 0
+			for i := range tools {
+				score := scoreDescriptionMatch(lowerPrompt, strings.ToLower(tools[i].Description))
+				if score > bestScore {
+					bestScore = score
+					selectedTool = &tools[i]
+				}
+			}
+			if bestScore < 2 {
+				selectedTool = nil
+			}
 		}
 	}
 
 	if selectedTool == nil {
-		reply := "当前没有可用的工具。"
+		reply := "当前处于本地演示模式，未匹配到明确的工具调用意图，已跳过工具执行。请更具体地说明需要查询或执行的操作，或配置真实模型提供商。"
 		if locale == "en" {
-			reply = "No tools available to execute."
+			reply = "Running in local demo mode: no clear tool intent was matched, so no tool was executed. Please specify the action you need or configure a live model provider."
 		}
 		return ReactParseResult{
 			Reply:        reply,
@@ -485,3 +497,35 @@ func BuildMockReactPlanWithContext(
 		FinishReason: "tool_calls",
 	}
 }
+
+// scoreDescriptionMatch counts distinct non-trivial keywords (CJK bigrams or >=4-char ASCII words)
+// from a tool description that appear in the user prompt.
+func scoreDescriptionMatch(lowerPrompt, lowerDesc string) int {
+	if lowerPrompt == "" || lowerDesc == "" {
+		return 0
+	}
+	matched := make(map[string]struct{})
+	// ASCII word matching
+	for _, tok := range strings.FieldsFunc(lowerDesc, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+	}) {
+		if len(tok) >= 4 && strings.Contains(lowerPrompt, tok) {
+			matched[tok] = struct{}{}
+		}
+	}
+	// CJK bigram matching
+	runes := []rune(lowerDesc)
+	isCJK := func(r rune) bool {
+		return r >= 0x4E00 && r <= 0x9FFF
+	}
+	for i := 0; i+1 < len(runes); i++ {
+		if isCJK(runes[i]) && isCJK(runes[i+1]) {
+			bigram := string(runes[i : i+2])
+			if strings.Contains(lowerPrompt, bigram) {
+				matched[bigram] = struct{}{}
+			}
+		}
+	}
+	return len(matched)
+}
+

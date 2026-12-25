@@ -349,8 +349,9 @@ func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
 		t.Fatalf("expected secretKey to be redacted in error, got: %q", err.Error())
 	}
 
-	// Upstream error with allowFallback=true -> must fall back to mock and redact secretKey in FallbackReason!
-	fbRes, err := reg.Chat(context.Background(), ChatRequest{
+	// Upstream error on a configured provider with allowFallback=true -> MUST NOT silently fall back to mock,
+	// and MUST still redact secretKey in the returned error!
+	_, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderCustom,
 		APIKey:        secretKey,
 		BaseURL:       srv.URL,
@@ -360,14 +361,26 @@ func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
 		Locale:        "zh-CN",
 		Messages:      []Message{{Role: "user", Content: "二次函数怎么求顶点？"}},
 	})
+	if err == nil {
+		t.Fatalf("expected error instead of silent fallback to mock when configured custom provider fails")
+	}
+	if strings.Contains(err.Error(), secretKey) {
+		t.Fatalf("returned error leaked secretKey: %q", err.Error())
+	}
+
+	// Unconfigured provider with allowFallback=true -> local demo fallback to mock with transparent UsedFallback & FallbackReason.
+	fbRes, err := reg.Chat(context.Background(), ChatRequest{
+		Provider:      ProviderOpenAI,
+		AllowFallback: boolPtr(true),
+		Role:          "student",
+		Locale:        "zh-CN",
+		Messages:      []Message{{Role: "user", Content: "二次函数怎么求顶点？"}},
+	})
 	if err != nil {
-		t.Fatalf("expected fallback to mock, got err=%v", err)
+		t.Fatalf("expected unconfigured provider to fall back to mock, got err=%v", err)
 	}
-	if !fbRes.UsedFallback || fbRes.Provider != ProviderMock {
-		t.Fatalf("expected fallback mock response, got %+v", fbRes)
-	}
-	if strings.Contains(fbRes.FallbackReason, secretKey) {
-		t.Fatalf("FallbackReason leaked secretKey: %q", fbRes.FallbackReason)
+	if !fbRes.UsedFallback || fbRes.Provider != ProviderMock || fbRes.FallbackReason == "" {
+		t.Fatalf("expected transparent mock fallback response, got %+v", fbRes)
 	}
 
 	// TestConnection

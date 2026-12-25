@@ -732,7 +732,12 @@ func (s *RuntimeService) CreateSession(ctx context.Context, user *auth.AuthUser,
 	return mapSessionRow(*row), nil
 }
 
-func (s *RuntimeService) ListSessions(ctx context.Context, user *auth.AuthUser, studentID *string, limit int) ([]SessionItem, error) {
+func escapeLikePattern(q string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(q)
+}
+
+func (s *RuntimeService) ListSessions(ctx context.Context, user *auth.AuthUser, studentID *string, query string, limit int) ([]SessionItem, error) {
 	repo, err := s.requireRepo()
 	if err != nil {
 		return nil, err
@@ -748,27 +753,27 @@ func (s *RuntimeService) ListSessions(ctx context.Context, user *auth.AuthUser, 
 		return nil, err
 	}
 
-	var rows interface {
-		Next() bool
-		Scan(dest ...any) error
-		Close()
-		Err() error
-	}
+	conds := []string{"school_id = $1", "user_id = $2", "status = 'active'"}
+	args := []any{user.SchoolID, user.ID}
+	idx := 3
+
 	if verifiedStudentID != nil {
-		rows, err = repo.pool.Query(ctx, `
-			SELECT `+sessionSelectCols+` FROM agent_sessions
-			WHERE school_id = $1 AND user_id = $2 AND status = 'active' AND student_id = $3
-			ORDER BY updated_at DESC LIMIT $4`,
-			user.SchoolID, user.ID, *verifiedStudentID, limit,
-		)
-	} else {
-		rows, err = repo.pool.Query(ctx, `
-			SELECT `+sessionSelectCols+` FROM agent_sessions
-			WHERE school_id = $1 AND user_id = $2 AND status = 'active'
-			ORDER BY updated_at DESC LIMIT $3`,
-			user.SchoolID, user.ID, limit,
-		)
+		conds = append(conds, fmt.Sprintf("student_id = $%d", idx))
+		args = append(args, *verifiedStudentID)
+		idx++
 	}
+	if trimmedQ := strings.TrimSpace(query); trimmedQ != "" {
+		conds = append(conds, fmt.Sprintf(`title ILIKE $%d ESCAPE '\'`, idx))
+		args = append(args, "%"+escapeLikePattern(trimmedQ)+"%")
+		idx++
+	}
+	args = append(args, limit)
+	sqlQuery := fmt.Sprintf(`
+		SELECT `+sessionSelectCols+` FROM agent_sessions
+		WHERE %s
+		ORDER BY updated_at DESC LIMIT $%d`, strings.Join(conds, " AND "), idx)
+
+	rows, err := repo.pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -783,6 +788,34 @@ func (s *RuntimeService) ListSessions(ctx context.Context, user *auth.AuthUser, 
 		out = append(out, mapSessionRow(sr))
 	}
 	return out, rows.Err()
+}
+
+func (s *RuntimeService) RenameSession(ctx context.Context, user *auth.AuthUser, sessionID, rawTitle string) (SessionItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return SessionItem{}, err
+	}
+	trimmed := strings.TrimSpace(rawTitle)
+	if trimmed == "" {
+		return SessionItem{}, apierror.BadRequest("VALIDATION_ERROR", "会话标题不能为空。")
+	}
+	title := truncateRunes(trimmed, 120)
+	if _, err := s.assertSessionOwnership(ctx, user, sessionID); err != nil {
+		return SessionItem{}, err
+	}
+	now := time.Now().UTC()
+	if _, err := repo.pool.Exec(ctx, `
+		UPDATE agent_sessions SET title = $1, updated_at = $2
+		WHERE id = $3 AND user_id = $4 AND school_id = $5`,
+		title, now, sessionID, user.ID, user.SchoolID,
+	); err != nil {
+		return SessionItem{}, err
+	}
+	row, err := repo.getSessionByID(ctx, sessionID)
+	if err != nil || row == nil {
+		return SessionItem{}, fmt.Errorf("failed to reload renamed session: %w", err)
+	}
+	return mapSessionRow(*row), nil
 }
 
 func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUser, sessionID string) (SessionDetailResponse, error) {
@@ -800,7 +833,7 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	rRows, err := repo.pool.Query(ctx, `
 		SELECT `+runSelectCols+` FROM agent_runs
 		WHERE session_id = $1 AND user_id = $2 AND school_id = $3
-		ORDER BY created_at DESC LIMIT 20`,
+		ORDER BY created_at DESC, id DESC LIMIT 20`,
 		sessionID, user.ID, user.SchoolID,
 	)
 	if err != nil {
@@ -817,12 +850,25 @@ func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUs
 	}
 	rRows.Close()
 
+	// Reverse the latest 20 runs into chronological ascending order (created_at ASC)
+	for i, j := 0, len(rawRuns)-1; i < j; i, j = i+1, j-1 {
+		rawRuns[i], rawRuns[j] = rawRuns[j], rawRuns[i]
+	}
+
 	runs := make([]RunItem, 0, len(rawRuns))
 	runIDs := make([]any, 0, len(rawRuns))
+	runIDStrings := make([]string, 0, len(rawRuns))
 	for _, rr := range rawRuns {
 		updated := s.reconcileRunTimeout(ctx, rr)
 		runs = append(runs, mapRunRow(updated))
 		runIDs = append(runIDs, updated.ID)
+		runIDStrings = append(runIDStrings, updated.ID)
+	}
+	if len(runIDStrings) > 0 {
+		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDStrings)
+		for i := range runs {
+			applyFallbackMetaToRun(&runs[i], fbMeta)
+		}
 	}
 
 	steps := make([]RunStepItem, 0)
@@ -1741,17 +1787,27 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				return
 			}
 
-			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "生成最终回复", map[string]any{
+			assistantPayload := map[string]any{
 				"content":      finalReply,
 				"provider":     chatResp.Provider,
 				"model":        chatResp.Model,
 				"finishReason": finishReason,
-			}, completedNow); err != nil {
+				"usedFallback": chatResp.UsedFallback,
+			}
+			if strings.TrimSpace(chatResp.FallbackReason) != "" {
+				assistantPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "生成最终回复", assistantPayload, completedNow); err != nil {
 				return
 			}
-			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
-				"status": "completed",
-			}, completedNow); err != nil {
+			statusPayload := map[string]any{
+				"status":       "completed",
+				"usedFallback": chatResp.UsedFallback,
+			}
+			if strings.TrimSpace(chatResp.FallbackReason) != "" {
+				statusPayload["fallbackReason"] = strings.TrimSpace(chatResp.FallbackReason)
+			}
+			if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", statusPayload, completedNow); err != nil {
 				return
 			}
 			if err := repo.dispatchAgentNotificationWith(
@@ -1806,7 +1862,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	if err != nil || finalRow == nil {
 		return RunItem{}, err
 	}
-	return mapRunRow(*finalRow), nil
+	item := mapRunRow(*finalRow)
+	item.UsedFallback = chatResp.UsedFallback
+	item.FallbackReason = strings.TrimSpace(chatResp.FallbackReason)
+	return item, nil
 }
 
 func (s *RuntimeService) cleanupEphemeralOpts(runID string) {
@@ -2088,6 +2147,8 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	}
 
 	runItem := mapRunRow(reconciledRun)
+	fbMeta := repo.loadFallbackMetaByRunIDs(ctx, []string{runItem.ID})
+	applyFallbackMetaToRun(&runItem, fbMeta)
 	lastSeq := runItem.LastSeq
 	if afterSeq > lastSeq {
 		lastSeq = afterSeq
@@ -2102,6 +2163,186 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 		PendingActions: reconciledActions,
 		LastSeq:        lastSeq,
 	}, nil
+}
+
+func (s *RuntimeService) ListRuns(
+	ctx context.Context,
+	user *auth.AuthUser,
+	status string,
+	sessionID string,
+	studentID *string,
+	limit int,
+) (ListRunsResponse, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return ListRunsResponse{}, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	verifiedStudentID, err := s.verifyParentChildAccess(ctx, user, studentID)
+	if err != nil {
+		return ListRunsResponse{}, err
+	}
+
+	// Base tenant & user isolation conditions
+	baseConds := []string{"r.school_id = $1", "r.user_id = $2"}
+	baseArgs := []any{user.SchoolID, user.ID}
+	idx := 3
+
+	if verifiedStudentID != nil {
+		baseConds = append(baseConds, fmt.Sprintf("r.student_id = $%d", idx))
+		baseArgs = append(baseArgs, *verifiedStudentID)
+		idx++
+	} else if user.Role == "parent" {
+		baseConds = append(baseConds, `(r.student_id IS NULL OR EXISTS (
+			SELECT 1 FROM parent_student_links psl
+			JOIN users u ON u.id = psl.student_user_id
+			WHERE psl.parent_user_id = $2 AND psl.student_user_id = r.student_id AND u.school_id = $1
+		))`)
+	}
+
+	// Reconcile any stale active runs in this user/scope first so runningCount & statuses are accurate
+	activeSQL := fmt.Sprintf(`
+		SELECT `+runSelectCols+` FROM agent_runs r
+		WHERE %s AND r.status IN ('queued', 'running')
+		ORDER BY r.updated_at DESC LIMIT 50`, strings.Join(baseConds, " AND "))
+	if aRows, aErr := repo.pool.Query(ctx, activeSQL, baseArgs...); aErr == nil {
+		var activeRaw []runRow
+		for aRows.Next() {
+			if rr, scErr := scanRun(aRows); scErr == nil {
+				activeRaw = append(activeRaw, rr)
+			}
+		}
+		aRows.Close()
+		for _, rr := range activeRaw {
+			_ = s.reconcileRunTimeout(ctx, rr)
+		}
+	}
+
+	conds := append([]string{}, baseConds...)
+	args := append([]any{}, baseArgs...)
+	trimmedStatus := strings.TrimSpace(status)
+	if trimmedStatus != "" && trimmedStatus != "all" {
+		if trimmedStatus == "active" {
+			conds = append(conds, "r.status IN ('queued', 'running')")
+		} else {
+			conds = append(conds, fmt.Sprintf("r.status = $%d", idx))
+			args = append(args, trimmedStatus)
+			idx++
+		}
+	}
+	if trimmedSession := strings.TrimSpace(sessionID); trimmedSession != "" {
+		conds = append(conds, fmt.Sprintf("r.session_id = $%d", idx))
+		args = append(args, trimmedSession)
+		idx++
+	}
+
+	args = append(args, limit)
+	query := fmt.Sprintf(`
+		SELECT r.id, r.session_id, r.school_id, r.user_id, r.role, r.student_id, r.status,
+		       r.provider, r.model, r.locale, r.input_message, r.messages_json, r.final_output,
+		       r.result_cards_json, r.error_code, r.error_message, r.last_seq,
+		       r.prompt_tokens, r.completion_tokens, r.total_tokens, r.ttft_ms, r.latency_ms, r.llm_calls_count,
+		       r.heartbeat_at, r.timeout_at, r.started_at, r.completed_at, r.created_at, r.updated_at,
+		       COALESCE(s.title, '') AS session_title
+		FROM agent_runs r
+		LEFT JOIN agent_sessions s ON s.id = r.session_id
+		WHERE %s
+		ORDER BY r.created_at DESC, r.id DESC
+		LIMIT $%d`, strings.Join(conds, " AND "), idx)
+
+	rows, err := repo.pool.Query(ctx, query, args...)
+	if err != nil {
+		return ListRunsResponse{}, err
+	}
+	defer rows.Close()
+
+	runs := make([]RunItem, 0)
+	runIDs := make([]string, 0)
+	for rows.Next() {
+		var rr runRow
+		var sessTitle string
+		if sErr := rows.Scan(
+			&rr.ID, &rr.SessionID, &rr.SchoolID, &rr.UserID, &rr.Role, &rr.StudentID,
+			&rr.Status, &rr.Provider, &rr.Model, &rr.Locale, &rr.InputMessage, &rr.MessagesJSON,
+			&rr.FinalOutput, &rr.ResultCardsJSON, &rr.ErrorCode, &rr.ErrorMessage,
+			&rr.LastSeq, &rr.PromptTokens, &rr.CompletionTokens, &rr.TotalTokens,
+			&rr.TTFTMs, &rr.LatencyMs, &rr.LLMCallsCount,
+			&rr.HeartbeatAt, &rr.TimeoutAt, &rr.StartedAt, &rr.CompletedAt,
+			&rr.CreatedAt, &rr.UpdatedAt, &sessTitle,
+		); sErr != nil {
+			return ListRunsResponse{}, sErr
+		}
+		item := mapRunRow(rr)
+		item.SessionTitle = sessTitle
+		runs = append(runs, item)
+		runIDs = append(runIDs, item.ID)
+	}
+	if err := rows.Err(); err != nil {
+		return ListRunsResponse{}, err
+	}
+
+	if len(runIDs) > 0 {
+		fbMeta := repo.loadFallbackMetaByRunIDs(ctx, runIDs)
+		for i := range runs {
+			applyFallbackMetaToRun(&runs[i], fbMeta)
+		}
+	}
+
+	var runningCount int
+	countSQL := fmt.Sprintf(`SELECT COUNT(*) FROM agent_runs r WHERE %s AND r.status IN ('queued', 'running')`, strings.Join(baseConds, " AND "))
+	_ = repo.pool.QueryRow(ctx, countSQL, baseArgs...).Scan(&runningCount)
+
+	return ListRunsResponse{
+		Runs:         runs,
+		RunningCount: runningCount,
+	}, nil
+}
+
+func (s *RuntimeService) RetryRun(ctx context.Context, user *auth.AuthUser, runID string, in RetryRunRequest) (CreateRunResponse, error) {
+	rRow, err := s.assertRunOwnership(ctx, user, runID)
+	if err != nil {
+		return CreateRunResponse{}, err
+	}
+	reconciled := s.reconcileRunTimeout(ctx, *rRow)
+	if reconciled.StudentID != nil {
+		if _, err := s.verifyParentChildAccess(ctx, user, reconciled.StudentID); err != nil {
+			return CreateRunResponse{}, err
+		}
+	}
+
+	switch reconciled.Status {
+	case "failed", "timed_out", "cancelled":
+	default:
+		return CreateRunResponse{}, apierror.Conflict("RUN_NOT_RETRYABLE", "仅失败、超时或已取消的任务支持重试。")
+	}
+
+	provider := strings.TrimSpace(in.Provider)
+	if provider == "" && reconciled.Provider != nil {
+		provider = strings.TrimSpace(*reconciled.Provider)
+	}
+	model := strings.TrimSpace(in.Model)
+	if model == "" && reconciled.Model != nil {
+		model = strings.TrimSpace(*reconciled.Model)
+	}
+
+	return s.CreateRun(ctx, user, CreateRunRequest{
+		SessionID:     reconciled.SessionID,
+		StudentID:     reconciled.StudentID,
+		Message:       reconciled.InputMessage,
+		Provider:      provider,
+		Model:         model,
+		APIKey:        strings.TrimSpace(in.APIKey),
+		BaseURL:       strings.TrimSpace(in.BaseURL),
+		Locale:        reconciled.Locale,
+		AllowFallback: in.AllowFallback,
+		MaxSteps:      in.MaxSteps,
+		AgentContext:  in.AgentContext,
+	})
 }
 
 func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, runID string) (RunItem, error) {

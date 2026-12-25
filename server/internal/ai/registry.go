@@ -637,6 +637,7 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
+	anyConfiguredReal := false
 
 	for _, cand := range candidates {
 		if !cand.isConfigured {
@@ -645,6 +646,9 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 			}
 			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
 			continue
+		}
+		if cand.adapter.ID() != ProviderMock {
+			anyConfiguredReal = true
 		}
 
 		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
@@ -706,6 +710,15 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse
 		failureReasons = append(failureReasons, safeReason)
 	}
 
+	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
+	if anyConfiguredReal {
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		if reason == "" {
+			reason = fmt.Sprintf(`AI provider "%s" request failed`, prep.requestedProvider)
+		}
+		return ChatResponse{}, fmt.Errorf("%s", reason)
+	}
+
 	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
 	if fbErr != nil {
 		return ChatResponse{}, fbErr
@@ -751,6 +764,7 @@ func (r *Registry) ChatStream(
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
+	anyConfiguredReal := false
 
 	for _, cand := range candidates {
 		if !cand.isConfigured {
@@ -759,6 +773,9 @@ func (r *Registry) ChatStream(
 			}
 			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
 			continue
+		}
+		if cand.adapter.ID() != ProviderMock {
+			anyConfiguredReal = true
 		}
 
 		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
@@ -833,6 +850,15 @@ func (r *Registry) ChatStream(
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
 		failureReasons = append(failureReasons, safeReason)
+	}
+
+	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
+	if anyConfiguredReal {
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		if reason == "" {
+			reason = fmt.Sprintf(`AI provider "%s" stream request failed`, prep.requestedProvider)
+		}
+		return ChatResponse{}, fmt.Errorf("%s", reason)
 	}
 
 	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
@@ -1015,6 +1041,7 @@ func (r *Registry) chatToolStep(
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
+	anyConfiguredReal := false
 
 	for _, cand := range candidates {
 		if !cand.isConfigured {
@@ -1042,6 +1069,7 @@ func (r *Registry) chatToolStep(
 				nil,
 			), res.UsedReactFallback, false, nil
 		}
+		anyConfiguredReal = true
 
 		useBreaker := !cand.hasOverride && r.breakers != nil
 		var isProbe bool
@@ -1186,6 +1214,15 @@ func (r *Registry) chatToolStep(
 			prep.startedAt,
 			nil,
 		), res.UsedReactFallback, emittedLive, nil
+	}
+
+	// Never silently fall back to MockAIProvider when at least one real provider was configured and failed.
+	if anyConfiguredReal {
+		reason := r.sanitizeErrorText(strings.Join(failureReasons, "; "), req.APIKey)
+		if reason == "" {
+			reason = fmt.Sprintf(`AI provider "%s" tool request failed`, prep.requestedProvider)
+		}
+		return ChatResponse{}, false, false, fmt.Errorf("%s", reason)
 	}
 
 	fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)

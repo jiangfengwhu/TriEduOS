@@ -635,15 +635,18 @@ func TestRegistry_FailoverParameterIsolationMockFallbackAndTestConnection(t *tes
 		t.Fatalf("TestConnection error leaked secret: %q", tcRes.Error)
 	}
 
-	// 4. When ALL external providers fail, finally falls back to Mock.
+	// 4. When ALL configured external providers fail, MUST return explicit error instead of silently falling back to Mock.
 	backupFail.Store(true)
-	mockResp, err := reg.Chat(context.Background(), ChatRequest{
+	_, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
 		AllowFallback: BoolPtr(true),
 		Messages:      []Message{{Role: "user", Content: "all down"}},
 	})
-	if err != nil || mockResp.Provider != ProviderMock || !mockResp.UsedFallback {
-		t.Fatalf("expected final fallback to mock when all external providers fail, got resp=%+v err=%v", mockResp, err)
+	if err == nil {
+		t.Fatalf("expected explicit error when all configured external providers fail, not silent mock fallback")
+	}
+	if strings.Contains(err.Error(), primarySecret) {
+		t.Fatalf("error leaked primarySecret: %q", err.Error())
 	}
 }
 

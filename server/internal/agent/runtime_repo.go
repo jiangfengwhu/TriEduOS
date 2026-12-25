@@ -388,6 +388,68 @@ func (r *runtimeRepo) getRunByID(ctx context.Context, id string) (*runRow, error
 	return &row, nil
 }
 
+type runFallbackMeta struct {
+	UsedFallback   bool
+	FallbackReason string
+}
+
+// loadFallbackMetaByRunIDs reads persisted usedFallback / fallbackReason metadata
+// from agent_run_steps (assistant_message / status_change) with zero schema migrations.
+func (r *runtimeRepo) loadFallbackMetaByRunIDs(ctx context.Context, runIDs []string) map[string]runFallbackMeta {
+	out := make(map[string]runFallbackMeta)
+	if r == nil || r.pool == nil || len(runIDs) == 0 {
+		return out
+	}
+	args := make([]any, len(runIDs))
+	placeholders := make([]string, len(runIDs))
+	for i, id := range runIDs {
+		args[i] = id
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+	}
+	query := fmt.Sprintf(`
+		SELECT run_id, payload_json
+		FROM agent_run_steps
+		WHERE run_id IN (%s) AND step_type IN ('assistant_message', 'status_change')
+		ORDER BY seq ASC`, strings.Join(placeholders, ","))
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rid, payloadJSON string
+		if sErr := rows.Scan(&rid, &payloadJSON); sErr != nil {
+			continue
+		}
+		payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+		if uf, ok := payload["usedFallback"].(bool); ok && uf {
+			cur := out[rid]
+			cur.UsedFallback = true
+			if fr, ok := payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
+				cur.FallbackReason = strings.TrimSpace(fr)
+			}
+			out[rid] = cur
+		} else if fr, ok := payload["fallbackReason"].(string); ok && strings.TrimSpace(fr) != "" {
+			cur := out[rid]
+			if cur.FallbackReason == "" {
+				cur.FallbackReason = strings.TrimSpace(fr)
+				out[rid] = cur
+			}
+		}
+	}
+	return out
+}
+
+func applyFallbackMetaToRun(item *RunItem, metaMap map[string]runFallbackMeta) {
+	if item == nil {
+		return
+	}
+	if meta, ok := metaMap[item.ID]; ok {
+		item.UsedFallback = meta.UsedFallback
+		item.FallbackReason = meta.FallbackReason
+	}
+}
+
 func (r *runtimeRepo) getActionByID(ctx context.Context, id string) (*pendingActionRow, error) {
 	row, err := scanPendingAction(r.pool.QueryRow(ctx, `SELECT `+actionSelectCols+` FROM agent_pending_actions WHERE id = $1 LIMIT 1`, id))
 	if err != nil {

@@ -18,6 +18,16 @@ interface AgentExecutionTraceProps {
   defaultExpanded?: boolean;
 }
 
+export function formatStepPayloadPreview(payload: Record<string, unknown>): string {
+  try {
+    const raw = JSON.stringify(payload, null, 2);
+    if (!raw) return "{}";
+    return raw.length > 2400 ? `${raw.slice(0, 2400)}\n... (truncated)` : raw;
+  } catch {
+    return "{}";
+  }
+}
+
 export function AgentExecutionTrace({
   status,
   steps,
@@ -27,6 +37,19 @@ export function AgentExecutionTrace({
   const [expanded, setExpanded] = useState(
     defaultExpanded || status === "running" || status === "awaiting_confirmation",
   );
+  const [expandedStepSeqs, setExpandedStepSeqs] = useState<Set<number>>(() => new Set());
+
+  function toggleStepPayload(seq: number) {
+    setExpandedStepSeqs((prev) => {
+      const next = new Set(prev);
+      if (next.has(seq)) {
+        next.delete(seq);
+      } else {
+        next.add(seq);
+      }
+      return next;
+    });
+  }
 
   const visibleSteps = steps.filter(
     (s) => s.stepType !== "assistant_delta" && s.stepType !== "result_card",
@@ -126,6 +149,9 @@ export function AgentExecutionTrace({
               typeof step.payload.toolName === "string" ? step.payload.toolName : undefined;
             const durationMs =
               typeof step.payload.durationMs === "number" ? step.payload.durationMs : undefined;
+            const hasPayload =
+              step.payload && typeof step.payload === "object" && Object.keys(step.payload).length > 0;
+            const isPayloadOpen = expandedStepSeqs.has(step.seq);
 
             return (
               <li
@@ -137,12 +163,16 @@ export function AgentExecutionTrace({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    {isTool && <Wrench className="h-3 w-3 shrink-0 text-indigo-500" />}
-                    {isConfirm && <ShieldAlert className="h-3 w-3 shrink-0 text-amber-600" />}
-                    {isError && <AlertTriangle className="h-3 w-3 shrink-0 text-rose-600" />}
+                    {isTool && <Wrench className="h-3 w-3 shrink-0 text-[var(--role-primary)]" />}
+                    {isConfirm && (
+                      <ShieldAlert className="h-3 w-3 shrink-0 text-[var(--tone-warning-ink)]" />
+                    )}
+                    {isError && (
+                      <AlertTriangle className="h-3 w-3 shrink-0 text-[var(--tone-danger-ink)]" />
+                    )}
                     <span
                       className={`font-medium ${
-                        isError ? "text-rose-700" : "text-[var(--ink-primary)]"
+                        isError ? "text-[var(--tone-danger-ink)]" : "text-[var(--ink-primary)]"
                       }`}
                     >
                       {step.title}
@@ -157,7 +187,26 @@ export function AgentExecutionTrace({
                         {durationMs}ms
                       </span>
                     )}
+                    {hasPayload && (
+                      <button
+                        type="button"
+                        data-testid={`trace-step-payload-toggle-${step.seq}`}
+                        aria-expanded={isPayloadOpen}
+                        onClick={() => toggleStepPayload(step.seq)}
+                        className="ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        {isPayloadOpen ? t.agent.traceHidePayloadBtn : t.agent.traceViewPayloadBtn}
+                      </button>
+                    )}
                   </div>
+                  {hasPayload && isPayloadOpen && (
+                    <pre
+                      data-testid={`trace-step-payload-${step.seq}`}
+                      className="mt-1.5 max-h-44 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 font-mono text-[10px] leading-relaxed text-[var(--ink-secondary)]"
+                    >
+                      {formatStepPayloadPreview(step.payload)}
+                    </pre>
+                  )}
                 </div>
               </li>
             );
