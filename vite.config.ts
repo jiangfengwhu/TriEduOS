@@ -77,12 +77,16 @@ export default defineConfig({
           if (
             id.includes("node_modules/react/") ||
             id.includes("node_modules/react-dom/") ||
-            id.includes("node_modules/scheduler/")
+            id.includes("node_modules/scheduler/") ||
+            id.includes("node_modules/tiny-invariant/")
           ) {
             return "react-vendor";
           }
           if (id.includes("node_modules/lucide-react/")) {
             return "icons-vendor";
+          }
+          if (id.includes("node_modules/echarts/") || id.includes("node_modules/zrender/")) {
+            return "vendor-echarts";
           }
           if (
             id.includes("node_modules/katex/") ||

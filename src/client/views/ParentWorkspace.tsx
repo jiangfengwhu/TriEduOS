@@ -9,7 +9,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentFocusedEntity,
   ClientAISettings,
@@ -20,16 +20,32 @@ import type {
 import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { ParentLinkChildCard } from "../components/parent/ParentLinkChildCard";
-import {
-  ParentMessagingPanel,
-  type ParentMessagingDraft,
-} from "../components/parent/ParentMessagingPanel";
+import type { ParentMessagingDraft } from "../components/parent/ParentMessagingPanel";
 import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverviewTimelinePanel";
-import { ParentTimetableNoticesPanel } from "../components/parent/ParentTimetableNoticesPanel";
-import { ParentWeeklyReportPanel } from "../components/parent/ParentWeeklyReportPanel";
-import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
+import { CardListSkeleton } from "../components/ui/Skeleton";
+
+const ParentMessagingPanel = lazy(() =>
+  import("../components/parent/ParentMessagingPanel").then((m) => ({
+    default: m.ParentMessagingPanel,
+  })),
+);
+const ParentTimetableNoticesPanel = lazy(() =>
+  import("../components/parent/ParentTimetableNoticesPanel").then((m) => ({
+    default: m.ParentTimetableNoticesPanel,
+  })),
+);
+const ParentWeeklyReportPanel = lazy(() =>
+  import("../components/parent/ParentWeeklyReportPanel").then((m) => ({
+    default: m.ParentWeeklyReportPanel,
+  })),
+);
+const TextbookLibraryPanel = lazy(() =>
+  import("../components/textbooks/TextbookLibraryPanel").then((m) => ({
+    default: m.TextbookLibraryPanel,
+  })),
+);
 import { useI18n } from "../i18n/context";
 import {
   fetchParentChildHub,
@@ -761,96 +777,104 @@ export function ParentWorkspace({
       )}
 
       {activeTab === "textbooks" && (
-        <TextbookLibraryPanel
-          role="parent"
-          currentUserId={dashboard.currentUser.id}
-          studentId={activeChildId}
-          weakKnowledgePoints={weakKnowledgePoints.map((wp) => wp.knowledgePoint)}
-          onParentAskAI={({ textbook, chapter, prompt }) => {
-            if (agent) {
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <TextbookLibraryPanel
+            role="parent"
+            currentUserId={dashboard.currentUser.id}
+            studentId={activeChildId}
+            weakKnowledgePoints={weakKnowledgePoints.map((wp) => wp.knowledgePoint)}
+            onParentAskAI={({ textbook, chapter, prompt }) => {
+              if (agent) {
+                const tbTitle = pick(textbook.titleZh, textbook.titleEn);
+                const chTitle = pick(chapter.titleZh, chapter.titleEn);
+                agent.openDrawer({
+                  prompt,
+                  autoSend: false,
+                  transientEntity: {
+                    type: "chapter",
+                    id: chapter.id,
+                    label: `${tbTitle} · ${chTitle}`,
+                    sublabel: pick(textbook.subjectZh, textbook.subjectEn),
+                  },
+                });
+                return;
+              }
+              setAiAdvisorInitialPrompt(prompt);
+              onChangeTab?.("weekly-reports");
+            }}
+            onParentContactTeacher={({ textbook, chapter, subjectHint, subjectHintEn }) => {
               const tbTitle = pick(textbook.titleZh, textbook.titleEn);
               const chTitle = pick(chapter.titleZh, chapter.titleEn);
-              agent.openDrawer({
-                prompt,
-                autoSend: false,
-                transientEntity: {
-                  type: "chapter",
-                  id: chapter.id,
-                  label: `${tbTitle} · ${chTitle}`,
-                  sublabel: pick(textbook.subjectZh, textbook.subjectEn),
-                },
+              const childName = hub
+                ? pick(hub.child.displayName, hub.child.displayNameEn)
+                : "";
+              handleContactTeacher({
+                subjectHint,
+                subjectHintEn,
+                subject:
+                  locale === "en"
+                    ? `Question about ${tbTitle} - ${chTitle}`
+                    : `关于《${tbTitle}》${chTitle}的家庭辅导咨询`,
+                body:
+                  locale === "en"
+                    ? `Hello teacher, I am reviewing "${tbTitle} - ${chTitle}" with ${childName || "my child"}. Could you advise on key points to focus on at home?`
+                    : `老师您好，我正在辅导${childName || "孩子"}预习/复习《${tbTitle}》的「${chTitle}」，请问在家练习时应重点关注哪些知识点？`,
               });
-              return;
-            }
-            setAiAdvisorInitialPrompt(prompt);
-            onChangeTab?.("weekly-reports");
-          }}
-          onParentContactTeacher={({ textbook, chapter, subjectHint, subjectHintEn }) => {
-            const tbTitle = pick(textbook.titleZh, textbook.titleEn);
-            const chTitle = pick(chapter.titleZh, chapter.titleEn);
-            const childName = hub
-              ? pick(hub.child.displayName, hub.child.displayNameEn)
-              : "";
-            handleContactTeacher({
-              subjectHint,
-              subjectHintEn,
-              subject:
-                locale === "en"
-                  ? `Question about ${tbTitle} - ${chTitle}`
-                  : `关于《${tbTitle}》${chTitle}的家庭辅导咨询`,
-              body:
-                locale === "en"
-                  ? `Hello teacher, I am reviewing "${tbTitle} - ${chTitle}" with ${childName || "my child"}. Could you advise on key points to focus on at home?`
-                  : `老师您好，我正在辅导${childName || "孩子"}预习/复习《${tbTitle}》的「${chTitle}」，请问在家练习时应重点关注哪些知识点？`,
-            });
-          }}
-        />
+            }}
+          />
+        </Suspense>
       )}
 
       {activeTab === "weekly-reports" && (
-        <ParentWeeklyReportPanel
-          studentId={activeChildId}
-          aiSettings={aiSettings}
-          onChildLinked={handleChildLinked}
-          initialPrompt={aiAdvisorInitialPrompt}
-          onConsumeInitialPrompt={() => setAiAdvisorInitialPrompt(null)}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <ParentWeeklyReportPanel
+            studentId={activeChildId}
+            aiSettings={aiSettings}
+            onChildLinked={handleChildLinked}
+            initialPrompt={aiAdvisorInitialPrompt}
+            onConsumeInitialPrompt={() => setAiAdvisorInitialPrompt(null)}
+          />
+        </Suspense>
       )}
 
       {activeTab === "attendance" && (
-        <ParentTimetableNoticesPanel
-          hub={hub}
-          currentUserId={dashboard.currentUser.id}
-          loading={loadingHub}
-          hubError={hubError}
-          hasLinkedChild={Boolean(activeChildId)}
-          autoOpenLeaveModal={autoOpenLeaveModal}
-          onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
-          onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
-          onChildLinked={handleChildLinked}
-          onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
-            handleAnnouncementAcknowledged(announcementId, acknowledgedAt);
-            onRefreshUnread?.();
-          }}
-          focusEntityId={
-            notificationFocus?.tab === "attendance" ? notificationFocus.targetEntityId : null
-          }
-          onConsumeFocusEntity={onConsumeNotificationFocus}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <ParentTimetableNoticesPanel
+            hub={hub}
+            currentUserId={dashboard.currentUser.id}
+            loading={loadingHub}
+            hubError={hubError}
+            hasLinkedChild={Boolean(activeChildId)}
+            autoOpenLeaveModal={autoOpenLeaveModal}
+            onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
+            onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
+            onChildLinked={handleChildLinked}
+            onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
+              handleAnnouncementAcknowledged(announcementId, acknowledgedAt);
+              onRefreshUnread?.();
+            }}
+            focusEntityId={
+              notificationFocus?.tab === "attendance" ? notificationFocus.targetEntityId : null
+            }
+            onConsumeFocusEntity={onConsumeNotificationFocus}
+          />
+        </Suspense>
       )}
 
       {activeTab === "communication" && (
-        <ParentMessagingPanel
-          studentId={activeChildId}
-          currentUserId={dashboard.currentUser.id}
-          aiSettings={aiSettings}
-          onChildLinked={handleChildLinked}
-          draft={messagingDraft}
-          onConsumeDraft={() => setMessagingDraft(null)}
-          onUnreadChange={onUnreadChange}
-          onChildUnreadChange={onChildUnreadChange}
-          onRefreshUnread={onRefreshUnread}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <ParentMessagingPanel
+            studentId={activeChildId}
+            currentUserId={dashboard.currentUser.id}
+            aiSettings={aiSettings}
+            onChildLinked={handleChildLinked}
+            draft={messagingDraft}
+            onConsumeDraft={() => setMessagingDraft(null)}
+            onUnreadChange={onUnreadChange}
+            onChildUnreadChange={onChildUnreadChange}
+            onRefreshUnread={onRefreshUnread}
+          />
+        </Suspense>
       )}
       </div>
       </ErrorBoundary>

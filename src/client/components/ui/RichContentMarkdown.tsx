@@ -1,7 +1,6 @@
 import "katex/dist/katex.min.css";
-import "katex/dist/contrib/mhchem.js";
 import "katex/contrib/mhchem";
-import { lazy, memo, Suspense } from "react";
+import { lazy, memo, Suspense, useMemo } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
@@ -33,16 +32,31 @@ function detectStemCanvasLanguage(className?: string): StemCanvasKind | null {
   return null;
 }
 
-function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: string }) {
-  let parsed: Record<string, unknown> | null = null;
-  try {
-    const obj = JSON.parse(rawCode.trim() || "{}");
-    if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-      parsed = obj as Record<string, unknown>;
+export const StemCanvasBlock = memo(function StemCanvasBlock({
+  kind,
+  rawCode,
+}: {
+  kind: StemCanvasKind;
+  rawCode: string;
+}) {
+  const { parsed, jsxValidation } = useMemo(() => {
+    let nextParsed: Record<string, unknown> | null = null;
+    try {
+      const obj = JSON.parse(rawCode.trim() || "{}");
+      if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+        nextParsed = obj as Record<string, unknown>;
+      }
+    } catch {
+      nextParsed = null;
     }
-  } catch {
-    parsed = null;
-  }
+
+    const nextJsxValidation =
+      kind === "jsxgraph" && nextParsed
+        ? validateAndSanitizeJsxGraphConfig(nextParsed)
+        : null;
+
+    return { parsed: nextParsed, jsxValidation: nextJsxValidation };
+  }, [kind, rawCode]);
 
   if (!parsed) {
     return (
@@ -57,19 +71,18 @@ function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: str
 
   let validatedJsxGraphConfig: JsxGraphCanvasConfig | null = null;
   if (kind === "jsxgraph") {
-    const validation = validateAndSanitizeJsxGraphConfig(parsed);
-    if (!validation.ok) {
+    if (!jsxValidation || !jsxValidation.ok) {
       return (
         <div
           role="alert"
           className="my-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900"
         >
           <p className="font-semibold">几何画布配置未通过安全校验（已安全降级为只读提示）</p>
-          <p className="mt-1 text-[11px] text-amber-800">{validation.error}</p>
+          <p className="mt-1 text-[11px] text-amber-800">{jsxValidation?.error}</p>
         </div>
       );
     }
-    validatedJsxGraphConfig = validation.config;
+    validatedJsxGraphConfig = jsxValidation.config;
   }
 
   return (
@@ -89,7 +102,7 @@ function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: str
       )}
     </Suspense>
   );
-}
+});
 
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

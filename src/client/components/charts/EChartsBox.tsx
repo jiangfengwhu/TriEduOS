@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
 import {
   BarChart,
-  BoxplotChart,
   LineChart,
   RadarChart,
   ScatterChart,
@@ -23,7 +22,6 @@ echarts.use([
   LineChart,
   RadarChart,
   ScatterChart,
-  BoxplotChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,

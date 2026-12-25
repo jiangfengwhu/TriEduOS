@@ -159,6 +159,98 @@ class MarkdownErrorBoundary extends Component<MarkdownBoundaryProps, MarkdownBou
   }
 }
 
+/**
+ * Splits streaming or static Markdown into stable top-level blocks separated by
+ * blank lines while keeping multi-line fenced code blocks (``` / ~~~) and
+ * multi-line display math blocks ($$...$$) intact even when still unclosed.
+ * Falls back to a single block when reference link or footnote definitions are
+ * present so cross-block references remain valid.
+ */
+export function splitMarkdownIntoBlocks(raw: string): string[] {
+  if (!raw || !raw.trim()) return [];
+
+  // Preserve reference-style links and footnotes across the entire document
+  if (/^[ \t]{0,3}\[[^\]]+\]:[ \t]+\S/m.test(raw)) {
+    return [raw];
+  }
+
+  const lines = raw.split(/\r?\n/);
+  const blocks: string[] = [];
+  let currentLines: string[] = [];
+  let openFence: { char: "`" | "~"; length: number } | null = null;
+  let inDisplayMath = false;
+
+  for (const line of lines) {
+    if (openFence) {
+      currentLines.push(line);
+      const closeMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        closeMatch &&
+        closeMatch[1][0] === openFence.char &&
+        closeMatch[1].length >= openFence.length
+      ) {
+        openFence = null;
+      }
+      continue;
+    }
+
+    if (inDisplayMath) {
+      currentLines.push(line);
+      if (/(?<!\\)\$\$[ \t]*$/.test(line)) {
+        inDisplayMath = false;
+      }
+      continue;
+    }
+
+    const fenceMatch = line.match(/^[ ]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const fenceSeq = fenceMatch[1];
+      const fenceChar = fenceSeq[0] as "`" | "~";
+      const infoString = fenceMatch[2];
+      if (fenceChar === "~" || !infoString.includes("`")) {
+        openFence = { char: fenceChar, length: fenceSeq.length };
+        currentLines.push(line);
+        continue;
+      }
+    }
+
+    const trimmed = line.trim();
+    if (trimmed.startsWith("$$")) {
+      const rest = trimmed.slice(2);
+      if (!/(?<!\\)\$\$/.test(rest)) {
+        inDisplayMath = true;
+      }
+      currentLines.push(line);
+      continue;
+    }
+
+    if (trimmed === "") {
+      if (currentLines.length > 0) {
+        blocks.push(currentLines.join("\n"));
+        currentLines = [];
+      }
+      continue;
+    }
+
+    currentLines.push(line);
+  }
+
+  if (currentLines.length > 0) {
+    blocks.push(currentLines.join("\n"));
+  }
+
+  return blocks;
+}
+
+const MemoizedMarkdownBlock = memo(function MemoizedMarkdownBlock({
+  content,
+}: {
+  content: string;
+}) {
+  const processed = useMemo(() => preprocessMathMarkdown(content), [content]);
+  return <LazyRichContentMarkdown processed={processed} />;
+});
+
 export interface RichContentRendererProps {
   content: string;
   className?: string;
@@ -173,9 +265,9 @@ export const RichContentRenderer = memo(function RichContentRenderer({
   compact = false,
 }: RichContentRendererProps) {
   const safeContent = typeof content === "string" ? content : "";
-  const processed = useMemo(() => preprocessMathMarkdown(safeContent), [safeContent]);
+  const blocks = useMemo(() => splitMarkdownIntoBlocks(safeContent), [safeContent]);
 
-  if (!safeContent.trim()) return null;
+  if (blocks.length === 0) return null;
 
   return (
     <MarkdownErrorBoundary fallbackText={safeContent} className={className}>
@@ -192,7 +284,9 @@ export const RichContentRenderer = memo(function RichContentRenderer({
             </div>
           }
         >
-          <LazyRichContentMarkdown processed={processed} />
+          {blocks.map((block, index) => (
+            <MemoizedMarkdownBlock key={index} content={block} />
+          ))}
         </Suspense>
       </div>
     </MarkdownErrorBoundary>

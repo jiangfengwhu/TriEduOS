@@ -4,7 +4,7 @@
  * Strictly calls JXG.JSXGraph.freeBoard(board) in React 19 StrictMode cleanup to prevent
  * duplicate boards or memory leaks across mount/unmount cycles.
  */
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/context";
 import {
   buildSafeJsxGraphElementAttrs,
@@ -45,7 +45,20 @@ interface JxgModule {
   };
 }
 
-export default function JsxGraphGeometryCanvas({
+let jsxGraphModulePromise: Promise<JxgModule> | null = null;
+
+function loadJsxGraphModule(): Promise<JxgModule> {
+  if (!jsxGraphModulePromise) {
+    jsxGraphModulePromise = import("jsxgraph").then(
+      (mod) =>
+        ((mod as unknown as { default?: JxgModule }).default ??
+          (mod as unknown as JxgModule)) as JxgModule,
+    );
+  }
+  return jsxGraphModulePromise;
+}
+
+const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
   config,
   locale: localeProp,
   onBoardSnapshot,
@@ -104,9 +117,7 @@ export default function JsxGraphGeometryCanvas({
     async function mountBoard() {
       try {
         // Explicit MIT branch usage of jsxgraph/jsxgraph
-        const mod = await import("jsxgraph");
-        const JXG = ((mod as unknown as { default?: JxgModule }).default ??
-          (mod as unknown as JxgModule)) as JxgModule;
+        const JXG = await loadJsxGraphModule();
 
         if (cancelled) return;
         const container = document.getElementById(boardDomId);
@@ -357,4 +368,6 @@ export default function JsxGraphGeometryCanvas({
       )}
     </div>
   );
-}
+});
+
+export default JsxGraphGeometryCanvas;

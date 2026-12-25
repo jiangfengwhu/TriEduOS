@@ -25,7 +25,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type SubmitEvent } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   BatchImportClassStudentsResponse,
@@ -37,24 +37,52 @@ import type {
 } from "../../shared/types";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { AgentQuickLaunchCard } from "../components/agent/AgentQuickLaunchCard";
-import { AnnouncementsPanel } from "../components/teacher/AnnouncementsPanel";
-import { AssignmentsGradingPanel } from "../components/teacher/AssignmentsGradingPanel";
-import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimetablePanel";
-import { GradebookPanel } from "../components/teacher/GradebookPanel";
-import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
 import {
   StudentPasswordResetModal,
   type StudentPasswordResetTarget,
 } from "../components/teacher/StudentPasswordResetModal";
 import { StudentProfile360Drawer } from "../components/teacher/StudentProfile360Drawer";
-import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
-import {
-  TextbookLibraryPanel,
-  type TextbookPrepLaunchPayload,
-} from "../components/textbooks/TextbookLibraryPanel";
+import type { TextbookPrepLaunchPayload } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { CardListSkeleton, Skeleton } from "../components/ui/Skeleton";
+
+const loadAnnouncementsPanel = () =>
+  import("../components/teacher/AnnouncementsPanel").then((m) => ({
+    default: m.AnnouncementsPanel,
+  }));
+const loadAssignmentsGradingPanel = () =>
+  import("../components/teacher/AssignmentsGradingPanel").then((m) => ({
+    default: m.AssignmentsGradingPanel,
+  }));
+const loadAttendanceTimetablePanel = () =>
+  import("../components/teacher/AttendanceTimetablePanel").then((m) => ({
+    default: m.AttendanceTimetablePanel,
+  }));
+const loadGradebookPanel = () =>
+  import("../components/teacher/GradebookPanel").then((m) => ({
+    default: m.GradebookPanel,
+  }));
+const loadLessonPrepStudio = () =>
+  import("../components/teacher/LessonPrepStudio").then((m) => ({
+    default: m.LessonPrepStudio,
+  }));
+const loadTeacherMessagesPanel = () =>
+  import("../components/teacher/TeacherMessagesPanel").then((m) => ({
+    default: m.TeacherMessagesPanel,
+  }));
+const loadTextbookLibraryPanel = () =>
+  import("../components/textbooks/TextbookLibraryPanel").then((m) => ({
+    default: m.TextbookLibraryPanel,
+  }));
+
+const AnnouncementsPanel = lazy(loadAnnouncementsPanel);
+const AssignmentsGradingPanel = lazy(loadAssignmentsGradingPanel);
+const AttendanceTimetablePanel = lazy(loadAttendanceTimetablePanel);
+const GradebookPanel = lazy(loadGradebookPanel);
+const LessonPrepStudio = lazy(loadLessonPrepStudio);
+const TeacherMessagesPanel = lazy(loadTeacherMessagesPanel);
+const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
 import { useI18n } from "../i18n/context";
 import { safeScrollIntoView } from "../lib/motion";
 import {
@@ -790,39 +818,43 @@ export function TeacherWorkspace({
 
       {/* Textbooks & Regional Curriculum Library */}
       {activeTab === "textbooks" && (
-        <TextbookLibraryPanel
-          role="teacher"
-          currentUserId={dashboard.currentUser.id}
-          classes={dashboard.classes}
-          onPrepLesson={(payload) => {
-            setLessonPrepLaunchContext(payload);
-            onChangeTab?.("lesson-prep");
-          }}
-          onAssignFromChapter={(payload) => {
-            setAssignmentLaunchContext(payload);
-            if (payload.classId) setSelectedClassId(payload.classId);
-            setGradingSubtab("assignments");
-            onChangeTab?.("grading");
-          }}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <TextbookLibraryPanel
+            role="teacher"
+            currentUserId={dashboard.currentUser.id}
+            classes={dashboard.classes}
+            onPrepLesson={(payload) => {
+              setLessonPrepLaunchContext(payload);
+              onChangeTab?.("lesson-prep");
+            }}
+            onAssignFromChapter={(payload) => {
+              setAssignmentLaunchContext(payload);
+              if (payload.classId) setSelectedClassId(payload.classId);
+              setGradingSubtab("assignments");
+              onChangeTab?.("grading");
+            }}
+          />
+        </Suspense>
       )}
 
       {/* AI Lesson Prep Studio & Assistant */}
       {activeTab === "lesson-prep" && (
         <div className="space-y-6">
-          <LessonPrepStudio
-            classes={dashboard.classes}
-            materials={dashboard.materials}
-            aiSettings={aiSettings}
-            onRefreshDashboard={onRefresh}
-            launchContext={lessonPrepLaunchContext}
-            onConsumeLaunchContext={() => setLessonPrepLaunchContext(null)}
-            selectedClassId={selectedClassId}
-            onSelectClassId={setSelectedClassId}
-            remediationContext={remediationContext}
-            onConsumeRemediationContext={() => setRemediationContext(null)}
-            onConvertToAssignment={handleConvertLessonPlanToAssignment}
-          />
+          <Suspense fallback={<CardListSkeleton count={3} />}>
+            <LessonPrepStudio
+              classes={dashboard.classes}
+              materials={dashboard.materials}
+              aiSettings={aiSettings}
+              onRefreshDashboard={onRefresh}
+              launchContext={lessonPrepLaunchContext}
+              onConsumeLaunchContext={() => setLessonPrepLaunchContext(null)}
+              selectedClassId={selectedClassId}
+              onSelectClassId={setSelectedClassId}
+              remediationContext={remediationContext}
+              onConsumeRemediationContext={() => setRemediationContext(null)}
+              onConvertToAssignment={handleConvertLessonPlanToAssignment}
+            />
+          </Suspense>
           <AgentQuickLaunchCard
             role="teacher"
             title={t.teacher.lessonPrepTitle}
@@ -853,6 +885,8 @@ export function TeacherWorkspace({
             <button
               type="button"
               onClick={() => setClassesSubtab("attendance")}
+              onMouseEnter={() => void loadAttendanceTimetablePanel()}
+              onFocus={() => void loadAttendanceTimetablePanel()}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 classesSubtab === "attendance"
                   ? "bg-indigo-600 text-white shadow-2xs"
@@ -865,6 +899,8 @@ export function TeacherWorkspace({
             <button
               type="button"
               onClick={() => setClassesSubtab("timetable")}
+              onMouseEnter={() => void loadAttendanceTimetablePanel()}
+              onFocus={() => void loadAttendanceTimetablePanel()}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 classesSubtab === "timetable"
                   ? "bg-indigo-600 text-white shadow-2xs"
@@ -1434,29 +1470,33 @@ export function TeacherWorkspace({
           )}
 
           {classesSubtab === "attendance" && (
-            <AttendanceTimetablePanel
-              mode="attendance"
-              classes={dashboard.classes}
-              onRefreshDashboard={onRefresh}
-              selectedClassId={selectedClassId}
-              onSelectClassId={setSelectedClassId}
-              focusLeaveRequestId={
-                notificationFocus?.tab === "classes" && notificationFocus.classesSubtab === "attendance"
-                  ? notificationFocus.targetEntityId
-                  : null
-              }
-              onConsumeFocusLeaveRequest={onConsumeNotificationFocus}
-            />
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AttendanceTimetablePanel
+                mode="attendance"
+                classes={dashboard.classes}
+                onRefreshDashboard={onRefresh}
+                selectedClassId={selectedClassId}
+                onSelectClassId={setSelectedClassId}
+                focusLeaveRequestId={
+                  notificationFocus?.tab === "classes" && notificationFocus.classesSubtab === "attendance"
+                    ? notificationFocus.targetEntityId
+                    : null
+                }
+                onConsumeFocusLeaveRequest={onConsumeNotificationFocus}
+              />
+            </Suspense>
           )}
 
           {classesSubtab === "timetable" && (
-            <AttendanceTimetablePanel
-              mode="timetable"
-              classes={dashboard.classes}
-              onRefreshDashboard={onRefresh}
-              selectedClassId={selectedClassId}
-              onSelectClassId={setSelectedClassId}
-            />
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AttendanceTimetablePanel
+                mode="timetable"
+                classes={dashboard.classes}
+                onRefreshDashboard={onRefresh}
+                selectedClassId={selectedClassId}
+                onSelectClassId={setSelectedClassId}
+              />
+            </Suspense>
           )}
         </div>
       )}
@@ -1468,6 +1508,8 @@ export function TeacherWorkspace({
             <button
               type="button"
               onClick={() => setGradingSubtab("assignments")}
+              onMouseEnter={() => void loadAssignmentsGradingPanel()}
+              onFocus={() => void loadAssignmentsGradingPanel()}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 gradingSubtab === "assignments"
                   ? "bg-indigo-600 text-white shadow-2xs"
@@ -1480,6 +1522,8 @@ export function TeacherWorkspace({
             <button
               type="button"
               onClick={() => setGradingSubtab("gradebook")}
+              onMouseEnter={() => void loadGradebookPanel()}
+              onFocus={() => void loadGradebookPanel()}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
                 gradingSubtab === "gradebook"
                   ? "bg-indigo-600 text-white shadow-2xs"
@@ -1492,61 +1536,69 @@ export function TeacherWorkspace({
           </div>
 
           {gradingSubtab === "assignments" && (
-            <AssignmentsGradingPanel
-              classes={dashboard.classes}
-              materials={dashboard.materials}
-              aiSettings={aiSettings}
-              onRefreshDashboard={onRefresh}
-              selectedClassId={selectedClassId}
-              onSelectClassId={setSelectedClassId}
-              initialAssignmentId={gradingTarget?.assignmentId}
-              initialStudentId={gradingTarget?.studentId}
-              onConsumeInitialTarget={() => setGradingTarget(null)}
-              openCreateDrawerSignal={createAssignmentSignal}
-              launchContext={assignmentLaunchContext}
-              onConsumeLaunchContext={() => setAssignmentLaunchContext(null)}
-              lessonPlanDraft={lessonPlanAssignmentDraft}
-              onConsumeLessonPlanDraft={() => setLessonPlanAssignmentDraft(null)}
-              currentUserId={dashboard.currentUser.id}
-              currentUserRole={dashboard.currentUser.role}
-            />
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AssignmentsGradingPanel
+                classes={dashboard.classes}
+                materials={dashboard.materials}
+                aiSettings={aiSettings}
+                onRefreshDashboard={onRefresh}
+                selectedClassId={selectedClassId}
+                onSelectClassId={setSelectedClassId}
+                initialAssignmentId={gradingTarget?.assignmentId}
+                initialStudentId={gradingTarget?.studentId}
+                onConsumeInitialTarget={() => setGradingTarget(null)}
+                openCreateDrawerSignal={createAssignmentSignal}
+                launchContext={assignmentLaunchContext}
+                onConsumeLaunchContext={() => setAssignmentLaunchContext(null)}
+                lessonPlanDraft={lessonPlanAssignmentDraft}
+                onConsumeLessonPlanDraft={() => setLessonPlanAssignmentDraft(null)}
+                currentUserId={dashboard.currentUser.id}
+                currentUserRole={dashboard.currentUser.role}
+              />
+            </Suspense>
           )}
 
           {gradingSubtab === "gradebook" && (
-            <GradebookPanel
-              classes={dashboard.classes}
-              selectedClassId={selectedClassId}
-              onSelectClassId={setSelectedClassId}
-              onOpenAssignmentGrading={handleOpenAssignmentGrading}
-              onCreateRemediationLesson={handleCreateRemediationLesson}
-              onCreateRemediationAssignment={handleConvertLessonPlanToAssignment}
-              onGoToParentLinkCode={(studentId) =>
-                void handleGoToParentLinkCode(selectedClassId, studentId)
-              }
-            />
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <GradebookPanel
+                classes={dashboard.classes}
+                selectedClassId={selectedClassId}
+                onSelectClassId={setSelectedClassId}
+                onOpenAssignmentGrading={handleOpenAssignmentGrading}
+                onCreateRemediationLesson={handleCreateRemediationLesson}
+                onCreateRemediationAssignment={handleConvertLessonPlanToAssignment}
+                onGoToParentLinkCode={(studentId) =>
+                  void handleGoToParentLinkCode(selectedClassId, studentId)
+                }
+              />
+            </Suspense>
           )}
         </div>
       )}
 
       {/* Class Admin & Announcements */}
       {activeTab === "admin" && (
-        <AnnouncementsPanel
-          classes={dashboard.classes}
-          initialAnnouncements={dashboard.announcements}
-          onRefreshDashboard={onRefresh}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <AnnouncementsPanel
+            classes={dashboard.classes}
+            initialAnnouncements={dashboard.announcements}
+            onRefreshDashboard={onRefresh}
+          />
+        </Suspense>
       )}
 
       {/* Home-School Messages (Phase 4) */}
       {activeTab === "messages" && (
-        <TeacherMessagesPanel
-          classes={dashboard.classes}
-          currentUserId={dashboard.currentUser.id}
-          aiSettings={aiSettings}
-          selectedClassId={selectedClassId}
-          onSelectClassId={setSelectedClassId}
-          onUnreadChange={onUnreadChange}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <TeacherMessagesPanel
+            classes={dashboard.classes}
+            currentUserId={dashboard.currentUser.id}
+            aiSettings={aiSettings}
+            selectedClassId={selectedClassId}
+            onSelectClassId={setSelectedClassId}
+            onUnreadChange={onUnreadChange}
+          />
+        </Suspense>
       )}
       </div>
       </ErrorBoundary>
