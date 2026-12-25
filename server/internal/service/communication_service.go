@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -20,10 +21,44 @@ import (
 
 var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
 
+type teacherBatchStore interface {
+	ReserveMessageBatch(
+		ctx context.Context,
+		teacher *auth.AuthUser,
+		idempotencyKey string,
+		subjectTemplate, bodyTemplate, locale string,
+		attachKey, attachName, attachMime *string,
+		attachSize *int64,
+		totalCount int,
+	) (repository.MessageBatchRecord, bool, error)
+	ListMessageBatchItems(ctx context.Context, batchID string) ([]repository.MessageBatchItemRecord, error)
+	LoadTeacherBatchRecipientContext(
+		ctx context.Context,
+		teacher *auth.AuthUser,
+		studentIDs, parentIDs []string,
+	) (repository.TeacherBatchRecipientContext, error)
+	BulkInsertBatchMessages(
+		ctx context.Context,
+		sender *auth.AuthUser,
+		items []repository.BatchMessageInsert,
+		attachKey, attachName, attachMime *string,
+		attachSize *int64,
+	) ([]string, error)
+	FinalizeMessageBatch(
+		ctx context.Context,
+		batchID string,
+		status string,
+		sentCount, failedCount int,
+		items []repository.MessageBatchItemRecord,
+	) (string, error)
+	Pool() *pgxpool.Pool
+}
+
 type CommunicationService struct {
-	repo      *repository.CommunicationRepository
-	classRepo *repository.ClassRepository
-	authRepo  *repository.AuthRepository
+	repo       *repository.CommunicationRepository
+	classRepo  *repository.ClassRepository
+	authRepo   *repository.AuthRepository
+	batchStore teacherBatchStore
 }
 
 func NewCommunicationService(
@@ -32,6 +67,13 @@ func NewCommunicationService(
 	authRepo *repository.AuthRepository,
 ) *CommunicationService {
 	return &CommunicationService{repo: repo, classRepo: classRepo, authRepo: authRepo}
+}
+
+func (s *CommunicationService) teacherBatchRepo() teacherBatchStore {
+	if s.batchStore != nil {
+		return s.batchStore
+	}
+	return s.repo
 }
 
 // ==================== Notifications ====================
@@ -964,7 +1006,8 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		locale = "en"
 	}
 
-	batchRec, created, err := s.repo.ReserveMessageBatch(
+	store := s.teacherBatchRepo()
+	batchRec, created, err := store.ReserveMessageBatch(
 		ctx,
 		teacher,
 		idempotencyKey,
@@ -986,7 +1029,7 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		if batchRec.Status == "processing" {
 			return BatchTeacherMessageResponse{}, apierror.Conflict("BATCH_IN_PROGRESS", "A batch with this idempotencyKey is currently being processed")
 		}
-		existingItems, err := s.repo.ListMessageBatchItems(ctx, batchRec.ID)
+		existingItems, err := store.ListMessageBatchItems(ctx, batchRec.ID)
 		if err != nil {
 			return BatchTeacherMessageResponse{}, err
 		}
@@ -1038,7 +1081,7 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		}
 	}
 
-	recCtx, err := s.repo.LoadTeacherBatchRecipientContext(ctx, teacher, studentIDs, parentIDs)
+	recCtx, err := store.LoadTeacherBatchRecipientContext(ctx, teacher, studentIDs, parentIDs)
 	if err != nil {
 		return BatchTeacherMessageResponse{}, err
 	}
@@ -1048,16 +1091,27 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		teacherNameEn = teacher.DisplayName
 	}
 
+	type pendingBatchDelivery struct {
+		seq             int
+		studentID       string
+		parentID        string
+		classID         *string
+		renderedSubject string
+		renderedBody    string
+	}
+
 	seenPairs := make(map[string]bool, len(in.Recipients))
-	itemRecords := make([]repository.MessageBatchItemRecord, 0, len(in.Recipients))
-	results := make([]BatchTeacherMessageItemResult, 0, len(in.Recipients))
+	itemRecords := make([]repository.MessageBatchItemRecord, len(in.Recipients))
+	results := make([]BatchTeacherMessageItemResult, len(in.Recipients))
+	deliverables := make([]pendingBatchDelivery, 0, len(in.Recipients))
+	batchInserts := make([]repository.BatchMessageInsert, 0, len(in.Recipients))
 	notifications := make([]repository.NotificationInput, 0, len(in.Recipients))
 	sentCount := 0
 	failedCount := 0
 
 	recordFailure := func(seq int, sid, pid string, cid *string, code, msg string) {
 		failedCount++
-		itemRecords = append(itemRecords, repository.MessageBatchItemRecord{
+		itemRecords[seq] = repository.MessageBatchItemRecord{
 			Seq:           seq,
 			StudentUserID: sid,
 			ParentUserID:  pid,
@@ -1065,15 +1119,15 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 			Status:        "failed",
 			ErrorCode:     code,
 			ErrorMessage:  msg,
-		})
-		results = append(results, BatchTeacherMessageItemResult{
+		}
+		results[seq] = BatchTeacherMessageItemResult{
 			StudentID:    sid,
 			ParentID:     pid,
 			ClassID:      cid,
 			Status:       "failed",
 			ErrorCode:    code,
 			ErrorMessage: msg,
-		})
+		}
 	}
 
 	for seq, target := range in.Recipients {
@@ -1146,66 +1200,90 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		renderedBody := RenderBatchMessageTemplate(bodyTemplate, locale, tplValues)
 
 		sidCopy := sid
-		msg, insertErr := s.repo.InsertMessage(
+		deliverables = append(deliverables, pendingBatchDelivery{
+			seq:             seq,
+			studentID:       sid,
+			parentID:        pid,
+			classID:         resolvedClassID,
+			renderedSubject: renderedSubject,
+			renderedBody:    renderedBody,
+		})
+		batchInserts = append(batchInserts, repository.BatchMessageInsert{
+			ID:              auth.NewID("msg", 12),
+			ClassID:         resolvedClassID,
+			StudentUserID:   &sidCopy,
+			RecipientUserID: pid,
+			Subject:         renderedSubject,
+			Body:            renderedBody,
+		})
+	}
+
+	if len(batchInserts) > 0 {
+		insertedIDs, insertErr := store.BulkInsertBatchMessages(
 			ctx,
 			teacher,
-			resolvedClassID,
-			&sidCopy,
-			pid,
-			renderedSubject,
-			renderedBody,
+			batchInserts,
 			attachKey,
 			in.AttachmentName,
 			in.AttachmentMime,
 			in.AttachmentSize,
 		)
 		if insertErr != nil {
-			recordFailure(seq, sid, pid, resolvedClassID, "DELIVERY_FAILED", localizedBatchError(locale, "私信发送失败，请稍后重试", "Failed to deliver message"))
-			continue
-		}
+			deliveryErrMsg := localizedBatchError(locale, "私信发送失败，请稍后重试", "Failed to deliver message")
+			for _, d := range deliverables {
+				recordFailure(d.seq, d.studentID, d.parentID, d.classID, "DELIVERY_FAILED", deliveryErrMsg)
+			}
+		} else {
+			for i, d := range deliverables {
+				msgID := batchInserts[i].ID
+				if i < len(insertedIDs) && insertedIDs[i] != "" {
+					msgID = insertedIDs[i]
+				}
+				sentCount++
+				msgIDCopy := msgID
+				sidCopy := d.studentID
+				itemRecords[d.seq] = repository.MessageBatchItemRecord{
+					Seq:           d.seq,
+					StudentUserID: d.studentID,
+					ParentUserID:  d.parentID,
+					ClassID:       d.classID,
+					Status:        "sent",
+					MessageID:     &msgIDCopy,
+				}
+				results[d.seq] = BatchTeacherMessageItemResult{
+					StudentID: d.studentID,
+					ParentID:  d.parentID,
+					ClassID:   d.classID,
+					Status:    "sent",
+					MessageID: &msgIDCopy,
+				}
 
-		sentCount++
-		msgID := msg.ID
-		itemRecords = append(itemRecords, repository.MessageBatchItemRecord{
-			Seq:           seq,
-			StudentUserID: sid,
-			ParentUserID:  pid,
-			ClassID:       resolvedClassID,
-			Status:        "sent",
-			MessageID:     &msgID,
-		})
-		results = append(results, BatchTeacherMessageItemResult{
-			StudentID: sid,
-			ParentID:  pid,
-			ClassID:   resolvedClassID,
-			Status:    "sent",
-			MessageID: &msgID,
-		})
-
-		notifBody := renderedBody
-		notifBodyEn := renderedBody
-		if notifBody == "" && in.AttachmentName != nil {
-			notifBody = "[附件] " + *in.AttachmentName
-			notifBodyEn = "[Attachment] " + *in.AttachmentName
+				notifBody := d.renderedBody
+				notifBodyEn := d.renderedBody
+				if notifBody == "" && in.AttachmentName != nil {
+					notifBody = "[附件] " + *in.AttachmentName
+					notifBodyEn = "[Attachment] " + *in.AttachmentName
+				}
+				notifications = append(notifications, repository.NotificationInput{
+					SchoolID:       teacher.SchoolID,
+					UserID:         d.parentID,
+					Role:           "parent",
+					Category:       "message",
+					Severity:       "info",
+					Title:          "教师私信：" + teacher.DisplayName,
+					TitleEn:        "Teacher Message: " + teacherNameEn,
+					Body:           notifBody,
+					BodyEn:         notifBodyEn,
+					TargetView:     "communication",
+					TargetEntityID: &msgIDCopy,
+					ChildStudentID: &sidCopy,
+				})
+			}
 		}
-		notifications = append(notifications, repository.NotificationInput{
-			SchoolID:       teacher.SchoolID,
-			UserID:         pid,
-			Role:           "parent",
-			Category:       "message",
-			Severity:       "info",
-			Title:          "教师私信：" + teacher.DisplayName,
-			TitleEn:        "Teacher Message: " + teacherNameEn,
-			Body:           notifBody,
-			BodyEn:         notifBodyEn,
-			TargetView:     "communication",
-			TargetEntityID: &msgID,
-			ChildStudentID: &sidCopy,
-		})
 	}
 
 	if len(notifications) > 0 {
-		repository.DispatchNotifications(ctx, s.repo.Pool(), notifications)
+		repository.DispatchNotifications(ctx, store.Pool(), notifications)
 	}
 
 	batchStatus := "completed"
@@ -1215,7 +1293,7 @@ func (s *CommunicationService) SendTeacherBatchMessages(
 		batchStatus = "partial_failed"
 	}
 
-	completedAtISO, err := s.repo.FinalizeMessageBatch(ctx, batchRec.ID, batchStatus, sentCount, failedCount, itemRecords)
+	completedAtISO, err := store.FinalizeMessageBatch(ctx, batchRec.ID, batchStatus, sentCount, failedCount, itemRecords)
 	if err != nil {
 		return BatchTeacherMessageResponse{}, err
 	}
