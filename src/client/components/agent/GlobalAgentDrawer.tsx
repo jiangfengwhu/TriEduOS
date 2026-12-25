@@ -1,6 +1,8 @@
 import {
   Archive,
+  ArrowUpRight,
   Bot,
+  Crosshair,
   History,
   Loader2,
   Maximize2,
@@ -8,21 +10,37 @@ import {
   RefreshCw,
   Settings2,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   StopCircle,
   User,
   WifiOff,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
+} from "react";
 import type { CourseItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
-import { buildDynamicQuickPrompts } from "../../lib/agent-prompts";
+import {
+  buildContextActionChips,
+  buildDynamicQuickPrompts,
+  type AgentContextActionChip,
+} from "../../lib/agent-prompts";
 import { isRunActiveStatus } from "../../lib/agent-store";
+import { safeScrollIntoView } from "../../lib/motion";
 import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
-import { useChatScroll } from "../chat/useChatScroll";
+import { getPreferredScrollBehavior, useChatScroll } from "../chat/useChatScroll";
 import { EmptyState } from "../ui/EmptyState";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
@@ -74,6 +92,7 @@ export function GlobalAgentDrawer({
     draftInput,
     error,
     restoredNotice,
+    workspaceActionNotice,
     focusedRunId,
     focusedActionId,
     agentContext,
@@ -96,7 +115,9 @@ export function GlobalAgentDrawer({
     confirmAction,
     cancelAction,
     executeCardAction,
+    dispatchWorkspaceAction,
     clearRestoredNotice,
+    clearWorkspaceActionNotice,
     clearError,
     detachContextKey,
     restoreAllContext,
@@ -107,9 +128,14 @@ export function GlobalAgentDrawer({
   } = useGlobalAgent();
 
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const drawerRef = useRef<HTMLElement | null>(null);
+  const chipToolbarRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
+  const lastMilestoneSigRef = useRef("");
+  const lastAnnouncedAtRef = useRef(0);
 
+  const isEn = locale === "en";
   const isStudent = role === "student";
   const isParent = role === "parent";
   const accent: "emerald" | "indigo" | "amber" = isStudent
@@ -122,6 +148,16 @@ export function GlobalAgentDrawer({
     () => [...runs].reverse().find((r) => isRunActiveStatus(r.status)) ?? null,
     [runs],
   );
+
+  const latestResultCards = useMemo(() => {
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const cards = runs[i]?.resultCards;
+      if (Array.isArray(cards) && cards.length > 0) {
+        return cards;
+      }
+    }
+    return [];
+  }, [runs]);
 
   // Actions not tied to any currently displayed run (e.g. from another background run)
   const runIdSet = useMemo(() => new Set(runs.map((r) => r.id)), [runs]);
@@ -205,19 +241,79 @@ export function GlobalAgentDrawer({
   // Scroll target HITL action or run into view when deep-linked from notification
   useEffect(() => {
     if (!drawerOpen) return;
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const behavior: ScrollBehavior = prefersReducedMotion ? "auto" : "smooth";
+    const behavior = getPreferredScrollBehavior("smooth");
     if (focusedActionId) {
       const target = document.getElementById(`agent-hitl-card-${focusedActionId}`);
-      target?.scrollIntoView({ behavior, block: "center" });
+      safeScrollIntoView(target, { behavior, block: "center" });
     } else if (focusedRunId) {
       const target = document.getElementById(`agent-run-${focusedRunId}`);
-      target?.scrollIntoView({ behavior, block: "center" });
+      safeScrollIntoView(target, { behavior, block: "center" });
     }
   }, [drawerOpen, focusedActionId, focusedRunId, runs.length, pendingActions.length]);
+
+  // Throttled milestone-only screen reader announcements (never triggered on onDelta tokens)
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const latestRun = runs[runs.length - 1];
+    const pendingList = pendingActions.filter((a) => a.status === "pending");
+    const totalCardCount = runs.reduce(
+      (sum, r) => sum + (Array.isArray(r.resultCards) ? r.resultCards.length : 0),
+      0,
+    );
+
+    let nextMessage = "";
+    let sig = "";
+
+    if (error) {
+      sig = `err:${error}`;
+      nextMessage = isEn ? `Agent error: ${error}` : `智能体提示错误：${error}`;
+    } else if (pendingList.length > 0) {
+      const topPending = pendingList[0];
+      sig = `hitl:${topPending.id}:${pendingList.length}`;
+      nextMessage = isEn
+        ? `Action awaiting confirmation: ${topPending.title}`
+        : `有待确认操作：${topPending.title}`;
+    } else if (latestRun) {
+      if (isRunActiveStatus(latestRun.status)) {
+        sig = `active:${latestRun.id}:${totalCardCount}`;
+        nextMessage =
+          totalCardCount > 0
+            ? isEn
+              ? `Received ${totalCardCount} result card${totalCardCount > 1 ? "s" : ""}.`
+              : `已收到 ${totalCardCount} 张结果卡片。`
+            : isEn
+              ? "Agent is working on your request."
+              : "智能体正在处理您的请求。";
+      } else if (latestRun.status === "completed") {
+        sig = `done:${latestRun.id}:${totalCardCount}`;
+        nextMessage = isEn
+          ? `Response completed${totalCardCount > 0 ? ` with ${totalCardCount} result card${totalCardCount > 1 ? "s" : ""}` : ""}.`
+          : `智能体回复已完成${totalCardCount > 0 ? `，附带 ${totalCardCount} 张结果卡片` : ""}。`;
+      } else if (latestRun.status === "failed" && latestRun.errorMessage) {
+        sig = `failed:${latestRun.id}:${latestRun.errorMessage}`;
+        nextMessage = isEn
+          ? `Run failed: ${latestRun.errorMessage}`
+          : `执行失败：${latestRun.errorMessage}`;
+      }
+    } else if (workspaceActionNotice) {
+      sig = `ws:${workspaceActionNotice}`;
+      nextMessage = workspaceActionNotice;
+    }
+
+    if (!nextMessage || sig === lastMilestoneSigRef.current) return;
+    const now = Date.now();
+    // Throttle rapid back-to-back announcements unless error/completion
+    if (
+      now - lastAnnouncedAtRef.current < 400 &&
+      !sig.startsWith("err:") &&
+      !sig.startsWith("done:")
+    ) {
+      return;
+    }
+    lastMilestoneSigRef.current = sig;
+    lastAnnouncedAtRef.current = now;
+    setLiveAnnouncement(nextMessage);
+  }, [drawerOpen, runs, pendingActions, error, workspaceActionNotice, isEn]);
 
   const quickPrompts = useMemo(
     () =>
@@ -226,6 +322,90 @@ export function GlobalAgentDrawer({
         t.ai.quickPromptStudent2,
       ]),
     [role, agentContext, locale, t.ai.quickPromptStudent1, t.ai.quickPromptStudent2],
+  );
+
+  const contextActionChips = useMemo(
+    () =>
+      buildContextActionChips({
+        role,
+        context: agentContext,
+        locale,
+        focusedEntityKey,
+        latestCards: latestResultCards,
+        hasRuns: runs.length > 0,
+        studentFallbacks: [t.ai.quickPromptStudent1, t.ai.quickPromptStudent2],
+      }),
+    [
+      role,
+      agentContext,
+      locale,
+      focusedEntityKey,
+      latestResultCards,
+      runs.length,
+      t.ai.quickPromptStudent1,
+      t.ai.quickPromptStudent2,
+    ],
+  );
+
+  const handleChipToolbarKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const container = chipToolbarRef.current;
+    if (!container) return;
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>("button:not([disabled])"),
+    );
+    if (buttons.length === 0) return;
+    const currentIdx = buttons.findIndex((btn) => btn === document.activeElement);
+    if (currentIdx === -1) return;
+
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      buttons[(currentIdx + 1) % buttons.length]?.focus();
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      buttons[(currentIdx - 1 + buttons.length) % buttons.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      buttons[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      buttons[buttons.length - 1]?.focus();
+    }
+  }, []);
+
+  const handleChipClick = useCallback(
+    async (chip: AgentContextActionChip) => {
+      const res = await dispatchWorkspaceAction(chip.action);
+      if (res.message) {
+        setLiveAnnouncement(res.message);
+      }
+      if (chip.action.type === "runPrompt") {
+        scrollToBottom(getPreferredScrollBehavior("smooth"));
+      }
+    },
+    [dispatchWorkspaceAction, scrollToBottom],
+  );
+
+  const handleHitlOpenInWorkspace = useCallback(
+    async (payload: {
+      action: { id: string; toolName: string };
+      target: { tab: string; formKey: string; labelZh: string; labelEn: string };
+      draftValues: Record<string, unknown>;
+    }) => {
+      const res = await dispatchWorkspaceAction({
+        type: "prefillForm",
+        targetTab: payload.target.tab,
+        targetFormKey: payload.target.formKey,
+        toolName: payload.action.toolName,
+        sourceActionId: payload.action.id,
+        draftValues: payload.draftValues,
+        label: isEn ? payload.target.labelEn : payload.target.labelZh,
+      });
+      if (res.message) {
+        setLiveAnnouncement(res.message);
+      }
+      return res.ok;
+    },
+    [dispatchWorkspaceAction, isEn],
   );
 
   if (!drawerOpen) return null;
@@ -245,11 +425,7 @@ export function GlobalAgentDrawer({
         : t.ai.chatPlaceholderParent;
 
   const handleSubmit = () => {
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    void sendMessage().then(() => scrollToBottom(prefersReducedMotion ? "auto" : "smooth"));
+    void sendMessage().then(() => scrollToBottom(getPreferredScrollBehavior("smooth")));
   };
 
   return (
@@ -473,20 +649,50 @@ export function GlobalAgentDrawer({
           </div>
         )}
 
+        {/* Accessible Polite Live Region for Milestone Announcements */}
+        <div
+          className="sr-only"
+          role="status"
+          aria-live="polite"
+          aria-atomic="false"
+          data-testid="agent-drawer-live-region"
+        >
+          {liveAnnouncement}
+        </div>
+
         {/* Notification Deep-Link Restored Banner */}
         {restoredNotice && (
           <div
             data-testid="agent-restored-banner"
-            className="flex items-center justify-between gap-2 border-b border-violet-200 bg-violet-50 px-4 py-2 text-xs font-medium text-violet-800"
+            className="flex items-center justify-between gap-2 border-b border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-4 py-2 text-xs font-medium text-[var(--tone-info-ink)]"
           >
             <span className="truncate">{restoredNotice}</span>
             <button
               type="button"
               onClick={clearRestoredNotice}
-              className="rounded p-0.5 hover:bg-violet-100"
+              className="rounded p-0.5 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               aria-label={t.common.dismiss}
             >
               <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Workspace Action / Draft Prefill Feedback Banner */}
+        {workspaceActionNotice && (
+          <div
+            data-testid="agent-workspace-action-banner"
+            role="status"
+            className="flex items-center justify-between gap-2 border-b border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-1.5 text-[11px] font-medium text-[var(--tone-success-ink)]"
+          >
+            <span className="truncate">{workspaceActionNotice}</span>
+            <button
+              type="button"
+              onClick={clearWorkspaceActionNotice}
+              className="rounded p-0.5 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              aria-label={t.common.dismiss}
+            >
+              <X className="h-3 w-3" />
             </button>
           </div>
         )}
@@ -530,9 +736,11 @@ export function GlobalAgentDrawer({
                     <AgentHitlActionCard
                       key={action.id}
                       action={action}
+                      role={role}
                       highlighted={focusedActionId === action.id}
                       onConfirm={confirmAction}
                       onCancel={cancelAction}
+                      onOpenInWorkspace={handleHitlOpenInWorkspace}
                     />
                   ))}
                 </div>
@@ -614,9 +822,11 @@ export function GlobalAgentDrawer({
                               <AgentHitlActionCard
                                 key={action.id}
                                 action={action}
+                                role={role}
                                 highlighted={focusedActionId === action.id}
                                 onConfirm={confirmAction}
                                 onCancel={cancelAction}
+                                onOpenInWorkspace={handleHitlOpenInWorkspace}
                               />
                             ))}
 
@@ -727,6 +937,48 @@ export function GlobalAgentDrawer({
             )}
 
             <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]">
+              {/* Dynamic Context Quick Action Chips Bar (visible in both empty & active conversations) */}
+              {contextActionChips.length > 0 && (
+                <div
+                  ref={chipToolbarRef}
+                  role="toolbar"
+                  aria-label={isEn ? "Contextual quick actions" : "上下文快捷动作"}
+                  data-testid="agent-context-action-chips"
+                  onKeyDown={handleChipToolbarKeyDown}
+                  className="flex min-h-[38px] items-center gap-1.5 overflow-x-auto border-b border-[var(--surface-border)]/70 px-3 py-1.5"
+                >
+                  {contextActionChips.map((chip) => (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      data-testid={`agent-action-chip-${chip.id}`}
+                      data-chip-kind={chip.kind}
+                      title={chip.description || chip.label}
+                      disabled={sending && chip.kind === "prompt"}
+                      onClick={() => void handleChipClick(chip)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55 ${
+                        chip.kind === "prefill_form"
+                          ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:opacity-90"
+                          : chip.kind === "navigate" || chip.kind === "focus_entity"
+                            ? "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] hover:opacity-90"
+                            : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                      }`}
+                    >
+                      {chip.kind === "prefill_form" ? (
+                        <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      ) : chip.kind === "navigate" ? (
+                        <ArrowUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      ) : chip.kind === "focus_entity" ? (
+                        <Crosshair className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Sparkles className="h-3 w-3 shrink-0 text-[var(--role-primary)]" aria-hidden="true" />
+                      )}
+                      <span>{chip.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
               <p className="px-4 pt-2 text-[10px] text-[var(--ink-muted)]">
                 {t.agent.backgroundKeptHint}
               </p>

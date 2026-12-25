@@ -25,15 +25,20 @@ import type {
 import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
 import { useI18n } from "../i18n/context";
 import {
+  AgentWorkspaceActionBus,
   buildAgentContextPayload,
   buildAgentScopeKey,
   computeAgentBadges,
   filterParentPendingActions,
+  getEntityKey,
   isRunActiveStatus,
   mergePendingActions,
   mergeRunStepsBySeq,
   resolveAgentNotificationTarget,
   type AgentContextLayer,
+  type AgentWorkspaceAction,
+  type AgentWorkspaceActionHandler,
+  type PendingWorkspaceDraft,
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import {
@@ -217,6 +222,18 @@ export interface GlobalAgentContextValue {
   restoreAllContext: () => void;
   setFocusedEntityKey: (key: string | null) => void;
 
+  dispatchWorkspaceAction: (action: AgentWorkspaceAction) => Promise<CardActionExecutionResult>;
+  registerWorkspaceActionHandler: (
+    sourceId: string,
+    handler: AgentWorkspaceActionHandler,
+    options?: { targetTab?: string; formKeys?: string[] },
+  ) => void;
+  unregisterWorkspaceActionHandler: (sourceId: string) => void;
+  pendingWorkspaceDraft: PendingWorkspaceDraft | null;
+  consumeWorkspaceDraft: (formKey?: string) => PendingWorkspaceDraft | null;
+  workspaceActionNotice: string | null;
+  clearWorkspaceActionNotice: () => void;
+
   setSharedTutorSessionId: (sessionId: string | null) => void;
   notifyTutorSessionsUpdated: () => void;
   consumeSocraticLaunchContext: () => void;
@@ -262,6 +279,10 @@ export function GlobalAgentProvider({
 
   const userIdentityRef = useRef(`${authUser.id}::${role}`);
   const scopeCacheRef = useRef<Map<string, ScopeSnapshot>>(new Map());
+  const workspaceActionBusRef = useRef<AgentWorkspaceActionBus | null>(null);
+  if (!workspaceActionBusRef.current) {
+    workspaceActionBusRef.current = new AgentWorkspaceActionBus();
+  }
   const runAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const pollTimersRef = useRef<Map<string, number>>(new Map());
   const bootstrapAbortRef = useRef<AbortController | null>(null);
@@ -283,6 +304,9 @@ export function GlobalAgentProvider({
   const [loadingSession, setLoadingSession] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [restoredNotice, setRestoredNotice] = useState<string | null>(null);
+  const [workspaceActionNotice, setWorkspaceActionNotice] = useState<string | null>(null);
+  const [pendingWorkspaceDraft, setPendingWorkspaceDraft] =
+    useState<PendingWorkspaceDraft | null>(null);
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   const [focusedActionId, setFocusedActionId] = useState<string | null>(null);
 
@@ -562,13 +586,18 @@ export function GlobalAgentProvider({
     const nextIdentity = `${authUser.id}::${role}`;
     const identityChanged = userIdentityRef.current !== nextIdentity;
 
-    // Always abort previous scope's active streams before switching
+    // Always abort previous scope's active streams and clear queued workspace actions/drafts
+    // before switching so cross-user, cross-role, or cross-child leakage is impossible.
     abortAllActiveConnections();
+    workspaceActionBusRef.current?.clearScope();
+    setPendingWorkspaceDraft(null);
+    setWorkspaceActionNotice(null);
 
     if (identityChanged) {
       // Clear all cached scopes & student tutor handles on user/role switch
       userIdentityRef.current = nextIdentity;
       scopeCacheRef.current.clear();
+      workspaceActionBusRef.current?.clearAll();
       setDrawerOpen(false);
       setDrawerMode("agent");
       setSharedTutorSessionId(null);
@@ -952,6 +981,152 @@ export function GlobalAgentProvider({
     [mergeActions, upsertRun],
   );
 
+  const registerWorkspaceActionHandler = useCallback(
+    (
+      sourceId: string,
+      handler: AgentWorkspaceActionHandler,
+      options?: { targetTab?: string; formKeys?: string[] },
+    ) => {
+      workspaceActionBusRef.current?.registerHandler({
+        sourceId,
+        scopeKey: scopeKeyRef.current,
+        targetTab: options?.targetTab,
+        formKeys: options?.formKeys,
+        handler,
+      });
+    },
+    [],
+  );
+
+  const unregisterWorkspaceActionHandler = useCallback((sourceId: string) => {
+    workspaceActionBusRef.current?.unregisterHandler(sourceId);
+  }, []);
+
+  const consumeWorkspaceDraft = useCallback((formKey?: string): PendingWorkspaceDraft | null => {
+    let consumed: PendingWorkspaceDraft | null = null;
+    setPendingWorkspaceDraft((prev) => {
+      if (!prev) return null;
+      if (prev.scopeKey !== scopeKeyRef.current) return null;
+      if (formKey && prev.formKey !== formKey) return prev;
+      consumed = prev;
+      return null;
+    });
+    return consumed;
+  }, []);
+
+  const dispatchWorkspaceAction = useCallback(
+    async (action: AgentWorkspaceAction): Promise<CardActionExecutionResult> => {
+      const activeScope = scopeKeyRef.current;
+      const isEn = locale === "en";
+
+      switch (action.type) {
+        case "runPrompt": {
+          const prompt = action.prompt?.trim() || action.label?.trim() || "";
+          if (!prompt) {
+            return { ok: false, message: tRef.current.common.actionFailed };
+          }
+          await sendMessage(prompt);
+          return { ok: true, message: action.label || prompt };
+        }
+        case "invokeTool": {
+          const toolName = action.toolName?.trim() || "";
+          const explicitPrompt = action.prompt?.trim() || "";
+          const prompt =
+            explicitPrompt ||
+            (toolName
+              ? `请执行工具 ${toolName}${action.toolArgs ? `，参数：${JSON.stringify(action.toolArgs)}` : ""}。`
+              : action.label || "");
+          if (!prompt) {
+            return { ok: false, message: tRef.current.common.actionFailed };
+          }
+          await sendMessage(prompt);
+          return { ok: true, message: action.label || toolName };
+        }
+        case "navigate": {
+          if (
+            role === "parent" &&
+            action.childStudentId &&
+            action.childStudentId !== selectedChildId
+          ) {
+            onSelectChild?.(action.childStudentId);
+          }
+          if (action.targetTab) {
+            onChangeTab(action.targetTab);
+          }
+          workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const msg =
+            action.label ||
+            (isEn
+              ? `Switched to ${action.targetTab ?? "workspace"}`
+              : `已切换至 ${action.targetTab ?? "目标工作区"}`);
+          setWorkspaceActionNotice(msg);
+          return { ok: true, message: msg };
+        }
+        case "focusEntity": {
+          if (action.targetTab) {
+            onChangeTab(action.targetTab);
+          }
+          if (action.entity) {
+            registerContextLayer("__transient__", { entities: [action.entity] });
+            setFocusedEntityKey(action.entityKey || getEntityKey(action.entity));
+          } else if (action.entityKey) {
+            setFocusedEntityKey(action.entityKey);
+          }
+          workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const msg =
+            action.label ||
+            (isEn ? "Located entity in workspace" : "已在工作区定位对应实体");
+          setWorkspaceActionNotice(msg);
+          return { ok: true, message: msg };
+        }
+        case "prefillForm": {
+          if (
+            role === "parent" &&
+            action.childStudentId &&
+            action.childStudentId !== selectedChildId
+          ) {
+            onSelectChild?.(action.childStudentId);
+          }
+          const targetTab = action.targetTab?.trim() || activeTab;
+          if (action.targetTab) {
+            onChangeTab(action.targetTab);
+          }
+          const draft: PendingWorkspaceDraft = {
+            id: action.id?.trim() || `draft_${Date.now()}`,
+            scopeKey: activeScope,
+            tab: targetTab,
+            formKey: action.targetFormKey?.trim() || "generic",
+            toolName: action.toolName,
+            sourceActionId: action.sourceActionId,
+            label: action.label,
+            values: action.draftValues ?? {},
+            createdAt: Date.now(),
+          };
+          // Strictly draft-only handoff: never executes confirmAgentActionApi automatically
+          setPendingWorkspaceDraft(draft);
+          workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const msg = isEn
+            ? `Prefilled draft in ${action.label || targetTab} (pending action not executed)`
+            : `已将草稿预填至${action.label || "主工作区"}（原待确认动作尚未执行）`;
+          setWorkspaceActionNotice(msg);
+          return { ok: true, message: msg };
+        }
+        default:
+          return { ok: false, message: tRef.current.common.actionFailed };
+      }
+    },
+    [
+      activeTab,
+      locale,
+      onChangeTab,
+      onSelectChild,
+      registerContextLayer,
+      role,
+      selectedChildId,
+      sendMessage,
+    ],
+  );
+
   const executeCardAction = useCallback(
     async (
       action: AgentResultCardAction,
@@ -971,8 +1146,13 @@ export function GlobalAgentProvider({
             }
           }
           if (tab) {
-            onChangeTab(tab);
-            return { ok: true, message: action.label };
+            return dispatchWorkspaceAction({
+              type: "navigate",
+              targetTab: tab,
+              childStudentId:
+                typeof payload.studentId === "string" ? payload.studentId.trim() : undefined,
+              label: action.label,
+            });
           }
           return { ok: false, message: tRef.current.common.actionFailed };
         }
@@ -1009,8 +1189,29 @@ export function GlobalAgentProvider({
         }
         case "prefill_form": {
           const tab = typeof payload.tab === "string" ? payload.tab.trim() : "";
-          if (tab) {
-            onChangeTab(tab);
+          const formKey = typeof payload.formKey === "string" ? payload.formKey.trim() : "";
+          const draftObj =
+            payload.draftValues &&
+            typeof payload.draftValues === "object" &&
+            !Array.isArray(payload.draftValues)
+              ? (payload.draftValues as Record<string, unknown>)
+              : undefined;
+          if (tab || formKey || draftObj) {
+            const res = await dispatchWorkspaceAction({
+              type: "prefillForm",
+              targetTab: tab || undefined,
+              targetFormKey: formKey || undefined,
+              draftValues: draftObj ?? payload,
+              label: action.label,
+            });
+            const promptDraft =
+              (typeof payload.prompt === "string" && payload.prompt.trim()) ||
+              (typeof payload.draft === "string" && payload.draft.trim()) ||
+              "";
+            if (promptDraft) {
+              setDraftInput(promptDraft);
+            }
+            return res;
           }
           const draft =
             (typeof payload.prompt === "string" && payload.prompt.trim()) ||
@@ -1030,15 +1231,15 @@ export function GlobalAgentProvider({
               : "";
           const args =
             payload.args && typeof payload.args === "object" && !Array.isArray(payload.args)
-              ? payload.args
+              ? (payload.args as Record<string, unknown>)
               : undefined;
-          const prompt =
-            explicitPrompt ||
-            (toolName
-              ? `请执行工具 ${toolName}${args ? `，参数：${JSON.stringify(args)}` : ""}。`
-              : action.label);
-          await sendMessage(prompt);
-          return { ok: true, message: action.label };
+          return dispatchWorkspaceAction({
+            type: "invokeTool",
+            toolName,
+            toolArgs: args,
+            prompt: explicitPrompt || undefined,
+            label: action.label,
+          });
         }
         case "prompt":
         default: {
@@ -1046,12 +1247,15 @@ export function GlobalAgentProvider({
             typeof payload.prompt === "string" && payload.prompt.trim()
               ? payload.prompt.trim()
               : action.label;
-          await sendMessage(prompt);
-          return { ok: true, message: action.label };
+          return dispatchWorkspaceAction({
+            type: "runPrompt",
+            prompt,
+            label: action.label,
+          });
         }
       }
     },
-    [cancelAction, confirmAction, onChangeTab, role, sendMessage],
+    [cancelAction, confirmAction, dispatchWorkspaceAction, role, sendMessage],
   );
 
   const openDrawer = useCallback(
@@ -1204,6 +1408,13 @@ export function GlobalAgentProvider({
       detachContextKey,
       restoreAllContext,
       setFocusedEntityKey,
+      dispatchWorkspaceAction,
+      registerWorkspaceActionHandler,
+      unregisterWorkspaceActionHandler,
+      pendingWorkspaceDraft,
+      consumeWorkspaceDraft,
+      workspaceActionNotice,
+      clearWorkspaceActionNotice: () => setWorkspaceActionNotice(null),
       setSharedTutorSessionId,
       notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext: () => setSocraticLaunchContext(null),
@@ -1257,6 +1468,12 @@ export function GlobalAgentProvider({
       unregisterContextLayer,
       detachContextKey,
       restoreAllContext,
+      dispatchWorkspaceAction,
+      registerWorkspaceActionHandler,
+      unregisterWorkspaceActionHandler,
+      pendingWorkspaceDraft,
+      consumeWorkspaceDraft,
+      workspaceActionNotice,
       notifyTutorSessionsUpdated,
       expandToFocusMode,
     ],

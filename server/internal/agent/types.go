@@ -190,13 +190,39 @@ type ResultCard struct {
 	AuditID           string                   `json:"auditId"`
 }
 
+// LocalizedOptionLabel provides bilingual display labels for enum options in HITL forms.
+type LocalizedOptionLabel struct {
+	Zh string `json:"zh"`
+	En string `json:"en"`
+}
+
+// WorkspacePrefillTarget describes an optional main-workspace form that can receive
+// a HITL pending action's whitelisted draft without executing the backend write.
+type WorkspacePrefillTarget struct {
+	Tab           string `json:"tab"`
+	FormKey       string `json:"formKey"`
+	LabelZh       string `json:"labelZh"`
+	LabelEn       string `json:"labelEn"`
+	SupportsDraft bool   `json:"supportsDraft,omitempty"`
+}
+
 type EditableField struct {
-	Name        string `json:"name"`
-	Label       string `json:"label"`
-	Type        string `json:"type"`
-	Required    bool   `json:"required,omitempty"`
-	Enum        []any  `json:"enum,omitempty"`
-	Description string `json:"description,omitempty"`
+	Name            string                          `json:"name"`
+	Label           string                          `json:"label"`
+	LabelEn         string                          `json:"labelEn,omitempty"`
+	Type            string                          `json:"type"`
+	Required        bool                            `json:"required,omitempty"`
+	Enum            []any                           `json:"enum,omitempty"`
+	EnumLabels      map[string]LocalizedOptionLabel `json:"enumLabels,omitempty"`
+	Description     string                          `json:"description,omitempty"`
+	Widget          string                          `json:"widget,omitempty"`
+	Group           string                          `json:"group,omitempty"`
+	Placeholder     string                          `json:"placeholder,omitempty"`
+	PlaceholderEn   string                          `json:"placeholderEn,omitempty"`
+	Min             *float64                        `json:"min,omitempty"`
+	Max             *float64                        `json:"max,omitempty"`
+	Step            *float64                        `json:"step,omitempty"`
+	ItemPlaceholder string                          `json:"itemPlaceholder,omitempty"`
 }
 
 // ServiceBundle provides direct in-process access to Go domain services and repositories.
@@ -377,10 +403,11 @@ type PendingActionItem struct {
 	Title          string          `json:"title"`
 	Summary        string          `json:"summary"`
 	ImpactSummary  string          `json:"impactSummary"`
-	ParamsSnapshot map[string]any  `json:"paramsSnapshot"`
-	EditableFields []EditableField `json:"editableFields"`
-	EditedParams   map[string]any  `json:"editedParams"`
-	IdempotencyKey string          `json:"idempotencyKey"`
+	ParamsSnapshot  map[string]any          `json:"paramsSnapshot"`
+	EditableFields  []EditableField         `json:"editableFields"`
+	EditedParams    map[string]any          `json:"editedParams"`
+	WorkspaceTarget *WorkspacePrefillTarget `json:"workspaceTarget,omitempty"`
+	IdempotencyKey  string                  `json:"idempotencyKey"`
 	Status         string          `json:"status"`
 	ExpiresAt      string          `json:"expiresAt"`
 	DecidedBy      *string         `json:"decidedBy"`

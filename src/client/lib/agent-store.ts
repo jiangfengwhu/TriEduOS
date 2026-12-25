@@ -5,10 +5,238 @@ import type {
   AgentPendingActionItem,
   AgentRunItem,
   AgentRunStepItem,
+  Locale,
   NotificationItem,
   ParentAIChatContext,
   WorkspaceRole,
 } from "../../shared/types";
+
+export type HitlFieldWidget =
+  | "text"
+  | "textarea"
+  | "number"
+  | "boolean"
+  | "select"
+  | "segmented"
+  | "date"
+  | "datetime"
+  | "tag_list"
+  | "attendance_records";
+
+export interface HitlLocalizedOptionLabel {
+  zh: string;
+  en: string;
+}
+
+export interface HitlWorkspacePrefillTarget {
+  tab: string;
+  formKey: string;
+  labelZh: string;
+  labelEn: string;
+  supportsDraft?: boolean;
+}
+
+export interface HitlEditableFieldMeta extends AgentEditableField {
+  labelEn?: string;
+  enumLabels?: Record<string, HitlLocalizedOptionLabel>;
+  widget?: HitlFieldWidget | string;
+  group?: string;
+  placeholder?: string;
+  placeholderEn?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  itemPlaceholder?: string;
+}
+
+export interface HitlAttendanceRecordDraft {
+  studentUserId: string;
+  status: "present" | "late" | "absent" | "excused";
+  noteZh?: string;
+  noteEn?: string;
+}
+
+export type HitlDraftFieldValue =
+  | string
+  | boolean
+  | string[]
+  | HitlAttendanceRecordDraft[]
+  | Record<string, unknown>;
+
+export type HitlDraftValues = Record<string, HitlDraftFieldValue>;
+
+export type HitlPendingActionWithMeta = AgentPendingActionItem & {
+  editableFields: HitlEditableFieldMeta[];
+  workspaceTarget?: HitlWorkspacePrefillTarget | null;
+};
+
+export type AgentWorkspaceActionType =
+  | "navigate"
+  | "focusEntity"
+  | "prefillForm"
+  | "runPrompt"
+  | "invokeTool";
+
+export interface AgentWorkspaceAction {
+  id?: string;
+  type: AgentWorkspaceActionType;
+  targetTab?: string;
+  targetFormKey?: string;
+  childStudentId?: string;
+  entity?: AgentFocusedEntity;
+  entityKey?: string;
+  draftValues?: Record<string, unknown>;
+  prompt?: string;
+  toolName?: string;
+  toolArgs?: Record<string, unknown>;
+  sourceActionId?: string;
+  label?: string;
+}
+
+export interface PendingWorkspaceDraft {
+  id: string;
+  scopeKey: string;
+  tab: string;
+  formKey: string;
+  toolName?: string;
+  sourceActionId?: string;
+  label?: string;
+  values: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface QueuedWorkspaceAction {
+  id: string;
+  scopeKey: string;
+  action: AgentWorkspaceAction;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export type AgentWorkspaceActionHandler = (
+  action: AgentWorkspaceAction,
+) => boolean | void | Promise<boolean | void>;
+
+export interface WorkspaceActionHandlerRegistration {
+  sourceId: string;
+  scopeKey: string;
+  targetTab?: string;
+  formKeys?: string[];
+  handler: AgentWorkspaceActionHandler;
+}
+
+export const DEFAULT_WORKSPACE_ACTION_TTL_MS = 30_000;
+
+/**
+ * Scope-isolated bidirectional workspace action bus with TTL queue.
+ * - Immediately delivers to matching mounted panel handlers.
+ * - Queues cross-Tab actions with TTL until the target panel mounts and registers.
+ * - Strictly isolates and clears queued actions whenever `scopeKey` changes
+ *   (e.g., role switch, sign-out, or parent switching `selectedChildId`).
+ */
+export class AgentWorkspaceActionBus {
+  private handlers = new Map<string, WorkspaceActionHandlerRegistration>();
+  private queue: QueuedWorkspaceAction[] = [];
+  private seq = 0;
+
+  registerHandler(registration: WorkspaceActionHandlerRegistration, now = Date.now()): number {
+    this.handlers.set(registration.sourceId, registration);
+    return this.flushForRegistration(registration, now);
+  }
+
+  unregisterHandler(sourceId: string): void {
+    this.handlers.delete(sourceId);
+  }
+
+  dispatch(
+    scopeKey: string,
+    action: AgentWorkspaceAction,
+    options?: { ttlMs?: number; now?: number },
+  ): { delivered: boolean; queuedId?: string } {
+    const now = options?.now ?? Date.now();
+    this.pruneExpired(now);
+
+    for (const reg of this.handlers.values()) {
+      if (reg.scopeKey !== scopeKey) continue;
+      if (!this.matchesRegistration(reg, action)) continue;
+      const result = reg.handler(action);
+      if (result !== false) {
+        return { delivered: true };
+      }
+    }
+
+    const ttlMs = options?.ttlMs ?? DEFAULT_WORKSPACE_ACTION_TTL_MS;
+    const queuedId = action.id?.trim() || `wsact_${now}_${++this.seq}`;
+    // Idempotently replace any existing queued entry with the same id in the same scope
+    this.queue = this.queue.filter((item) => !(item.scopeKey === scopeKey && item.id === queuedId));
+    this.queue.push({
+      id: queuedId,
+      scopeKey,
+      action: { ...action, id: queuedId },
+      createdAt: now,
+      expiresAt: now + ttlMs,
+    });
+    return { delivered: false, queuedId };
+  }
+
+  getQueuedActions(scopeKey: string, now = Date.now()): QueuedWorkspaceAction[] {
+    this.pruneExpired(now);
+    return this.queue.filter((item) => item.scopeKey === scopeKey);
+  }
+
+  clearScope(scopeKey?: string): void {
+    if (!scopeKey) {
+      this.queue = [];
+      return;
+    }
+    this.queue = this.queue.filter((item) => item.scopeKey !== scopeKey);
+  }
+
+  clearAll(): void {
+    this.handlers.clear();
+    this.queue = [];
+  }
+
+  private pruneExpired(now: number): void {
+    this.queue = this.queue.filter((item) => item.expiresAt > now);
+  }
+
+  private matchesRegistration(
+    reg: WorkspaceActionHandlerRegistration,
+    action: AgentWorkspaceAction,
+  ): boolean {
+    if (reg.targetTab && action.targetTab && reg.targetTab !== action.targetTab) {
+      return false;
+    }
+    if (
+      reg.formKeys &&
+      reg.formKeys.length > 0 &&
+      action.targetFormKey &&
+      !reg.formKeys.includes(action.targetFormKey)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  private flushForRegistration(reg: WorkspaceActionHandlerRegistration, now: number): number {
+    this.pruneExpired(now);
+    let deliveredCount = 0;
+    const remaining: QueuedWorkspaceAction[] = [];
+    for (const item of this.queue) {
+      if (item.scopeKey === reg.scopeKey && this.matchesRegistration(reg, item.action)) {
+        const result = reg.handler(item.action);
+        if (result !== false) {
+          deliveredCount++;
+          continue;
+        }
+      }
+      remaining.push(item);
+    }
+    this.queue = remaining;
+    return deliveredCount;
+  }
+}
 
 export interface AgentContextLayer {
   tabLabel?: string;
@@ -225,20 +453,275 @@ export function resolveAgentNotificationTarget(
   return target;
 }
 
+const FALLBACK_ENUM_LABELS: Record<string, HitlLocalizedOptionLabel> = {
+  all: { zh: "全员", en: "All" },
+  teachers: { zh: "教师", en: "Teachers" },
+  students: { zh: "学生", en: "Students" },
+  parents: { zh: "家长", en: "Parents" },
+  normal: { zh: "普通", en: "Normal" },
+  important: { zh: "重要", en: "Important" },
+  urgent: { zh: "紧急", en: "Urgent" },
+  homework: { zh: "课后作业", en: "Homework" },
+  quiz: { zh: "随堂测验", en: "Quiz" },
+  draft: { zh: "草稿", en: "Draft" },
+  published: { zh: "立即发布", en: "Published" },
+  closed: { zh: "已截止", en: "Closed" },
+  approved: { zh: "批准", en: "Approve" },
+  rejected: { zh: "驳回", en: "Reject" },
+  sick: { zh: "病假", en: "Sick Leave" },
+  personal: { zh: "事假", en: "Personal Leave" },
+  easy: { zh: "基础", en: "Easy" },
+  medium: { zh: "中等", en: "Medium" },
+  hard: { zh: "拔高", en: "Hard" },
+  elementary: { zh: "小学", en: "Elementary" },
+  middle: { zh: "初中", en: "Middle School" },
+  high: { zh: "高中", en: "High School" },
+  present: { zh: "出勤", en: "Present" },
+  late: { zh: "迟到", en: "Late" },
+  absent: { zh: "缺勤", en: "Absent" },
+  excused: { zh: "请假", en: "Excused" },
+  grade: { zh: "评分批改", en: "Grade" },
+  return: { zh: "打回订正", en: "Return for revision" },
+};
+
+const RATING_ENUM_LABELS: Record<string, HitlLocalizedOptionLabel> = {
+  "1": { zh: "重来", en: "Again" },
+  "2": { zh: "困难", en: "Hard" },
+  "3": { zh: "良好", en: "Good" },
+  "4": { zh: "简单", en: "Easy" },
+};
+
+const TAG_LIST_FIELD_NAMES = new Set([
+  "targetClassIds",
+  "parentIds",
+  "objectives",
+  "keyPoints",
+  "difficultPoints",
+  "knowledgePoints",
+  "studentIds",
+]);
+
+const DATE_FIELD_NAMES = new Set(["recordDate", "attendanceDate", "startDate", "endDate"]);
+const DATETIME_FIELD_NAMES = new Set(["dueAt", "publishAt"]);
+
+const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
+  create_and_save_lesson_plan: {
+    tab: "lesson-prep",
+    formKey: "lesson_plan",
+    labelZh: "备课室教案表单",
+    labelEn: "Lesson Prep Form",
+    supportsDraft: true,
+  },
+  create_class_assignment: {
+    tab: "grading",
+    formKey: "assignment",
+    labelZh: "作业发布表单",
+    labelEn: "Assignment Form",
+    supportsDraft: true,
+  },
+  publish_announcement: {
+    tab: "admin",
+    formKey: "announcement",
+    labelZh: "公告发布表单",
+    labelEn: "Announcement Form",
+    supportsDraft: true,
+  },
+  record_class_attendance: {
+    tab: "admin",
+    formKey: "attendance",
+    labelZh: "班级考勤录入",
+    labelEn: "Class Attendance Form",
+    supportsDraft: true,
+  },
+  create_parent_leave_request: {
+    tab: "attendance",
+    formKey: "leave_request",
+    labelZh: "请假申请表单",
+    labelEn: "Leave Request Form",
+    supportsDraft: true,
+  },
+  review_leave_request: {
+    tab: "admin",
+    formKey: "leave_review",
+    labelZh: "请假审批工作区",
+    labelEn: "Leave Review Panel",
+    supportsDraft: true,
+  },
+  send_home_school_message: {
+    tab: "messages",
+    formKey: "home_school_message",
+    labelZh: "家校消息草稿",
+    labelEn: "Home-School Message",
+    supportsDraft: true,
+  },
+  add_student_mistake: {
+    tab: "mistakes",
+    formKey: "student_mistake",
+    labelZh: "错题本录入",
+    labelEn: "Mistake Notebook Form",
+    supportsDraft: true,
+  },
+};
+
+export function resolveWorkspacePrefillTarget(
+  toolName: string,
+  role?: WorkspaceRole,
+  explicitTarget?: HitlWorkspacePrefillTarget | null,
+): HitlWorkspacePrefillTarget | null {
+  const candidate = explicitTarget ?? FALLBACK_WORKSPACE_TARGETS[toolName] ?? null;
+  if (!candidate || candidate.supportsDraft === false) return null;
+  if (toolName === "send_home_school_message" && role === "parent") {
+    return { ...candidate, tab: "communication" };
+  }
+  return candidate;
+}
+
+export function resolveHitlFieldWidget(field: HitlEditableFieldMeta): HitlFieldWidget {
+  const validWidgets: ReadonlySet<string> = new Set([
+    "text",
+    "textarea",
+    "number",
+    "boolean",
+    "select",
+    "segmented",
+    "date",
+    "datetime",
+    "tag_list",
+    "attendance_records",
+  ]);
+  if (field.widget && validWidgets.has(field.widget)) {
+    return field.widget as HitlFieldWidget;
+  }
+  if (field.type === "boolean") return "boolean";
+  if (field.type === "array") {
+    if (field.name === "records") return "attendance_records";
+    if (TAG_LIST_FIELD_NAMES.has(field.name)) return "tag_list";
+    return "textarea";
+  }
+  if (field.type === "object") return "textarea";
+  if (field.enum && field.enum.length > 0) {
+    return field.enum.length <= 4 ? "segmented" : "select";
+  }
+  if (DATE_FIELD_NAMES.has(field.name)) return "date";
+  if (DATETIME_FIELD_NAMES.has(field.name)) return "datetime";
+  if (field.type === "number" || field.type === "integer") return "number";
+  const lower = field.name.toLowerCase();
+  if (
+    lower.includes("body") ||
+    lower.includes("description") ||
+    lower.includes("feedback") ||
+    lower.includes("reason") ||
+    lower.includes("message") ||
+    lower.includes("note") ||
+    lower.includes("question") ||
+    lower.includes("answer")
+  ) {
+    return "textarea";
+  }
+  return "text";
+}
+
+export function resolveHitlFieldLabel(field: HitlEditableFieldMeta, locale: Locale): string {
+  if (locale === "en" && field.labelEn?.trim()) {
+    return field.labelEn.trim();
+  }
+  return field.label;
+}
+
+export function resolveHitlEnumLabel(
+  field: HitlEditableFieldMeta,
+  optionValue: unknown,
+  locale: Locale,
+): string {
+  const key = String(optionValue);
+  const fromMeta = field.enumLabels?.[key];
+  if (fromMeta) {
+    return locale === "en" ? fromMeta.en || fromMeta.zh : fromMeta.zh || fromMeta.en;
+  }
+  if (field.name === "rating" && RATING_ENUM_LABELS[key]) {
+    const lbl = RATING_ENUM_LABELS[key];
+    return locale === "en" ? lbl.en : lbl.zh;
+  }
+  const fallback = FALLBACK_ENUM_LABELS[key];
+  if (fallback) {
+    return locale === "en" ? fallback.en : fallback.zh;
+  }
+  return key;
+}
+
+function normalizeAttendanceRecord(item: unknown): HitlAttendanceRecordDraft | null {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+  const obj = item as Record<string, unknown>;
+  const studentUserId =
+    typeof obj.studentUserId === "string"
+      ? obj.studentUserId
+      : typeof obj.studentId === "string"
+        ? obj.studentId
+        : "";
+  const rawStatus = typeof obj.status === "string" ? obj.status : "present";
+  const status: HitlAttendanceRecordDraft["status"] =
+    rawStatus === "present" ||
+    rawStatus === "late" ||
+    rawStatus === "absent" ||
+    rawStatus === "excused"
+      ? rawStatus
+      : "present";
+  const noteZh = typeof obj.noteZh === "string" ? obj.noteZh : undefined;
+  const noteEn = typeof obj.noteEn === "string" ? obj.noteEn : undefined;
+  return {
+    studentUserId,
+    status,
+    ...(noteZh !== undefined ? { noteZh } : {}),
+    ...(noteEn !== undefined ? { noteEn } : {}),
+  };
+}
+
 /**
- * Builds initial string/boolean form draft values for an AgentPendingActionItem's editableFields.
+ * Builds initial typed form draft values for an AgentPendingActionItem's editableFields.
+ * Supports native string[] for tag_list, structured rows for attendance_records,
+ * booleans, and string representations for text/number/date/datetime/fallback fields.
  */
 export function buildInitialHitlDraftValues(
-  action: Pick<AgentPendingActionItem, "paramsSnapshot" | "editedParams" | "editableFields">,
-): Record<string, string | boolean> {
-  const source = action.editedParams ?? action.paramsSnapshot;
-  const draft: Record<string, string | boolean> = {};
+  action: Pick<AgentPendingActionItem, "paramsSnapshot" | "editedParams"> & {
+    editableFields: readonly HitlEditableFieldMeta[];
+  },
+): HitlDraftValues {
+  const source = action.editedParams ?? action.paramsSnapshot ?? {};
+  const draft: HitlDraftValues = {};
 
-  for (const field of action.editableFields) {
+  for (const field of action.editableFields ?? []) {
     const rawVal = source[field.name];
+    const widget = resolveHitlFieldWidget(field);
+
     if (field.type === "boolean") {
       draft[field.name] = Boolean(rawVal);
-    } else if (field.type === "array" || field.type === "object") {
+      continue;
+    }
+
+    if (widget === "tag_list" && field.type === "array") {
+      if (Array.isArray(rawVal)) {
+        draft[field.name] = rawVal
+          .map((item) => String(item ?? "").trim())
+          .filter((item) => item.length > 0);
+      } else {
+        draft[field.name] = [];
+      }
+      continue;
+    }
+
+    if (widget === "attendance_records" && field.type === "array") {
+      if (Array.isArray(rawVal)) {
+        const rows = rawVal
+          .map(normalizeAttendanceRecord)
+          .filter((r): r is HitlAttendanceRecordDraft => r !== null);
+        draft[field.name] = rows;
+      } else {
+        draft[field.name] = [];
+      }
+      continue;
+    }
+
+    if (field.type === "array" || field.type === "object") {
       draft[field.name] =
         rawVal !== undefined && rawVal !== null ? JSON.stringify(rawVal, null, 2) : "";
     } else if (rawVal !== undefined && rawVal !== null) {
@@ -252,19 +735,87 @@ export function buildInitialHitlDraftValues(
 }
 
 /**
- * Parses form draft values according to each AgentEditableField's schema type
+ * Parses typed form draft values according to each HitlEditableFieldMeta's schema type
  * and returns a clean `editedParams` payload containing only whitelisted editable fields.
+ * Remains backward-compatible with legacy JSON-string drafts for array/object fields.
  */
 export function parseHitlEditedParams(
-  editableFields: readonly AgentEditableField[],
-  draftValues: Record<string, string | boolean>,
-): { ok: true; editedParams: Record<string, unknown> } | { ok: false; fieldName: string; message: string } {
+  editableFields: readonly HitlEditableFieldMeta[],
+  draftValues: HitlDraftValues,
+):
+  | { ok: true; editedParams: Record<string, unknown> }
+  | { ok: false; fieldName: string; message: string } {
   const editedParams: Record<string, unknown> = {};
 
   for (const field of editableFields) {
     const raw = draftValues[field.name];
+    const widget = resolveHitlFieldWidget(field);
+
     if (field.type === "boolean") {
       editedParams[field.name] = Boolean(raw);
+      continue;
+    }
+
+    // Native structured array handling (tag_list & attendance_records)
+    if (field.type === "array" && Array.isArray(raw)) {
+      if (widget === "attendance_records") {
+        const cleaned: Record<string, unknown>[] = [];
+        for (let i = 0; i < raw.length; i++) {
+          const row = normalizeAttendanceRecord(raw[i]);
+          if (!row || !row.studentUserId.trim()) {
+            return {
+              ok: false,
+              fieldName: field.name,
+              message: `${field.label} 第 ${i + 1} 行缺少学生 ID`,
+            };
+          }
+          const entry: Record<string, unknown> = {
+            studentUserId: row.studentUserId.trim(),
+            status: row.status,
+          };
+          if (row.noteZh?.trim()) entry.noteZh = row.noteZh.trim();
+          if (row.noteEn?.trim()) entry.noteEn = row.noteEn.trim();
+          cleaned.push(entry);
+        }
+        if (cleaned.length === 0) {
+          if (field.required) {
+            return {
+              ok: false,
+              fieldName: field.name,
+              message: `${field.label} 至少需要包含 1 条记录`,
+            };
+          }
+          continue;
+        }
+        editedParams[field.name] = cleaned;
+        continue;
+      }
+
+      const items = raw
+        .map((item) => String(item ?? "").trim())
+        .filter((item) => item.length > 0);
+      if (items.length === 0) {
+        if (field.required) {
+          return {
+            ok: false,
+            fieldName: field.name,
+            message: `${field.label} 为必填项`,
+          };
+        }
+        continue;
+      }
+      editedParams[field.name] = items;
+      continue;
+    }
+
+    // Native object handling
+    if (
+      field.type === "object" &&
+      typeof raw === "object" &&
+      raw !== null &&
+      !Array.isArray(raw)
+    ) {
+      editedParams[field.name] = raw;
       continue;
     }
 
@@ -291,7 +842,22 @@ export function parseHitlEditedParams(
           message: `${field.label} 必须为有效数字`,
         };
       }
-      editedParams[field.name] = field.type === "integer" ? Math.round(num) : num;
+      const normalized = field.type === "integer" ? Math.round(num) : num;
+      if (typeof field.min === "number" && normalized < field.min) {
+        return {
+          ok: false,
+          fieldName: field.name,
+          message: `${field.label} 不能小于 ${field.min}`,
+        };
+      }
+      if (typeof field.max === "number" && normalized > field.max) {
+        return {
+          ok: false,
+          fieldName: field.name,
+          message: `${field.label} 不能大于 ${field.max}`,
+        };
+      }
+      editedParams[field.name] = normalized;
       continue;
     }
 
