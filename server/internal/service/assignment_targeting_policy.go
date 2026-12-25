@@ -18,6 +18,8 @@ import (
 const (
 	defaultAutoRemindInterval = 1 * time.Minute
 	defaultAutoRemindBudget   = 30 * time.Second
+	autoRemindMaxPerRun       = 100
+	autoRemindBatchSize       = 25
 )
 
 // AutoRemindRunResult summarizes a single pass of the background assignment auto-reminder loop.
@@ -39,38 +41,56 @@ func parseTargetIDsJSON(raw string) []string {
 	return dedupeTrimmedIDs(ids)
 }
 
-func isAssignmentVisibleToStudent(targetStudentIDsJSON, studentID string) bool {
-	targets := parseTargetIDsJSON(targetStudentIDsJSON)
+// targetStudentSet represents a pre-parsed set of targeted student IDs for an assignment.
+// An empty set (len == 0) indicates a whole-class assignment visible to all enrolled students.
+type targetStudentSet map[string]struct{}
+
+func parseTargetStudentIDSet(raw string) targetStudentSet {
+	targets := parseTargetIDsJSON(raw)
 	if len(targets) == 0 {
+		return nil
+	}
+	set := make(targetStudentSet, len(targets))
+	for _, tid := range targets {
+		set[tid] = struct{}{}
+	}
+	return set
+}
+
+// Contains reports whether the assignment is visible to studentID in O(1) time.
+func (s targetStudentSet) Contains(studentID string) bool {
+	if len(s) == 0 {
 		return true
 	}
 	sid := strings.TrimSpace(studentID)
 	if sid == "" {
 		return false
 	}
-	for _, tid := range targets {
-		if tid == sid {
-			return true
+	_, ok := s[sid]
+	return ok
+}
+
+// ContainsAny reports whether the assignment is visible to any student in studentIDs.
+func (s targetStudentSet) ContainsAny(studentIDs []string) bool {
+	if len(s) == 0 {
+		return true
+	}
+	for _, sid := range studentIDs {
+		if sid = strings.TrimSpace(sid); sid != "" {
+			if _, ok := s[sid]; ok {
+				return true
+			}
 		}
 	}
 	return false
 }
 
+func isAssignmentVisibleToStudent(targetStudentIDsJSON, studentID string) bool {
+	return parseTargetStudentIDSet(targetStudentIDsJSON).Contains(studentID)
+}
+
 func isAssignmentVisibleToAnyStudent(targetStudentIDsJSON string, studentIDs []string) bool {
-	targets := parseTargetIDsJSON(targetStudentIDsJSON)
-	if len(targets) == 0 {
-		return true
-	}
-	targetSet := make(map[string]struct{}, len(targets))
-	for _, tid := range targets {
-		targetSet[tid] = struct{}{}
-	}
-	for _, sid := range studentIDs {
-		if _, ok := targetSet[strings.TrimSpace(sid)]; ok {
-			return true
-		}
-	}
-	return false
+	return parseTargetStudentIDSet(targetStudentIDsJSON).ContainsAny(studentIDs)
 }
 
 func validateAndNormalizeLatePolicy(rawPolicy string, windowMinutes, deductPercent int) (string, int, int, error) {
@@ -271,66 +291,28 @@ func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.
 	return s.formatAssignmentForUser(*rec, user, subStatus), nil
 }
 
-// dispatchAssignmentReminderNotifications writes dual-channel in-app notifications
-// to both missing students (role='student') and their linked parents (role='parent' with child_student_id).
-func (s *AssignmentService) dispatchAssignmentReminderNotifications(
-	ctx context.Context,
+// buildAssignmentReminderNotifications builds dual-channel in-app notification payloads
+// for missing students (role='student') and their linked parents (role='parent' with child_student_id).
+func buildAssignmentReminderNotifications(
 	schoolID string,
 	assignmentID string,
 	titleZh string,
 	titleEn string,
 	missingStudentIDs []string,
+	studentNameByID map[string]repository.StudentDisplayName,
+	parentLinksByStudent map[string][]string,
 	isAuto bool,
-) (remindedStudents int, remindedParents int, skippedWithoutParent int) {
+) (notifs []repository.NotificationInput, remindedStudents int, remindedParents int, skippedWithoutParent int) {
 	if len(missingStudentIDs) == 0 {
-		return 0, 0, 0
+		return nil, 0, 0, 0
 	}
 	displayTitleEn := strings.TrimSpace(titleEn)
 	if displayTitleEn == "" {
 		displayTitleEn = titleZh
 	}
 
-	// Fetch linked parents and student display names in one query
-	parentLinksByStudent := make(map[string][]string, len(missingStudentIDs))
-	studentNameByID := make(map[string]struct{ zh, en string }, len(missingStudentIDs))
-
-	nameRows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT id, display_name, display_name_en FROM users WHERE id = ANY($1)`,
-		missingStudentIDs,
-	)
-	if err == nil {
-		for nameRows.Next() {
-			var uid, nzh, nen string
-			if nameRows.Scan(&uid, &nzh, &nen) == nil {
-				if strings.TrimSpace(nen) == "" {
-					nen = nzh
-				}
-				studentNameByID[uid] = struct{ zh, en string }{zh: nzh, en: nen}
-			}
-		}
-		nameRows.Close()
-	}
-
-	linkRows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT student_user_id, parent_user_id
-		 FROM parent_student_links
-		 WHERE student_user_id = ANY($1)`,
-		missingStudentIDs,
-	)
-	if err == nil {
-		for linkRows.Next() {
-			var sid, pid string
-			if linkRows.Scan(&sid, &pid) == nil {
-				parentLinksByStudent[sid] = append(parentLinksByStudent[sid], pid)
-			}
-		}
-		linkRows.Close()
-	}
-
 	aid := assignmentID
-	notifs := make([]repository.NotificationInput, 0, len(missingStudentIDs)*2)
+	notifs = make([]repository.NotificationInput, 0, len(missingStudentIDs)*2)
 	for _, sid := range missingStudentIDs {
 		studentTitleZh := "作业催交提醒：" + titleZh
 		studentTitleEn := "Assignment Reminder: " + displayTitleEn
@@ -364,21 +346,23 @@ func (s *AssignmentService) dispatchAssignmentReminderNotifications(
 			continue
 		}
 		stuName := studentNameByID[sid]
-		if stuName.zh == "" {
-			stuName.zh = "孩子"
-			stuName.en = "Your child"
+		if stuName.Zh == "" {
+			stuName.Zh = "孩子"
+			stuName.En = "Your child"
+		} else if strings.TrimSpace(stuName.En) == "" {
+			stuName.En = stuName.Zh
 		}
 		for _, pid := range parents {
 			childID := sid
-			parentTitleZh := fmt.Sprintf("作业催交提醒（%s）：%s", stuName.zh, titleZh)
-			parentTitleEn := fmt.Sprintf("Assignment Reminder (%s): %s", stuName.en, displayTitleEn)
-			parentBodyZh := fmt.Sprintf("老师提醒：%s 尚未提交作业《%s》，请协助督促按时完成。", stuName.zh, titleZh)
-			parentBodyEn := fmt.Sprintf("Reminder: %s has not yet submitted \"%s\". Please help follow up.", stuName.en, displayTitleEn)
+			parentTitleZh := fmt.Sprintf("作业催交提醒（%s）：%s", stuName.Zh, titleZh)
+			parentTitleEn := fmt.Sprintf("Assignment Reminder (%s): %s", stuName.En, displayTitleEn)
+			parentBodyZh := fmt.Sprintf("老师提醒：%s 尚未提交作业《%s》，请协助督促按时完成。", stuName.Zh, titleZh)
+			parentBodyEn := fmt.Sprintf("Reminder: %s has not yet submitted \"%s\". Please help follow up.", stuName.En, displayTitleEn)
 			if isAuto {
-				parentTitleZh = fmt.Sprintf("作业临期提醒（%s）：%s", stuName.zh, titleZh)
-				parentTitleEn = fmt.Sprintf("Upcoming Deadline (%s): %s", stuName.en, displayTitleEn)
-				parentBodyZh = fmt.Sprintf("作业《%s》即将截止，%s 尚未提交，请及时关注并提醒孩子完成。", titleZh, stuName.zh)
-				parentBodyEn = fmt.Sprintf("\"%s\" is due soon and %s has not submitted yet. Please check in.", displayTitleEn, stuName.en)
+				parentTitleZh = fmt.Sprintf("作业临期提醒（%s）：%s", stuName.Zh, titleZh)
+				parentTitleEn = fmt.Sprintf("Upcoming Deadline (%s): %s", stuName.En, displayTitleEn)
+				parentBodyZh = fmt.Sprintf("作业《%s》即将截止，%s 尚未提交，请及时关注并提醒孩子完成。", titleZh, stuName.Zh)
+				parentBodyEn = fmt.Sprintf("\"%s\" is due soon and %s has not submitted yet. Please check in.", displayTitleEn, stuName.En)
 			}
 			notifs = append(notifs, repository.NotificationInput{
 				SchoolID:       schoolID,
@@ -397,99 +381,210 @@ func (s *AssignmentService) dispatchAssignmentReminderNotifications(
 			remindedParents++
 		}
 	}
+	return notifs, remindedStudents, remindedParents, skippedWithoutParent
+}
 
+// dispatchAssignmentReminderNotifications writes dual-channel in-app notifications
+// to both missing students (role='student') and their linked parents (role='parent' with child_student_id).
+func (s *AssignmentService) dispatchAssignmentReminderNotifications(
+	ctx context.Context,
+	schoolID string,
+	assignmentID string,
+	titleZh string,
+	titleEn string,
+	missingStudentIDs []string,
+	isAuto bool,
+) (remindedStudents int, remindedParents int, skippedWithoutParent int) {
+	if len(missingStudentIDs) == 0 {
+		return 0, 0, 0
+	}
+
+	// Fetch linked parents and student display names in batch queries.
+	parentLinksByStudent := make(map[string][]string, len(missingStudentIDs))
+	studentNameByID := make(map[string]repository.StudentDisplayName, len(missingStudentIDs))
+
+	nameRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT id, display_name, display_name_en FROM users WHERE id = ANY($1)`,
+		missingStudentIDs,
+	)
+	if err == nil {
+		for nameRows.Next() {
+			var uid, nzh, nen string
+			if nameRows.Scan(&uid, &nzh, &nen) == nil {
+				if strings.TrimSpace(nen) == "" {
+					nen = nzh
+				}
+				studentNameByID[uid] = repository.StudentDisplayName{Zh: nzh, En: nen}
+			}
+		}
+		nameRows.Close()
+	}
+
+	linkRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT student_user_id, parent_user_id
+		 FROM parent_student_links
+		 WHERE student_user_id = ANY($1)`,
+		missingStudentIDs,
+	)
+	if err == nil {
+		for linkRows.Next() {
+			var sid, pid string
+			if linkRows.Scan(&sid, &pid) == nil {
+				parentLinksByStudent[sid] = append(parentLinksByStudent[sid], pid)
+			}
+		}
+		linkRows.Close()
+	}
+
+	notifs, remindedStudents, remindedParents, skippedWithoutParent := buildAssignmentReminderNotifications(
+		schoolID, assignmentID, titleZh, titleEn, missingStudentIDs, studentNameByID, parentLinksByStudent, isAuto,
+	)
 	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
 	return remindedStudents, remindedParents, skippedWithoutParent
 }
 
-// RunAutoRemindOnce scans published assignments that have entered their auto_remind_before_minutes window,
-// atomically claims each assignment via conditional UPDATE (WHERE auto_reminded_at IS NULL) to guarantee
-// concurrency/multi-instance idempotency, and sends dual-channel notifications to missing target students & parents.
+// RunAutoRemindOnce scans published assignments that have entered their auto_remind_before_minutes window
+// in transactional sub-batches using FOR UPDATE OF a SKIP LOCKED, batch-preloads enrolled/submitted students,
+// display names, and parent links, writes all dual-channel notifications in the same transaction, and marks
+// auto_reminded_at = NOW() only right before commit so failures or timeouts roll back and retry safely.
 func (s *AssignmentService) RunAutoRemindOnce(ctx context.Context) (AutoRemindRunResult, error) {
 	var res AutoRemindRunResult
-	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+	if s == nil {
 		return res, nil
 	}
-
-	type candidate struct {
-		id                   string
-		classID              string
-		schoolID             string
-		titleZh              string
-		titleEn              string
-		targetStudentIDsJSON string
-	}
-
-	rows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT a.id, a.class_id, gc.school_id, a.title_zh, a.title_en, a.target_student_ids_json
-		 FROM assignments a
-		 JOIN grades_classes gc ON gc.id = a.class_id
-		 WHERE a.status = 'published'
-		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
-		   AND a.auto_remind_before_minutes IS NOT NULL
-		   AND a.auto_remind_before_minutes > 0
-		   AND a.auto_reminded_at IS NULL
-		   AND a.due_at > NOW()
-		   AND a.due_at <= NOW() + (a.auto_remind_before_minutes * INTERVAL '1 minute')
-		 ORDER BY a.due_at ASC
-		 LIMIT 100`,
-	)
-	if err != nil {
-		return res, err
-	}
-	candidates := make([]candidate, 0)
-	for rows.Next() {
-		var c candidate
-		if rows.Scan(&c.id, &c.classID, &c.schoolID, &c.titleZh, &c.titleEn, &c.targetStudentIDsJSON) == nil {
-			candidates = append(candidates, c)
+	runTx := s.autoRemindTxRunner
+	if runTx == nil {
+		if s.repo == nil || s.repo.Pool() == nil {
+			return res, nil
 		}
+		runTx = s.repo.RunAutoRemindTx
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return res, err
-	}
-	res.ScannedAssignments = len(candidates)
 
-	for _, c := range candidates {
-		// Atomic conditional claim guarantees at-most-once execution across concurrent workers/instances.
-		tag, err := s.repo.Pool().Exec(
-			ctx,
-			`UPDATE assignments
-			 SET auto_reminded_at = NOW()
-			 WHERE id = $1 AND auto_reminded_at IS NULL`,
-			c.id,
-		)
-		if err != nil || tag.RowsAffected() != 1 {
-			continue
+	for res.ScannedAssignments < autoRemindMaxPerRun {
+		if err := ctx.Err(); err != nil {
+			return res, err
 		}
-		res.ClaimedAssignments++
+		limit := min(autoRemindBatchSize, autoRemindMaxPerRun-res.ScannedAssignments)
+		var batchScanned, batchClaimed, batchRemStu, batchRemPar int
 
-		missingRows, err := s.repo.Pool().Query(
-			ctx,
-			`SELECT ce.student_user_id
-			 FROM class_enrollments ce
-			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = ce.student_user_id
-			 WHERE ce.class_id = $2 AND (s.id IS NULL OR s.status IN ('pending', 'returned'))`,
-			c.id, c.classID,
-		)
-		if err != nil {
-			continue
-		}
-		missingIDs := make([]string, 0)
-		for missingRows.Next() {
-			var sid string
-			if missingRows.Scan(&sid) == nil && isAssignmentVisibleToStudent(c.targetStudentIDsJSON, sid) {
-				missingIDs = append(missingIDs, sid)
+		err := runTx(ctx, func(tx repository.AutoRemindTx) error {
+			candidates, err := tx.LockAutoRemindCandidates(ctx, limit)
+			if err != nil {
+				return err
 			}
-		}
-		missingRows.Close()
+			batchScanned = len(candidates)
+			if len(candidates) == 0 {
+				return nil
+			}
 
-		remStu, remPar, _ := s.dispatchAssignmentReminderNotifications(
-			ctx, c.schoolID, c.id, c.titleZh, c.titleEn, missingIDs, true,
-		)
-		res.RemindedStudents += remStu
-		res.RemindedParents += remPar
+			assignmentIDs := make([]string, len(candidates))
+			classIDSet := make(map[string]struct{}, len(candidates))
+			classIDs := make([]string, 0, len(candidates))
+			for i, c := range candidates {
+				assignmentIDs[i] = c.ID
+				if _, exists := classIDSet[c.ClassID]; !exists {
+					classIDSet[c.ClassID] = struct{}{}
+					classIDs = append(classIDs, c.ClassID)
+				}
+			}
+
+			enrolledByClass, err := tx.ListEnrolledStudentsByClassIDs(ctx, classIDs)
+			if err != nil {
+				return err
+			}
+			submittedByAssign, err := tx.ListSubmittedStudentsByAssignmentIDs(ctx, assignmentIDs)
+			if err != nil {
+				return err
+			}
+
+			missingByAssign := make([][]string, len(candidates))
+			missingStudentSet := make(map[string]struct{})
+			allMissingStudentIDs := make([]string, 0)
+			for i, c := range candidates {
+				targetSet := parseTargetStudentIDSet(c.TargetStudentIDsJSON)
+				submittedSet := submittedByAssign[c.ID]
+				enrolled := enrolledByClass[c.ClassID]
+				if len(enrolled) == 0 {
+					continue
+				}
+				seenInAssign := make(map[string]struct{}, len(enrolled))
+				missing := make([]string, 0, len(enrolled))
+				for _, sid := range enrolled {
+					if _, dup := seenInAssign[sid]; dup {
+						continue
+					}
+					if _, done := submittedSet[sid]; done {
+						continue
+					}
+					if !targetSet.Contains(sid) {
+						continue
+					}
+					seenInAssign[sid] = struct{}{}
+					missing = append(missing, sid)
+					if _, exists := missingStudentSet[sid]; !exists {
+						missingStudentSet[sid] = struct{}{}
+						allMissingStudentIDs = append(allMissingStudentIDs, sid)
+					}
+				}
+				missingByAssign[i] = missing
+			}
+
+			var (
+				studentNameByID      map[string]repository.StudentDisplayName
+				parentLinksByStudent map[string][]string
+			)
+			if len(allMissingStudentIDs) > 0 {
+				studentNameByID, err = tx.ListStudentDisplayNames(ctx, allMissingStudentIDs)
+				if err != nil {
+					return err
+				}
+				parentLinksByStudent, err = tx.ListParentLinksByStudentIDs(ctx, allMissingStudentIDs)
+				if err != nil {
+					return err
+				}
+			}
+
+			allNotifs := make([]repository.NotificationInput, 0, len(allMissingStudentIDs)*2)
+			for i, c := range candidates {
+				missing := missingByAssign[i]
+				if len(missing) == 0 {
+					continue
+				}
+				notifs, remStu, remPar, _ := buildAssignmentReminderNotifications(
+					c.SchoolID, c.ID, c.TitleZh, c.TitleEn, missing, studentNameByID, parentLinksByStudent, true,
+				)
+				allNotifs = append(allNotifs, notifs...)
+				batchRemStu += remStu
+				batchRemPar += remPar
+			}
+
+			if len(allNotifs) > 0 {
+				if err := tx.DispatchNotifications(ctx, allNotifs); err != nil {
+					return err
+				}
+			}
+
+			marked, err := tx.MarkAssignmentsAutoReminded(ctx, assignmentIDs)
+			if err != nil {
+				return err
+			}
+			batchClaimed = int(marked)
+			return nil
+		})
+		if err != nil {
+			return res, err
+		}
+
+		res.ScannedAssignments += batchScanned
+		res.ClaimedAssignments += batchClaimed
+		res.RemindedStudents += batchRemStu
+		res.RemindedParents += batchRemPar
+
+		if batchScanned < limit {
+			break
+		}
 	}
 
 	if res.ClaimedAssignments > 0 {
