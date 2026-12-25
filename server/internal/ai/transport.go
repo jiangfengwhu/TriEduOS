@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 const (
@@ -330,7 +332,7 @@ func consumeSSEStream(
 		}
 	}
 
-	go func() {
+	observability.SafeGo(ctx, "ai_sse_scanner", nil, func() {
 		defer close(lineCh)
 		scanner := bufio.NewScanner(r)
 		scanner.Buffer(make([]byte, 0, sseScannerInitBufBytes), sseScannerMaxBufBytes)
@@ -345,7 +347,7 @@ func consumeSSEStream(
 		case lineCh <- scanLine{ok: false, err: scanner.Err()}:
 		case <-stopScan:
 		}
-	}()
+	})
 
 	defer func() {
 		close(stopScan)

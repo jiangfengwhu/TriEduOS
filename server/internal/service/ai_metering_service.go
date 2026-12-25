@@ -10,6 +10,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -39,7 +40,7 @@ func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
 		stopCh: make(chan struct{}),
 		doneCh: make(chan struct{}),
 	}
-	go svc.worker()
+	observability.SafeGo(context.Background(), "ai_metering_worker", nil, svc.worker)
 	return svc
 }
 
@@ -72,7 +73,7 @@ func (s *AIMeteringService) persistEvent(ev ai.UsageEvent) {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultMeteringWriteTimeout)
 	defer cancel()
 	if err := s.store.RecordUsageEvent(ctx, ev); err != nil {
-		slog.Warn("ai_metering_persist_failed",
+		slog.WarnContext(ctx, "ai_metering_persist_failed",
 			slog.String("school_id", ev.SchoolID),
 			slog.String("endpoint", ev.Endpoint),
 			slog.String("provider", string(ev.Provider)),
@@ -84,7 +85,7 @@ func (s *AIMeteringService) persistEvent(ev ai.UsageEvent) {
 // UsageHook returns an ai.UsageHook suitable for ai.Registry.SetUsageHook.
 // It enqueues events asynchronously without ever blocking or failing the main AI response.
 func (s *AIMeteringService) UsageHook() ai.UsageHook {
-	return func(_ context.Context, ev ai.UsageEvent) {
+	return func(ctx context.Context, ev ai.UsageEvent) {
 		if s == nil || s.store == nil {
 			return
 		}
@@ -97,7 +98,7 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 		select {
 		case s.queue <- ev:
 		default:
-			slog.Warn("ai_metering_queue_full_dropped",
+			slog.WarnContext(ctx, "ai_metering_queue_full_dropped",
 				slog.String("school_id", ev.SchoolID),
 				slog.String("endpoint", ev.Endpoint),
 				slog.String("provider", string(ev.Provider)),
@@ -196,7 +197,7 @@ func (s *AIMeteringService) ListQuotaPolicies(
 	}
 	todayTokens, err := s.store.GetDailyPlatformTokens(ctx, schoolID, "*", s.now())
 	if err != nil {
-		slog.Warn("ai_quota_today_usage_lookup_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
+		slog.WarnContext(ctx, "ai_quota_today_usage_lookup_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
 	}
 	return &QuotaPoliciesResponse{
 		SchoolID:            schoolID,

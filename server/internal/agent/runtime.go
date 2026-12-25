@@ -30,10 +30,11 @@ type activeRunCancel struct {
 // RuntimeService manages persistent Agent sessions, Go-native background goroutine runs,
 // HITL pending actions, audit logs, and graceful shutdown.
 type RuntimeService struct {
-	repo         *runtimeRepo
-	aiRegistry   *ai.Registry
-	toolRegistry *ToolRegistry
-	services     *ServiceBundle
+	repo          *runtimeRepo
+	aiRegistry    *ai.Registry
+	toolRegistry  *ToolRegistry
+	services      *ServiceBundle
+	errorRecorder observability.ErrorRecorder
 
 	baseCtx    context.Context
 	cancelBase context.CancelFunc
@@ -85,6 +86,27 @@ func NewRuntimeService(
 		maxUserRuns:      DefaultMaxUserConcurrentRuns,
 		activeUserRuns:   make(map[string]int),
 	}
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for persisting
+// background Agent run panics and execution failures into the error aggregation store.
+func (s *RuntimeService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.errorRecorder = recorder
+	s.mu.Unlock()
+}
+
+func (s *RuntimeService) getErrorRecorder() observability.ErrorRecorder {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	rec := s.errorRecorder
+	s.mu.Unlock()
+	return rec
 }
 
 // SetMaxConcurrentRuns configures the bounded global concurrency limit for background ScheduleRun workers.
@@ -407,11 +429,29 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 					slog.String("panic", redactedPanic),
 					slog.String("stack", redactedStack),
 				)
+				if recorder := s.getErrorRecorder(); recorder != nil {
+					recorder.RecordBackendError(runCtx, observability.ServerErrorRecord{
+						SchoolID:       userCopy.SchoolID,
+						RequestID:      opts.RequestID,
+						ErrorType:      "AgentBackgroundPanic",
+						Message:        redactedPanic,
+						Stack:          redactedStack,
+						Route:          "/api/agent/runs",
+						Role:           userCopy.Role,
+						ReleaseVersion: observability.CurrentReleaseVersion(),
+						Metadata: map[string]any{
+							"run_id":    runID,
+							"school_id": userCopy.SchoolID,
+							"provider":  string(opts.Provider),
+						},
+					})
+				}
 				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%s", redactedPanic))
 			}
 		}()
 
 		if _, err := s.ExecuteRun(runCtx, runID, &userCopy, opts); err != nil {
+			redactedErr := observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)
 			slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_failed",
 				slog.String("request_id", opts.RequestID),
 				slog.String("trace_id", opts.RequestID),
@@ -419,8 +459,24 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 				slog.String("user_role", userCopy.Role),
 				slog.String("school_id", userCopy.SchoolID),
 				slog.String("provider", string(opts.Provider)),
-				slog.String("error", observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)),
+				slog.String("error", redactedErr),
 			)
+			if recorder := s.getErrorRecorder(); recorder != nil {
+				recorder.RecordBackendError(runCtx, observability.ServerErrorRecord{
+					SchoolID:       userCopy.SchoolID,
+					RequestID:      opts.RequestID,
+					ErrorType:      "AgentBackgroundRunFailed",
+					Message:        redactedErr,
+					Route:          "/api/agent/runs",
+					Role:           userCopy.Role,
+					ReleaseVersion: observability.CurrentReleaseVersion(),
+					Metadata: map[string]any{
+						"run_id":    runID,
+						"school_id": userCopy.SchoolID,
+						"provider":  string(opts.Provider),
+					},
+				})
+			}
 		}
 	}()
 }

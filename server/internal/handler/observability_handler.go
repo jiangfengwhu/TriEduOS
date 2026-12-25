@@ -97,14 +97,17 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	}
 
 	role := "anonymous"
+	schoolID := ""
 	if user := h.currentUser(c); user != nil {
 		role = user.Role
+		schoolID = strings.TrimSpace(user.SchoolID)
 	}
 
 	res, err := h.svc.IngestClientErrors(
 		c.Request.Context(),
 		clientIP,
 		role,
+		schoolID,
 		observability.RequestIDFromGin(c),
 		events,
 	)
@@ -119,7 +122,25 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	c.JSON(http.StatusAccepted, res)
 }
 
+func (h *ObservabilityHandler) requireAdminSchoolID(c *gin.Context) (string, bool) {
+	user := h.currentUser(c)
+	if user == nil || user.Role != "admin" {
+		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Only school administrators can access observability diagnostics"))
+		return "", false
+	}
+	schoolID := strings.TrimSpace(user.SchoolID)
+	if schoolID == "" {
+		h.writeError(c, apierror.Forbidden("FORBIDDEN", "Administrator school scope is required"))
+		return "", false
+	}
+	return schoolID, true
+}
+
 func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
+	schoolID, ok := h.requireAdminSchoolID(c)
+	if !ok {
+		return
+	}
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
 	if err != nil {
 		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"))
@@ -132,6 +153,7 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 	}
 
 	filter := repository.ErrorGroupFilter{
+		SchoolID:       schoolID,
 		Source:         strings.TrimSpace(c.Query("source")),
 		ReleaseVersion: strings.TrimSpace(c.Query("releaseVersion")),
 		Route:          strings.TrimSpace(c.Query("route")),
@@ -153,13 +175,21 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 }
 
 func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
+	schoolID, ok := h.requireAdminSchoolID(c)
+	if !ok {
+		return
+	}
 	groupID := strings.TrimSpace(c.Param("groupId"))
 	limit := parseQueryIntBounded(c.Query("limit"), 20, 1, 100)
-	detail, err := h.svc.GetErrorGroupDetail(c.Request.Context(), groupID, limit)
+	detail, err := h.svc.GetErrorGroupDetail(c.Request.Context(), schoolID, groupID, limit)
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
+	schoolID, ok := h.requireAdminSchoolID(c)
+	if !ok {
+		return
+	}
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
 	if err != nil {
 		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"))
@@ -172,6 +202,7 @@ func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 	}
 
 	filter := repository.ErrorEventFilter{
+		SchoolID:       schoolID,
 		RequestID:      strings.TrimSpace(c.Query("requestId")),
 		GroupID:        strings.TrimSpace(c.Query("groupId")),
 		Source:         strings.TrimSpace(c.Query("source")),

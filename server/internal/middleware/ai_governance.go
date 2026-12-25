@@ -140,7 +140,7 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			p, err := g.quotaProvider.GetEffectiveQuotaPolicy(qCtx, schoolID, role)
 			cancel()
 			if err != nil {
-				slog.Warn("ai_quota_policy_lookup_failed",
+				slog.WarnContext(c.Request.Context(), "ai_quota_policy_lookup_failed",
 					slog.String("school_id", schoolID),
 					slog.String("role", role),
 					slog.String("error", err.Error()),
@@ -188,7 +188,7 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			usedTokens, err := g.quotaProvider.GetDailyPlatformTokens(qCtx, schoolID, policy.Role, g.now())
 			cancel()
 			if err != nil {
-				slog.Warn("ai_daily_usage_lookup_failed",
+				slog.WarnContext(c.Request.Context(), "ai_daily_usage_lookup_failed",
 					slog.String("school_id", schoolID),
 					slog.String("error", err.Error()),
 				)

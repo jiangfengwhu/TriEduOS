@@ -40,6 +40,8 @@ const (
 	DefaultObsEventRetentionDays  = 30
 	DefaultObsGroupRetentionDays  = 90
 	DefaultObsCleanupInterval     = 6 * time.Hour
+	DefaultObsCleanupBatchSize    = 500
+	DefaultObsCleanupBudget       = 30 * time.Second
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -115,6 +117,8 @@ type Config struct {
 	ObsEventRetentionDays int
 	ObsGroupRetentionDays int
 	ObsCleanupInterval    time.Duration
+	ObsCleanupBatchSize   int
+	ObsCleanupBudget      time.Duration
 	AI                    AIConfig
 	Mail                  MailConfig
 }
@@ -197,6 +201,8 @@ func Load() Config {
 	obsEventRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_EVENT_RETENTION_DAYS"), int32(DefaultObsEventRetentionDays)))
 	obsGroupRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_GROUP_RETENTION_DAYS"), int32(DefaultObsGroupRetentionDays)))
 	obsCleanupInterval := parsePositiveDuration(os.Getenv("OBS_CLEANUP_INTERVAL"), DefaultObsCleanupInterval)
+	obsCleanupBatchSize := int(parsePositiveInt32(os.Getenv("OBS_CLEANUP_BATCH_SIZE"), int32(DefaultObsCleanupBatchSize)))
+	obsCleanupBudget := parsePositiveDuration(os.Getenv("OBS_CLEANUP_BUDGET"), DefaultObsCleanupBudget)
 
 	return Config{
 		ListenAddr:            listenAddr,
@@ -221,9 +227,23 @@ func Load() Config {
 		ObsEventRetentionDays: obsEventRetentionDays,
 		ObsGroupRetentionDays: obsGroupRetentionDays,
 		ObsCleanupInterval:    obsCleanupInterval,
+		ObsCleanupBatchSize:   obsCleanupBatchSize,
+		ObsCleanupBudget:      obsCleanupBudget,
 		AI:                    aiCfg,
 		Mail:                  mailCfg,
 	}
+}
+
+// EffectiveTrustedProxies returns the configured trusted proxy CIDRs/IPs and whether
+// TRUSTED_PROXIES was explicitly configured. When unset, it falls back to loopback proxies
+// (127.0.0.1, ::1) so bare-metal Nginx reverse proxy headers remain effective.
+func (c Config) EffectiveTrustedProxies() (proxies []string, explicit bool) {
+	if len(c.TrustedProxies) > 0 {
+		out := make([]string, len(c.TrustedProxies))
+		copy(out, c.TrustedProxies)
+		return out, true
+	}
+	return []string{"127.0.0.1", "::1"}, false
 }
 
 // ResetPasswordBaseURL returns the normalized site base URL used for password reset links.

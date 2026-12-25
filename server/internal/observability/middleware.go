@@ -15,6 +15,7 @@ import (
 
 // ServerErrorRecord is a normalized backend error/panic payload passed to an optional ErrorRecorder.
 type ServerErrorRecord struct {
+	SchoolID       string
 	RequestID      string
 	ErrorType      string
 	Message        string
@@ -155,13 +156,15 @@ func RecoveryMiddleware(isProduction bool, recorder ErrorRecorder) gin.HandlerFu
 
 			if recorder != nil {
 				recorder.RecordBackendError(ctx, ServerErrorRecord{
-					RequestID:  reqID,
-					ErrorType:  "HTTPPanic",
-					Message:    panicMsg,
-					Stack:      stack,
-					Route:      route,
-					Role:       userRole,
-					HTTPStatus: http.StatusInternalServerError,
+					SchoolID:       schoolID,
+					RequestID:      reqID,
+					ErrorType:      "HTTPPanic",
+					Message:        panicMsg,
+					Stack:          stack,
+					Route:          route,
+					Role:           userRole,
+					HTTPStatus:     http.StatusInternalServerError,
+					ReleaseVersion: CurrentReleaseVersion(),
 					Metadata: map[string]any{
 						"method": method,
 					},

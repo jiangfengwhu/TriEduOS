@@ -155,7 +155,7 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 
 	role, spoofed := ResolveAuthoritativeChatRole(authUser, req.Role)
 	if spoofed {
-		logGuardrailAudit(uidStr, role, SafetyCategoryRoleSpoof, "override_role", "client_role_ignored")
+		logGuardrailAudit(ctx, uidStr, role, SafetyCategoryRoleSpoof, "override_role", "client_role_ignored")
 	}
 
 	locale := "zh-CN"
@@ -167,7 +167,7 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	// predictable guardrail prefixes so clients cannot spoof or short-circuit guardrails.
 	messages, strippedSys, strippedPrefix := SanitizeClientChatMessages(req.Messages)
 	if strippedSys > 0 || strippedPrefix > 0 {
-		logGuardrailAudit(uidStr, role, SafetyCategorySystemStrip, "strip_client_system", fmt.Sprintf("system=%d,prefix=%d", strippedSys, strippedPrefix))
+		logGuardrailAudit(ctx, uidStr, role, SafetyCategorySystemStrip, "strip_client_system", fmt.Sprintf("system=%d,prefix=%d", strippedSys, strippedPrefix))
 	}
 	if len(messages) == 0 {
 		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must contain at least one user or assistant message")
@@ -188,7 +188,7 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	if lastUser != "" {
 		safety := EvaluateMinorSafetyInput(lastUser, role, locale)
 		if safety.Blocked {
-			logGuardrailAudit(uidStr, role, safety.Category, "short_circuit_chat_input", safety.RuleName)
+			logGuardrailAudit(ctx, uidStr, role, safety.Category, "short_circuit_chat_input", safety.RuleName)
 			req.Role = role
 			req.Locale = locale
 			req.Messages = messages
@@ -338,7 +338,7 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 		resp.Reply = prep.PIISanitizer.Restore(resp.Reply)
 	}
 	if safety := EvaluateMinorSafetyOutput(resp.Reply, prep.Role, prep.Locale); safety.Blocked {
-		logGuardrailAudit(derefStr(prep.UserID), prep.Role, safety.Category, "block_chat_output", safety.RuleName)
+		logGuardrailAudit(ctx, derefStr(prep.UserID), prep.Role, safety.Category, "block_chat_output", safety.RuleName)
 		resp.Reply = safety.SafeResponse
 	} else if prep.Role == "student" {
 		soc := GuardSocraticOutput(resp.Reply, SocraticGuardOptions{
@@ -508,7 +508,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	pii := NewPIISanitizer()
 	pii.RegisterStudentName(stuName, subCtx.StudentName, subCtx.StudentNameEn)
 	if DetectPromptInjection(subCtx.Content) {
-		logGuardrailAudit(user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
+		logGuardrailAudit(ctx, user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
 	}
 	safeSubmission := pii.Mask(WrapUntrustedStudentSubmission(subCtx.Content, locale))
 	maskedStudentName := pii.Mask(stuName)
@@ -1012,7 +1012,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 
 	// Pre-flight minor safety & psychological crisis check (short-circuits before external LLM).
 	if safety := EvaluateMinorSafetyInput(content, "student", locale); safety.Blocked {
-		logGuardrailAudit(student.ID, "student", safety.Category, "short_circuit_tutor_input", safety.RuleName)
+		logGuardrailAudit(ctx, student.ID, "student", safety.Category, "short_circuit_tutor_input", safety.RuleName)
 		return &PreparedTutorTurn{
 			SessionID:     sessionID,
 			Content:       content,
@@ -1126,7 +1126,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		reply = turn.PIISanitizer.Restore(reply)
 	}
 	if safety := EvaluateMinorSafetyOutput(reply, "student", turn.Locale); safety.Blocked {
-		logGuardrailAudit(student.ID, "student", safety.Category, "block_tutor_output", safety.RuleName)
+		logGuardrailAudit(ctx, student.ID, "student", safety.Category, "block_tutor_output", safety.RuleName)
 		reply = safety.SafeResponse
 	} else {
 		soc := GuardSocraticOutput(reply, SocraticGuardOptions{
@@ -1430,7 +1430,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	} else {
 		usedAI := false
 		if DetectPromptInjection(studentAns) {
-			logGuardrailAudit(student.ID, "student", SafetyCategoryInjection, "fallback_subjective_grading", practiceID)
+			logGuardrailAudit(ctx, student.ID, "student", SafetyCategoryInjection, "fallback_subjective_grading", practiceID)
 		} else if s.registry != nil && studentAns != "" {
 			gradeLocale := in.Locale
 			if gradeLocale != "en" {
@@ -1457,7 +1457,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 					feedback = pii.Restore(aiGraded.Feedback)
 					usedAI = true
 				} else {
-					logGuardrailAudit(student.ID, "student", SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", practiceID)
+					logGuardrailAudit(ctx, student.ID, "student", SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", practiceID)
 				}
 			}
 		}

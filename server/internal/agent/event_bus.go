@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"context"
 	"sync"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 const (
@@ -63,7 +66,7 @@ func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool) *de
 	} else {
 		s.streamOut = make(chan RunDeltaStreamEvent, bufSize)
 	}
-	go s.pump()
+	observability.SafeGo(context.Background(), "agent_delta_pump", nil, s.pump)
 	return s
 }
 

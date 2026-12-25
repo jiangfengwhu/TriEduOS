@@ -61,8 +61,17 @@ jobs:
       - name: Cross-compile static Linux amd64 Go binary
         run: |
           mkdir -p dist
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ] && [ -n "${GITHUB_REF_NAME:-}" ]; then
+            RELEASE_VERSION="${GITHUB_REF_NAME}"
+          else
+            RELEASE_VERSION="${GITHUB_SHA:-dev}"
+            RELEASE_VERSION="${RELEASE_VERSION:0:12}"
+          fi
+          echo "Building trieduos-server with ReleaseVersion=${RELEASE_VERSION}"
           cd server
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/trieduos-server ./cmd/server
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
+            -ldflags="-s -w -X github.com/jiangfengwhu/TriEduOS/server/internal/observability.BuildVersion=${RELEASE_VERSION}" \
+            -o ../dist/trieduos-server ./cmd/server
           ls -lh ../dist/trieduos-server
 
       - name: Upload bare-metal release bundle
@@ -161,21 +170,21 @@ jobs:
 
           # 确保物理机目标与暂存目录存在（先同步至 staging，由 deploy.sh 备份旧版本后再原子切换）
           ssh ${SSH_OPTS} "${TARGET}" \
-            "mkdir -p /opt/trieduos/staging/dist/client /opt/trieduos/dist/client /opt/trieduos/migrations /opt/trieduos/deploy/baremetal /opt/trieduos/backups"
+            "mkdir -p /opt/trieduos/staging/dist/client /opt/trieduos/staging/migrations /opt/trieduos/dist/client /opt/trieduos/migrations /opt/trieduos/deploy/baremetal /opt/trieduos/backups"
 
-          # 同步前端静态产物到 staging、PostgreSQL 迁移脚本、部署脚本与预编译二进制
+          # 同步前端静态产物、PostgreSQL 迁移脚本、部署脚本与预编译二进制到 staging
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
             release-bundle/dist/client/ "${TARGET}:/opt/trieduos/staging/dist/client/"
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
-            release-bundle/server/migrations/ "${TARGET}:/opt/trieduos/migrations/"
+            release-bundle/server/migrations/ "${TARGET}:/opt/trieduos/staging/migrations/"
           rsync -az --delete -e "ssh ${SSH_OPTS}" \
             release-bundle/deploy/baremetal/ "${TARGET}:/opt/trieduos/deploy/baremetal/"
           rsync -az -e "ssh ${SSH_OPTS}" \
             release-bundle/dist/trieduos-server "${TARGET}:/opt/trieduos/staging/trieduos-server"
 
-          # 远端自动备份上一版本至 /opt/trieduos/backups/prev/，原子切换二进制与 dist/client，重启 systemd 并校验 /api/health
+          # 远端自动备份上一版本至 /opt/trieduos/backups/prev/，原子切换二进制、dist/client 与 migrations，重启 systemd 并校验 /api/health
           ssh ${SSH_OPTS} "${TARGET}" \
-            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client"
+            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations"
 
       - name: Post-Deploy Live Tri-Role Smoke
         id: post_deploy_smoke

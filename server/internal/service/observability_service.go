@@ -16,11 +16,17 @@ import (
 )
 
 const (
-	defaultObsQueueSize          = 256
-	defaultObsWriteTimeout       = 2 * time.Second
-	defaultObsEventRetentionDays = 30
-	defaultObsGroupRetentionDays = 90
-	defaultObsCleanupBatchSize   = 500
+	defaultObsQueueSize           = 256
+	defaultObsWriteTimeout        = 2 * time.Second
+	defaultObsEventRetentionDays  = 30
+	defaultObsGroupRetentionDays  = 90
+	defaultObsCleanupBatchSize    = 500
+	defaultObsCleanupBudget       = 30 * time.Second
+	defaultObsSamplingWindow      = 1 * time.Minute
+	defaultObsSamplingBurst       = 5
+	defaultObsSamplingInterval    = 10
+	defaultObsSamplingMaxPerWin   = 20
+	defaultObsSamplerMaxKeys      = 10000
 )
 
 var (
@@ -57,14 +63,109 @@ type ErrorGroupDetailResponse struct {
 	Events []repository.ObservabilityErrorEvent `json:"events"`
 }
 
+type sampleWindowState struct {
+	windowStart time.Time
+	seen        int
+	sampled     int
+}
+
+type eventSampler struct {
+	mu           sync.Mutex
+	window       time.Duration
+	burst        int
+	interval     int
+	maxPerWindow int
+	maxKeys      int
+	entries      map[string]*sampleWindowState
+	lastSweep    time.Time
+}
+
+func newEventSampler(window time.Duration, burst, interval, maxPerWindow int) *eventSampler {
+	if window <= 0 {
+		window = defaultObsSamplingWindow
+	}
+	if burst <= 0 {
+		burst = defaultObsSamplingBurst
+	}
+	if interval <= 0 {
+		interval = defaultObsSamplingInterval
+	}
+	if maxPerWindow <= 0 {
+		maxPerWindow = defaultObsSamplingMaxPerWin
+	}
+	if maxPerWindow < burst {
+		maxPerWindow = burst
+	}
+	return &eventSampler{
+		window:       window,
+		burst:        burst,
+		interval:     interval,
+		maxPerWindow: maxPerWindow,
+		maxKeys:      defaultObsSamplerMaxKeys,
+		entries:      make(map[string]*sampleWindowState),
+	}
+}
+
+// ShouldSample returns true if this occurrence should persist a full event row in
+// observability_error_events. Non-sampled occurrences still increment group occurrence_count.
+func (es *eventSampler) ShouldSample(key string, now time.Time) bool {
+	if es == nil || key == "" {
+		return true
+	}
+	es.mu.Lock()
+	defer es.mu.Unlock()
+
+	if now.Sub(es.lastSweep) >= es.window || len(es.entries) >= es.maxKeys {
+		for k, st := range es.entries {
+			if now.Sub(st.windowStart) >= es.window {
+				delete(es.entries, k)
+			}
+		}
+		es.lastSweep = now
+	}
+
+	st, ok := es.entries[key]
+	if !ok || now.Sub(st.windowStart) >= es.window {
+		if !ok && len(es.entries) >= es.maxKeys {
+			// Hard cap: skip storing new sampler state and sample conservatively (avoid unbounded map growth)
+			return false
+		}
+		st = &sampleWindowState{
+			windowStart: now,
+			seen:        1,
+			sampled:     1,
+		}
+		es.entries[key] = st
+		return true
+	}
+
+	st.seen++
+	if st.sampled >= es.maxPerWindow {
+		return false
+	}
+	if st.seen <= es.burst {
+		st.sampled++
+		return true
+	}
+	if (st.seen-es.burst)%es.interval == 0 {
+		st.sampled++
+		return true
+	}
+	return false
+}
+
 // ObservabilityService coordinates error redaction, fingerprinting, rate limiting,
-// async backend error recording, admin diagnostic queries, and scheduled TTL cleanup.
+// adaptive event sampling, async backend error recording, school-isolated admin diagnostic queries,
+// and scheduled TTL cleanup.
 type ObservabilityService struct {
 	store              repository.ObservabilityStore
 	ipLimiter          *observability.RateLimiter
 	fingerprintLimiter *observability.RateLimiter
+	sampler            *eventSampler
 	eventRetentionDays int
 	groupRetentionDays int
+	cleanupBatchSize   int
+	cleanupBudget      time.Duration
 	now                func() time.Time
 
 	backendCh chan repository.RecordErrorInput
@@ -74,10 +175,16 @@ type ObservabilityService struct {
 }
 
 type ObservabilityOptions struct {
-	EventRetentionDays int
-	GroupRetentionDays int
-	IPPerMinute        int
-	FPPerMinute        int
+	EventRetentionDays   int
+	GroupRetentionDays   int
+	CleanupBatchSize     int
+	CleanupBudget        time.Duration
+	IPPerMinute          int
+	FPPerMinute          int
+	SamplingWindow       time.Duration
+	SamplingBurst        int
+	SamplingInterval     int
+	SamplingMaxPerWindow int
 }
 
 func NewObservabilityService(store repository.ObservabilityStore, opts ObservabilityOptions) *ObservabilityService {
@@ -88,6 +195,14 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	groupDays := opts.GroupRetentionDays
 	if groupDays <= 0 {
 		groupDays = defaultObsGroupRetentionDays
+	}
+	cleanupBatch := opts.CleanupBatchSize
+	if cleanupBatch <= 0 {
+		cleanupBatch = defaultObsCleanupBatchSize
+	}
+	cleanupBudget := opts.CleanupBudget
+	if cleanupBudget <= 0 {
+		cleanupBudget = defaultObsCleanupBudget
 	}
 	ipPerMin := opts.IPPerMinute
 	if ipPerMin <= 0 {
@@ -102,8 +217,11 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 		store:              store,
 		ipLimiter:          observability.NewRateLimiter(ipPerMin, ipPerMin),
 		fingerprintLimiter: observability.NewRateLimiter(fpPerMin, fpPerMin),
+		sampler:            newEventSampler(opts.SamplingWindow, opts.SamplingBurst, opts.SamplingInterval, opts.SamplingMaxPerWindow),
 		eventRetentionDays: eventDays,
 		groupRetentionDays: groupDays,
+		cleanupBatchSize:   cleanupBatch,
+		cleanupBudget:      cleanupBudget,
 		now:                func() time.Time { return time.Now().UTC() },
 		backendCh:          make(chan repository.RecordErrorInput, defaultObsQueueSize),
 		stopCh:             make(chan struct{}),
@@ -111,7 +229,8 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 
 	if store != nil {
 		svc.wg.Add(1)
-		go svc.backendWorker()
+		// Pass recorder=nil to prevent recursive error recording if backendWorker itself panics.
+		observability.SafeGo(context.Background(), "observability_backend_worker", nil, svc.backendWorker)
 	}
 	return svc
 }
@@ -216,8 +335,16 @@ func (s *ObservabilityService) RecordBackendError(_ context.Context, rec observa
 	if role == "" {
 		role = "anonymous"
 	}
+	schoolID := strings.TrimSpace(rec.SchoolID)
+	releaseVersion := strings.TrimSpace(rec.ReleaseVersion)
+	if releaseVersion == "" {
+		releaseVersion = observability.CurrentReleaseVersion()
+	}
+	occurredAt := s.now()
+	sampleEvent := s.sampler.ShouldSample("backend:"+schoolID+":"+fp, occurredAt)
 
 	input := repository.RecordErrorInput{
+		SchoolID:          schoolID,
 		Fingerprint:       fp,
 		Source:            "backend",
 		ErrorType:         observability.TruncateUTF8(errType, 128),
@@ -225,13 +352,13 @@ func (s *ObservabilityService) RecordBackendError(_ context.Context, rec observa
 		Message:           msg,
 		Stack:             observability.RedactString(rec.Stack, observability.DefaultMaxStackByte),
 		Route:             route,
-		ReleaseVersion:    observability.TruncateUTF8(strings.TrimSpace(rec.ReleaseVersion), 64),
+		ReleaseVersion:    observability.TruncateUTF8(releaseVersion, 64),
 		Role:              role,
 		RequestID:         observability.TruncateUTF8(strings.TrimSpace(rec.RequestID), 128),
 		HTTPStatus:        statusPtr,
 		Metadata:          observability.RedactMap(rec.Metadata, 4),
-		SampleEvent:       true,
-		OccurredAt:        s.now(),
+		SampleEvent:       sampleEvent,
+		OccurredAt:        occurredAt,
 	}
 
 	select {
@@ -254,6 +381,7 @@ func (s *ObservabilityService) IngestClientErrors(
 	ctx context.Context,
 	clientIP string,
 	role string,
+	schoolID string,
 	requestID string,
 	events []ClientErrorPayload,
 ) (ClientIngestResult, error) {
@@ -265,6 +393,7 @@ func (s *ObservabilityService) IngestClientErrors(
 	}
 
 	safeRole := normalizeRoleCategory(role)
+	safeSchoolID := strings.TrimSpace(schoolID)
 	res := ClientIngestResult{RequestID: requestID}
 
 	for _, ev := range events {
@@ -313,8 +442,11 @@ func (s *ObservabilityService) IngestClientErrors(
 		}
 
 		if s.store != nil {
+			occurredAt := s.now()
+			sampleEvent := s.sampler.ShouldSample("frontend:"+safeSchoolID+":"+fp, occurredAt)
 			writeCtx, cancel := context.WithTimeout(ctx, defaultObsWriteTimeout)
 			_, err := s.store.RecordError(writeCtx, repository.RecordErrorInput{
+				SchoolID:          safeSchoolID,
 				Fingerprint:       fp,
 				Source:            "frontend",
 				ErrorType:         observability.TruncateUTF8(errType, 128),
@@ -328,8 +460,8 @@ func (s *ObservabilityService) IngestClientErrors(
 				RequestID:         evReqID,
 				HTTPStatus:        ev.HTTPStatus,
 				Metadata:          meta,
-				SampleEvent:       true,
-				OccurredAt:        s.now(),
+				SampleEvent:       sampleEvent,
+				OccurredAt:        occurredAt,
 			})
 			cancel()
 			if err != nil {
@@ -365,8 +497,9 @@ func (s *ObservabilityService) ListErrorGroups(ctx context.Context, filter repos
 	return s.store.ListErrorGroups(ctx, filter)
 }
 
-// GetErrorGroupDetail returns a single error group along with its recent sampled events.
-func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, groupID string, eventLimit int) (*ErrorGroupDetailResponse, error) {
+// GetErrorGroupDetail returns a single error group along with its recent sampled events,
+// strictly enforcing school-level tenant isolation (cross-school lookup returns 404).
+func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, schoolID, groupID string, eventLimit int) (*ErrorGroupDetailResponse, error) {
 	if s == nil || s.store == nil {
 		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
@@ -374,16 +507,18 @@ func (s *ObservabilityService) GetErrorGroupDetail(ctx context.Context, groupID 
 	if err != nil {
 		return nil, err
 	}
-	if group == nil {
+	trimmedSchool := strings.TrimSpace(schoolID)
+	if group == nil || (trimmedSchool != "" && group.SchoolID != trimmedSchool) {
 		return nil, apierror.NotFound("ERROR_GROUP_NOT_FOUND", "Error group not found")
 	}
 	if eventLimit <= 0 || eventLimit > 100 {
 		eventLimit = 20
 	}
 	events, _, err := s.store.ListErrorEvents(ctx, repository.ErrorEventFilter{
-		GroupID: group.ID,
-		Limit:   eventLimit,
-		Offset:  0,
+		SchoolID: trimmedSchool,
+		GroupID:  group.ID,
+		Limit:    eventLimit,
+		Offset:   0,
 	})
 	if err != nil {
 		return nil, err
@@ -402,7 +537,7 @@ func (s *ObservabilityService) ListErrorEvents(ctx context.Context, filter repos
 	return s.store.ListErrorEvents(ctx, filter)
 }
 
-// RunCleanupOnce deletes expired error events and groups in bounded batches.
+// RunCleanupOnce deletes expired error events and groups in bounded batches within cleanupBudget.
 func (s *ObservabilityService) RunCleanupOnce(ctx context.Context) (repository.CleanupResult, error) {
 	if s == nil || s.store == nil {
 		return repository.CleanupResult{}, nil
@@ -410,7 +545,22 @@ func (s *ObservabilityService) RunCleanupOnce(ctx context.Context) (repository.C
 	now := s.now()
 	eventBefore := now.AddDate(0, 0, -s.eventRetentionDays)
 	groupBefore := now.AddDate(0, 0, -s.groupRetentionDays)
-	res, err := s.store.CleanupExpired(ctx, eventBefore, groupBefore, defaultObsCleanupBatchSize)
+	batchSize := s.cleanupBatchSize
+	if batchSize <= 0 {
+		batchSize = defaultObsCleanupBatchSize
+	}
+	budget := s.cleanupBudget
+	if budget <= 0 {
+		budget = defaultObsCleanupBudget
+	}
+	runCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		runCtx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+
+	res, err := s.store.CleanupExpired(runCtx, eventBefore, groupBefore, batchSize)
 	if err != nil {
 		slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_ttl_cleanup_failed",
 			slog.String("error", observability.RedactString(err.Error(), 256)),
@@ -436,7 +586,11 @@ func (s *ObservabilityService) StartCleanupLoop(ctx context.Context, interval ti
 	if interval <= 0 {
 		interval = 6 * time.Hour
 	}
-	go func() {
+	budget := s.cleanupBudget
+	if budget <= 0 {
+		budget = defaultObsCleanupBudget
+	}
+	observability.SafeGo(ctx, "observability_cleanup_loop", nil, func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
@@ -444,10 +598,10 @@ func (s *ObservabilityService) StartCleanupLoop(ctx context.Context, interval ti
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				runCtx, cancel := context.WithTimeout(ctx, budget)
 				_, _ = s.RunCleanupOnce(runCtx)
 				cancel()
 			}
 		}
-	}()
+	})
 }

@@ -1,17 +1,21 @@
 package observability
 
 import (
+	"container/list"
 	"sync"
 	"time"
 )
 
 type tokenBucket struct {
+	key        string
 	tokens     float64
 	lastRefill time.Time
 	lastSeen   time.Time
+	elem       *list.Element
 }
 
-// RateLimiter provides an in-memory keyed token-bucket rate limiter with automatic stale entry eviction.
+// RateLimiter provides an in-memory keyed token-bucket rate limiter with automatic
+// stale entry eviction and a strict LRU hard cap (maxEntries) to prevent unbounded memory growth.
 type RateLimiter struct {
 	mu           sync.Mutex
 	capacity     float64
@@ -19,6 +23,7 @@ type RateLimiter struct {
 	maxEntries   int
 	staleAfter   time.Duration
 	buckets      map[string]*tokenBucket
+	lru          *list.List // front = most recently seen, back = least recently seen
 	now          func() time.Time
 	lastCleanup  time.Time
 }
@@ -38,9 +43,20 @@ func NewRateLimiter(perMinute int, burst int) *RateLimiter {
 		maxEntries:   10000,
 		staleAfter:   10 * time.Minute,
 		buckets:      make(map[string]*tokenBucket),
+		lru:          list.New(),
 		now:          func() time.Time { return time.Now().UTC() },
 		lastCleanup:  now,
 	}
+}
+
+// Len returns the current number of active buckets tracked by the limiter.
+func (rl *RateLimiter) Len() int {
+	if rl == nil {
+		return 0
+	}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	return len(rl.buckets)
 }
 
 // Allow consumes 1 token for key and reports whether the request is permitted.
@@ -53,6 +69,13 @@ func (rl *RateLimiter) Allow(key string) bool {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
+	if rl.lru == nil {
+		rl.lru = list.New()
+	}
+	if rl.maxEntries <= 0 {
+		rl.maxEntries = 10000
+	}
+
 	if now.Sub(rl.lastCleanup) >= 2*time.Minute || len(rl.buckets) > rl.maxEntries {
 		rl.evictStaleLocked(now)
 		rl.lastCleanup = now
@@ -61,15 +84,25 @@ func (rl *RateLimiter) Allow(key string) bool {
 	b, exists := rl.buckets[key]
 	if !exists {
 		if len(rl.buckets) >= rl.maxEntries {
-			// Hard cap protection: evict oldest or deny safely
 			rl.evictStaleLocked(now)
 		}
+		for len(rl.buckets) >= rl.maxEntries {
+			if !rl.evictOldestLocked() {
+				return false
+			}
+		}
 		b = &tokenBucket{
+			key:        key,
 			tokens:     rl.capacity,
 			lastRefill: now,
 			lastSeen:   now,
 		}
+		b.elem = rl.lru.PushFront(b)
 		rl.buckets[key] = b
+	} else {
+		if b.elem != nil {
+			rl.lru.MoveToFront(b.elem)
+		}
 	}
 
 	elapsed := now.Sub(b.lastRefill).Seconds()
@@ -90,9 +123,33 @@ func (rl *RateLimiter) Allow(key string) bool {
 }
 
 func (rl *RateLimiter) evictStaleLocked(now time.Time) {
-	for k, b := range rl.buckets {
-		if now.Sub(b.lastSeen) >= rl.staleAfter {
-			delete(rl.buckets, k)
+	for {
+		back := rl.lru.Back()
+		if back == nil {
+			return
 		}
+		b, ok := back.Value.(*tokenBucket)
+		if !ok || b == nil {
+			rl.lru.Remove(back)
+			continue
+		}
+		if now.Sub(b.lastSeen) < rl.staleAfter {
+			return
+		}
+		rl.lru.Remove(back)
+		delete(rl.buckets, b.key)
 	}
+}
+
+func (rl *RateLimiter) evictOldestLocked() bool {
+	back := rl.lru.Back()
+	if back == nil {
+		return false
+	}
+	b, ok := back.Value.(*tokenBucket)
+	rl.lru.Remove(back)
+	if ok && b != nil {
+		delete(rl.buckets, b.key)
+	}
+	return true
 }

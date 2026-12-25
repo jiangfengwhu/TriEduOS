@@ -104,7 +104,7 @@ func (s *AuditService) Record(ctx context.Context, in AuditRecordInput) error {
 func (s *AuditService) RecordTx(ctx context.Context, tx pgx.Tx, in AuditRecordInput) error {
 	if s == nil || s.store == nil {
 		err := apierror.Internal("Security audit store is not configured")
-		slog.Error("security_audit_write_failed",
+		slog.ErrorContext(ctx, "security_audit_write_failed",
 			slog.String("action", in.Action),
 			slog.String("resource_type", in.ResourceType),
 			slog.String("resource_id", in.ResourceID),
@@ -117,7 +117,7 @@ func (s *AuditService) RecordTx(ctx context.Context, tx pgx.Tx, in AuditRecordIn
 	resourceType := strings.TrimSpace(in.ResourceType)
 	if action == "" || resourceType == "" {
 		err := apierror.Internal("Security audit action and resourceType are required")
-		slog.Error("security_audit_write_failed",
+		slog.ErrorContext(ctx, "security_audit_write_failed",
 			slog.String("action", action),
 			slog.String("resource_type", resourceType),
 			slog.String("error", err.Error()),
@@ -162,7 +162,7 @@ func (s *AuditService) RecordTx(ctx context.Context, tx pgx.Tx, in AuditRecordIn
 		err = s.store.Insert(ctx, payload)
 	}
 	if err != nil {
-		slog.Error("security_audit_write_failed",
+		slog.ErrorContext(ctx, "security_audit_write_failed",
 			slog.String("school_id", payload.SchoolID),
 			slog.String("actor_id", payload.ActorID),
 			slog.String("actor_role", payload.ActorRole),
@@ -210,7 +210,7 @@ func (s *AuditService) ListAuditLogs(
 
 	logs, total, err := s.store.List(ctx, filter)
 	if err != nil {
-		slog.Error("security_audit_query_failed",
+		slog.ErrorContext(ctx, "security_audit_query_failed",
 			slog.String("school_id", filter.SchoolID),
 			slog.String("actor_id", admin.ID),
 			slog.String("error", err.Error()),

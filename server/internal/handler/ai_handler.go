@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -279,7 +280,7 @@ func beginSSEWithHeartbeat(c *gin.Context, interval time.Duration) *sseWriter {
 	}
 
 	if interval > 0 {
-		go func() {
+		observability.SafeGo(reqCtx, "ai_sse_heartbeat", nil, func() {
 			defer close(w.doneCh)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
@@ -293,7 +294,7 @@ func beginSSEWithHeartbeat(c *gin.Context, interval time.Duration) *sseWriter {
 					w.sendComment("keep-alive")
 				}
 			}
-		}()
+		})
 	} else {
 		close(w.doneCh)
 	}
