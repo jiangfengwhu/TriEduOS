@@ -1,0 +1,457 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// ToolRegistry manages declarative Agent tool registration, role-scoped discovery,
+// and the unified 7-step execution pipeline.
+type ToolRegistry struct {
+	mu    sync.RWMutex
+	order []string
+	tools map[string]*ToolDefinition
+}
+
+func NewToolRegistry() *ToolRegistry {
+	return &ToolRegistry{
+		tools: make(map[string]*ToolDefinition),
+	}
+}
+
+func (r *ToolRegistry) Register(tool *ToolDefinition) *ToolRegistry {
+	if tool == nil || strings.TrimSpace(tool.Name) == "" {
+		return r
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, exists := r.tools[tool.Name]; !exists {
+		r.order = append(r.order, tool.Name)
+	}
+	r.tools[tool.Name] = tool
+	return r
+}
+
+func (r *ToolRegistry) RegisterMany(tools []*ToolDefinition) *ToolRegistry {
+	for _, t := range tools {
+		r.Register(t)
+	}
+	return r
+}
+
+func (r *ToolRegistry) Get(name string) *ToolDefinition {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.tools[name]
+}
+
+func (r *ToolRegistry) ListAll() []*ToolDefinition {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]*ToolDefinition, 0, len(r.order))
+	for _, name := range r.order {
+		if t, ok := r.tools[name]; ok {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (r *ToolRegistry) ListToolsForUser(user *auth.AuthUser) []VisibleTool {
+	if user == nil {
+		return nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	visible := make([]VisibleTool, 0, len(r.order))
+	for _, name := range r.order {
+		tool := r.tools[name]
+		if tool == nil || !roleAllowed(user.Role, tool.AllowedRoles) {
+			continue
+		}
+		visible = append(visible, VisibleTool{
+			Name:                 tool.Name,
+			Description:          tool.Description,
+			Category:             tool.Category,
+			RiskLevel:            tool.RiskLevel,
+			RequiresConfirmation: tool.RequiresConfirmation || tool.RiskLevel == RiskHighRisk,
+			Parameters:           tool.InputSchema.ToAIToolParameters(),
+		})
+	}
+	return visible
+}
+
+func roleAllowed(role string, allowed []string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	for _, a := range allowed {
+		if a == role {
+			return true
+		}
+	}
+	return false
+}
+
+// Execute runs the unified 7-step Agent tool execution pipeline:
+// 1. Tool lookup
+// 2. RBAC role check
+// 3. Zero-dependency JSON Schema validation
+// 4. Multi-tenant data isolation guard
+// 5. High-risk / write confirmation gate
+// 6. Domain service execution
+// 7. List truncation + ResultCard & audit assembly
+func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any, opts ToolExecuteOptions) ToolExecutionResult {
+	startedAt := time.Now()
+	auditID := CreateAuditID()
+	ts := startedAt.UTC().Format(time.RFC3339)
+
+	finalize := func(status string, card ResultCard, category ToolCategory, risk RiskLevel, errCode, llmSummary string, data any) ToolExecutionResult {
+		uid, urole, sid := "anonymous", "anonymous", "unknown"
+		if opts.User != nil {
+			uid = opts.User.ID
+			urole = opts.User.Role
+			sid = opts.User.SchoolID
+		}
+		audit := ToolAuditRecord{
+			AuditID:    auditID,
+			ToolName:   toolName,
+			Category:   category,
+			UserID:     uid,
+			UserRole:   urole,
+			SchoolID:   sid,
+			RiskLevel:  risk,
+			Status:     status,
+			Confirmed:  opts.Confirmed,
+			DurationMs: time.Since(startedAt).Milliseconds(),
+			Timestamp:  ts,
+			ErrorCode:  errCode,
+			Summary:    card.Summary,
+		}
+		if opts.AuditSink != nil {
+			opts.AuditSink(audit)
+		}
+		if llmSummary == "" {
+			llmSummary = BuildCompactLLMSummary(card)
+		}
+		return ToolExecutionResult{
+			OK:         status == "ok",
+			ToolName:   toolName,
+			Status:     status,
+			Card:       card,
+			LLMSummary: llmSummary,
+			Data:       data,
+			Audit:      audit,
+		}
+	}
+
+	// 1. Lookup
+	tool := r.Get(toolName)
+	if tool == nil {
+		card := ResultCard{
+			CardType:  "error",
+			Title:     "未找到对应工具",
+			Summary:   fmt.Sprintf(`工具 %q 未在注册表中注册。`, toolName),
+			Status:    "error",
+			RiskLevel: RiskRead,
+			ErrorCode: "TOOL_NOT_FOUND",
+			AuditID:   auditID,
+		}
+		return finalize("error", card, "unknown", RiskRead, "TOOL_NOT_FOUND", "", nil)
+	}
+
+	// 2. RBAC
+	verifiedUser, err := AssertToolRole(opts.User, tool.AllowedRoles)
+	if err != nil {
+		_, code, msg := ExtractErrorInfo(err)
+		card := ResultCard{
+			CardType:  "error",
+			Title:     "权限校验未通过",
+			Summary:   msg,
+			Status:    "error",
+			RiskLevel: tool.RiskLevel,
+			ErrorCode: code,
+			AuditID:   auditID,
+		}
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+	}
+
+	// 3. JSON Schema validation
+	validation := ValidateJSONSchema(tool.InputSchema, rawArgs)
+	if !validation.OK {
+		card := ResultCard{
+			CardType:         "error",
+			Title:            "参数校验失败",
+			Summary:          validation.Message,
+			Status:           "error",
+			RiskLevel:        tool.RiskLevel,
+			ErrorCode:        "VALIDATION_ERROR",
+			ValidationErrors: validation.Errors,
+			AuditID:          auditID,
+		}
+		return finalize("error", card, tool.Category, tool.RiskLevel, "VALIDATION_ERROR", "", nil)
+	}
+
+	locale := opts.Locale
+	if locale == "" {
+		locale = verifiedUser.PreferredLocale
+	}
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+	maxList := opts.MaxListItems
+	if maxList <= 0 {
+		maxList = DefaultMaxListItems
+	}
+
+	execCtx := &ToolExecutionContext{
+		User:              verifiedUser,
+		Services:          opts.Services,
+		Confirmed:         opts.Confirmed,
+		ConfirmationToken: opts.ConfirmationToken,
+		Locale:            locale,
+		RequestID:         opts.RequestID,
+		MaxListItems:      maxList,
+	}
+
+	// 4. Data isolation guard
+	if tool.Guard != nil {
+		if guardErr := tool.Guard(ctx, validation.Value, execCtx); guardErr != nil {
+			_, code, msg := ExtractErrorInfo(guardErr)
+			card := ResultCard{
+				CardType:  "error",
+				Title:     "工具执行被拦截或失败",
+				Summary:   msg,
+				Status:    "error",
+				RiskLevel: tool.RiskLevel,
+				ErrorCode: code,
+				AuditID:   auditID,
+			}
+			return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+		}
+	}
+
+	// 5. High-risk confirmation gate
+	needsConfirmation := tool.RequiresConfirmation || tool.RiskLevel == RiskHighRisk
+	if needsConfirmation && !execCtx.Confirmed {
+		preview := ConfirmationPreview{
+			Title:   fmt.Sprintf("待确认高风险操作：%s", tool.Name),
+			Summary: fmt.Sprintf("工具 %s 属于高风险操作，请用户明确确认后再执行数据库写入。", tool.Name),
+		}
+		if tool.BuildConfirmationPreview != nil {
+			if p, pErr := tool.BuildConfirmationPreview(ctx, validation.Value, execCtx); pErr == nil {
+				preview = p
+			}
+		}
+		token := fmt.Sprintf("confirm_%s_%s", tool.Name, ai.RandomHex(6))
+		card := ResultCard{
+			CardType:          "confirmation",
+			Title:             preview.Title,
+			Summary:           preview.Summary,
+			Status:            "pending_confirmation",
+			RiskLevel:         tool.RiskLevel,
+			Metrics:           preview.Metrics,
+			Items:             preview.Items,
+			ConfirmationToken: token,
+			Actions: []ResultCardAction{
+				{
+					ID:    "confirm",
+					Label: "确认执行",
+					Kind:  "confirm",
+					Payload: map[string]any{
+						"toolName":          tool.Name,
+						"confirmationToken": token,
+						"args":              validation.Value,
+					},
+				},
+				{
+					ID:      "cancel",
+					Label:   "取消",
+					Kind:    "cancel",
+					Payload: map[string]any{"toolName": tool.Name},
+				},
+			},
+			AuditID: auditID,
+		}
+		return finalize("pending_confirmation", card, tool.Category, tool.RiskLevel, "", "", nil)
+	}
+
+	// 6. Domain service execution
+	res, execErr := tool.Execute(ctx, validation.Value, execCtx)
+	if execErr != nil {
+		_, code, msg := ExtractErrorInfo(execErr)
+		card := ResultCard{
+			CardType:  "error",
+			Title:     "工具执行被拦截或失败",
+			Summary:   msg,
+			Status:    "error",
+			RiskLevel: tool.RiskLevel,
+			ErrorCode: code,
+			AuditID:   auditID,
+		}
+		return finalize("error", card, tool.Category, tool.RiskLevel, code, "", nil)
+	}
+
+	// 7. Truncation & card assembly
+	finalItems := res.Items
+	finalTotal := res.TotalCount
+	finalTruncated := res.Truncated
+	if len(finalItems) > execCtx.MaxListItems {
+		total := len(finalItems)
+		finalItems = finalItems[:execCtx.MaxListItems]
+		if finalTotal == nil {
+			finalTotal = &total
+		}
+		finalTruncated = true
+	}
+
+	card := ResultCard{
+		CardType:   res.CardType,
+		Title:      res.Title,
+		Summary:    res.Summary,
+		Status:     "ok",
+		RiskLevel:  tool.RiskLevel,
+		Metrics:    res.Metrics,
+		Items:      finalItems,
+		Actions:    res.Actions,
+		TotalCount: finalTotal,
+		Truncated:  finalTruncated,
+		AuditID:    auditID,
+	}
+
+	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data)
+}
+
+// NewDefaultToolRegistry creates a ToolRegistry pre-loaded with all 19 core education Agent tools.
+func NewDefaultToolRegistry() *ToolRegistry {
+	reg := NewToolRegistry()
+	reg.RegisterMany(AssignmentGradingTools())
+	reg.RegisterMany(AttendanceLeaveTools())
+	reg.RegisterMany(HomeSchoolTools())
+	reg.RegisterMany(KnowledgeCoursewareTools())
+	reg.RegisterMany(StudentLearningTools())
+	reg.RegisterMany(TimetableAnnouncementTools())
+	return reg
+}
+
+// -------------------- Shared Helpers --------------------
+
+func CreateAuditID() string {
+	return "audit_" + ai.RandomHex(6)
+}
+
+func BuildCompactLLMSummary(card ResultCard) string {
+	var parts []string
+	parts = append(parts, fmt.Sprintf("[%s] %s: %s", card.Status, card.Title, card.Summary))
+	if len(card.Metrics) > 0 {
+		mParts := make([]string, 0, len(card.Metrics))
+		for _, m := range card.Metrics {
+			mParts = append(mParts, fmt.Sprintf("%s=%v%s", m.Label, m.Value, m.Unit))
+		}
+		parts = append(parts, "Metrics: "+strings.Join(mParts, ", "))
+	}
+	if len(card.Items) > 0 {
+		limit := len(card.Items)
+		if limit > 5 {
+			limit = 5
+		}
+		iParts := make([]string, 0, limit)
+		for _, it := range card.Items[:limit] {
+			iParts = append(iParts, it.Title)
+		}
+		parts = append(parts, "Items: "+strings.Join(iParts, " | "))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func TruncateItems(items []ResultCardItem, max int) ([]ResultCardItem, int, bool) {
+	total := len(items)
+	if max <= 0 {
+		max = DefaultMaxListItems
+	}
+	if total <= max {
+		return items, total, false
+	}
+	return items[:max], total, true
+}
+
+func cardToMap(card ResultCard) map[string]any {
+	b, _ := json.Marshal(card)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	return m
+}
+
+func strArg(args map[string]any, key string) string {
+	if v, ok := args[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func boolArg(args map[string]any, key string, def bool) bool {
+	if v, ok := args[key].(bool); ok {
+		return v
+	}
+	return def
+}
+
+func intArg(args map[string]any, key string, def int) int {
+	if f, ok := toFloat64(args[key]); ok {
+		return int(f)
+	}
+	return def
+}
+
+func floatArg(args map[string]any, key string) (float64, bool) {
+	return toFloat64(args[key])
+}
+
+func strSliceArg(args map[string]any, key string) []string {
+	slice, ok := toAnySlice(args[key])
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(slice))
+	for _, item := range slice {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
+}
+
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max])
+}
+
+func mapStr(m map[string]any, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
+}
+
+func mapInt(m map[string]any, key string) int {
+	if m == nil {
+		return 0
+	}
+	if f, ok := toFloat64(m[key]); ok {
+		return int(f)
+	}
+	return 0
+}

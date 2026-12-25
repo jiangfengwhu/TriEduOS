@@ -1,0 +1,515 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+)
+
+type runtimeRepo struct {
+	pool *pgxpool.Pool
+}
+
+func newRuntimeRepo(pool *pgxpool.Pool) *runtimeRepo {
+	return &runtimeRepo{pool: pool}
+}
+
+type sessionRow struct {
+	ID        string
+	SchoolID  string
+	UserID    string
+	Role      string
+	StudentID *string
+	Title     string
+	Status    string
+	LastRunID *string
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+type runRow struct {
+	ID              string
+	SessionID       string
+	SchoolID        string
+	UserID          string
+	Role            string
+	StudentID       *string
+	Status          string
+	Provider        *string
+	Model           *string
+	Locale          string
+	InputMessage    string
+	MessagesJSON    string
+	FinalOutput     string
+	ResultCardsJSON string
+	ErrorCode       *string
+	ErrorMessage    *string
+	LastSeq         int
+	HeartbeatAt     time.Time
+	TimeoutAt       time.Time
+	StartedAt       *time.Time
+	CompletedAt     *time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type stepRow struct {
+	ID          string
+	RunID       string
+	Seq         int
+	StepType    string
+	Title       string
+	PayloadJSON string
+	CreatedAt   time.Time
+}
+
+type pendingActionRow struct {
+	ID                 string
+	RunID              string
+	SessionID          string
+	StepSeq            int
+	SchoolID           string
+	ActorUserID        string
+	ActorRole          string
+	ToolName           string
+	ToolCallID         string
+	RiskLevel          string
+	Title              string
+	Summary            string
+	ImpactSummary      string
+	ParamsSnapshotJSON string
+	EditableFieldsJSON string
+	EditedParamsJSON   *string
+	IdempotencyKey     string
+	Status             string
+	ExpiresAt          time.Time
+	DecidedBy          *string
+	DecidedAt          *time.Time
+	ConfirmedAt        *time.Time
+	ExecutedAt         *time.Time
+	ResultJSON         *string
+	ErrorMessage       *string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
+}
+
+type auditLogRow struct {
+	ID              string
+	SchoolID        string
+	ActorUserID     string
+	ActorRole       string
+	SessionID       *string
+	RunID           *string
+	PendingActionID *string
+	ToolName        string
+	RiskLevel       string
+	Decision        string
+	ParamsBefore    string
+	ParamsAfter     *string
+	OutcomeStatus   string
+	ErrorCode       *string
+	ErrorMessage    *string
+	IdempotencyKey  *string
+	CreatedAt       time.Time
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+func formatTimePtr(t *time.Time) *string {
+	if t == nil {
+		return nil
+	}
+	s := t.UTC().Format(time.RFC3339)
+	return &s
+}
+
+func safeJSONUnmarshal[T any](raw string, fallback T) T {
+	if strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	var out T
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return fallback
+	}
+	return out
+}
+
+func mapSessionRow(r sessionRow) SessionItem {
+	return SessionItem{
+		ID:        r.ID,
+		SchoolID:  r.SchoolID,
+		UserID:    r.UserID,
+		Role:      r.Role,
+		StudentID: r.StudentID,
+		Title:     r.Title,
+		Status:    r.Status,
+		LastRunID: r.LastRunID,
+		CreatedAt: formatTime(r.CreatedAt),
+		UpdatedAt: formatTime(r.UpdatedAt),
+	}
+}
+
+func mapRunRow(r runRow) RunItem {
+	locale := "zh-CN"
+	if r.Locale == "en" {
+		locale = "en"
+	}
+	cards := safeJSONUnmarshal(r.ResultCardsJSON, []map[string]any{})
+	if cards == nil {
+		cards = []map[string]any{}
+	}
+	return RunItem{
+		ID:           r.ID,
+		SessionID:    r.SessionID,
+		SchoolID:     r.SchoolID,
+		UserID:       r.UserID,
+		Role:         r.Role,
+		StudentID:    r.StudentID,
+		Status:       r.Status,
+		Provider:     r.Provider,
+		Model:        r.Model,
+		Locale:       locale,
+		InputMessage: r.InputMessage,
+		FinalOutput:  r.FinalOutput,
+		ResultCards:  cards,
+		ErrorCode:    r.ErrorCode,
+		ErrorMessage: r.ErrorMessage,
+		LastSeq:      r.LastSeq,
+		HeartbeatAt:  formatTime(r.HeartbeatAt),
+		TimeoutAt:    formatTime(r.TimeoutAt),
+		StartedAt:    formatTimePtr(r.StartedAt),
+		CompletedAt:  formatTimePtr(r.CompletedAt),
+		CreatedAt:    formatTime(r.CreatedAt),
+		UpdatedAt:    formatTime(r.UpdatedAt),
+	}
+}
+
+func mapStepRow(r stepRow) RunStepItem {
+	payload := safeJSONUnmarshal(r.PayloadJSON, map[string]any{})
+	if payload == nil {
+		payload = map[string]any{}
+	}
+	return RunStepItem{
+		ID:        r.ID,
+		RunID:     r.RunID,
+		Seq:       r.Seq,
+		StepType:  r.StepType,
+		Title:     r.Title,
+		Payload:   payload,
+		CreatedAt: formatTime(r.CreatedAt),
+	}
+}
+
+func mapPendingActionRow(r pendingActionRow) PendingActionItem {
+	paramsSnap := safeJSONUnmarshal(r.ParamsSnapshotJSON, map[string]any{})
+	if paramsSnap == nil {
+		paramsSnap = map[string]any{}
+	}
+	editable := safeJSONUnmarshal(r.EditableFieldsJSON, []EditableField{})
+	if editable == nil {
+		editable = []EditableField{}
+	}
+	var edited map[string]any
+	if r.EditedParamsJSON != nil && strings.TrimSpace(*r.EditedParamsJSON) != "" {
+		edited = safeJSONUnmarshal(*r.EditedParamsJSON, map[string]any{})
+	}
+	var res map[string]any
+	if r.ResultJSON != nil && strings.TrimSpace(*r.ResultJSON) != "" {
+		res = safeJSONUnmarshal(*r.ResultJSON, map[string]any{})
+	}
+	return PendingActionItem{
+		ID:             r.ID,
+		RunID:          r.RunID,
+		SessionID:      r.SessionID,
+		StepSeq:        r.StepSeq,
+		SchoolID:       r.SchoolID,
+		ActorUserID:    r.ActorUserID,
+		ActorRole:      r.ActorRole,
+		ToolName:       r.ToolName,
+		ToolCallID:     r.ToolCallID,
+		RiskLevel:      RiskLevel(r.RiskLevel),
+		Title:          r.Title,
+		Summary:        r.Summary,
+		ImpactSummary:  r.ImpactSummary,
+		ParamsSnapshot: paramsSnap,
+		EditableFields: editable,
+		EditedParams:   edited,
+		IdempotencyKey: r.IdempotencyKey,
+		Status:         r.Status,
+		ExpiresAt:      formatTime(r.ExpiresAt),
+		DecidedBy:      r.DecidedBy,
+		DecidedAt:      formatTimePtr(r.DecidedAt),
+		ConfirmedAt:    formatTimePtr(r.ConfirmedAt),
+		ExecutedAt:     formatTimePtr(r.ExecutedAt),
+		Result:         res,
+		ErrorMessage:   r.ErrorMessage,
+		CreatedAt:      formatTime(r.CreatedAt),
+		UpdatedAt:      formatTime(r.UpdatedAt),
+	}
+}
+
+func mapAuditLogRow(r auditLogRow) AuditLogItem {
+	before := safeJSONUnmarshal(r.ParamsBefore, map[string]any{})
+	if before == nil {
+		before = map[string]any{}
+	}
+	var after map[string]any
+	if r.ParamsAfter != nil && strings.TrimSpace(*r.ParamsAfter) != "" {
+		after = safeJSONUnmarshal(*r.ParamsAfter, map[string]any{})
+	}
+	return AuditLogItem{
+		ID:              r.ID,
+		SchoolID:        r.SchoolID,
+		ActorUserID:     r.ActorUserID,
+		ActorRole:       r.ActorRole,
+		SessionID:       r.SessionID,
+		RunID:           r.RunID,
+		PendingActionID: r.PendingActionID,
+		ToolName:        r.ToolName,
+		RiskLevel:       RiskLevel(r.RiskLevel),
+		Decision:        r.Decision,
+		ParamsBefore:    before,
+		ParamsAfter:     after,
+		OutcomeStatus:   r.OutcomeStatus,
+		ErrorCode:       r.ErrorCode,
+		ErrorMessage:    r.ErrorMessage,
+		IdempotencyKey:  r.IdempotencyKey,
+		CreatedAt:       formatTime(r.CreatedAt),
+	}
+}
+
+func scanSession(row pgx.Row) (sessionRow, error) {
+	var r sessionRow
+	err := row.Scan(
+		&r.ID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID,
+		&r.Title, &r.Status, &r.LastRunID, &r.CreatedAt, &r.UpdatedAt,
+	)
+	return r, err
+}
+
+func scanRun(row pgx.Row) (runRow, error) {
+	var r runRow
+	err := row.Scan(
+		&r.ID, &r.SessionID, &r.SchoolID, &r.UserID, &r.Role, &r.StudentID,
+		&r.Status, &r.Provider, &r.Model, &r.Locale, &r.InputMessage, &r.MessagesJSON,
+		&r.FinalOutput, &r.ResultCardsJSON, &r.ErrorCode, &r.ErrorMessage,
+		&r.LastSeq, &r.HeartbeatAt, &r.TimeoutAt, &r.StartedAt, &r.CompletedAt,
+		&r.CreatedAt, &r.UpdatedAt,
+	)
+	return r, err
+}
+
+func scanStep(row pgx.Row) (stepRow, error) {
+	var r stepRow
+	err := row.Scan(&r.ID, &r.RunID, &r.Seq, &r.StepType, &r.Title, &r.PayloadJSON, &r.CreatedAt)
+	return r, err
+}
+
+func scanPendingAction(row pgx.Row) (pendingActionRow, error) {
+	var r pendingActionRow
+	err := row.Scan(
+		&r.ID, &r.RunID, &r.SessionID, &r.StepSeq, &r.SchoolID,
+		&r.ActorUserID, &r.ActorRole, &r.ToolName, &r.ToolCallID, &r.RiskLevel,
+		&r.Title, &r.Summary, &r.ImpactSummary, &r.ParamsSnapshotJSON, &r.EditableFieldsJSON,
+		&r.EditedParamsJSON, &r.IdempotencyKey, &r.Status, &r.ExpiresAt,
+		&r.DecidedBy, &r.DecidedAt, &r.ConfirmedAt, &r.ExecutedAt,
+		&r.ResultJSON, &r.ErrorMessage, &r.CreatedAt, &r.UpdatedAt,
+	)
+	return r, err
+}
+
+func scanAuditLog(row pgx.Row) (auditLogRow, error) {
+	var r auditLogRow
+	err := row.Scan(
+		&r.ID, &r.SchoolID, &r.ActorUserID, &r.ActorRole, &r.SessionID,
+		&r.RunID, &r.PendingActionID, &r.ToolName, &r.RiskLevel, &r.Decision,
+		&r.ParamsBefore, &r.ParamsAfter, &r.OutcomeStatus, &r.ErrorCode,
+		&r.ErrorMessage, &r.IdempotencyKey, &r.CreatedAt,
+	)
+	return r, err
+}
+
+const (
+	sessionSelectCols = `id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at`
+	runSelectCols     = `id, session_id, school_id, user_id, role, student_id, status, provider, model, locale, input_message, messages_json, final_output, result_cards_json, error_code, error_message, last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at`
+	stepSelectCols    = `id, run_id, seq, step_type, title, payload_json, created_at`
+	actionSelectCols  = `id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role, tool_name, tool_call_id, risk_level, title, summary, impact_summary, params_snapshot_json, editable_fields_json, edited_params_json, idempotency_key, status, expires_at, decided_by, decided_at, confirmed_at, executed_at, result_json, error_message, created_at, updated_at`
+	auditSelectCols   = `id, school_id, actor_user_id, actor_role, session_id, run_id, pending_action_id, tool_name, risk_level, decision, params_before_json, params_after_json, outcome_status, error_code, error_message, idempotency_key, created_at`
+)
+
+func (r *runtimeRepo) getSessionByID(ctx context.Context, id string) (*sessionRow, error) {
+	row, err := scanSession(r.pool.QueryRow(ctx, `SELECT `+sessionSelectCols+` FROM agent_sessions WHERE id = $1 LIMIT 1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *runtimeRepo) getRunByID(ctx context.Context, id string) (*runRow, error) {
+	row, err := scanRun(r.pool.QueryRow(ctx, `SELECT `+runSelectCols+` FROM agent_runs WHERE id = $1 LIMIT 1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *runtimeRepo) getActionByID(ctx context.Context, id string) (*pendingActionRow, error) {
+	row, err := scanPendingAction(r.pool.QueryRow(ctx, `SELECT `+actionSelectCols+` FROM agent_pending_actions WHERE id = $1 LIMIT 1`, id))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &row, nil
+}
+
+func (r *runtimeRepo) appendStep(ctx context.Context, runID, stepType, title string, payload map[string]any) (RunStepItem, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return RunStepItem{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Lock the parent run row so concurrent step appends serialize cleanly on seq
+	var curSeq int
+	if err := tx.QueryRow(ctx, `SELECT last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curSeq); err != nil {
+		return RunStepItem{}, err
+	}
+	nextSeq := curSeq + 1
+	stepID := "ags_" + ai.RandomHex(6)
+	now := time.Now().UTC()
+	payloadBytes, _ := json.Marshal(payload)
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO agent_run_steps (id, run_id, seq, step_type, title, payload_json, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		stepID, runID, nextSeq, stepType, title, string(payloadBytes), now,
+	); err != nil {
+		return RunStepItem{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE agent_runs SET last_seq = $1, heartbeat_at = $2, updated_at = $2 WHERE id = $3`,
+		nextSeq, now, runID,
+	); err != nil {
+		return RunStepItem{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return RunStepItem{}, err
+	}
+
+	return RunStepItem{
+		ID:        stepID,
+		RunID:     runID,
+		Seq:       nextSeq,
+		StepType:  stepType,
+		Title:     title,
+		Payload:   payload,
+		CreatedAt: formatTime(now),
+	}, nil
+}
+
+type writeAuditInput struct {
+	SchoolID        string
+	ActorUserID     string
+	ActorRole       string
+	SessionID       *string
+	RunID           *string
+	PendingActionID *string
+	ToolName        string
+	RiskLevel       RiskLevel
+	Decision        string
+	ParamsBefore    map[string]any
+	ParamsAfter     map[string]any
+	OutcomeStatus   string
+	ErrorCode       *string
+	ErrorMessage    *string
+	IdempotencyKey  *string
+}
+
+func (r *runtimeRepo) writeAuditLog(ctx context.Context, in writeAuditInput) (string, error) {
+	id := "aal_" + ai.RandomHex(6)
+	now := time.Now().UTC()
+	beforeBytes, _ := json.Marshal(in.ParamsBefore)
+	var afterStr *string
+	if in.ParamsAfter != nil {
+		b, _ := json.Marshal(in.ParamsAfter)
+		s := string(b)
+		afterStr = &s
+	}
+	_, err := r.pool.Exec(ctx, `
+		INSERT INTO agent_audit_logs (
+			id, school_id, actor_user_id, actor_role, session_id, run_id,
+			pending_action_id, tool_name, risk_level, decision,
+			params_before_json, params_after_json, outcome_status,
+			error_code, error_message, idempotency_key, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+		id, in.SchoolID, in.ActorUserID, in.ActorRole, in.SessionID, in.RunID,
+		in.PendingActionID, in.ToolName, string(in.RiskLevel), in.Decision,
+		string(beforeBytes), afterStr, in.OutcomeStatus,
+		in.ErrorCode, in.ErrorMessage, in.IdempotencyKey, now,
+	)
+	return id, err
+}
+
+func (r *runtimeRepo) dispatchAgentNotification(
+	ctx context.Context,
+	schoolID, userID, role string,
+	studentID *string,
+	severity, title, body, targetEntityID string,
+) {
+	if r.pool == nil {
+		return
+	}
+	if severity == "" {
+		severity = "info"
+	}
+	// Check user preference enable_agent_alerts (default enabled = 1)
+	var enabled int
+	err := r.pool.QueryRow(ctx, `SELECT enable_agent_alerts FROM notification_preferences WHERE user_id = $1 LIMIT 1`, userID).Scan(&enabled)
+	if err == nil && enabled == 0 {
+		return
+	}
+
+	notifID := "ntf_" + ai.RandomHex(6)
+	_, _ = r.pool.Exec(ctx, `
+		INSERT INTO notifications (
+			id, school_id, user_id, role, category, severity, title, body,
+			target_view, target_entity_id, child_student_id, is_read, created_at
+		) VALUES ($1,$2,$3,$4,'agent',$5,$6,$7,'ai_assistant',$8,$9,0,NOW())`,
+		notifID, schoolID, userID, role, severity, title, body, targetEntityID, studentID,
+	)
+}
+
+func strPtr(s string) *string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	v := strings.TrimSpace(s)
+	return &v
+}
+
+func buildInClause(startIdx, count int) string {
+	parts := make([]string, count)
+	for i := 0; i < count; i++ {
+		parts[i] = fmt.Sprintf("$%d", startIdx+i)
+	}
+	return strings.Join(parts, ",")
+}

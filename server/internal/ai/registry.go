@@ -427,7 +427,137 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 	}
 }
 
-// ChatWithTools provides the multi-step tool-calling loop foundation for Phase 3B Agent Runtime.
+// chatToolStep invokes a single tool-planning turn, automatically falling back to the ReAct JSON
+// protocol when the active adapter lacks native tool calling or rejects native tool parameters.
+func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest) (ChatResponse, bool, error) {
+	prep, err := r.prepareChatRequest(req)
+	if err != nil {
+		return ChatResponse{}, false, err
+	}
+
+	if !prep.isConfigured {
+		if !prep.allowFallback {
+			return ChatResponse{}, false, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
+		}
+		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+		if fbErr != nil {
+			return ChatResponse{}, false, fbErr
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			fallbackRes,
+			true,
+			fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider),
+			prep.startedAt,
+			nil,
+		), fallbackRes.UsedReactFallback, nil
+	}
+
+	// Mock provider handles ReAct directly in Chat()
+	if prep.adapter.ID() == ProviderMock {
+		res, chatErr := prep.adapter.Chat(ctx, prep.normalized)
+		if chatErr != nil {
+			return ChatResponse{}, false, chatErr
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			res,
+			prep.requestedProvider != ProviderMock,
+			"",
+			prep.startedAt,
+			nil,
+		), res.UsedReactFallback, nil
+	}
+
+	invokeReact := func(reason string) (ChatResponse, bool, error) {
+		reactReq := prep.normalized
+		reactReq.Tools = nil
+		reactReq.ToolChoice = nil
+		reactReq.Messages = BuildReactPromptMessages(prep.normalized.Messages, prep.normalized.Tools, prep.normalized.ToolChoice)
+		res, reactErr := prep.adapter.Chat(ctx, reactReq)
+		if reactErr != nil {
+			safeReason := SanitizeSecret(reactErr.Error(), req.APIKey)
+			if !prep.allowFallback || ctx.Err() != nil {
+				return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
+			}
+			fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+			if fbErr != nil {
+				return ChatResponse{}, false, fbErr
+			}
+			return buildChatResponse(
+				prep.sessionID,
+				ProviderMock,
+				prep.requestedProvider,
+				fbRes,
+				true,
+				fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
+				prep.startedAt,
+				nil,
+			), true, nil
+		}
+		parsed := ParseReactResponse(res.Reply)
+		res.Reply = parsed.Reply
+		res.ToolCalls = parsed.ToolCalls
+		res.FinishReason = parsed.FinishReason
+		res.UsedReactFallback = true
+		return buildChatResponse(
+			prep.sessionID,
+			prep.adapter.ID(),
+			prep.requestedProvider,
+			res,
+			false,
+			reason,
+			prep.startedAt,
+			nil,
+		), true, nil
+	}
+
+	if !prep.adapter.Capabilities().ToolCalling {
+		return invokeReact("")
+	}
+
+	res, chatErr := prep.adapter.Chat(ctx, prep.normalized)
+	if chatErr != nil {
+		if IsToolProtocolUnsupportedError(chatErr) {
+			return invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
+		}
+		safeReason := SanitizeSecret(chatErr.Error(), req.APIKey)
+		if !prep.allowFallback || ctx.Err() != nil {
+			return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
+		}
+		fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+		if fbErr != nil {
+			return ChatResponse{}, false, fbErr
+		}
+		return buildChatResponse(
+			prep.sessionID,
+			ProviderMock,
+			prep.requestedProvider,
+			fbRes,
+			true,
+			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
+			prep.startedAt,
+			nil,
+		), true, nil
+	}
+
+	return buildChatResponse(
+		prep.sessionID,
+		prep.adapter.ID(),
+		prep.requestedProvider,
+		res,
+		false,
+		"",
+		prep.startedAt,
+		nil,
+	), res.UsedReactFallback, nil
+}
+
+// ChatWithTools provides the multi-step tool-calling loop with native Tool Calling and automatic ReAct JSON fallback.
 func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor ToolExecutor) (ChatResponse, error) {
 	if len(req.Tools) == 0 || req.ToolChoice == "none" || executor == nil {
 		return r.Chat(ctx, req)
@@ -455,6 +585,8 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 	requested := req.Provider
 	if requested == "" {
 		requested = r.defaultProvider
+	} else if norm, ok := NormalizeProviderID(string(requested)); ok {
+		requested = norm
 	}
 	locale := req.Locale
 	if locale != "en" {
@@ -490,7 +622,7 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 			stepReq.ToolChoice = "auto"
 		}
 
-		stepResp, err := r.Chat(ctx, stepReq)
+		stepResp, stepUsedReact, err := r.chatToolStep(ctx, stepReq)
 		if err != nil {
 			return ChatResponse{}, err
 		}
@@ -504,6 +636,8 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 			if stepResp.FallbackReason != "" {
 				fallbackReason = SanitizeSecret(stepResp.FallbackReason, req.APIKey)
 			}
+		} else if stepResp.FallbackReason != "" && fallbackReason == "" {
+			fallbackReason = SanitizeSecret(stepResp.FallbackReason, req.APIKey)
 		}
 
 		if len(stepResp.ToolCalls) == 0 {
@@ -565,12 +699,13 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 			if _, ok := allowed[tc.Name]; !ok {
 				errMsg := fmt.Sprintf(`Tool "%s" is not in the allowed tool list.`, tc.Name)
 				trace = append(trace, ToolExecutionTraceStep{
-					Step:       step,
-					ToolCallID: tc.ID,
-					ToolName:   tc.Name,
-					Arguments:  tc.Arguments,
-					Error:      errMsg,
-					DurationMs: time.Since(callStart).Milliseconds(),
+					Step:              step,
+					ToolCallID:        tc.ID,
+					ToolName:          tc.Name,
+					Arguments:         tc.Arguments,
+					Error:             errMsg,
+					DurationMs:        time.Since(callStart).Milliseconds(),
+					UsedReactFallback: stepUsedReact,
 				})
 				conv = append(conv, Message{
 					Role:       "tool",
@@ -586,12 +721,13 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 			if execErr != nil {
 				safeErr := SanitizeSecret(execErr.Error(), req.APIKey)
 				trace = append(trace, ToolExecutionTraceStep{
-					Step:       step,
-					ToolCallID: tc.ID,
-					ToolName:   tc.Name,
-					Arguments:  tc.Arguments,
-					Error:      safeErr,
-					DurationMs: dur,
+					Step:              step,
+					ToolCallID:        tc.ID,
+					ToolName:          tc.Name,
+					Arguments:         tc.Arguments,
+					Error:             safeErr,
+					DurationMs:        dur,
+					UsedReactFallback: stepUsedReact,
 				})
 				conv = append(conv, Message{
 					Role:       "tool",
@@ -604,11 +740,12 @@ func (r *Registry) ChatWithTools(ctx context.Context, req ChatRequest, executor 
 
 			safeOut := SanitizeSecret(outcome.Output, req.APIKey)
 			stepEntry := ToolExecutionTraceStep{
-				Step:       step,
-				ToolCallID: tc.ID,
-				ToolName:   tc.Name,
-				Arguments:  tc.Arguments,
-				DurationMs: dur,
+				Step:              step,
+				ToolCallID:        tc.ID,
+				ToolName:          tc.Name,
+				Arguments:         tc.Arguments,
+				DurationMs:        dur,
+				UsedReactFallback: stepUsedReact,
 			}
 			if outcome.IsError {
 				stepEntry.Error = safeOut
