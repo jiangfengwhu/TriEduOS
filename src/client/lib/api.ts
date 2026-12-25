@@ -1502,8 +1502,26 @@ export function fetchAnnouncementReceipts(id: string): Promise<AnnouncementRecei
 
 // -------------------- Phase 3: Student Super Learning Hub APIs --------------------
 
+export function getBrowserTimezone(): string {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof tz === "string" && tz.trim()) {
+      return tz.trim();
+    }
+  } catch {
+    // Fallback below
+  }
+  return "Asia/Shanghai";
+}
+
+function appendTimezoneParam(path: string): string {
+  const tz = encodeURIComponent(getBrowserTimezone());
+  const sep = path.includes("?") ? "&" : "?";
+  return `${path}${sep}tz=${tz}`;
+}
+
 export function fetchStudentHub(signal?: AbortSignal): Promise<StudentHubResponse> {
-  return requestJson<StudentHubResponse>("/student/hub", { signal });
+  return requestJson<StudentHubResponse>(appendTimezoneParam("/student/hub"), { signal });
 }
 
 export function startStudentAssignment(
@@ -1548,13 +1566,15 @@ export function listStudentMistakes(filters?: {
 export function listDueStudentMistakes(
   signal?: AbortSignal,
 ): Promise<DueMistakesResponse> {
-  return requestJson<DueMistakesResponse>("/student/mistakes/due", { signal });
+  return requestJson<DueMistakesResponse>(appendTimezoneParam("/student/mistakes/due"), { signal });
 }
 
 export function getStudentMistakeReviewStats(
   signal?: AbortSignal,
 ): Promise<MistakeReviewStats> {
-  return requestJson<MistakeReviewStats>("/student/mistakes/review-stats", { signal });
+  return requestJson<MistakeReviewStats>(appendTimezoneParam("/student/mistakes/review-stats"), {
+    signal,
+  });
 }
 
 export function reviewStudentMistake(

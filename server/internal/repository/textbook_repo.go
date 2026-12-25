@@ -40,6 +40,8 @@ type CurriculumRegion struct {
 	DescriptionZh       string `json:"descriptionZh"`
 	DescriptionEn       string `json:"descriptionEn"`
 	SortOrder           int    `json:"sortOrder"`
+	TextbookCount       int    `json:"textbookCount"`
+	SubjectCount        int    `json:"subjectCount"`
 }
 
 type TextbookItem struct {
@@ -110,9 +112,15 @@ func (r *TextbookRepository) ListRegions(ctx context.Context) ([]CurriculumRegio
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT code, name_zh, name_en, default_school_system, stage_note_zh, stage_note_en,
-		        description_zh, description_en, sort_order
-		 FROM curriculum_regions ORDER BY sort_order ASC, code ASC`,
+		`SELECT r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+		        r.description_zh, r.description_en, r.sort_order,
+		        COUNT(t.id)::int AS textbook_count,
+		        COUNT(DISTINCT t.subject_code)::int AS subject_count
+		 FROM curriculum_regions r
+		 LEFT JOIN textbooks t ON t.region_code = r.code
+		 GROUP BY r.code, r.name_zh, r.name_en, r.default_school_system, r.stage_note_zh, r.stage_note_en,
+		          r.description_zh, r.description_en, r.sort_order
+		 ORDER BY r.sort_order ASC, r.code ASC`,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list curriculum regions")
@@ -122,7 +130,8 @@ func (r *TextbookRepository) ListRegions(ctx context.Context) ([]CurriculumRegio
 	for rows.Next() {
 		var it CurriculumRegion
 		if rows.Scan(&it.Code, &it.NameZh, &it.NameEn, &it.DefaultSchoolSystem, &it.StageNoteZh,
-			&it.StageNoteEn, &it.DescriptionZh, &it.DescriptionEn, &it.SortOrder) == nil {
+			&it.StageNoteEn, &it.DescriptionZh, &it.DescriptionEn, &it.SortOrder,
+			&it.TextbookCount, &it.SubjectCount) == nil {
 			items = append(items, it)
 		}
 	}

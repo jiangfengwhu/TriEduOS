@@ -223,7 +223,7 @@ func (h *AssignmentHandler) getClassGradebook(c *gin.Context) {
 
 func (h *AssignmentHandler) getStudentHub(c *gin.Context) {
 	user := h.currentUser(c)
-	res, err := h.svc.GetStudentHub(c.Request.Context(), user)
+	res, err := h.svc.GetStudentHub(c.Request.Context(), user, extractRequestTimezone(c))
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

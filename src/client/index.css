@@ -1099,9 +1099,42 @@
 [data-theme="dark"] .bg-emerald-50\/70,
 [data-theme="dark"] .bg-emerald-50\/80,
 [data-theme="dark"] .bg-emerald-100,
+[data-theme="dark"] .bg-teal-50,
+[data-theme="dark"] .bg-teal-50\/70,
+[data-theme="dark"] .bg-teal-100,
 [data-theme="dark"] .hover\:bg-emerald-50:hover,
 [data-theme="dark"] .hover\:bg-emerald-100:hover {
   background-color: var(--tone-success-bg);
+}
+
+[data-theme="dark"] .from-emerald-50\/80,
+[data-theme="dark"] .via-white,
+[data-theme="dark"] .to-teal-50\/70 {
+  --tw-gradient-from: var(--surface-card);
+  --tw-gradient-via: var(--surface-card);
+  --tw-gradient-to: var(--surface-elevated);
+}
+
+@keyframes goal-celebrate-pop {
+  0% {
+    transform: scale(0.94);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.goal-celebrate-ring {
+  animation: goal-celebrate-pop 0.55s ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goal-celebrate-ring {
+    animation: none;
+  }
 }
 
 [data-theme="dark"] .bg-amber-50,

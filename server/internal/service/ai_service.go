@@ -1496,7 +1496,24 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	if kp == "" {
 		kp = strings.TrimSpace(detail.Session.KnowledgePoint)
 	}
-	bktUpdate, _ := s.aiRepo.UpdateBKTMasteryForKnowledgePoint(ctx, student.ID, student.SchoolID, kp, sess.Subject, isCorrect)
+	bktUpdate := &repository.BKTUpdateResult{Matched: false}
+	if kp != "" {
+		if obs, obsErr := RecordKnowledgeObservation(ctx, s.mistakeRepo.Pool(), KnowledgeObservationInput{
+			StudentID:          student.ID,
+			SchoolID:           student.SchoolID,
+			KnowledgePointName: kp,
+			IsCorrect:          isCorrect,
+		}); obsErr == nil && obs != nil {
+			bktUpdate = &repository.BKTUpdateResult{
+				Matched:     true,
+				NodeID:      obs.NodeID,
+				NodeName:    obs.NodeName,
+				PKnowBefore: obs.PKnowBefore,
+				PKnowAfter:  obs.PKnow,
+				MasteryBand: obs.MasteryBand,
+			}
+		}
+	}
 
 	updated, err := s.mistakeRepo.GetPracticeSessionByID(ctx, practiceID)
 	if err != nil {
