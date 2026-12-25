@@ -582,6 +582,7 @@ func TestStructuredGenerators_FallbackAndUpstream(t *testing.T) {
 	}
 
 	avg := 89.5
+	mathAvg := 92.0
 	report, err := GenerateParentWeeklyReport(ctx, reg, ParentWeeklyReportInput{
 		RequestProviderConfig: RequestProviderConfig{Locale: "zh-CN"},
 		StudentName:           "李小明",
@@ -595,10 +596,47 @@ func TestStructuredGenerators_FallbackAndUpstream(t *testing.T) {
 			TotalMistakes:        3,
 			MasteredMistakes:     2,
 		},
+		SubjectBreakdown: []ParentWeeklySubjectMetric{
+			{
+				SubjectZh:            "数学",
+				SubjectEn:            "Math",
+				CompletedAssignments: 2,
+				TotalAssignments:     2,
+				GradedAssignments:    2,
+				AverageScore:         &mathAvg,
+				TotalMistakes:        2,
+				MasteredMistakes:     1,
+			},
+		},
 		WeakKnowledgePoints: []string{"二次函数"},
 	})
-	if err != nil || report.Summary == "" || len(report.ParentTips) == 0 {
+	if err != nil || report.Summary == "" || len(report.ParentTips) < 3 || len(report.ParentActionItems) < 3 {
 		t.Fatalf("GenerateParentWeeklyReport failed: res=%+v err=%v", report, err)
+	}
+	for _, act := range report.ParentActionItems {
+		if act.Title == "" || act.DurationMinutes <= 0 || act.OpeningScript == "" {
+			t.Fatalf("expected structured ParentActionItem with title/duration/openingScript, got %+v", act)
+		}
+	}
+
+	reportEn, err := GenerateParentWeeklyReport(ctx, reg, ParentWeeklyReportInput{
+		RequestProviderConfig: RequestProviderConfig{Locale: "en"},
+		StudentName:           "李小明",
+		StudentNameEn:         "Ming Li",
+		WeekStart:             "2026-04-01",
+		WeekEnd:               "2026-04-07",
+		Metrics: ParentWeeklyReportMetrics{
+			CompletedAssignments: 3,
+			TotalAssignments:     4,
+			AverageScore:         &avg,
+			AttendanceRate:       90,
+			AttendanceRecordsCount: 5,
+			PresentCount:         4,
+			LateCount:            1,
+		},
+	})
+	if err != nil || !strings.Contains(reportEn.Title, "Ming Li") || len(reportEn.ParentActionItems) < 3 {
+		t.Fatalf("GenerateParentWeeklyReport (en) failed: res=%+v err=%v", reportEn, err)
 	}
 
 	// RecognizeMistakePhoto when unconfigured -> deterministic fallback with Recognized=false

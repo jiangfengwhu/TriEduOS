@@ -1668,6 +1668,25 @@ export interface ParentWeeklyReportPreviousMetrics {
   masteredMistakes: number;
 }
 
+export interface ParentWeeklySubjectMetric {
+  subjectZh: string;
+  subjectEn: string;
+  completedAssignments: number;
+  totalAssignments: number;
+  gradedAssignments: number;
+  averageScore: number | null;
+  totalMistakes: number;
+  masteredMistakes: number;
+}
+
+export interface ParentWeeklyActionItem {
+  id: string;
+  title: string;
+  durationMinutes: number;
+  openingScript: string;
+  subject?: string;
+}
+
 export interface ParentWeeklyReportMetrics {
   attendanceRate: number;
   attendanceRecordsCount?: number;
@@ -1686,6 +1705,8 @@ export interface ParentWeeklyReportMetrics {
   cumulativeTotalMistakes?: number;
   cumulativeMasteredMistakes?: number;
   previousPeriod?: ParentWeeklyReportPreviousMetrics;
+  subjectBreakdown?: ParentWeeklySubjectMetric[];
+  parentActionItems?: ParentWeeklyActionItem[];
 }
 
 export interface ParentWeeklyReportItem {
