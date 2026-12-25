@@ -79,6 +79,8 @@ interface AttendanceTimetablePanelProps {
   onRefreshDashboard: () => Promise<void>;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
+  focusLeaveRequestId?: string | null;
+  onConsumeFocusLeaveRequest?: () => void;
 }
 
 const DAYS_ORDER: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -105,6 +107,8 @@ export function AttendanceTimetablePanel({
   onRefreshDashboard,
   selectedClassId: controlledClassId,
   onSelectClassId,
+  focusLeaveRequestId,
+  onConsumeFocusLeaveRequest,
 }: AttendanceTimetablePanelProps) {
   const { t, pick } = useI18n();
   const confirm = useConfirm();
@@ -119,6 +123,8 @@ export function AttendanceTimetablePanel({
     () => classes.find((c) => c.id === selectedClassId) ?? null,
     [classes, selectedClassId],
   );
+
+  const [highlightedLeaveId, setHighlightedLeaveId] = useState<string | null>(null);
 
   // ---------------- Attendance State ----------------
   const [recordDate, setRecordDate] = useState<string>(todayDateString());
@@ -162,6 +168,18 @@ export function AttendanceTimetablePanel({
 
   // Leave Review Queue State
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
+
+  useEffect(() => {
+    if (mode !== "attendance" || !focusLeaveRequestId) return;
+    if (!leaveRequests.some((r) => r.id === focusLeaveRequestId)) return;
+    setHighlightedLeaveId(focusLeaveRequestId);
+    window.setTimeout(() => {
+      document
+        .getElementById(`teacher-leave-${focusLeaveRequestId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+    onConsumeFocusLeaveRequest?.();
+  }, [mode, focusLeaveRequestId, leaveRequests, onConsumeFocusLeaveRequest]);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
   const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
   const [leaveFeedback, setLeaveFeedback] = useState<string | null>(null);
@@ -1051,7 +1069,12 @@ export function AttendanceTimetablePanel({
                   return (
                     <div
                       key={lr.id}
-                      className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                      id={`teacher-leave-${lr.id}`}
+                      className={`rounded-xl border p-3.5 transition ${
+                        highlightedLeaveId === lr.id
+                          ? "border-indigo-400 bg-indigo-50/70 ring-2 ring-indigo-300"
+                          : "border-slate-100 bg-slate-50/70"
+                      }`}
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="space-y-1">
@@ -1067,6 +1090,13 @@ export function AttendanceTimetablePanel({
                             <span className="text-xs text-slate-600 tabular-nums">
                               {lr.startDate} ~ {lr.endDate}
                             </span>
+                            {lr.durationSlot && lr.durationSlot !== "full_day" && (
+                              <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                                {lr.durationSlot === "morning"
+                                  ? t.loop9.leaveDurationMorning
+                                  : t.loop9.leaveDurationAfternoon}
+                              </span>
+                            )}
                             <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
                               {statusText}
                             </span>

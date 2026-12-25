@@ -10,7 +10,13 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
-import type { DayOfWeek, LeaveRequest, LeaveType, ParentChildHubResponse } from "../../../shared/types";
+import type {
+  DayOfWeek,
+  LeaveDurationSlot,
+  LeaveRequest,
+  LeaveType,
+  ParentChildHubResponse,
+} from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
   acknowledgeAnnouncement,
@@ -22,6 +28,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { LEAVE_ATTACHMENT_ACCEPT, validateAttachmentFile } from "../../lib/messaging-utils";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -40,6 +47,8 @@ interface ParentTimetableNoticesPanelProps {
   onRetry?: () => void;
   onChildLinked?: (studentId: string) => Promise<void>;
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
+  focusEntityId?: string | null;
+  onConsumeFocusEntity?: () => void;
 }
 
 const ORDERED_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -60,6 +69,8 @@ export function ParentTimetableNoticesPanel({
   onRetry,
   onChildLinked,
   onAnnouncementAcknowledged,
+  focusEntityId,
+  onConsumeFocusEntity,
 }: ParentTimetableNoticesPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -83,7 +94,9 @@ export function ParentTimetableNoticesPanel({
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequest[]>([]);
   const [loadingLeaves, setLoadingLeaves] = useState(false);
   const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [selectedLeaveClassId, setSelectedLeaveClassId] = useState<string>("");
   const [leaveType, setLeaveType] = useState<LeaveType>("sick");
+  const [durationSlot, setDurationSlot] = useState<LeaveDurationSlot>("full_day");
   const [startDate, setStartDate] = useState(todayStr);
   const [endDate, setEndDate] = useState(todayStr);
   const [reason, setReason] = useState("");
@@ -94,10 +107,29 @@ export function ParentTimetableNoticesPanel({
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [leaveError, setLeaveError] = useState<string | null>(null);
   const [leaveNotice, setLeaveNotice] = useState<string | null>(null);
+  const [highlightedEntityId, setHighlightedEntityId] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
+  const enrolledClasses = useMemo(() => hub?.enrolledClasses ?? [], [hub?.enrolledClasses]);
   const activeStudentIdRef = useRef<string | undefined>(studentId);
   activeStudentIdRef.current = studentId;
+
+  useEffect(() => {
+    setSelectedLeaveClassId(enrolledClasses[0]?.id ?? "");
+  }, [enrolledClasses]);
+
+  useEffect(() => {
+    if (!focusEntityId) return;
+    const isAnn = Boolean(hub?.announcements.some((a) => a.id === focusEntityId));
+    const isLeave = leaveRequests.some((lr) => lr.id === focusEntityId);
+    if (!isAnn && !isLeave) return;
+    setHighlightedEntityId(focusEntityId);
+    const domId = isAnn ? `parent-announcement-${focusEntityId}` : `parent-leave-${focusEntityId}`;
+    window.setTimeout(() => {
+      document.getElementById(domId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+    onConsumeFocusEntity?.();
+  }, [focusEntityId, hub?.announcements, leaveRequests, onConsumeFocusEntity]);
 
   const loadLeaves = useCallback(
     async (targetStudentId?: string, externalSignal?: AbortSignal) => {
@@ -176,6 +208,11 @@ export function ParentTimetableNoticesPanel({
   }, [autoOpenLeaveModal, studentId, onConsumeAutoOpenLeaveModal]);
 
   async function handleUploadLeaveAttachment(file: File) {
+    const validation = validateAttachmentFile(file, "leave");
+    if (!validation.valid) {
+      setLeaveError(l9.leaveAttachmentUnsupported);
+      return;
+    }
     setUploadingAttachment(true);
     setLeaveError(null);
     try {
@@ -201,15 +238,18 @@ export function ParentTimetableNoticesPanel({
     setLeaveNotice(null);
     try {
       await createParentLeaveRequestApi(studentId, {
+        classId: selectedLeaveClassId || undefined,
         leaveType,
+        durationSlot,
         startDate,
-        endDate,
+        endDate: durationSlot === "full_day" ? endDate : startDate,
         reason: reason.trim(),
         attachmentKey: attachmentKey ?? undefined,
         attachmentName: attachmentName ?? undefined,
       });
       setLeaveModalOpen(false);
       setReason("");
+      setDurationSlot("full_day");
       setAttachmentKey(null);
       setAttachmentName(null);
       setLeaveNotice(l9.leaveSubmitSuccess);
@@ -221,19 +261,19 @@ export function ParentTimetableNoticesPanel({
     }
   }
 
-  async function handleCancelLeave(leaveId: string) {
+  async function handleCancelLeave(lr: LeaveRequest) {
     if (!studentId) return;
     const ok = await confirm({
       title: l9.leaveCancelConfirmTitle,
-      description: l9.leaveCancelConfirmDesc,
+      description: `${lr.startDate} ~ ${lr.endDate} — ${l9.leaveCancelConfirmDesc}`,
       confirmLabel: l9.leaveCancelConfirmBtn,
       variant: "danger",
     });
     if (!ok) return;
-    setCancellingId(leaveId);
+    setCancellingId(lr.id);
     setLeaveError(null);
     try {
-      await cancelParentLeaveRequestApi(studentId, leaveId);
+      await cancelParentLeaveRequestApi(studentId, lr.id);
       setLeaveNotice(l9.leaveCancelSuccess);
       await loadLeaves();
     } catch (err) {
@@ -308,6 +348,191 @@ export function ParentTimetableNoticesPanel({
 
   const activeMobileDayGroup =
     groupedTimetable.find((g) => g.day === selectedMobileDay) ?? groupedTimetable[0] ?? null;
+
+  const isLeaveSectionCompact =
+    !loadingLeaves && !leaveError && !leaveNotice && leaveRequests.length === 0;
+
+  const durationSlotLabel = (slot?: LeaveDurationSlot) => {
+    if (slot === "morning") return l9.leaveDurationMorning;
+    if (slot === "afternoon") return l9.leaveDurationAfternoon;
+    return l9.leaveDurationFullDay;
+  };
+
+  const leaveSectionElement = (
+    <section
+      ref={leaveSectionRef}
+      className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs ${
+        isLeaveSectionCompact ? "px-5 py-3.5" : "p-5"
+      }`}
+    >
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 ${
+          isLeaveSectionCompact ? "" : "mb-4"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <FilePlus2 className="h-5 w-5 text-[var(--role-primary)]" />
+          <h2 className="text-base font-semibold text-[var(--ink-primary)]">{l9.leaveTitle}</h2>
+          {isLeaveSectionCompact && (
+            <span className="text-xs text-[var(--ink-muted)]">· {l9.leaveEmpty}</span>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid="request-leave-button"
+          onClick={() => {
+            setLeaveError(null);
+            setLeaveModalOpen(true);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+        >
+          <FilePlus2 className="h-3.5 w-3.5" />
+          <span>{l9.leaveRequestBtn}</span>
+        </button>
+      </div>
+
+      {leaveNotice && (
+        <p className="mb-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
+          {leaveNotice}
+        </p>
+      )}
+      {leaveError && !leaveModalOpen && (
+        <InlineErrorAlert
+          message={leaveError}
+          retryLabel={t.common.retry}
+          onRetry={() => void loadLeaves()}
+          className="mb-3"
+        />
+      )}
+
+      {!isLeaveSectionCompact &&
+        (loadingLeaves ? (
+          <p className="text-xs text-[var(--ink-muted)]">{t.common.loading}</p>
+        ) : leaveRequests.length === 0 ? (
+          <p className="text-sm text-[var(--ink-muted)]">{l9.leaveEmpty}</p>
+        ) : (
+          <div className="space-y-2.5">
+            {leaveRequests.map((lr) => {
+              const statusBadge =
+                lr.status === "approved"
+                  ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                  : lr.status === "rejected"
+                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                    : lr.status === "cancelled"
+                      ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                      : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
+              const statusText =
+                lr.status === "approved"
+                  ? l9.leaveStatusApproved
+                  : lr.status === "rejected"
+                    ? l9.leaveStatusRejected
+                    : lr.status === "cancelled"
+                      ? l9.leaveStatusCancelled
+                      : l9.leaveStatusPending;
+              const isHighlighted = highlightedEntityId === lr.id;
+              return (
+                <div
+                  key={lr.id}
+                  id={`parent-leave-${lr.id}`}
+                  className={`flex flex-wrap items-start justify-between gap-3 rounded-xl border p-3.5 transition ${
+                    isHighlighted
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/30"
+                      : "border-[var(--surface-border)] bg-[var(--surface-muted)]"
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-md bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
+                        {lr.leaveType === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
+                      </span>
+                      <span className="whitespace-nowrap text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
+                        {lr.startDate} ~ {lr.endDate}
+                      </span>
+                      {lr.durationSlot && lr.durationSlot !== "full_day" && (
+                        <span className="rounded-md bg-[var(--tone-info-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--tone-info-ink)]">
+                          {durationSlotLabel(lr.durationSlot)}
+                        </span>
+                      )}
+                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
+                        {statusText}
+                      </span>
+                    </div>
+
+                    {/* Visual Approval Progress Stepper */}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--tone-success-bg)] px-2 py-0.5 font-medium text-[var(--tone-success-ink)]">
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>{l9.leaveStepSubmitted}</span>
+                      </span>
+                      <span className="text-[var(--ink-muted)]">→</span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
+                          lr.status === "pending"
+                            ? "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)] ring-1 ring-[var(--tone-warning-border)]"
+                            : lr.status === "cancelled"
+                              ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)] line-through"
+                              : "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                        }`}
+                      >
+                        {l9.leaveStepReviewing}
+                      </span>
+                      <span className="text-[var(--ink-muted)]">→</span>
+                      <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 font-medium ${
+                          lr.status === "approved"
+                            ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                            : lr.status === "rejected"
+                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                              : lr.status === "cancelled"
+                                ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                                : "bg-[var(--surface-card)] text-[var(--ink-muted)]"
+                        }`}
+                      >
+                        {lr.status === "approved"
+                          ? l9.leaveStepApproved
+                          : lr.status === "rejected"
+                            ? l9.leaveStepRejected
+                            : lr.status === "cancelled"
+                              ? l9.leaveStepCancelled
+                              : l9.leaveStatusPending}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-[var(--ink-secondary)]">{lr.reason}</p>
+                    {lr.reviewNote && (
+                      <p className="text-[11px] text-[var(--ink-muted)]">
+                        {l9.leaveReviewerNoteLabel}: {lr.reviewNote}
+                      </p>
+                    )}
+                    {lr.attachmentKey && (
+                      <a
+                        href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{lr.attachmentName || l9.leaveViewAttachment}</span>
+                      </a>
+                    )}
+                  </div>
+                  {lr.status === "pending" && (
+                    <button
+                      type="button"
+                      disabled={cancellingId === lr.id}
+                      onClick={() => void handleCancelLeave(lr)}
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50"
+                    >
+                      {l9.leaveCancelBtn}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ))}
+    </section>
+  );
 
   return (
     <div className="space-y-6">
@@ -438,112 +663,8 @@ export function ParentTimetableNoticesPanel({
         )}
       </section>
 
-      {/* Leave Requests Section */}
-      <section ref={leaveSectionRef} className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FilePlus2 className="h-5 w-5 text-[var(--role-primary)]" />
-            <h2 className="text-base font-semibold text-[var(--ink-primary)]">{l9.leaveTitle}</h2>
-          </div>
-          <button
-            type="button"
-            data-testid="request-leave-button"
-            onClick={() => {
-              setLeaveError(null);
-              setLeaveModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
-          >
-            <FilePlus2 className="h-3.5 w-3.5" />
-            <span>{l9.leaveRequestBtn}</span>
-          </button>
-        </div>
-
-        {leaveNotice && (
-          <p className="mb-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
-            {leaveNotice}
-          </p>
-        )}
-        {leaveError && !leaveModalOpen && (
-          <p className="mb-3 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-danger-ink)]">
-            {leaveError}
-          </p>
-        )}
-
-        {loadingLeaves ? (
-          <p className="text-xs text-[var(--ink-muted)]">{t.common.loading}</p>
-        ) : leaveRequests.length === 0 ? (
-          <p className="text-sm text-[var(--ink-muted)]">{l9.leaveEmpty}</p>
-        ) : (
-          <div className="space-y-2.5">
-            {leaveRequests.map((lr) => {
-              const statusBadge =
-                lr.status === "approved"
-                  ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                  : lr.status === "rejected"
-                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                    : lr.status === "cancelled"
-                      ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
-                      : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
-              const statusText =
-                lr.status === "approved"
-                  ? l9.leaveStatusApproved
-                  : lr.status === "rejected"
-                    ? l9.leaveStatusRejected
-                    : lr.status === "cancelled"
-                      ? l9.leaveStatusCancelled
-                      : l9.leaveStatusPending;
-              return (
-                <div
-                  key={lr.id}
-                  className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5"
-                >
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]">
-                        {lr.leaveType === "sick" ? l9.leaveTypeSick : l9.leaveTypePersonal}
-                      </span>
-                      <span className="whitespace-nowrap text-xs font-semibold text-[var(--ink-primary)] tabular-nums">
-                        {lr.startDate} ~ {lr.endDate}
-                      </span>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusBadge}`}>
-                        {statusText}
-                      </span>
-                    </div>
-                    <p className="text-xs text-[var(--ink-secondary)]">{lr.reason}</p>
-                    {lr.reviewNote && (
-                      <p className="text-[11px] text-[var(--ink-muted)]">
-                        {l9.leaveReviewerNoteLabel}: {lr.reviewNote}
-                      </p>
-                    )}
-                    {lr.attachmentKey && (
-                      <a
-                        href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
-                      >
-                        <Download className="h-3 w-3" />
-                        <span>{lr.attachmentName || l9.leaveViewAttachment}</span>
-                      </a>
-                    )}
-                  </div>
-                  {lr.status === "pending" && (
-                    <button
-                      type="button"
-                      disabled={cancellingId === lr.id}
-                      onClick={() => void handleCancelLeave(lr.id)}
-                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] disabled:opacity-50"
-                    >
-                      {l9.leaveCancelBtn}
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
+      {/* Leave Requests Section (rendered above notices when active records exist) */}
+      {!isLeaveSectionCompact && leaveSectionElement}
 
       {/* Request Leave Modal */}
       <Dialog
@@ -566,6 +687,25 @@ export function ParentTimetableNoticesPanel({
           </button>
         </div>
         <form onSubmit={handleSubmitLeave} className="space-y-4 px-5 py-4">
+          {enrolledClasses.length > 1 && (
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
+                {l9.leaveClassLabel}
+              </label>
+              <select
+                value={selectedLeaveClassId}
+                onChange={(e) => setSelectedLeaveClassId(e.target.value)}
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+              >
+                {enrolledClasses.map((cls) => (
+                  <option key={cls.id} value={cls.id}>
+                    {pick(cls.className, cls.classNameEn)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div>
             <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
               {l9.leaveTypeLabel}
@@ -588,6 +728,33 @@ export function ParentTimetableNoticesPanel({
             </div>
           </div>
 
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
+              {l9.leaveDurationLabel}
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {(["full_day", "morning", "afternoon"] as const).map((slot) => (
+                <button
+                  key={slot}
+                  type="button"
+                  onClick={() => {
+                    setDurationSlot(slot);
+                    if (slot !== "full_day") {
+                      setEndDate(startDate);
+                    }
+                  }}
+                  className={`rounded-xl border px-2.5 py-2 text-xs font-semibold transition ${
+                    durationSlot === slot
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                  }`}
+                >
+                  {durationSlotLabel(slot)}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
@@ -599,7 +766,9 @@ export function ParentTimetableNoticesPanel({
                 value={startDate}
                 onChange={(e) => {
                   setStartDate(e.target.value);
-                  if (e.target.value > endDate) setEndDate(e.target.value);
+                  if (durationSlot !== "full_day" || e.target.value > endDate) {
+                    setEndDate(e.target.value);
+                  }
                 }}
                 className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
               />
@@ -612,9 +781,10 @@ export function ParentTimetableNoticesPanel({
                 type="date"
                 required
                 min={startDate}
-                value={endDate}
+                disabled={durationSlot !== "full_day"}
+                value={durationSlot === "full_day" ? endDate : startDate}
                 onChange={(e) => setEndDate(e.target.value)}
-                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] disabled:opacity-60"
               />
             </div>
           </div>
@@ -640,7 +810,7 @@ export function ParentTimetableNoticesPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*,application/pdf"
+              accept={LEAVE_ATTACHMENT_ACCEPT}
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -784,7 +954,12 @@ export function ParentTimetableNoticesPanel({
                 return (
                   <article
                     key={ann.id}
-                    className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-4"
+                    id={`parent-announcement-${ann.id}`}
+                    className={`rounded-xl border p-4 transition ${
+                      highlightedEntityId === ann.id
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/30"
+                        : "border-[var(--surface-border)] bg-[var(--surface-muted)]"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
@@ -858,6 +1033,9 @@ export function ParentTimetableNoticesPanel({
           </div>
         </section>
       </div>
+
+      {/* Compact Leave Section rendered below Notices when no leave records exist */}
+      {isLeaveSectionCompact && leaveSectionElement}
     </div>
   );
 }

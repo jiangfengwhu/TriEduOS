@@ -22,6 +22,7 @@ import {
   fetchParentUnreadSummary,
   fetchTeacherMessageThreads,
   fetchWorkspace,
+  listAnnouncements,
   loginDemoAccount,
   logoutAccount,
   setUnauthorizedHandler,
@@ -35,7 +36,10 @@ import {
   shouldSkipDuplicateChildWorkspaceFetch,
   subscribeWindowResume,
 } from "./lib/polling";
-import { resolveParentNotificationTab } from "./lib/parent-hub";
+import {
+  resolveNotificationNavigation,
+  type NotificationNavigationTarget,
+} from "./lib/notification-router";
 import { isAbortError } from "./lib/useAsyncResource";
 import { ThemeProvider } from "./theme/context";
 
@@ -86,8 +90,12 @@ function TriEduOSAppInner() {
   const [aiModalOpen, setAIModalOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [unreadMessageCount, setUnreadMessageCount] = useState<number>(0);
+  const [unreadAttendanceCount, setUnreadAttendanceCount] = useState<number>(0);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
   const [unreadByChild, setUnreadByChild] = useState<Record<string, number>>({});
+  const [notificationFocus, setNotificationFocus] = useState<
+    (NotificationNavigationTarget & { seq: number }) | null
+  >(null);
   const [pendingJoinCode, setPendingJoinCode] = useState<string | null>(() => {
     if (typeof window === "undefined") return null;
     try {
@@ -209,58 +217,90 @@ function TriEduOSAppInner() {
     };
   }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
 
-  // Load & sync unread notifications (all 3 roles) + home-school message badge (parent & teacher)
-  const refreshUnreadCount = useCallback(async (targetRole: WorkspaceRole) => {
-    unreadAbortRef.current?.abort();
-    const controller = new AbortController();
-    unreadAbortRef.current = controller;
-    const seq = ++unreadSeqRef.current;
+  // Load & sync unread notifications (all 3 roles), parent unacknowledged announcements,
+  // and home-school message badge (parent & teacher).
+  const refreshUnreadCount = useCallback(
+    async (targetRole: WorkspaceRole, options?: { skipMessages?: boolean }) => {
+      unreadAbortRef.current?.abort();
+      const controller = new AbortController();
+      unreadAbortRef.current = controller;
+      const seq = ++unreadSeqRef.current;
+      const skipMessages = options?.skipMessages ?? false;
 
-    try {
-      const notifPromise = runInFlightDedup("unread-notifications", () =>
-        fetchNotificationsApi({ unreadOnly: true, limit: 1 }, controller.signal),
-      )
-        .then((res) => {
-          if (!controller.signal.aborted && seq === unreadSeqRef.current) {
-            setUnreadNotificationCount(res.unreadCount);
+      try {
+        const notifPromise = runInFlightDedup("unread-notifications", () =>
+          fetchNotificationsApi({ unreadOnly: true, limit: 1 }, controller.signal),
+        )
+          .then((res) => {
+            if (!controller.signal.aborted && seq === unreadSeqRef.current) {
+              setUnreadNotificationCount(res.unreadCount);
+            }
+          })
+          .catch(() => {
+            // Ignore transient notification polling errors
+          });
+
+        const parentAnnouncementsPromise =
+          targetRole === "parent"
+            ? runInFlightDedup("parent-unack-announcements", () => listAnnouncements())
+                .then((res) => {
+                  if (!controller.signal.aborted && seq === unreadSeqRef.current) {
+                    const unackCount = (res.announcements ?? []).filter(
+                      (a) => !a.acknowledgedByMe,
+                    ).length;
+                    setUnreadAttendanceCount(unackCount);
+                  }
+                })
+                .catch(() => {
+                  // Ignore transient announcement polling errors
+                })
+            : Promise.resolve();
+
+        if (targetRole === "parent") {
+          if (skipMessages) {
+            await Promise.all([notifPromise, parentAnnouncementsPromise]);
+            return;
           }
-        })
-        .catch(() => {
-          // Ignore transient notification polling errors
-        });
-
-      if (targetRole === "parent") {
-        const [res] = await Promise.all([
-          runInFlightDedup("parent-unread-summary", () =>
-            fetchParentUnreadSummary(controller.signal),
-          ),
-          notifPromise,
-        ]);
-        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-        setUnreadMessageCount(res.totalUnread ?? 0);
-        const nextByChild = res.unreadByChild ?? {};
-        unreadByChildRef.current = nextByChild;
-        setUnreadByChild(nextByChild);
-      } else if (targetRole === "teacher") {
-        const [res] = await Promise.all([
-          runInFlightDedup("teacher-threads:all", () =>
-            fetchTeacherMessageThreads(undefined, controller.signal),
-          ),
-          notifPromise,
-        ]);
-        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-        setUnreadMessageCount(res.totalUnread ?? 0);
-      } else {
-        await notifPromise;
-        if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-        setUnreadMessageCount(0);
-        unreadByChildRef.current = {};
-        setUnreadByChild({});
+          const [res] = await Promise.all([
+            runInFlightDedup("parent-unread-summary", () =>
+              fetchParentUnreadSummary(controller.signal),
+            ),
+            notifPromise,
+            parentAnnouncementsPromise,
+          ]);
+          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
+          setUnreadMessageCount(res.totalUnread ?? 0);
+          const nextByChild = res.unreadByChild ?? {};
+          unreadByChildRef.current = nextByChild;
+          setUnreadByChild(nextByChild);
+        } else if (targetRole === "teacher") {
+          setUnreadAttendanceCount(0);
+          if (skipMessages) {
+            await notifPromise;
+            return;
+          }
+          const [res] = await Promise.all([
+            runInFlightDedup("teacher-threads:all", () =>
+              fetchTeacherMessageThreads(undefined, controller.signal),
+            ),
+            notifPromise,
+          ]);
+          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
+          setUnreadMessageCount(res.totalUnread ?? 0);
+        } else {
+          await notifPromise;
+          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
+          setUnreadMessageCount(0);
+          setUnreadAttendanceCount(0);
+          unreadByChildRef.current = {};
+          setUnreadByChild({});
+        }
+      } catch {
+        // Ignore transient unread polling errors
       }
-    } catch {
-      // Ignore transient unread polling errors
-    }
-  }, []);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!authUser || reauthRequired) {
@@ -268,6 +308,7 @@ function TriEduOSAppInner() {
       clearInFlightRequests();
       if (!authUser) {
         setUnreadMessageCount(0);
+        setUnreadAttendanceCount(0);
         setUnreadNotificationCount(0);
         unreadByChildRef.current = {};
         setUnreadByChild({});
@@ -275,22 +316,18 @@ function TriEduOSAppInner() {
       return;
     }
 
-    // Pause top-level unread polling and focus/visibility listener while the active
-    // home-school messaging panel handles live syncing and reports unread counts directly.
-    if (isMessagingTabActive) {
-      unreadAbortRef.current?.abort();
-      return;
-    }
-
-    void refreshUnreadCount(role);
+    // Keep notification bell & parent unacknowledged announcement polling active even on
+    // messaging tabs; only skip message-thread polling when the messaging panel syncs live.
+    const pollOptions = { skipMessages: isMessagingTabActive };
+    void refreshUnreadCount(role, pollOptions);
 
     const intervalId = window.setInterval(() => {
       if (document.hidden) return;
-      void refreshUnreadCount(role);
+      void refreshUnreadCount(role, pollOptions);
     }, 30000);
 
     const unsubscribeResume = subscribeWindowResume(() => {
-      void refreshUnreadCount(role);
+      void refreshUnreadCount(role, pollOptions);
     }, 1500);
 
     return () => {
@@ -387,7 +424,9 @@ function TriEduOSAppInner() {
       setAIModalOpen(false);
       setChangePasswordOpen(false);
       setUnreadMessageCount(0);
+      setUnreadAttendanceCount(0);
       setUnreadNotificationCount(0);
+      setNotificationFocus(null);
       unreadByChildRef.current = {};
       setUnreadByChild({});
       setError(null);
@@ -397,13 +436,16 @@ function TriEduOSAppInner() {
   function handleNavigateNotification(
     targetView: string | null,
     childStudentId?: string | null,
-    _item?: NotificationItem,
+    item?: NotificationItem,
   ) {
-    if (role === "parent" && childStudentId) {
-      setSelectedChildId(childStudentId);
+    if (targetView === "ai_assistant") return;
+    const nav = resolveNotificationNavigation(role, targetView, childStudentId, item);
+    if (role === "parent" && nav.childStudentId) {
+      setSelectedChildId(nav.childStudentId);
     }
-    if (targetView && targetView !== "ai_assistant") {
-      setActiveTab(role === "parent" ? resolveParentNotificationTab(targetView) : targetView);
+    setActiveTab(nav.tab);
+    if (nav.targetEntityId || nav.classesSubtab) {
+      setNotificationFocus({ ...nav, seq: Date.now() });
     }
   }
 
@@ -463,6 +505,7 @@ function TriEduOSAppInner() {
         onOpenAIModal={() => setAIModalOpen(true)}
         onOpenChangePassword={() => setChangePasswordOpen(true)}
         unreadMessageCount={unreadMessageCount}
+        unreadAttendanceCount={unreadAttendanceCount}
         unreadNotificationCount={unreadNotificationCount}
         onUnreadNotificationCountChange={setUnreadNotificationCount}
         onNavigateNotification={handleNavigateNotification}
@@ -506,6 +549,8 @@ function TriEduOSAppInner() {
                 onRefresh={() => loadWorkspace("teacher")}
                 onChangeTab={setActiveTab}
                 onUnreadChange={setUnreadMessageCount}
+                notificationFocus={notificationFocus}
+                onConsumeNotificationFocus={() => setNotificationFocus(null)}
               />
             )}
             {role === "student" && (
@@ -544,6 +589,8 @@ function TriEduOSAppInner() {
                 onChildUnreadChange={handleParentChildUnreadChange}
                 unreadByChild={unreadByChild}
                 onRefreshUnread={() => void refreshUnreadCount("parent")}
+                notificationFocus={notificationFocus}
+                onConsumeNotificationFocus={() => setNotificationFocus(null)}
               />
             )}
           </Suspense>

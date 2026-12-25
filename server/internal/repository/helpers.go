@@ -42,22 +42,56 @@ type NotificationInput struct {
 	Category       string
 	Severity       string
 	Title          string
+	TitleEn        string
 	Body           string
+	BodyEn         string
 	TargetView     string
 	TargetEntityID *string
 	ChildStudentID *string
 }
 
+type userNotifPrefRow struct {
+	enableGrade        int
+	enableAssignment   int
+	enableAnnouncement int
+	enableAttendance   int
+	enableMessage      int
+	enableAgent        int
+	quietStart         *string
+	quietEnd           *string
+}
+
+func isCategoryEnabled(pref userNotifPrefRow, category string) bool {
+	switch category {
+	case "grade":
+		return pref.enableGrade != 0
+	case "assignment":
+		return pref.enableAssignment != 0
+	case "announcement":
+		return pref.enableAnnouncement != 0
+	case "attendance":
+		return pref.enableAttendance != 0
+	case "message":
+		return pref.enableMessage != 0
+	case "agent":
+		return pref.enableAgent != 0
+	default:
+		return true
+	}
+}
+
 const notificationBatchSize = 500
 
-// DispatchNotifications inserts notifications non-blockingly while honoring notification_preferences.
+// DispatchNotifications inserts notifications non-blockingly in batches while honoring
+// notification_preferences (per-category switches and quiet hours silence windows).
 func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []NotificationInput) {
 	if pool == nil || len(items) == 0 {
 		return
 	}
 
+	now := time.Now().UTC()
 	normalized := make([]NotificationInput, 0, len(items))
-	attendanceUserSet := make(map[string]struct{})
+	userIDSet := make(map[string]struct{}, len(items))
 	for _, item := range items {
 		if item.UserID == "" || item.Title == "" {
 			continue
@@ -68,52 +102,64 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 		if item.TargetView == "" {
 			item.TargetView = "overview"
 		}
-		if item.Category == "attendance" {
-			attendanceUserSet[item.UserID] = struct{}{}
-		}
+		userIDSet[item.UserID] = struct{}{}
 		normalized = append(normalized, item)
 	}
 	if len(normalized) == 0 {
 		return
 	}
 
-	// Respect user notification preferences in a single batch query for attendance alerts.
-	var disabledAttendanceUsers map[string]struct{}
-	if len(attendanceUserSet) > 0 {
-		attendanceUserIDs := make([]string, 0, len(attendanceUserSet))
-		for uid := range attendanceUserSet {
-			attendanceUserIDs = append(attendanceUserIDs, uid)
-		}
-		rows, err := pool.Query(
-			ctx,
-			`SELECT user_id FROM notification_preferences WHERE user_id = ANY($1) AND enable_attendance_alerts = 0`,
-			attendanceUserIDs,
-		)
-		if err != nil {
-			log.Printf("[notifications] preference batch lookup failed: %v", err)
-		} else {
-			disabledAttendanceUsers = make(map[string]struct{})
-			for rows.Next() {
-				var uid string
-				if scanErr := rows.Scan(&uid); scanErr == nil {
-					disabledAttendanceUsers[uid] = struct{}{}
-				}
+	// Fetch notification preferences for all target users in a single batch query.
+	prefsByUser := make(map[string]userNotifPrefRow, len(userIDSet))
+	uniqueUserIDs := make([]string, 0, len(userIDSet))
+	for uid := range userIDSet {
+		uniqueUserIDs = append(uniqueUserIDs, uid)
+	}
+	rows, err := pool.Query(
+		ctx,
+		`SELECT user_id, enable_grade_alerts, enable_assignment_alerts, enable_announcement_alerts,
+		        enable_attendance_alerts, enable_message_alerts, enable_agent_alerts,
+		        quiet_hours_start, quiet_hours_end
+		 FROM notification_preferences
+		 WHERE user_id = ANY($1)`,
+		uniqueUserIDs,
+	)
+	if err != nil {
+		log.Printf("[notifications] preference batch lookup failed: %v", err)
+	} else {
+		for rows.Next() {
+			var uid string
+			var pref userNotifPrefRow
+			if scanErr := rows.Scan(
+				&uid,
+				&pref.enableGrade, &pref.enableAssignment, &pref.enableAnnouncement,
+				&pref.enableAttendance, &pref.enableMessage, &pref.enableAgent,
+				&pref.quietStart, &pref.quietEnd,
+			); scanErr == nil {
+				prefsByUser[uid] = pref
 			}
-			rows.Close()
 		}
+		rows.Close()
 	}
 
-	filtered := normalized
-	if len(disabledAttendanceUsers) > 0 {
-		filtered = make([]NotificationInput, 0, len(normalized))
-		for _, item := range normalized {
-			if item.Category == "attendance" {
-				if _, disabled := disabledAttendanceUsers[item.UserID]; disabled {
-					continue
+	type dispatchRow struct {
+		item     NotificationInput
+		isSilent int
+	}
+	filtered := make([]dispatchRow, 0, len(normalized))
+	for _, item := range normalized {
+		isSilent := 0
+		if pref, ok := prefsByUser[item.UserID]; ok {
+			if !isCategoryEnabled(pref, item.Category) {
+				continue
+			}
+			if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
+				if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
+					isSilent = 1
 				}
 			}
-			filtered = append(filtered, item)
 		}
+		filtered = append(filtered, dispatchRow{item: item, isSilent: isSilent})
 	}
 	if len(filtered) == 0 {
 		return
@@ -134,12 +180,16 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 		categories := make([]string, n)
 		severities := make([]string, n)
 		titles := make([]string, n)
+		titleEns := make([]string, n)
 		bodies := make([]string, n)
+		bodyEns := make([]string, n)
 		targetViews := make([]string, n)
 		targetEntityIDs := make([]*string, n)
 		childStudentIDs := make([]*string, n)
+		isSilents := make([]int, n)
 
-		for i, item := range chunk {
+		for i, row := range chunk {
+			item := row.item
 			ids[i] = auth.NewID("ntf", 12)
 			schoolIDs[i] = item.SchoolID
 			userIDs[i] = item.UserID
@@ -147,26 +197,37 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			categories[i] = item.Category
 			severities[i] = item.Severity
 			titles[i] = item.Title
+			titleEns[i] = item.TitleEn
 			bodies[i] = item.Body
+			bodyEns[i] = item.BodyEn
 			targetViews[i] = item.TargetView
 			targetEntityIDs[i] = item.TargetEntityID
 			childStudentIDs[i] = item.ChildStudentID
+			isSilents[i] = row.isSilent
 		}
 
 		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO notifications (
 				id, school_id, user_id, role, category, severity,
-				title, body, target_view, target_entity_id, child_student_id, is_read, created_at
+				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+				is_read, is_silent, created_at
 			)
 			SELECT id, school_id, user_id, role, category, severity,
-			       title, body, target_view, target_entity_id, child_student_id, 0, NOW()
+			       title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+			       0, is_silent, NOW()
 			FROM UNNEST(
 				$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
-				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[]
-			) AS t(id, school_id, user_id, role, category, severity, title, body, target_view, target_entity_id, child_student_id)`,
+				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[],
+				$14::integer[]
+			) AS t(
+				id, school_id, user_id, role, category, severity,
+				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+				is_silent
+			)`,
 			ids, schoolIDs, userIDs, roles, categories, severities,
-			titles, bodies, targetViews, targetEntityIDs, childStudentIDs,
+			titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
+			isSilents,
 		); err != nil {
 			log.Printf("[notifications] batch dispatch failed (count=%d): %v", n, err)
 		}

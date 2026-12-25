@@ -68,6 +68,7 @@ import {
 } from "../lib/api";
 import { formatGradeLevel, formatLocalDateTime } from "../lib/datetime";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { generateQrSvgData } from "../lib/qrcode";
 import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
@@ -78,6 +79,8 @@ interface TeacherWorkspaceProps {
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
   onUnreadChange?: (count: number) => void;
+  notificationFocus?: (NotificationNavigationTarget & { seq: number }) | null;
+  onConsumeNotificationFocus?: () => void;
 }
 
 export function TeacherWorkspace({
@@ -87,6 +90,8 @@ export function TeacherWorkspace({
   onRefresh,
   onChangeTab,
   onUnreadChange,
+  notificationFocus,
+  onConsumeNotificationFocus,
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -136,6 +141,15 @@ export function TeacherWorkspace({
     "roster",
   );
   const [gradingSubtab, setGradingSubtab] = useState<"assignments" | "gradebook">("assignments");
+
+  useEffect(() => {
+    if (activeTab === "classes" && notificationFocus?.tab === "classes" && notificationFocus.classesSubtab) {
+      setClassesSubtab(notificationFocus.classesSubtab);
+      if (!notificationFocus.targetEntityId) {
+        onConsumeNotificationFocus?.();
+      }
+    }
+  }, [activeTab, notificationFocus, onConsumeNotificationFocus]);
 
   // Synchronize live class & focused business entity context to Global Agent Drawer
   const activeClassObj = useMemo(
@@ -1424,6 +1438,12 @@ export function TeacherWorkspace({
               onRefreshDashboard={onRefresh}
               selectedClassId={selectedClassId}
               onSelectClassId={setSelectedClassId}
+              focusLeaveRequestId={
+                notificationFocus?.tab === "classes" && notificationFocus.classesSubtab === "attendance"
+                  ? notificationFocus.targetEntityId
+                  : null
+              }
+              onConsumeFocusLeaveRequest={onConsumeNotificationFocus}
             />
           )}
 
@@ -1520,6 +1540,7 @@ export function TeacherWorkspace({
         <TeacherMessagesPanel
           classes={dashboard.classes}
           currentUserId={dashboard.currentUser.id}
+          aiSettings={aiSettings}
           selectedClassId={selectedClassId}
           onSelectClassId={setSelectedClassId}
           onUnreadChange={onUnreadChange}

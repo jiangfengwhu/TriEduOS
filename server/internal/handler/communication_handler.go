@@ -166,13 +166,25 @@ func (h *CommunicationHandler) updateAnnouncement(c *gin.Context) {
 func (h *CommunicationHandler) remindUnreadParents(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
 	var in struct {
-		ParentIDs []string `json:"parentIds"`
+		ParentIDs     *[]string `json:"parentIds"`
+		ParentUserIDs *[]string `json:"parentUserIds"`
 	}
 	if err := apierror.BindJSON(c, &in, true); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
-	res, err := h.svc.RemindUnreadParents(c.Request.Context(), user, c.Param("id"), in.ParentIDs)
+	var (
+		targetParentIDs []string
+		explicitTargets bool
+	)
+	if in.ParentIDs != nil {
+		explicitTargets = true
+		targetParentIDs = *in.ParentIDs
+	} else if in.ParentUserIDs != nil {
+		explicitTargets = true
+		targetParentIDs = *in.ParentUserIDs
+	}
+	res, err := h.svc.RemindUnreadParents(c.Request.Context(), user, c.Param("id"), targetParentIDs, explicitTargets)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return

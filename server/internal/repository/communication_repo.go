@@ -39,11 +39,14 @@ type NotificationItem struct {
 	Category       string  `json:"category"`
 	Severity       string  `json:"severity"`
 	Title          string  `json:"title"`
+	TitleEn        string  `json:"titleEn"`
 	Body           string  `json:"body"`
+	BodyEn         string  `json:"bodyEn"`
 	TargetView     string  `json:"targetView"`
 	TargetEntityID *string `json:"targetEntityId"`
 	ChildStudentID *string `json:"childStudentId"`
 	IsRead         bool    `json:"isRead"`
+	IsSilent       bool    `json:"isSilent"`
 	ReadAt         *string `json:"readAt"`
 	CreatedAt      string  `json:"createdAt"`
 }
@@ -118,13 +121,13 @@ func (r *CommunicationRepository) ListNotifications(
 	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE `+whereClause, args...).Scan(&total); err != nil {
 		return NotificationListResponse{}, apierror.Internal("Failed to count notifications")
 	}
-	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND is_read = 0`, userID).Scan(&unreadCount); err != nil {
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND is_read = 0 AND is_silent = 0`, userID).Scan(&unreadCount); err != nil {
 		return NotificationListResponse{}, apierror.Internal("Failed to count unread notifications")
 	}
 
 	query := fmt.Sprintf(`
-		SELECT id, school_id, user_id, role, category, severity, title, body,
-		       target_view, target_entity_id, child_student_id, is_read, read_at, created_at
+		SELECT id, school_id, user_id, role, category, severity, title, title_en, body, body_en,
+		       target_view, target_entity_id, child_student_id, is_read, is_silent, read_at, created_at
 		FROM notifications
 		WHERE %s
 		ORDER BY created_at DESC, id DESC
@@ -141,19 +144,21 @@ func (r *CommunicationRepository) ListNotifications(
 	items := make([]NotificationItem, 0)
 	for rows.Next() {
 		var (
-			it        NotificationItem
-			isReadInt int
-			readAt    *time.Time
-			createdAt time.Time
+			it          NotificationItem
+			isReadInt   int
+			isSilentInt int
+			readAt      *time.Time
+			createdAt   time.Time
 		)
 		if err := rows.Scan(
 			&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
-			&it.Title, &it.Body, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
-			&isReadInt, &readAt, &createdAt,
+			&it.Title, &it.TitleEn, &it.Body, &it.BodyEn, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
+			&isReadInt, &isSilentInt, &readAt, &createdAt,
 		); err != nil {
 			return NotificationListResponse{}, apierror.Internal("Failed to scan notification")
 		}
 		it.IsRead = isReadInt == 1
+		it.IsSilent = isSilentInt == 1
 		it.ReadAt = FormatISOPtr(readAt)
 		it.CreatedAt = FormatISO(createdAt)
 		items = append(items, it)
@@ -186,23 +191,24 @@ func (r *CommunicationRepository) MarkNotificationRead(ctx context.Context, user
 		return nil, err
 	}
 	var (
-		it        NotificationItem
-		isReadInt int
-		readAt    *time.Time
-		createdAt time.Time
+		it          NotificationItem
+		isReadInt   int
+		isSilentInt int
+		readAt      *time.Time
+		createdAt   time.Time
 	)
 	err := r.pool.QueryRow(
 		ctx,
 		`UPDATE notifications
 		 SET is_read = 1, read_at = COALESCE(read_at, NOW())
 		 WHERE id = $1 AND user_id = $2
-		 RETURNING id, school_id, user_id, role, category, severity, title, body,
-		           target_view, target_entity_id, child_student_id, is_read, read_at, created_at`,
+		 RETURNING id, school_id, user_id, role, category, severity, title, title_en, body, body_en,
+		           target_view, target_entity_id, child_student_id, is_read, is_silent, read_at, created_at`,
 		notificationID, userID,
 	).Scan(
 		&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
-		&it.Title, &it.Body, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
-		&isReadInt, &readAt, &createdAt,
+		&it.Title, &it.TitleEn, &it.Body, &it.BodyEn, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
+		&isReadInt, &isSilentInt, &readAt, &createdAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -211,6 +217,7 @@ func (r *CommunicationRepository) MarkNotificationRead(ctx context.Context, user
 		return nil, apierror.Internal("Failed to mark notification read")
 	}
 	it.IsRead = isReadInt == 1
+	it.IsSilent = isSilentInt == 1
 	it.ReadAt = FormatISOPtr(readAt)
 	it.CreatedAt = FormatISO(createdAt)
 	return &it, nil
@@ -344,6 +351,7 @@ type AnnouncementReceiptItem struct {
 type AnnouncementReceiptsResponse struct {
 	AnnouncementID    string                    `json:"announcementId"`
 	TotalParents      int                       `json:"totalParents"`
+	TargetParentCount int                       `json:"targetParentCount"`
 	AcknowledgedCount int                       `json:"acknowledgedCount"`
 	UnacknowledgedCnt int                       `json:"unacknowledgedCount"`
 	Acknowledged      []AnnouncementReceiptItem `json:"acknowledged"`
@@ -541,6 +549,85 @@ func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *a
 		}
 	}
 
+	return items, nil
+}
+
+// ListAnnouncementsForClasses returns school-wide (class_id IS NULL) and class-specific announcements
+// matching the provided classIDs slice for a parent user, preventing cross-sibling announcement leakage.
+func (r *CommunicationRepository) ListAnnouncementsForClasses(ctx context.Context, user *auth.AuthUser, classIDs []string) ([]AnnouncementItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	baseSelect := `
+		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
+		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
+		       u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+		       ar.acknowledged_at
+		FROM announcements a
+		JOIN users u ON u.id = a.author_user_id
+		LEFT JOIN grades_classes gc ON gc.id = a.class_id
+		LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = $1
+	`
+
+	var (
+		query string
+		args  []any
+	)
+	if len(classIDs) > 0 {
+		query = baseSelect + `
+			WHERE a.school_id = $2
+			  AND a.audience IN ('all', 'parents')
+			  AND (a.class_id IS NULL OR a.class_id = ANY($3))
+			ORDER BY a.is_pinned DESC, a.published_at DESC
+			LIMIT 80`
+		args = []any{user.ID, user.SchoolID, classIDs}
+	} else {
+		query = baseSelect + `
+			WHERE a.school_id = $2
+			  AND a.audience IN ('all', 'parents')
+			  AND a.class_id IS NULL
+			ORDER BY a.is_pinned DESC, a.published_at DESC
+			LIMIT 80`
+		args = []any{user.ID, user.SchoolID}
+	}
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list class announcements")
+	}
+	defer rows.Close()
+
+	items := make([]AnnouncementItem, 0)
+	for rows.Next() {
+		var (
+			it             AnnouncementItem
+			authorID       string
+			pubAt          time.Time
+			isPinnedInt    int
+			updatedAt      *time.Time
+			lastRemindedAt *time.Time
+			ackAt          *time.Time
+		)
+		if err := rows.Scan(
+			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
+			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
+			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
+			&ackAt,
+		); err != nil {
+			return nil, apierror.Internal("Failed to scan announcement")
+		}
+		it.AuthorUserID = &authorID
+		it.PublishedAt = FormatISO(pubAt)
+		it.IsPinned = isPinnedInt == 1
+		it.UpdatedAt = FormatISOPtr(updatedAt)
+		it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
+		it.AcknowledgedByMe = ackAt != nil
+		it.AcknowledgedAt = FormatISOPtr(ackAt)
+		items = append(items, it)
+	}
 	return items, nil
 }
 
@@ -796,6 +883,7 @@ func (r *CommunicationRepository) GetAnnouncementReceipts(ctx context.Context, a
 	return AnnouncementReceiptsResponse{
 		AnnouncementID:    ann.ID,
 		TotalParents:      len(order),
+		TargetParentCount: len(order),
 		AcknowledgedCount: len(ackList),
 		UnacknowledgedCnt: len(unackList),
 		Acknowledged:      ackList,

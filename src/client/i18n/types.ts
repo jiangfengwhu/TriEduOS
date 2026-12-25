@@ -1271,6 +1271,28 @@ export interface TranslationDictionary {
     notifPrefQuietEnd: string;
     notifPrefSaveBtn: string;
     notifPrefSavedSuccess: string;
+    notifSilentBadge: string;
+    leaveClassLabel: string;
+    leaveDurationLabel: string;
+    leaveDurationFullDay: string;
+    leaveDurationMorning: string;
+    leaveDurationAfternoon: string;
+    leaveStepSubmitted: string;
+    leaveStepReviewing: string;
+    leaveStepApproved: string;
+    leaveStepRejected: string;
+    leaveStepCancelled: string;
+    leaveAttachmentUnsupported: string;
+    msgAttachmentUnsupported: string;
+    msgTranslateSwitchToEn: string;
+    msgTranslateSwitchToZh: string;
+    msgQuickTemplatesLabel: string;
+    msgTemplateClassroomLabel: string;
+    msgTemplateClassroomText: string;
+    msgTemplateHomeMoodLabel: string;
+    msgTemplateHomeMoodText: string;
+    msgTemplateThanksLabel: string;
+    msgTemplateThanksText: string;
   };
   agent: {
     drawerTitle: string;

@@ -326,7 +326,8 @@ func remindUnreadParentsTool() *ToolDefinition {
 			return nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
-			res, err := execCtx.Services.CommSvc.RemindUnreadParents(ctx, execCtx.User, strArg(args, "announcementId"), strSliceArg(args, "parentIds"))
+			_, hasParentIDs := args["parentIds"]
+			res, err := execCtx.Services.CommSvc.RemindUnreadParents(ctx, execCtx.User, strArg(args, "announcementId"), strSliceArg(args, "parentIds"), hasParentIDs)
 			if err != nil {
 				return ToolHandlerResult{}, err
 			}

@@ -455,6 +455,7 @@ export interface AnnouncementReceiptsResponse {
   announcementId: string;
   acknowledgedCount: number;
   targetParentCount: number;
+  totalParents?: number;
   acknowledged: AnnouncementReceiptItem[];
   unacknowledged: AnnouncementReceiptItem[];
 }
@@ -2057,6 +2058,7 @@ export interface ImportOerSourceRequest {
 // -------------------- Loop 9: Leave Requests, Rich Messaging, Profile/Sessions & Notifications --------------------
 
 export type LeaveType = "sick" | "personal";
+export type LeaveDurationSlot = "full_day" | "morning" | "afternoon";
 export type LeaveRequestStatus = "pending" | "approved" | "rejected" | "cancelled";
 
 export interface LeaveRequest {
@@ -2072,6 +2074,7 @@ export interface LeaveRequest {
   parentName?: string;
   parentNameEn?: string;
   leaveType: LeaveType;
+  durationSlot?: LeaveDurationSlot;
   startDate: string;
   endDate: string;
   reason: string;
@@ -2090,6 +2093,7 @@ export interface LeaveRequest {
 export interface CreateLeaveRequestInput {
   classId?: string;
   leaveType: LeaveType;
+  durationSlot?: LeaveDurationSlot;
   startDate: string;
   endDate: string;
   reason: string;
@@ -2165,11 +2169,14 @@ export interface NotificationItem {
   category: NotificationCategory;
   severity: NotificationSeverity;
   title: string;
+  titleEn?: string;
   body: string;
+  bodyEn?: string;
   targetView: string;
   targetEntityId: string | null;
   childStudentId: string | null;
   isRead: boolean;
+  isSilent?: boolean;
   readAt: string | null;
   createdAt: string;
 }

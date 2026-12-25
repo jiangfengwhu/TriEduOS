@@ -612,13 +612,13 @@ export function updateAnnouncement(
 
 export function remindAnnouncementUnread(
   id: string,
-  parentUserIds?: string[],
+  parentIds?: string[],
 ): Promise<RemindAnnouncementUnreadResponse> {
   return requestJson<RemindAnnouncementUnreadResponse>(
     `/announcements/${encodeURIComponent(id)}/remind`,
     {
       method: "POST",
-      body: JSON.stringify(parentUserIds ? { parentUserIds } : {}),
+      body: JSON.stringify(parentIds ? { parentIds } : {}),
     },
   );
 }

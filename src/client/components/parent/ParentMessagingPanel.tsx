@@ -9,16 +9,19 @@ import {
   Paperclip,
   RefreshCw,
   Send,
+  Sparkles,
   Undo2,
   UserRound,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type SubmitEvent } from "react";
 import type {
+  ClientAISettings,
   HomeSchoolContactTeacher,
   HomeSchoolThreadMessage,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
   fetchParentThreadMessages,
@@ -30,6 +33,12 @@ import {
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  isPlaceholderSubject,
+  MESSAGE_ATTACHMENT_ACCEPT,
+  resolveDefaultTranslationTargetLocale,
+  validateAttachmentFile,
+} from "../../lib/messaging-utils";
 import { runInFlightDedup } from "../../lib/polling";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
@@ -37,11 +46,6 @@ import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { CardListSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
-
-const LEGACY_PLACEHOLDER_SUBJECTS = new Set([
-  "家校沟通 / Home-School Message",
-  "教师家校沟通 / Teacher Update",
-]);
 
 export interface ParentMessagingDraft {
   teacherId?: string;
@@ -55,6 +59,7 @@ export interface ParentMessagingDraft {
 interface ParentMessagingPanelProps {
   studentId?: string;
   currentUserId: string;
+  aiSettings: ClientAISettings;
   onChildLinked?: (studentId: string) => Promise<void>;
   draft?: ParentMessagingDraft | null;
   onConsumeDraft?: () => void;
@@ -66,6 +71,7 @@ interface ParentMessagingPanelProps {
 export function ParentMessagingPanel({
   studentId,
   currentUserId,
+  aiSettings,
   onChildLinked,
   draft,
   onConsumeDraft,
@@ -336,6 +342,11 @@ export function ParentMessagingPanel({
   }
 
   async function handleAttachFile(file: File) {
+    const validation = validateAttachmentFile(file, "message");
+    if (!validation.valid) {
+      setError(l9.msgAttachmentUnsupported);
+      return;
+    }
     setUploadingFile(true);
     setError(null);
     try {
@@ -392,8 +403,11 @@ export function ParentMessagingPanel({
     }
   }
 
-  async function handleTranslate(msg: HomeSchoolThreadMessage) {
-    if (visibleTranslations[msg.id]) {
+  async function handleTranslate(
+    msg: HomeSchoolThreadMessage,
+    overrideTargetLocale?: "zh-CN" | "en",
+  ) {
+    if (!overrideTargetLocale && visibleTranslations[msg.id]) {
       setVisibleTranslations((prev) => {
         const next = { ...prev };
         delete next[msg.id];
@@ -401,7 +415,8 @@ export function ParentMessagingPanel({
       });
       return;
     }
-    const targetLocale: "zh-CN" | "en" = locale === "zh-CN" ? "en" : "zh-CN";
+    const targetLocale: "zh-CN" | "en" =
+      overrideTargetLocale ?? resolveDefaultTranslationTargetLocale(msg.body, locale);
     const cached = msg.translations?.[targetLocale];
     if (cached) {
       setVisibleTranslations((prev) => ({
@@ -413,7 +428,10 @@ export function ParentMessagingPanel({
     setTranslatingId(msg.id);
     setError(null);
     try {
-      const res = await translateMessageApi(msg.id, { targetLocale });
+      const res = await translateMessageApi(msg.id, {
+        targetLocale,
+        ...getActiveProviderRequestConfig(aiSettings),
+      });
       setVisibleTranslations((prev) => ({
         ...prev,
         [msg.id]: { text: res.translatedText, locale: targetLocale },
@@ -650,7 +668,7 @@ export function ParentMessagingPanel({
                 messages.map((msg) => {
                   const isMine = msg.senderId === currentUserId;
                   const cleanSubject =
-                    msg.subject && !LEGACY_PLACEHOLDER_SUBJECTS.has(msg.subject.trim())
+                    msg.subject && !isPlaceholderSubject(msg.subject)
                       ? msg.subject.trim()
                       : "";
                   const withinRecallWindow =
@@ -734,9 +752,26 @@ export function ParentMessagingPanel({
                                   : "border-amber-200 bg-amber-50/70 text-slate-700"
                               }`}
                             >
-                              <p className="mb-0.5 text-[10px] font-semibold opacity-80">
-                                {l9.msgTranslationLabel}
-                              </p>
+                              <div className="mb-0.5 flex items-center justify-between gap-2">
+                                <p className="text-[10px] font-semibold opacity-80">
+                                  {l9.msgTranslationLabel}
+                                </p>
+                                <button
+                                  type="button"
+                                  disabled={translatingId === msg.id}
+                                  onClick={() =>
+                                    void handleTranslate(
+                                      msg,
+                                      shownTranslation.locale === "zh-CN" ? "en" : "zh-CN",
+                                    )
+                                  }
+                                  className="text-[10px] font-semibold underline opacity-85 hover:opacity-100 disabled:opacity-50"
+                                >
+                                  {shownTranslation.locale === "zh-CN"
+                                    ? l9.msgTranslateSwitchToEn
+                                    : l9.msgTranslateSwitchToZh}
+                                </button>
+                              </div>
                               <p className="whitespace-pre-wrap leading-relaxed">
                                 {shownTranslation.text}
                               </p>
@@ -801,6 +836,40 @@ export function ParentMessagingPanel({
             {/* Composer */}
             <form onSubmit={handleSend} className="space-y-2.5 border-t border-[var(--surface-border)] p-4">
               {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+              {/* Gentle Quick Phrase Templates */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                  <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
+                  <span>{l9.msgQuickTemplatesLabel}:</span>
+                </span>
+                {[
+                  {
+                    id: "classroom",
+                    label: l9.msgTemplateClassroomLabel,
+                    text: l9.msgTemplateClassroomText,
+                  },
+                  {
+                    id: "home-mood",
+                    label: l9.msgTemplateHomeMoodLabel,
+                    text: l9.msgTemplateHomeMoodText,
+                  },
+                  {
+                    id: "thanks",
+                    label: l9.msgTemplateThanksLabel,
+                    text: l9.msgTemplateThanksText,
+                  },
+                ].map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`parent-quick-template-${tpl.id}`}
+                    onClick={() => setBody(tpl.text)}
+                    className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-85"
+                  >
+                    {tpl.label}
+                  </button>
+                ))}
+              </div>
               {pendingAttachment && (
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs">
                   <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-amber-900">
@@ -828,7 +897,7 @@ export function ParentMessagingPanel({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+                  accept={MESSAGE_ATTACHMENT_ACCEPT}
                   className="hidden"
                   onChange={(e) => {
                     const f = e.target.files?.[0];

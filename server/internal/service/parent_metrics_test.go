@@ -76,7 +76,9 @@ func TestBuildClassAnnouncementParentNotifications(t *testing.T) {
 		"sch_demo",
 		"ann_1",
 		"家长会通知",
+		"Parent Meeting Notice",
 		"本周五下午召开家长会",
+		"Parent meeting this Friday afternoon",
 		"warning",
 		[]ParentStudentPair{
 			{ParentID: "usr_p1", StudentID: "usr_s1"},
@@ -90,6 +92,9 @@ func TestBuildClassAnnouncementParentNotifications(t *testing.T) {
 	if notifs[0].TargetView != "attendance" {
 		t.Fatalf("expected targetView='attendance', got %q", notifs[0].TargetView)
 	}
+	if notifs[0].TitleEn != "Class Announcement: Parent Meeting Notice" {
+		t.Fatalf("expected English title, got %q", notifs[0].TitleEn)
+	}
 	if notifs[0].ChildStudentID == nil || *notifs[0].ChildStudentID != "usr_s1" {
 		t.Fatalf("expected childStudentId='usr_s1', got %v", notifs[0].ChildStudentID)
 	}
@@ -100,22 +105,27 @@ func TestBuildClassAnnouncementParentNotifications(t *testing.T) {
 
 func TestBuildParentLeaveTeacherNotifications(t *testing.T) {
 	lr := &repository.LeaveRequest{
-		ID:          "lv_123",
-		ClassID:     "cls_8a",
-		StudentID:   "usr_s1",
-		StudentName: "张宇涵",
-		LeaveType:   "sick",
-		StartDate:   "2026-12-25",
-		EndDate:     "2026-12-26",
-		Reason:      "发烧在家休息",
+		ID:            "lv_123",
+		ClassID:       "cls_8a",
+		StudentID:     "usr_s1",
+		StudentName:   "张宇涵",
+		StudentNameEn: "Yuhan Zhang",
+		LeaveType:     "sick",
+		DurationSlot:  "morning",
+		StartDate:     "2026-12-25",
+		EndDate:       "2026-12-25",
+		Reason:        "发烧在家休息",
 	}
 	notifs := BuildParentLeaveTeacherNotifications("sch_demo", lr, []string{"usr_t1", "usr_t2", "usr_t1"})
 	if len(notifs) != 2 {
 		t.Fatalf("expected 2 deduplicated teacher notifications, got %d", len(notifs))
 	}
 	for _, n := range notifs {
-		if n.Role != "teacher" || n.Category != "attendance" || n.TargetView != "attendance" {
+		if n.Role != "teacher" || n.Category != "attendance" || n.TargetView != "classes:attendance" {
 			t.Fatalf("unexpected teacher notification metadata: %+v", n)
+		}
+		if n.TitleEn != "New Leave Request: Yuhan Zhang" {
+			t.Fatalf("expected bilingual TitleEn, got %q", n.TitleEn)
 		}
 		if n.TargetEntityID == nil || *n.TargetEntityID != "lv_123" {
 			t.Fatalf("expected targetEntityId='lv_123', got %v", n.TargetEntityID)

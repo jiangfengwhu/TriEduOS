@@ -37,6 +37,7 @@ import {
   updateParentChildRelationshipApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
 import { isAbortError } from "../lib/useAsyncResource";
 
@@ -52,6 +53,8 @@ interface ParentWorkspaceProps {
   onChildUnreadChange?: (studentId: string, count: number) => void;
   unreadByChild?: Record<string, number>;
   onRefreshUnread?: () => void;
+  notificationFocus?: (NotificationNavigationTarget & { seq: number }) | null;
+  onConsumeNotificationFocus?: () => void;
 }
 
 export function ParentWorkspace({
@@ -66,6 +69,8 @@ export function ParentWorkspace({
   onChildUnreadChange,
   unreadByChild,
   onRefreshUnread,
+  notificationFocus,
+  onConsumeNotificationFocus,
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -819,7 +824,14 @@ export function ParentWorkspace({
           onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
           onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
           onChildLinked={handleChildLinked}
-          onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
+          onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
+            handleAnnouncementAcknowledged(announcementId, acknowledgedAt);
+            onRefreshUnread?.();
+          }}
+          focusEntityId={
+            notificationFocus?.tab === "attendance" ? notificationFocus.targetEntityId : null
+          }
+          onConsumeFocusEntity={onConsumeNotificationFocus}
         />
       )}
 
@@ -827,6 +839,7 @@ export function ParentWorkspace({
         <ParentMessagingPanel
           studentId={activeChildId}
           currentUserId={dashboard.currentUser.id}
+          aiSettings={aiSettings}
           onChildLinked={handleChildLinked}
           draft={messagingDraft}
           onConsumeDraft={() => setMessagingDraft(null)}
