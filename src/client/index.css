@@ -1052,9 +1052,11 @@
  * holds across all 38 panels including hover states, -100 badges, and form inputs.
  */
 [data-theme="dark"] .bg-slate-50,
+[data-theme="dark"] .bg-slate-50\/40,
+[data-theme="dark"] .bg-slate-50\/50,
+[data-theme="dark"] .bg-slate-50\/60,
 [data-theme="dark"] .bg-slate-50\/70,
-[data-theme="dark"] .bg-slate-50\/80,
-[data-theme="dark"] .bg-slate-50\/60 {
+[data-theme="dark"] .bg-slate-50\/80 {
   background-color: var(--surface-muted);
 }
 
@@ -1071,6 +1073,8 @@
 [data-theme="dark"] .bg-slate-100,
 [data-theme="dark"] .bg-slate-100\/80,
 [data-theme="dark"] .bg-slate-100\/90,
+[data-theme="dark"] .bg-slate-200,
+[data-theme="dark"] .bg-slate-200\/70,
 [data-theme="dark"] .bg-slate-200\/80 {
   background-color: var(--surface-elevated);
 }
@@ -1197,8 +1201,15 @@
 [data-theme="dark"] .bg-amber-50\/70,
 [data-theme="dark"] .bg-amber-50\/80,
 [data-theme="dark"] .bg-amber-100,
+[data-theme="dark"] .bg-orange-50,
+[data-theme="dark"] .bg-orange-50\/50,
+[data-theme="dark"] .bg-orange-50\/60,
+[data-theme="dark"] .bg-orange-50\/70,
+[data-theme="dark"] .bg-orange-100,
 [data-theme="dark"] .hover\:bg-amber-50:hover,
-[data-theme="dark"] .hover\:bg-amber-100:hover {
+[data-theme="dark"] .hover\:bg-amber-100:hover,
+[data-theme="dark"] .hover\:bg-orange-50:hover,
+[data-theme="dark"] .hover\:bg-orange-100:hover {
   background-color: var(--tone-warning-bg);
 }
 
@@ -1245,7 +1256,11 @@
 [data-theme="dark"] .border-amber-200,
 [data-theme="dark"] .border-amber-200\/70,
 [data-theme="dark"] .border-amber-200\/80,
-[data-theme="dark"] .border-amber-100 {
+[data-theme="dark"] .border-amber-100,
+[data-theme="dark"] .border-orange-100,
+[data-theme="dark"] .border-orange-200,
+[data-theme="dark"] .border-orange-200\/70,
+[data-theme="dark"] .border-orange-200\/80 {
   border-color: var(--tone-warning-border);
 }
 
@@ -1284,7 +1299,11 @@
 [data-theme="dark"] .text-amber-900,
 [data-theme="dark"] .text-amber-900\/90,
 [data-theme="dark"] .text-amber-800,
-[data-theme="dark"] .text-amber-700 {
+[data-theme="dark"] .text-amber-700,
+[data-theme="dark"] .text-orange-900,
+[data-theme="dark"] .text-orange-800,
+[data-theme="dark"] .text-orange-700,
+[data-theme="dark"] .text-orange-600 {
   color: var(--tone-warning-ink);
 }
 
@@ -1316,6 +1335,10 @@
   color: var(--ink-primary);
 }
 
+:root input::placeholder,
+:root textarea::placeholder,
+[data-theme="light"] input::placeholder,
+[data-theme="light"] textarea::placeholder,
 [data-theme="dark"] input::placeholder,
 [data-theme="dark"] textarea::placeholder {
   color: var(--ink-muted);

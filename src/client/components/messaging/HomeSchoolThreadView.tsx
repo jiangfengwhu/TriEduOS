@@ -7,7 +7,7 @@ import {
 import { useI18n } from "../../i18n/context";
 import { buildStorageDownloadUrl } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
-import { TimelineSkeleton } from "../ui/Skeleton";
+import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
 import { ImageLightbox } from "./ImageLightbox";
 import {
   MessageComposer,
@@ -56,13 +56,13 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
     emptyText: "py-12 text-center text-xs text-slate-500",
     recalledBubble:
       "max-w-[85%] rounded-2xl border border-dashed border-slate-200 bg-slate-100 px-4 py-2 text-xs italic text-slate-400",
-    mineBubble: "bg-indigo-600 text-white",
+    mineBubble: "bg-[var(--role-primary)] text-white",
     otherBubble: "border border-slate-200 bg-white text-slate-800",
-    mineSubject: "text-indigo-100",
+    mineSubject: "text-white/90",
     otherSubject: "text-slate-900",
     otherAttachmentLink: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
-    mineTranslationCard: "border-white/25 bg-black/15 text-indigo-50",
-    otherTranslationCard: "border-indigo-200 bg-indigo-50/70 text-slate-700",
+    mineTranslationCard: "border-white/25 bg-black/15 text-white/95",
+    otherTranslationCard: "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-slate-700",
     metaRow: "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400",
     readCheckIcon: "h-3 w-3 text-emerald-500",
     translateBtn:
@@ -107,7 +107,8 @@ export function HomeSchoolThreadView({
         ) : messaging.messages.length === 0 ? (
           <p className={styles.emptyText}>{emptyThreadText}</p>
         ) : (
-          messaging.messages.map((msg) => {
+          <ContentFadeIn className="space-y-3">
+            {messaging.messages.map((msg) => {
             const isMine = msg.senderId === currentUserId;
             const cleanSubject = getDisplayMessageSubject(msg.subject);
             const withinRecallWindow = canRecallMessage(msg, currentUserId);
@@ -263,7 +264,8 @@ export function HomeSchoolThreadView({
                 </div>
               </div>
             );
-          })
+          })}
+          </ContentFadeIn>
         )}
       </div>
 

@@ -11,7 +11,7 @@ export function ThinkingBubble({ label, accent = "emerald" }: ThinkingBubbleProp
       ? "bg-emerald-100 text-emerald-700"
       : accent === "amber"
         ? "bg-[var(--role-primary)] text-white"
-        : "bg-indigo-600 text-white";
+        : "bg-[var(--role-primary)] text-white";
   const bubbleCls =
     accent === "emerald"
       ? "border-emerald-100 bg-emerald-50/50 text-emerald-800"
@@ -23,7 +23,7 @@ export function ThinkingBubble({ label, accent = "emerald" }: ThinkingBubbleProp
       ? "bg-emerald-500"
       : accent === "amber"
         ? "bg-[var(--role-primary)]"
-        : "bg-indigo-500";
+        : "bg-[var(--role-primary)]";
 
   return (
     <div className="flex items-start gap-3" role="status" aria-live="polite">

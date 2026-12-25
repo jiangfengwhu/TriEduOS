@@ -38,7 +38,8 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
 import { EChartsBox } from "../charts/EChartsBox";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 interface ParentWeeklyReportPanelProps {
@@ -835,11 +836,13 @@ export function ParentWeeklyReportPanel({
           {loading ? (
             <CardListSkeleton count={3} />
           ) : reports.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 text-center text-xs text-[var(--ink-secondary)]">
-              {t.parent.weeklyReportEmpty}
-            </p>
+            <EmptyState
+              illustration="schedule"
+              title={t.parent.weeklyReportEmpty}
+              compact
+            />
           ) : (
-            <div className="space-y-2">
+            <ContentFadeIn className="space-y-2">
               {reports.map((rep) => {
                 const active = activeReport?.id === rep.id;
                 return (
@@ -866,7 +869,7 @@ export function ParentWeeklyReportPanel({
                   </button>
                 );
               })}
-            </div>
+            </ContentFadeIn>
           )}
         </aside>
 
@@ -1044,18 +1047,21 @@ export function ParentWeeklyReportPanel({
                     />
                   </div>
                 ) : (
-                  <div className="mt-3 rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-5 text-center">
-                    <p className="text-xs font-medium text-[var(--ink-primary)]">
-                      {isEn
+                  <EmptyState
+                    illustration="schedule"
+                    title={
+                      isEn
                         ? "Generate reports across 2 or more weeks to unlock the growth curve"
-                        : "累计生成 2 周及以上周报后，这里将自动呈现孩子的纵向成长曲线"}
-                    </p>
-                    <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
-                      {isEn
+                        : "累计生成 2 周及以上周报后，这里将自动呈现孩子的纵向成长曲线"
+                    }
+                    description={
+                      isEn
                         ? "Try selecting Last Week above and generating a snapshot to compare progress over time."
-                        : "可以点击上方「上周」生成一份历史周报，立刻对比近期出勤、作业与错题掌握变化。"}
-                    </p>
-                  </div>
+                        : "可以点击上方「上周」生成一份历史周报，立刻对比近期出勤、作业与错题掌握变化。"
+                    }
+                    compact
+                    className="mt-3"
+                  />
                 )}
 
                 {/* Per-Subject Breakdown (Child-Only Longitudinal View) */}
@@ -1217,11 +1223,16 @@ export function ParentWeeklyReportPanel({
                 )}
 
                 {actionItems.length === 0 ? (
-                  <p className="mt-3 rounded-xl border border-dashed border-amber-200 bg-white/70 p-4 text-center text-xs text-[var(--ink-secondary)]">
-                    {isEn
-                      ? "No family micro-actions listed for this report yet."
-                      : "本周期暂无可打卡的家庭伴学建议。"}
-                  </p>
+                  <EmptyState
+                    illustration="ai"
+                    title={
+                      isEn
+                        ? "No family micro-actions listed for this report yet."
+                        : "本周期暂无可打卡的家庭伴学建议。"
+                    }
+                    compact
+                    className="mt-3"
+                  />
                 ) : (
                   <div className="mt-3.5 space-y-3">
                     {actionItems.map((action) => {

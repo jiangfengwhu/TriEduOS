@@ -59,7 +59,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { SplitWorkbenchSkeleton } from "../ui/Skeleton";
+import { ContentFadeIn, SplitWorkbenchSkeleton } from "../ui/Skeleton";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import {
   insertTextAtCursor,
@@ -867,7 +867,7 @@ export function StudentAssignmentsPanel({
           {t.common.noData}
         </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-12">
+        <ContentFadeIn className="grid gap-6 lg:grid-cols-12">
           {/* Left List */}
           <div className="space-y-3 lg:col-span-5">
             {filtered.map((asg) => {
@@ -1316,7 +1316,7 @@ export function StudentAssignmentsPanel({
                   className={`mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
                     remainingSec !== null && remainingSec <= 120
                       ? "border-rose-300 bg-rose-50 text-rose-800"
-                      : "border-indigo-200 bg-indigo-50/70 text-indigo-900"
+                      : "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-[var(--role-soft-ink)]"
                   }`}
                 >
                   <div className="flex items-center gap-2 font-semibold">
@@ -1346,7 +1346,7 @@ export function StudentAssignmentsPanel({
                       type="button"
                       disabled={startingQuiz}
                       onClick={() => void handleStartTimedQuiz()}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       <Play className="h-3.5 w-3.5" />
                       {startingQuiz
@@ -1428,7 +1428,7 @@ export function StudentAssignmentsPanel({
                                     ? "border-amber-400 bg-amber-100 text-amber-900"
                                     : ans
                                       ? "border-emerald-400 bg-emerald-100 text-emerald-800"
-                                      : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
+                                      : "border-slate-200 bg-white text-slate-600 hover:border-[var(--role-border)]"
                             }`}
                             title={
                               qGrade?.isObjective
@@ -1673,7 +1673,7 @@ export function StudentAssignmentsPanel({
                         {hasOptions ? (
                           <div className="mt-2.5 space-y-1.5">
                             {q.allowMultiple && (
-                              <p className="text-[11px] font-medium text-indigo-700">
+                              <p className="text-[11px] font-medium text-[var(--role-soft-ink)]">
                                 {locale === "en"
                                   ? "Multiple selection allowed"
                                   : "多选题（可选择多个选项）"}
@@ -1794,8 +1794,8 @@ export function StudentAssignmentsPanel({
                         )}
 
                         {effectiveSelected.submissionStatus === "graded" && qGrade?.comment && (
-                          <div className="mt-2.5 rounded-lg border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
-                            <span className="font-semibold text-indigo-800">
+                          <div className="mt-2.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)]/60 px-3 py-2 text-xs">
+                            <span className="font-semibold text-[var(--role-soft-ink)]">
                               {locale === "en" ? "Teacher Comment: " : "教师逐题评语："}
                             </span>
                             <div className="mt-1 text-slate-700">
@@ -1822,7 +1822,7 @@ export function StudentAssignmentsPanel({
 
               {/* Pre-start Lock Gate for Timed Quizzes */}
               {quizLockedBeforeStart ? (
-                <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-5 text-center text-xs text-indigo-900">
+                <div className="mt-4 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/60 p-5 text-center text-xs text-[var(--role-soft-ink)]">
                   <p className="font-semibold">
                     {locale === "en"
                       ? "Timed quiz is locked until you start the timer."
@@ -2124,7 +2124,7 @@ export function StudentAssignmentsPanel({
               )}
             </div>
           )}
-        </div>
+        </ContentFadeIn>
       )}
       <PhotoCaptureModal
         open={photoModalOpen}

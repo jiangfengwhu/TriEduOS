@@ -30,7 +30,7 @@ import {
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { EmptyState } from "./ui/EmptyState";
-import { CardListSkeleton } from "./ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "./ui/Skeleton";
 import { Switch } from "./ui/Switch";
 
 interface NotificationCenterPopoverProps {
@@ -80,7 +80,7 @@ function formatRelativeTime(iso: string, locale: string): string {
 function getCategoryIcon(category: NotificationCategory) {
   switch (category) {
     case "grade":
-      return <ClipboardCheck className="h-4 w-4 text-indigo-500" />;
+      return <ClipboardCheck className="h-4 w-4 text-[var(--role-soft-ink)]" />;
     case "assignment":
       return <BookOpen className="h-4 w-4 text-sky-500" />;
     case "attendance":
@@ -407,7 +407,8 @@ export function NotificationCenterPopover({
                     />
                   </div>
                 ) : (
-                  items.map((item) => {
+                  <ContentFadeIn className="divide-y divide-[var(--surface-border)]">
+                    {items.map((item) => {
                     const matchedChild =
                       item.childStudentId && linkedChildren
                         ? linkedChildren.find((c) => c.studentId === item.childStudentId)
@@ -460,7 +461,8 @@ export function NotificationCenterPopover({
                       )}
                     </button>
                     );
-                  })
+                  })}
+                  </ContentFadeIn>
                 )}
               </div>
             </>

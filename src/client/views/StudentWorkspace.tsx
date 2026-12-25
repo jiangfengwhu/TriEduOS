@@ -15,7 +15,7 @@ import type { TutorLaunchContext } from "../components/student/SocraticTutorPane
 import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
-import { CardListSkeleton } from "../components/ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../components/ui/Skeleton";
 
 const MistakeNotebookPanel = lazy(() =>
   import("../components/student/MistakeNotebookPanel").then((m) => ({
@@ -771,7 +771,8 @@ export function StudentWorkspace({
 
       {activeTab === "textbooks" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <TextbookLibraryPanel
+          <ContentFadeIn>
+            <TextbookLibraryPanel
             role="student"
             currentUserId={dashboard.currentUser.id}
             initialTextbookId={targetTextbookSelection?.textbookId}
@@ -794,61 +795,70 @@ export function StudentWorkspace({
               });
             }}
           />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "homework" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <StudentAssignmentsPanel
-            currentUserId={dashboard.currentUser.id}
-            assignments={assignments}
-            loading={loadingHub}
-            initialAssignmentId={targetAssignmentId}
-            onConsumeInitialAssignment={() => setTargetAssignmentId(null)}
-            onRefresh={handleRefreshAll}
-            onStartTutor={handleStartTutor}
-          />
+          <ContentFadeIn>
+            <StudentAssignmentsPanel
+              currentUserId={dashboard.currentUser.id}
+              assignments={assignments}
+              loading={loadingHub}
+              initialAssignmentId={targetAssignmentId}
+              onConsumeInitialAssignment={() => setTargetAssignmentId(null)}
+              onRefresh={handleRefreshAll}
+              onStartTutor={handleStartTutor}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "mistakes" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <MistakeNotebookPanel
-            assignments={assignments}
-            aiSettings={aiSettings}
-            initialViewMode={targetMistakeViewMode}
-            onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
-            onRefresh={handleRefreshAll}
-            onStartTutor={handleStartTutor}
-            focusMode={focusMode}
-            onSetFocusMode={setFocusMode}
-          />
+          <ContentFadeIn>
+            <MistakeNotebookPanel
+              assignments={assignments}
+              aiSettings={aiSettings}
+              initialViewMode={targetMistakeViewMode}
+              onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
+              onRefresh={handleRefreshAll}
+              onStartTutor={handleStartTutor}
+              focusMode={focusMode}
+              onSetFocusMode={setFocusMode}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "ai-tutor" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <SocraticTutorTabBridge
-            courses={dashboard.courses}
-            assignments={assignments}
-            aiSettings={aiSettings}
-            launchContext={tutorLaunchContext}
-            onConsumeLaunchContext={() => setTutorLaunchContext(null)}
-            onSessionChange={agent?.setSharedTutorSessionId}
-            focusMode={focusMode}
-          />
+          <ContentFadeIn>
+            <SocraticTutorTabBridge
+              courses={dashboard.courses}
+              assignments={assignments}
+              aiSettings={aiSettings}
+              launchContext={tutorLaunchContext}
+              onConsumeLaunchContext={() => setTutorLaunchContext(null)}
+              onSessionChange={agent?.setSharedTutorSessionId}
+              focusMode={focusMode}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "progress" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <StudentProgressPanel
-            onOpenTextbookChapter={({ textbookId, subjectCode }) => {
-              setTargetTextbookSelection({ textbookId, subjectCode });
-              onChangeTab?.("textbooks");
-            }}
-            onStartTutor={handleStartTutor}
-          />
+          <ContentFadeIn>
+            <StudentProgressPanel
+              onOpenTextbookChapter={({ textbookId, subjectCode }) => {
+                setTargetTextbookSelection({ textbookId, subjectCode });
+                onChangeTab?.("textbooks");
+              }}
+              onStartTutor={handleStartTutor}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
       </div>

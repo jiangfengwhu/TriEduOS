@@ -38,7 +38,7 @@ import { useOverlayA11y } from "../../lib/motion";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 interface AnnouncementsPanelProps {
   classes: SchoolClassSummary[];
@@ -363,7 +363,7 @@ export function AnnouncementsPanel({
       {/* Announcement Composer */}
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
-          <Megaphone className="h-5 w-5 text-indigo-600" />
+          <Megaphone className="h-5 w-5 text-[var(--role-soft-ink)]" />
           <h2 className="text-base font-semibold text-slate-900">
             {t.teacher.newAnnouncementTitle}
           </h2>
@@ -406,7 +406,7 @@ export function AnnouncementsPanel({
               value={annTitle}
               onChange={(e) => setAnnTitle(e.target.value)}
               placeholder={t.teacher.announcementTitlePlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
@@ -420,7 +420,7 @@ export function AnnouncementsPanel({
               value={annBody}
               onChange={(e) => setAnnBody(e.target.value)}
               placeholder={t.teacher.announcementBodyPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
@@ -470,8 +470,8 @@ export function AnnouncementsPanel({
                 <p className="text-[11px] text-slate-500">{t.loop7.announcementAttachmentHint}</p>
               </div>
               {annAttach ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5 text-xs">
-                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-indigo-700">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1.5 text-xs">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[var(--role-soft-ink)]">
                     <Paperclip className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{annAttach.name}</span>
                   </span>
@@ -515,7 +515,7 @@ export function AnnouncementsPanel({
           <button
             type="submit"
             disabled={publishing || !annTitle.trim() || !annBody.trim()}
-            className="w-full rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+            className="w-full rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
           >
             {publishing ? t.common.saving : t.teacher.publishAnnouncement}
           </button>
@@ -550,13 +550,13 @@ export function AnnouncementsPanel({
         ) : announcements.length === 0 ? (
           <p className="py-8 text-center text-sm text-slate-500">{t.teacher.annEmpty}</p>
         ) : (
-          <div className="space-y-3">
+          <ContentFadeIn className="space-y-3">
             {announcements.map((ann) => (
               <article
                 key={ann.id}
                 className={`rounded-xl border p-4 ${
                   ann.isPinned
-                    ? "border-indigo-200 bg-indigo-50/40"
+                    ? "border-[var(--role-border)] bg-[var(--role-soft)]/50"
                     : "border-slate-100 bg-slate-50/70"
                 }`}
               >
@@ -564,7 +564,7 @@ export function AnnouncementsPanel({
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {ann.isPinned && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
                           <Pin className="h-3 w-3" />
                           {t.teacher.annPinnedBadge}
                         </span>
@@ -600,7 +600,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => startEditAnnouncement(ann)}
                       title={t.loop7.editAnnouncementBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-indigo-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       <Pencil className="h-3 w-3" />
                       <span>{t.loop7.editAnnouncementBtn}</span>
@@ -610,7 +610,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => void handleTogglePin(ann)}
                       title={ann.isPinned ? t.teacher.annUnpinBtn : t.teacher.annPinBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-indigo-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       {ann.isPinned ? (
                         <>
@@ -644,7 +644,7 @@ export function AnnouncementsPanel({
                     href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                   >
                     <Download className="h-3 w-3" />
                     <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
@@ -682,7 +682,7 @@ export function AnnouncementsPanel({
                       <button
                         type="button"
                         onClick={() => void handleOpenReceipts(ann)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                       >
                         <Eye className="h-3 w-3" />
                         <span>{t.teacher.annViewReceiptsBtn}</span>
@@ -692,7 +692,7 @@ export function AnnouncementsPanel({
                 </div>
               </article>
             ))}
-          </div>
+          </ContentFadeIn>
         )}
       </section>
 
@@ -708,7 +708,7 @@ export function AnnouncementsPanel({
             <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <Users className="h-4 w-4 text-indigo-600" />
+                  <Users className="h-4 w-4 text-[var(--role-soft-ink)]" />
                   <h3 id={receiptsTitleId} className="text-sm font-semibold text-slate-900">
                     {t.teacher.annReceiptsModalTitle}
                   </h3>
@@ -940,7 +940,7 @@ export function AnnouncementsPanel({
                 </span>
                 {editAttach ? (
                   <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 text-xs">
-                    <span className="truncate text-indigo-700">{editAttach.name}</span>
+                    <span className="truncate text-[var(--role-soft-ink)]">{editAttach.name}</span>
                     <button
                       type="button"
                       onClick={() => setEditAttach(null)}
@@ -979,7 +979,7 @@ export function AnnouncementsPanel({
                 <button
                   type="submit"
                   disabled={savingEdit}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   {savingEdit ? t.common.saving : t.loop7.saveAnnouncementBtn}
                 </button>

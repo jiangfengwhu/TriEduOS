@@ -24,7 +24,7 @@ import type { ParentMessagingDraft } from "../components/parent/ParentMessagingP
 import { ParentOverviewTimelinePanel } from "../components/parent/ParentOverviewTimelinePanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
-import { CardListSkeleton } from "../components/ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../components/ui/Skeleton";
 
 const ParentMessagingPanel = lazy(() =>
   import("../components/parent/ParentMessagingPanel").then((m) => ({
@@ -927,7 +927,8 @@ export function ParentWorkspace({
 
       {activeTab === "textbooks" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <TextbookLibraryPanel
+          <ContentFadeIn>
+            <TextbookLibraryPanel
             role="parent"
             currentUserId={dashboard.currentUser.id}
             studentId={activeChildId}
@@ -971,58 +972,65 @@ export function ParentWorkspace({
               });
             }}
           />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "weekly-reports" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <ParentWeeklyReportPanel
-            studentId={activeChildId}
-            aiSettings={aiSettings}
-            onChildLinked={handleChildLinked}
-            initialPrompt={aiAdvisorInitialPrompt}
-            onConsumeInitialPrompt={() => setAiAdvisorInitialPrompt(null)}
-          />
+          <ContentFadeIn>
+            <ParentWeeklyReportPanel
+              studentId={activeChildId}
+              aiSettings={aiSettings}
+              onChildLinked={handleChildLinked}
+              initialPrompt={aiAdvisorInitialPrompt}
+              onConsumeInitialPrompt={() => setAiAdvisorInitialPrompt(null)}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "attendance" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <ParentTimetableNoticesPanel
-            hub={hub}
-            currentUserId={dashboard.currentUser.id}
-            loading={loadingHub}
-            hubError={hubError}
-            hasLinkedChild={Boolean(activeChildId)}
-            autoOpenLeaveModal={autoOpenLeaveModal}
-            onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
-            onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
-            onChildLinked={handleChildLinked}
-            onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
-              handleAnnouncementAcknowledged(announcementId, acknowledgedAt);
-              onRefreshUnread?.();
-            }}
-            focusEntityId={
-              notificationFocus?.tab === "attendance" ? notificationFocus.targetEntityId : null
-            }
-            onConsumeFocusEntity={onConsumeNotificationFocus}
-          />
+          <ContentFadeIn>
+            <ParentTimetableNoticesPanel
+              hub={hub}
+              currentUserId={dashboard.currentUser.id}
+              loading={loadingHub}
+              hubError={hubError}
+              hasLinkedChild={Boolean(activeChildId)}
+              autoOpenLeaveModal={autoOpenLeaveModal}
+              onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
+              onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
+              onChildLinked={handleChildLinked}
+              onAnnouncementAcknowledged={(announcementId, acknowledgedAt) => {
+                handleAnnouncementAcknowledged(announcementId, acknowledgedAt);
+                onRefreshUnread?.();
+              }}
+              focusEntityId={
+                notificationFocus?.tab === "attendance" ? notificationFocus.targetEntityId : null
+              }
+              onConsumeFocusEntity={onConsumeNotificationFocus}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
 
       {activeTab === "communication" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <ParentMessagingPanel
-            studentId={activeChildId}
-            currentUserId={dashboard.currentUser.id}
-            aiSettings={aiSettings}
-            onChildLinked={handleChildLinked}
-            draft={messagingDraft}
-            onConsumeDraft={() => setMessagingDraft(null)}
-            onUnreadChange={onUnreadChange}
-            onChildUnreadChange={onChildUnreadChange}
-            onRefreshUnread={onRefreshUnread}
-          />
+          <ContentFadeIn>
+            <ParentMessagingPanel
+              studentId={activeChildId}
+              currentUserId={dashboard.currentUser.id}
+              aiSettings={aiSettings}
+              onChildLinked={handleChildLinked}
+              draft={messagingDraft}
+              onConsumeDraft={() => setMessagingDraft(null)}
+              onUnreadChange={onUnreadChange}
+              onChildUnreadChange={onChildUnreadChange}
+              onRefreshUnread={onRefreshUnread}
+            />
+          </ContentFadeIn>
         </Suspense>
       )}
       </div>

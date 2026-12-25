@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, BarChart3, CheckCircle2, Sparkles, X } from "lucide-react";
 import { fetchAssignmentQuestionAnalyticsApi } from "../../lib/api";
 import { useOverlayA11y } from "../../lib/motion";
+import { EmptyState } from "../ui/EmptyState";
 import type {
   AssignmentQuestionAnalyticsResponse,
   Locale,
@@ -91,7 +92,7 @@ export function QuestionAnalyticsModal({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
-            <BarChart3 className="h-5 w-5 text-indigo-600" />
+            <BarChart3 className="h-5 w-5 text-[var(--role-soft-ink)]" />
             <div>
               <h3 className="text-base font-semibold text-slate-900">
                 {zh ? "逐题分析与薄弱题诊断" : "Per-Question Analytics"}
@@ -124,16 +125,16 @@ export function QuestionAnalyticsModal({
               {errorMsg}
             </div>
           ) : !data || data.questions.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 py-14 text-center">
-              <p className="text-sm font-medium text-slate-700">
-                {zh ? "该作业暂无结构化题目可供逐题统计" : "No structured questions available for analytics"}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {zh
+            <EmptyState
+              illustration="assignments"
+              title={zh ? "该作业暂无结构化题目可供逐题统计" : "No structured questions available for analytics"}
+              description={
+                zh
                   ? "支持对包含题目列表（questions）的作业和测验进行逐题得分率与选项分布分析"
-                  : "Per-question analytics requires structured assignment questions"}
-              </p>
-            </div>
+                  : "Per-question analytics requires structured assignment questions"
+              }
+              compact
+            />
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-2.5 text-xs text-slate-600">
@@ -162,7 +163,7 @@ export function QuestionAnalyticsModal({
                       onCreateRemediationLesson(topic);
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)]"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     {zh ? "一键发起补救教案" : "Create Remediation Lesson"}
@@ -238,7 +239,7 @@ export function QuestionAnalyticsModal({
                                   ? "bg-emerald-500"
                                   : opt.isDistractor
                                     ? "bg-rose-500"
-                                    : "bg-indigo-400"
+                                    : "bg-[var(--role-primary)]/80"
                               }`}
                               style={{ width: `${Math.min(100, Math.max(0, opt.percent))}%` }}
                             />
@@ -275,7 +276,7 @@ export function QuestionAnalyticsModal({
                           );
                           onClose();
                         }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                       >
                         <Sparkles className="h-3 w-3" />
                         {zh ? "针对本题生成补救教案" : "Remediate this question"}

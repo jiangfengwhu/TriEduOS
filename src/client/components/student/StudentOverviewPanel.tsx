@@ -168,7 +168,7 @@ export function StudentOverviewPanel({
       {showColdStartJoinCard && (
         <section className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-5 shadow-2xs">
           <div className="flex items-start gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
               <KeyRound className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
@@ -187,7 +187,7 @@ export function StudentOverviewPanel({
                 <button
                   type="submit"
                   disabled={joining || !inviteCode.trim()}
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <KeyRound className="h-4 w-4" />
                   <span>{joining ? t.student.joiningClass : t.student.joinClassButton}</span>
@@ -212,7 +212,7 @@ export function StudentOverviewPanel({
           className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-5 py-3.5 shadow-2xs"
         >
           <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
@@ -231,7 +231,7 @@ export function StudentOverviewPanel({
           <button
             type="button"
             onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
           >
             {locale === "en" ? "Start Review" : "立即去复习"}
             <ArrowRight className="h-3.5 w-3.5" />
@@ -488,7 +488,7 @@ export function StudentOverviewPanel({
                     <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
                       {pick(ann.bodyZh, ann.bodyEn)}
                     </p>
-                    <p className="mt-2 text-[11px] text-slate-400 tabular-nums">
+                    <p className="mt-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
                       {pick(ann.authorName, ann.authorNameEn)} ·{" "}
                       {formatLocalDate(ann.publishedAt, locale)}
                     </p>
@@ -710,7 +710,7 @@ export function StudentOverviewPanel({
                     )}
                   </div>
                   {slots.length === 0 ? (
-                    <p className="text-xs text-slate-400">—</p>
+                    <p className="text-xs text-[var(--ink-muted)]">—</p>
                   ) : (
                     <div className="space-y-2">
                       {slots.map((slot) => (
@@ -825,7 +825,7 @@ export function StudentOverviewPanel({
                       <FileText className="h-4 w-4 shrink-0 text-emerald-600" />
                       <span className="truncate font-medium text-slate-800">{file.filename}</span>
                     </div>
-                    <Download className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <Download className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   </a>
                 ))}
               </div>
@@ -852,7 +852,7 @@ export function StudentOverviewPanel({
             </div>
           </div>
           <ChevronDown
-            className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+            className={`h-4 w-4 shrink-0 text-[var(--ink-muted)] transition-transform ${
               adminExpanded ? "rotate-180" : ""
             }`}
           />

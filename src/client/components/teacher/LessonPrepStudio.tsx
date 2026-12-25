@@ -64,7 +64,8 @@ import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPane
 import { useConfirm } from "../ui/ConfirmDialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("../textbooks/PdfAnnotatorViewer"));
 
@@ -1277,7 +1278,7 @@ export function LessonPrepStudio({
                           ? "输入该层级学生的具体达成目标..."
                           : "Enter tier-specific learning objectives..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
                   </div>
                   <div>
@@ -1299,7 +1300,7 @@ export function LessonPrepStudio({
                           ? "说明讲授节奏、脚手架提示或拓展探究要求..."
                           : "Describe pacing adjustments, scaffolding, or extension tasks..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
                   </div>
                 </div>
@@ -1316,7 +1317,7 @@ export function LessonPrepStudio({
                   rows={4}
                   value={objectivesText}
                   onChange={(e) => setObjectivesText(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
@@ -1327,7 +1328,7 @@ export function LessonPrepStudio({
                   rows={4}
                   value={keyPointsText}
                   onChange={(e) => setKeyPointsText(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
@@ -1338,7 +1339,7 @@ export function LessonPrepStudio({
                   rows={4}
                   value={difficultPointsText}
                   onChange={(e) => setDifficultPointsText(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
             </div>
@@ -1347,7 +1348,7 @@ export function LessonPrepStudio({
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
               <div className="mb-2.5 flex items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                  <Clock className="h-3.5 w-3.5 text-indigo-600" />
+                  <Clock className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                   <span>{t.teacher.lpTeachingFlowTitle}</span>
                 </h3>
                 <button
@@ -1358,7 +1359,7 @@ export function LessonPrepStudio({
                       { phase: "", durationMinutes: 10, activity: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddPhaseBtn}</span>
@@ -1379,7 +1380,7 @@ export function LessonPrepStudio({
                           value={step.phase}
                           onChange={(e) => updateFlowStep(idx, { phase: e.target.value })}
                           placeholder={t.teacher.lpPhaseLabel}
-                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                         />
                         <div className="flex items-center gap-1">
                           <input
@@ -1393,7 +1394,7 @@ export function LessonPrepStudio({
                               })
                             }
                             aria-label={t.teacher.lpDurationShortLabel}
-                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-indigo-700 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                           />
                           <span className="text-[11px] text-slate-500">{t.teacher.lpMinutesUnit}</span>
                         </div>
@@ -1430,7 +1431,7 @@ export function LessonPrepStudio({
                         value={step.activity}
                         onChange={(e) => updateFlowStep(idx, { activity: e.target.value })}
                         placeholder={t.teacher.lpActivityLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
                   ))}
@@ -1452,7 +1453,7 @@ export function LessonPrepStudio({
                       { level: "standard", prompt: "", hint: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddExerciseBtn}</span>
@@ -1497,14 +1498,14 @@ export function LessonPrepStudio({
                         value={ex.prompt}
                         onChange={(e) => updateExercise(idx, { prompt: e.target.value })}
                         placeholder={t.teacher.lpExercisePromptLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                       <input
                         type="text"
                         value={ex.hint ?? ""}
                         onChange={(e) => updateExercise(idx, { hint: e.target.value })}
                         placeholder={t.teacher.lpExerciseHintLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
                   ))}
@@ -1515,7 +1516,7 @@ export function LessonPrepStudio({
             {/* Material Attachments */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                <Paperclip className="h-3.5 w-3.5 text-indigo-600" />
+                <Paperclip className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                 <span>{t.teacher.lpAttachmentsTitle}</span>
               </div>
               <p className="mb-2 text-[11px] text-slate-500">{t.teacher.lpAttachMaterialHint}</p>
@@ -1528,7 +1529,7 @@ export function LessonPrepStudio({
                       key={mat.key}
                       className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
                         selected
-                          ? "border-indigo-500 bg-indigo-50/70 text-indigo-900"
+                          ? "border-[var(--role-primary)] bg-[var(--role-soft)]/80 text-[var(--role-soft-ink)]"
                           : "border-slate-200 bg-white text-slate-700"
                       }`}
                     >
@@ -1541,9 +1542,9 @@ export function LessonPrepStudio({
                           type="checkbox"
                           checked={selected}
                           onChange={() => {}}
-                          className="accent-indigo-600"
+                          className="accent-[var(--role-primary)]"
                         />
-                        <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--role-soft-ink)]" />
                         <span className="truncate font-medium">{mat.filename}</span>
                         {doc ? (
                           <span
@@ -1579,7 +1580,7 @@ export function LessonPrepStudio({
                           <button
                             type="button"
                             onClick={() => setPreviewDocId(doc.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                           >
                             <Eye className="h-3 w-3" />
                             <span>{locale === "en" ? "Preview" : "预览/批注"}</span>
@@ -1613,7 +1614,7 @@ export function LessonPrepStudio({
                 })}
               </div>
               {attachmentKeys.length > 0 && (
-                <p className="mt-2 text-[11px] font-medium text-indigo-700">
+                <p className="mt-2 text-[11px] font-medium text-[var(--role-soft-ink)]">
                   {locale === "en"
                     ? `${attachmentKeys.length} courseware file(s) selected — parsed excerpts & slide notes will be injected into AI lesson prep.`
                     : `已勾选 ${attachmentKeys.length} 份课件：点击「AI 生成教案」时将自动注入已解析正文与讲稿备注。`}
@@ -1630,7 +1631,7 @@ export function LessonPrepStudio({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder={t.teacher.lpNotesPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
 
@@ -1709,7 +1710,7 @@ export function LessonPrepStudio({
                 <button
                   type="submit"
                   disabled={saving || !subject.trim() || !topic.trim()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Save className="h-4 w-4" />
                   <span>
@@ -1729,7 +1730,7 @@ export function LessonPrepStudio({
         <div className="space-y-6 xl:col-span-5">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-3 flex items-center gap-2">
-              <BookOpen className="h-5 w-5 text-indigo-600" />
+              <BookOpen className="h-5 w-5 text-[var(--role-soft-ink)]" />
               <h2 className="text-base font-semibold text-slate-900">
                 {t.teacher.lpSavedListTitle}
               </h2>
@@ -1747,24 +1748,26 @@ export function LessonPrepStudio({
             {loadingPlans ? (
               <CardListSkeleton count={3} />
             ) : plans.length === 0 && !plansError ? (
-              <p className="rounded-xl border border-dashed border-slate-200 p-4 text-xs text-slate-500">
-                {t.teacher.lpEmptyList}
-              </p>
+              <EmptyState
+                illustration="assignments"
+                title={t.teacher.lpEmptyList}
+                compact
+              />
             ) : (
-              <div className="space-y-2.5">
+              <ContentFadeIn className="space-y-2.5">
                 {plans.map((plan) => (
                   <div
                     key={plan.id}
                     className={`rounded-xl border p-3.5 transition ${
                       editingId === plan.id
-                        ? "border-indigo-400 bg-indigo-50/40"
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)]/50"
                         : "border-slate-100 bg-slate-50/70"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--role-soft-ink)]">
                             {t.stages[plan.stage]} · {formatGradeLevel(plan.gradeLevel, locale)}
                           </span>
                           <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] text-slate-700">
@@ -1793,7 +1796,7 @@ export function LessonPrepStudio({
                           </p>
                         )}
                         {plan.attachmentKeys.length > 0 && (
-                          <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-indigo-600 tabular-nums">
+                          <p className="mt-1 inline-flex items-center gap-1 text-[11px] text-[var(--role-soft-ink)] tabular-nums">
                             <Paperclip className="h-3 w-3" />
                             <span>
                               {plan.attachmentKeys.length} {t.common.attachmentsUnit}
@@ -1868,14 +1871,14 @@ export function LessonPrepStudio({
                     </div>
                   </div>
                 ))}
-              </div>
+              </ContentFadeIn>
             )}
           </section>
 
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <Upload className="h-5 w-5 text-indigo-600" />
+                <Upload className="h-5 w-5 text-[var(--role-soft-ink)]" />
                 <h2 className="text-base font-semibold text-slate-900">
                   {t.teacher.uploadMaterialTitle}
                 </h2>
@@ -1883,7 +1886,7 @@ export function LessonPrepStudio({
               <button
                 type="button"
                 onClick={() => setUploadMode((m) => (m === "file" ? "text" : "file"))}
-                className="text-[11px] font-medium text-indigo-600 hover:underline"
+                className="text-[11px] font-medium text-[var(--role-soft-ink)] hover:underline"
               >
                 {uploadMode === "file"
                   ? t.teacher.uploadQuickTextToggle
@@ -1920,7 +1923,7 @@ export function LessonPrepStudio({
                     value={filename}
                     onChange={(e) => setFilename(e.target.value)}
                     placeholder={t.teacher.filenamePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
                 <div>
@@ -1932,7 +1935,7 @@ export function LessonPrepStudio({
                     value={fileContent}
                     onChange={(e) => setFileContent(e.target.value)}
                     placeholder={t.teacher.contentPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
                 {uploadNotice && (
@@ -1960,7 +1963,7 @@ export function LessonPrepStudio({
           fallback={
             <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
               <div className="k12-modal-enter flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-medium text-slate-700 shadow-xl">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                <Loader2 className="h-4 w-4 animate-spin text-[var(--role-soft-ink)]" />
                 <span>{locale === "en" ? "Loading document reader..." : "正在加载课件阅读器..."}</span>
               </div>
             </div>

@@ -46,16 +46,16 @@ const COMPOSER_THEME_STYLES: Record<MessagingThemeVariant, ComposerThemeStyles> 
   teacher: {
     form: "space-y-2.5 border-t border-slate-100 p-4",
     pendingBox:
-      "flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs",
-    pendingText: "inline-flex min-w-0 items-center gap-1.5 font-medium text-indigo-900",
+      "flex items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/80 px-3 py-1.5 text-xs",
+    pendingText: "inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--role-soft-ink)]",
     subjectInput:
-      "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+      "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
     attachBtn:
       "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 disabled:opacity-50",
     bodyTextarea:
-      "flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+      "flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
     sendBtn:
-      "inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50",
+      "inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50",
   },
 };
 
