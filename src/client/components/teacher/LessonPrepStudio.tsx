@@ -3,6 +3,8 @@ import {
   ArrowUp,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Download,
   Eye,
@@ -183,6 +185,8 @@ export function LessonPrepStudio({
     objectives: string;
     keyPoints: string;
   } | null>(null);
+  const [textbookSelectorOpen, setTextbookSelectorOpen] = useState(false);
+  const [linkedChapterLabel, setLinkedChapterLabel] = useState<string>("");
   const autoFilledObjectivesRef = useRef<string>("");
   const autoFilledKeyPointsRef = useRef<string>("");
   const baselineSnapshotRef = useRef<string>("");
@@ -877,69 +881,114 @@ export function LessonPrepStudio({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="print-hidden grid gap-6 xl:grid-cols-12">
+    <div className="space-y-4">
+      <div className="print-hidden grid gap-5 xl:grid-cols-12">
         {/* Left: Structured AI Lesson Plan Builder */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs xl:col-span-7">
-          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-            <div>
+        <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs xl:col-span-7">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-5 w-5 text-indigo-600" />
-                <h2 className="text-base font-semibold text-slate-900">{t.teacher.lpStudioTitle}</h2>
+                <Sparkles className="h-4 w-4 text-[var(--role-primary)]" />
+                <h2 className="text-sm font-semibold text-[var(--ink-primary)] sm:text-base">
+                  {t.teacher.lpStudioTitle}
+                </h2>
               </div>
-              <p className="mt-1 text-xs text-slate-500">{t.teacher.lpStudioSubtitle}</p>
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{t.teacher.lpStudioSubtitle}</p>
             </div>
             <button
               type="button"
               onClick={() => void handleResetToBlankWithGuard()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{t.teacher.lpNewBlankBtn}</span>
             </button>
           </div>
 
-          <form onSubmit={handleSavePlan} className="space-y-4">
-            <TextbookChapterSelector
-              classId={classId || null}
-              textbookId={textbookId}
-              chapterId={chapterId}
-              onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
-                setTextbookId(nextTbId);
-                setChapterId(nextChId);
-                setPendingChapterSync(null);
-                if (textbook) {
-                  setGradeLevel(textbook.gradeLevel);
-                  setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
-                }
-                if (chapter) {
-                  const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
-                  setTopic(chapter.code ? `${chapter.code} ${chTitle}` : chTitle);
-                  const nextObj = chapter.learningObjectives || "";
-                  const nextKp = chapter.keyPoints.length > 0 ? chapter.keyPoints.join("\n") : "";
-                  const objIsAuto =
-                    !objectivesText.trim() ||
-                    objectivesText.trim() === autoFilledObjectivesRef.current.trim();
-                  const kpIsAuto =
-                    !keyPointsText.trim() ||
-                    keyPointsText.trim() === autoFilledKeyPointsRef.current.trim();
-                  if (nextObj && objIsAuto) {
-                    setObjectivesText(nextObj);
-                    autoFilledObjectivesRef.current = nextObj;
-                  }
-                  if (nextKp && kpIsAuto) {
-                    setKeyPointsText(nextKp);
-                    autoFilledKeyPointsRef.current = nextKp;
-                  }
-                  const needsPrompt =
-                    (Boolean(nextObj) && !objIsAuto && objectivesText.trim() !== nextObj.trim()) ||
-                    (Boolean(nextKp) && !kpIsAuto && keyPointsText.trim() !== nextKp.trim());
-                  if (needsPrompt) {
-                    setPendingChapterSync({ objectives: nextObj, keyPoints: nextKp });
-                  }
-                }
-              }}
-            />
+          <form onSubmit={handleSavePlan} className="space-y-3">
+            {/* Collapsible Textbook & Chapter Binding */}
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60">
+              <button
+                type="button"
+                data-testid="lesson-prep-textbook-toggle"
+                aria-expanded={textbookSelectorOpen}
+                onClick={() => setTextbookSelectorOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <BookOpen className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
+                  <span className="truncate font-semibold text-[var(--ink-primary)]">
+                    {locale === "zh-CN" ? "关联教材与章节" : "Link Textbook & Chapter"}
+                  </span>
+                  <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                    {linkedChapterLabel
+                      ? `· ${linkedChapterLabel}`
+                      : textbookId || chapterId
+                        ? locale === "zh-CN"
+                          ? "· 已关联教材章节"
+                          : "· Linked"
+                        : locale === "zh-CN"
+                          ? "（可选，点击展开）"
+                          : "(Optional — click to expand)"}
+                  </span>
+                </span>
+                {textbookSelectorOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                )}
+              </button>
+              {textbookSelectorOpen && (
+                <div className="border-t border-[var(--surface-border)] p-3">
+                  <TextbookChapterSelector
+                    compact
+                    classId={classId || null}
+                    textbookId={textbookId}
+                    chapterId={chapterId}
+                    onChange={({ textbookId: nextTbId, chapterId: nextChId, textbook, chapter }) => {
+                      setTextbookId(nextTbId);
+                      setChapterId(nextChId);
+                      setPendingChapterSync(null);
+                      const summaryParts: string[] = [];
+                      if (textbook) {
+                        summaryParts.push(pick(textbook.titleZh, textbook.titleEn));
+                        setGradeLevel(textbook.gradeLevel);
+                        setSubject(locale === "en" ? textbook.subjectEn : textbook.subjectZh);
+                      }
+                      if (chapter) {
+                        const chTitle = locale === "en" ? chapter.titleEn : chapter.titleZh;
+                        const fullChTitle = chapter.code ? `${chapter.code} ${chTitle}` : chTitle;
+                        summaryParts.push(fullChTitle);
+                        setTopic(fullChTitle);
+                        const nextObj = chapter.learningObjectives || "";
+                        const nextKp = chapter.keyPoints.length > 0 ? chapter.keyPoints.join("\n") : "";
+                        const objIsAuto =
+                          !objectivesText.trim() ||
+                          objectivesText.trim() === autoFilledObjectivesRef.current.trim();
+                        const kpIsAuto =
+                          !keyPointsText.trim() ||
+                          keyPointsText.trim() === autoFilledKeyPointsRef.current.trim();
+                        if (nextObj && objIsAuto) {
+                          setObjectivesText(nextObj);
+                          autoFilledObjectivesRef.current = nextObj;
+                        }
+                        if (nextKp && kpIsAuto) {
+                          setKeyPointsText(nextKp);
+                          autoFilledKeyPointsRef.current = nextKp;
+                        }
+                        const needsPrompt =
+                          (Boolean(nextObj) && !objIsAuto && objectivesText.trim() !== nextObj.trim()) ||
+                          (Boolean(nextKp) && !kpIsAuto && keyPointsText.trim() !== nextKp.trim());
+                        if (needsPrompt) {
+                          setPendingChapterSync({ objectives: nextObj, keyPoints: nextKp });
+                        }
+                      }
+                      setLinkedChapterLabel(summaryParts.join(" · "));
+                    }}
+                  />
+                </div>
+              )}
+            </div>
             {pendingChapterSync && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                 <span>{t.teacher.chapterSyncPrompt}</span>
@@ -971,9 +1020,10 @@ export function LessonPrepStudio({
                 </div>
               </div>
             )}
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {/* Spacious 2-Column Parameter Grid (Prevents Class & Grade Select Text Truncation) */}
+            <div data-testid="lesson-prep-params-grid" className="grid gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.selectClassLabel}
                 </label>
                 <select
@@ -994,7 +1044,7 @@ export function LessonPrepStudio({
                       if (found.subject) setSubject(found.subject);
                     }
                   }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <option value="">—</option>
                   {classes.map((cls) => (
@@ -1005,14 +1055,14 @@ export function LessonPrepStudio({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.gradeLevelLabel}
                 </label>
                 <select
                   value={gradeLevel}
                   title={`${formatGradeLevel(gradeLevel, locale)} · ${t.stages[inferStage(gradeLevel)]}`}
                   onChange={(e) => setGradeLevel(Number(e.target.value))}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                     <option key={g} value={g}>
@@ -1022,7 +1072,7 @@ export function LessonPrepStudio({
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.lpSubjectLabel}
                 </label>
                 <input
@@ -1031,11 +1081,11 @@ export function LessonPrepStudio({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder={t.teacher.lpSubjectPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.lpDurationLabel}
                 </label>
                 <input
@@ -1044,14 +1094,14 @@ export function LessonPrepStudio({
                   max={180}
                   value={durationMinutes}
                   onChange={(e) => setDurationMinutes(Number(e.target.value) || 45)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
               <div className="flex-1">
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.lpTopicLabel}
                 </label>
                 <input
@@ -1060,14 +1110,14 @@ export function LessonPrepStudio({
                   value={topic}
                   onChange={(e) => setTopic(e.target.value)}
                   placeholder={t.teacher.lpTopicPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-1.5 text-sm text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <button
                 type="button"
                 disabled={generating || !subject.trim() || !topic.trim()}
                 onClick={() => void handleGenerateAI()}
-                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 px-4 py-2 text-sm font-medium text-white shadow-xs transition hover:opacity-95 disabled:opacity-50"
+                className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-sm font-medium text-white shadow-xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 <Sparkles className="h-4 w-4" />
                 <span>{generating ? t.teacher.lpGeneratingBtn : t.teacher.lpGenerateBtn}</span>
@@ -1075,13 +1125,13 @@ export function LessonPrepStudio({
             </div>
 
             {/* Layered Lesson Plan Tabs (General / Basic / Standard / Challenge) */}
-            <div className="rounded-xl border border-indigo-100 bg-indigo-50/35 p-3">
+            <div className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/45 px-3 py-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-900">
-                  <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--role-soft-ink)]">
+                  <Layers className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                   <span>{locale === "zh-CN" ? "分层教学视图" : "Layered Lesson Plan View"}</span>
                 </div>
-                <div className="inline-flex rounded-lg bg-white p-0.5 shadow-2xs ring-1 ring-slate-200">
+                <div className="inline-flex rounded-lg bg-[var(--surface-card)] p-0.5 shadow-2xs ring-1 ring-[var(--surface-border)]">
                   {(
                     [
                       { id: "general", zh: "通用", en: "General" },
@@ -1096,8 +1146,8 @@ export function LessonPrepStudio({
                       onClick={() => setActiveLayerTab(tab.id)}
                       className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${
                         activeLayerTab === tab.id
-                          ? "bg-indigo-600 text-white"
-                          : "text-slate-600 hover:text-slate-900"
+                          ? "bg-[var(--role-primary)] text-white"
+                          : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                       }`}
                     >
                       {locale === "zh-CN" ? tab.zh : tab.en}

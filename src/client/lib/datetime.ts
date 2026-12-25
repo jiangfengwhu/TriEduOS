@@ -14,6 +14,28 @@ function parseDateSafe(input: string | null | undefined): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+function formatParts(
+  date: Date,
+  locale: Locale,
+  withTime: boolean,
+  timeZone?: string,
+): Record<string, string> {
+  const formatter = new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit", hour12: false } : {}),
+    ...(timeZone ? { timeZone } : {}),
+  });
+  const out: Record<string, string> = {};
+  for (const part of formatter.formatToParts(date)) {
+    if (part.type !== "literal") {
+      out[part.type] = part.value;
+    }
+  }
+  return out;
+}
+
 export function formatLocalDate(
   iso: string | null | undefined,
   locale: Locale,
@@ -21,6 +43,12 @@ export function formatLocalDate(
 ): string {
   const date = parseDateSafe(iso);
   if (!date) return iso || "";
+  if (locale === "zh-CN") {
+    const parts = formatParts(date, locale, false, timeZone);
+    if (parts.year && parts.month && parts.day) {
+      return `${parts.year}-${parts.month}-${parts.day}`;
+    }
+  }
   return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
     year: "numeric",
     month: "2-digit",
@@ -36,6 +64,13 @@ export function formatLocalDateTime(
 ): string {
   const date = parseDateSafe(iso);
   if (!date) return iso || "";
+  if (locale === "zh-CN") {
+    const parts = formatParts(date, locale, true, timeZone);
+    if (parts.year && parts.month && parts.day && parts.hour && parts.minute) {
+      const hour = parts.hour === "24" ? "00" : parts.hour;
+      return `${parts.year}-${parts.month}-${parts.day} ${hour}:${parts.minute}`;
+    }
+  }
   return new Intl.DateTimeFormat(locale === "zh-CN" ? "zh-CN" : "en-US", {
     year: "numeric",
     month: "2-digit",

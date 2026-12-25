@@ -114,17 +114,89 @@ export function AppShell({
   const drawerOpenRef = useRef(drawerOpen);
   drawerOpenRef.current = drawerOpen;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuWrapperRef = useRef<HTMLDivElement | null>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedProvider = aiSettings.activeProvider;
 
-  // Mutual exclusion between mobile nav drawer and global agent drawer
+  // Mutual exclusion between mobile nav drawer, account dropdown, and global agent drawer
   useEffect(() => {
     if (drawerOpen && mobileMenuOpen) {
       setMobileMenuOpen(false);
     }
-  }, [drawerOpen, mobileMenuOpen]);
+    if (drawerOpen && accountMenuOpen) {
+      setAccountMenuOpen(false);
+    }
+  }, [drawerOpen, mobileMenuOpen, accountMenuOpen]);
+
+  // Close teacher account menu when switching roles
+  useEffect(() => {
+    setAccountMenuOpen(false);
+  }, [role]);
+
+  // Keyboard navigation (Escape, ArrowUp/Down, Home/End) & outside-click close for teacher account menu
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+
+    const focusTimer = window.setTimeout(() => {
+      const firstItem = accountMenuRef.current?.querySelector<HTMLElement>(
+        "button:not([disabled]), [role='menuitem']:not([disabled]), [role='menuitemradio']:not([disabled])",
+      );
+      firstItem?.focus();
+    }, 0);
+
+    function handleAccountMenuKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setAccountMenuOpen(false);
+        accountTriggerRef.current?.focus();
+        return;
+      }
+      if (!accountMenuRef.current) return;
+      const items = Array.from(
+        accountMenuRef.current.querySelectorAll<HTMLElement>(
+          "button:not([disabled]), [role='menuitem']:not([disabled]), [role='menuitemradio']:not([disabled])",
+        ),
+      );
+      if (items.length === 0) return;
+      const currentIdx = items.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        items[(currentIdx + 1) % items.length]?.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        items[(currentIdx - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      }
+    }
+
+    function handleOutsideClick(e: MouseEvent) {
+      if (
+        accountMenuWrapperRef.current &&
+        !accountMenuWrapperRef.current.contains(e.target as Node)
+      ) {
+        setAccountMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("keydown", handleAccountMenuKeyDown);
+    document.addEventListener("mousedown", handleOutsideClick);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener("keydown", handleAccountMenuKeyDown);
+      document.removeEventListener("mousedown", handleOutsideClick);
+    };
+  }, [accountMenuOpen]);
 
   // Global Cmd/Ctrl+K shortcut & layered Escape priority for GlobalAgentDrawer
   useEffect(() => {
@@ -299,22 +371,29 @@ export function AppShell({
           ];
 
   const roleAccent: Record<WorkspaceRole, string> = {
-    teacher: "bg-indigo-600 text-white",
+    teacher: "bg-[var(--role-primary)] text-white",
     student: "bg-emerald-600 text-white",
     parent: "bg-[var(--role-primary)] text-white",
   };
 
   const navActiveAccent: Record<WorkspaceRole, string> = {
-    teacher: "bg-indigo-600 text-white",
+    teacher:
+      "bg-[var(--role-soft)] text-[var(--role-soft-ink)] border border-[var(--role-border)] font-semibold",
     student: "bg-emerald-600 text-white",
     parent: "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)]",
   };
 
   const roleBrandGradient: Record<WorkspaceRole, string> = {
-    teacher: "from-indigo-600 to-sky-500",
+    teacher: "from-[var(--role-primary)] to-[var(--role-primary-hover)]",
     student: "from-emerald-600 to-teal-500",
     parent: "from-amber-600 to-amber-800",
   };
+
+  const isTeacherDesktopConsolidated = role === "teacher";
+  const displayName = dashboard
+    ? pick(dashboard.currentUser.displayName, dashboard.currentUser.displayNameEn)
+    : t.roles[role];
+  const avatarInitial = (displayName || t.roles[role]).trim().charAt(0).toUpperCase() || "T";
 
   const activeProviderObj = providersData?.providers.find((p) => p.id === selectedProvider);
   const providerIsReady =
@@ -629,39 +708,43 @@ export function AppShell({
               <CurrentThemeIcon className={`h-4 w-4 ${currentThemeOption.activeClass}`} />
             </button>
 
-            {/* Desktop Appearance Toggle */}
-            <div
-              role="group"
-              aria-label={t.theme.label}
-              className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 lg:inline-flex"
-            >
-              {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
-                const active = theme === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setTheme(id)}
-                    title={title}
-                    aria-label={title}
-                    aria-pressed={active}
-                    className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
-                      active
-                        ? `bg-[var(--surface-card)] shadow-2xs ${activeClass}`
-                        : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                  </button>
-                );
-              })}
-            </div>
+            {/* Desktop Appearance Toggle (Student & Parent stay inline; Teacher consolidated into account menu on lg+) */}
+            {!isTeacherDesktopConsolidated && (
+              <div
+                role="group"
+                aria-label={t.theme.label}
+                className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 lg:inline-flex"
+              >
+                {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
+                  const active = theme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setTheme(id)}
+                      title={title}
+                      aria-label={title}
+                      aria-pressed={active}
+                      className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                        active
+                          ? `bg-[var(--surface-card)] shadow-2xs ${activeClass}`
+                          : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Compact Single-Line Language Switcher (Mobile < sm uses drawer) */}
+            {/* Compact Single-Line Language Switcher (Teacher consolidated into account menu on lg+) */}
             <div
               role="group"
               aria-label={t.common.languageGroup}
-              className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap sm:inline-flex"
+              className={`hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap sm:inline-flex ${
+                isTeacherDesktopConsolidated ? "lg:hidden" : ""
+              }`}
             >
               <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
               <button
@@ -699,15 +782,156 @@ export function AppShell({
               onNavigate={handleNotificationNavigate}
             />
 
-            {/* Account & Security Button */}
+            {/* Teacher Desktop Consolidated Account Menu (Theme, Language, Security, Sign Out) */}
+            {isTeacherDesktopConsolidated && (
+              <div ref={accountMenuWrapperRef} className="relative hidden lg:block">
+                <button
+                  ref={accountTriggerRef}
+                  type="button"
+                  data-testid="teacher-account-menu-btn"
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  aria-controls="teacher-account-menu"
+                  aria-label={displayName}
+                  title={displayName}
+                  onClick={() => setAccountMenuOpen((open) => !open)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+                >
+                  {avatarInitial}
+                </button>
+
+                {accountMenuOpen && (
+                  <div
+                    ref={accountMenuRef}
+                    id="teacher-account-menu"
+                    data-testid="teacher-account-menu"
+                    role="menu"
+                    aria-label={displayName}
+                    className="absolute right-0 z-50 mt-2 w-60 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] py-1.5 text-xs text-[var(--ink-primary)] shadow-lg"
+                  >
+                    <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
+                      <p className="truncate font-semibold text-[var(--ink-primary)]">{displayName}</p>
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                        {dashboard?.currentUser.className
+                          ? pick(
+                              dashboard.currentUser.className,
+                              dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
+                            )
+                          : authUser.email}
+                      </p>
+                    </div>
+
+                    {/* Theme Section */}
+                    <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
+                      <p className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
+                        {t.theme.label}
+                      </p>
+                      <div className="grid grid-cols-3 gap-1">
+                        {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
+                          const active = theme === id;
+                          return (
+                            <button
+                              key={id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={active}
+                              onClick={() => setTheme(id)}
+                              className={`flex items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                                active
+                                  ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                  : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                              }`}
+                            >
+                              <Icon className={`h-3.5 w-3.5 ${active ? activeClass : ""}`} />
+                              <span className="truncate">{title}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Language Section */}
+                    <div className="border-b border-[var(--surface-border)] px-3.5 py-2">
+                      <p className="mb-1.5 flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+                        <Globe className="h-3 w-3" />
+                        <span>{t.common.languageGroup}</span>
+                      </p>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={locale === "zh-CN"}
+                          onClick={() => setLocale("zh-CN")}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                            locale === "zh-CN"
+                              ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                              : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                          }`}
+                        >
+                          {t.locale.zhCN}
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={locale === "en"}
+                          onClick={() => setLocale("en")}
+                          className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                            locale === "en"
+                              ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                              : "border-transparent bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
+                          }`}
+                        >
+                          {t.locale.en}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Account Actions */}
+                    <div className="py-1">
+                      {onOpenChangePassword && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid="account-settings-button"
+                          onClick={() => {
+                            setAccountMenuOpen(false);
+                            onOpenChangePassword();
+                          }}
+                          className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                          <span>{t.auth.accountSecurityButton}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setAccountMenuOpen(false);
+                          onSignOut();
+                        }}
+                        className="flex w-full items-center gap-2 px-3.5 py-2 text-left text-xs font-medium text-[var(--tone-danger-ink)] transition hover:bg-[var(--tone-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        <span>{t.auth.signOut}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Account & Security Button (Student & Parent desktop; Teacher tablet only) */}
             {onOpenChangePassword && (
               <button
                 type="button"
-                data-testid="account-settings-button"
+                data-testid={isTeacherDesktopConsolidated ? undefined : "account-settings-button"}
                 onClick={onOpenChangePassword}
                 title={t.auth.accountSecurityButton}
                 aria-label={t.auth.accountSecurityButton}
-                className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] sm:inline-flex"
+                className={`hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] sm:inline-flex ${
+                  isTeacherDesktopConsolidated ? "lg:hidden" : ""
+                }`}
               >
                 <KeyRound className="h-3.5 w-3.5" />
                 <span className="hidden lg:inline">{t.auth.accountSecurityButton}</span>
@@ -719,7 +943,9 @@ export function AppShell({
               onClick={onSignOut}
               title={t.auth.signOut}
               aria-label={t.auth.signOut}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:px-2.5"
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:px-2.5 ${
+                isTeacherDesktopConsolidated ? "lg:hidden" : ""
+              }`}
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t.auth.signOut}</span>

@@ -339,13 +339,15 @@
 /* Role Semantic Palettes (Light & Eyecare — WCAG 2.1 AA >= 4.5:1 against #ffffff) */
 :root,
 [data-role="teacher"] {
-  --role-primary: #4f46e5;
-  --role-primary-hover: #4338ca;
-  --role-soft: #eef2ff;
-  --role-soft-ink: #3730a3;
-  --role-border: #c7d2fe;
-  --role-ambient-glow: rgba(79, 70, 229, 0.14);
-  --focus-ring: rgba(79, 70, 229, 0.24);
+  --role-primary: #0f4c81;
+  --role-primary-hover: #0c3d68;
+  --role-soft: #eff6ff;
+  --role-soft-ink: #0f4c81;
+  --role-border: #bfdbfe;
+  --role-ambient-glow: rgba(15, 76, 129, 0.12);
+  --focus-ring: rgba(15, 76, 129, 0.28);
+  --teacher-hero-bg: linear-gradient(135deg, #0f3a60 0%, #0f4c81 58%, #165b96 100%);
+  --teacher-hero-border: rgba(148, 163, 184, 0.28);
 }
 
 [data-role="student"] {
@@ -370,13 +372,15 @@
 
 /* Role Semantic Palettes — Dark Mode Overrides (WCAG 2.1 AA >= 4.5:1 against #ffffff) */
 [data-theme="dark"][data-role="teacher"] {
-  --role-primary: #4f46e5;
-  --role-primary-hover: #4338ca;
-  --role-soft: rgba(99, 102, 241, 0.2);
-  --role-soft-ink: #c7d2fe;
-  --role-border: rgba(129, 140, 248, 0.35);
-  --role-ambient-glow: rgba(99, 102, 241, 0.24);
-  --focus-ring: rgba(129, 140, 248, 0.42);
+  --role-primary: #165b96;
+  --role-primary-hover: #0f4c81;
+  --role-soft: rgba(22, 91, 150, 0.24);
+  --role-soft-ink: #bfdbfe;
+  --role-border: rgba(96, 165, 250, 0.32);
+  --role-ambient-glow: rgba(22, 91, 150, 0.22);
+  --focus-ring: rgba(96, 165, 250, 0.42);
+  --teacher-hero-bg: linear-gradient(135deg, #0b2540 0%, #0f3a60 58%, #134b7a 100%);
+  --teacher-hero-border: rgba(96, 165, 250, 0.24);
 }
 
 [data-theme="dark"][data-role="student"] {
@@ -401,12 +405,14 @@
 
 /* Role Semantic Palettes — Eyecare Mode Overrides */
 [data-theme="eyecare"][data-role="teacher"] {
-  --role-primary: #4f46e5;
-  --role-primary-hover: #4338ca;
-  --role-soft: #ebe9f5;
-  --role-soft-ink: #3730a3;
-  --role-border: #c9c5e3;
-  --role-ambient-glow: rgba(79, 70, 229, 0.11);
+  --role-primary: #0f4c81;
+  --role-primary-hover: #0c3d68;
+  --role-soft: #e6eef5;
+  --role-soft-ink: #0c3d68;
+  --role-border: #b8cde0;
+  --role-ambient-glow: rgba(15, 76, 129, 0.1);
+  --teacher-hero-bg: linear-gradient(135deg, #0f3a60 0%, #0f4c81 58%, #165b96 100%);
+  --teacher-hero-border: rgba(15, 76, 129, 0.24);
 }
 
 [data-theme="eyecare"][data-role="student"] {
