@@ -1,7 +1,3 @@
-export interface WindowResumeSubscriptionOptions {
-  debounceMs?: number;
-}
-
 const inFlightRequests = new Map<string, Promise<unknown>>();
 
 /**

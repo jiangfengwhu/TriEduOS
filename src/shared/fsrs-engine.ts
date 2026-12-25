@@ -1,24 +1,55 @@
 import {
-  createEmptyCard,
-  fsrs,
-  generatorParameters,
+  dateChrono,
+  defineScheduler,
   Rating,
+  schedulerDesiredRetentionMiddleware,
+  schedulerFuzzingMiddleware,
+  schedulerLearningStepsMiddleware,
+  schedulerMaximumIntervalMiddleware,
+  schedulerMonotonicIntervalMiddleware,
+  schedulerScheduledDaysMiddleware,
+  schedulerStatsMiddleware,
   State,
-  type Card,
   type Grade,
+  type ScheduleStatus,
 } from "ts-fsrs";
+import { FSRS6Model, migrateFSRS6Parameters } from "ts-fsrs/models/fsrs-6";
 import type { FsrsRating, MistakeFsrsState, MistakeMasteryStatus } from "./types";
 
-const DEFAULT_FSRS_INSTANCE = fsrs(
-  generatorParameters({
-    request_retention: 0.9,
-    maximum_interval: 365,
-    enable_fuzz: true,
-    enable_short_term: true,
-    learning_steps: ["1m", "10m"],
-    relearning_steps: ["10m"],
-  }),
-);
+const LEARNING_STEPS = ["1m", "10m"] as const;
+const RELEARNING_STEPS = ["10m"] as const;
+const MS_PER_DAY = 86_400_000;
+const FALLBACK_CARD_ID = "mistake-card";
+
+const DEFAULT_FSRS_SCHEDULER = defineScheduler({
+  model: FSRS6Model,
+  chrono: dateChrono,
+})
+  .use(
+    schedulerDesiredRetentionMiddleware,
+    schedulerFuzzingMiddleware,
+    schedulerStatsMiddleware,
+    schedulerScheduledDaysMiddleware,
+    schedulerLearningStepsMiddleware,
+    schedulerMaximumIntervalMiddleware,
+    schedulerMonotonicIntervalMiddleware,
+  )
+  .create({
+    config: {
+      fractionalDays: false,
+      weights: migrateFSRS6Parameters(),
+      enableShortTerm: true,
+      numRelearningSteps: RELEARNING_STEPS.length,
+      desiredRetention: 0.9,
+      learningSteps: [...LEARNING_STEPS],
+      relearningSteps: [...RELEARNING_STEPS],
+      allowModelOverride: false,
+      enableFuzz: true,
+      maximumInterval: 365,
+    },
+  });
+
+type FsrsSchedulerCard = ReturnType<typeof DEFAULT_FSRS_SCHEDULER.newCard>;
 
 export interface FsrsCardInput {
   dueAt?: string | null;
@@ -48,26 +79,42 @@ export interface FsrsReviewOutcome {
   derivedMasteryStatus: MistakeMasteryStatus;
 }
 
-function toTsFsrsCard(input: FsrsCardInput, now: Date): Card {
+function stateToScheduleStatus(state: State): ScheduleStatus {
+  switch (state) {
+    case State.Learning:
+    case State.Relearning:
+      return "learning";
+    case State.Review:
+      return "review";
+    case State.New:
+    default:
+      return "new";
+  }
+}
+
+function toTsFsrsCard(input: FsrsCardInput, now: Date): FsrsSchedulerCard {
   const reps = Number(input.fsrsReps ?? 0);
   const stateVal = Number(input.fsrsState ?? 0);
   if (reps <= 0 && stateVal === 0 && !input.fsrsLastReviewAt) {
-    return createEmptyCard(now);
+    return DEFAULT_FSRS_SCHEDULER.newCard({ now });
   }
 
   const due = input.dueAt ? new Date(input.dueAt) : now;
-  const lastReview = input.fsrsLastReviewAt ? new Date(input.fsrsLastReviewAt) : undefined;
+  const lastReview = input.fsrsLastReviewAt ? new Date(input.fsrsLastReviewAt) : null;
+  const state = (stateVal >= 0 && stateVal <= 3 ? stateVal : State.New) as State;
 
   return {
-    due: Number.isNaN(due.getTime()) ? now : due,
+    cardId: FALLBACK_CARD_ID,
+    dueAt: Number.isNaN(due.getTime()) ? now : due,
+    lastReviewAt: lastReview && !Number.isNaN(lastReview.getTime()) ? lastReview : null,
     stability: Number(input.fsrsStability ?? 0),
     difficulty: Number(input.fsrsDifficulty ?? 0),
-    scheduled_days: Math.max(0, Math.round(Number(input.fsrsScheduledDays ?? 0))),
-    learning_steps: Math.max(0, Math.round(Number(input.fsrsLearningSteps ?? 0))),
+    scheduledDays: Math.max(0, Math.round(Number(input.fsrsScheduledDays ?? 0))),
+    learningStep: Math.max(0, Math.round(Number(input.fsrsLearningSteps ?? 0))),
     reps: Math.max(0, Math.round(reps)),
     lapses: Math.max(0, Math.round(Number(input.fsrsLapses ?? 0))),
-    state: (stateVal >= 0 && stateVal <= 3 ? stateVal : State.New) as State,
-    last_review: lastReview && !Number.isNaN(lastReview.getTime()) ? lastReview : undefined,
+    state,
+    scheduleStatus: stateToScheduleStatus(state),
   };
 }
 
@@ -103,14 +150,20 @@ export function formatIntervalLabel(intervalMinutes: number, locale: "zh-CN" | "
 
 export function computeRetrievability(input: FsrsCardInput, now: Date = new Date()): number {
   const card = toTsFsrsCard(input, now);
-  if (card.state === State.New || card.reps === 0 || !card.last_review) {
+  if (card.state === State.New || card.reps === 0 || !card.lastReviewAt || card.stability <= 0) {
     return 0;
   }
   try {
-    const raw = DEFAULT_FSRS_INSTANCE.retrievability(card, now);
-    const num = typeof raw === "number" ? raw : Number(raw);
-    if (!Number.isFinite(num)) return 0;
-    return Math.max(0, Math.min(1, Math.round(num * 10000) / 10000));
+    const elapsedDays = Math.max(
+      0,
+      Math.floor((now.getTime() - card.lastReviewAt.getTime()) / MS_PER_DAY),
+    );
+    const raw = DEFAULT_FSRS_SCHEDULER.model.forgettingCurve(
+      { stability: card.stability, difficulty: card.difficulty },
+      elapsedDays,
+    );
+    if (!Number.isFinite(raw)) return 0;
+    return Math.max(0, Math.min(1, Math.round(raw * 10000) / 10000));
   } catch {
     return 0;
   }
@@ -138,19 +191,25 @@ export function previewMistakeSchedule(
   now: Date = new Date(),
 ): Record<FsrsRating, FsrsPreviewOption> {
   const card = toTsFsrsCard(input, now);
-  const recordLog = DEFAULT_FSRS_INSTANCE.repeat(card, now);
+  const previewByGrade = new Map<Grade, FsrsSchedulerCard>();
+  for (const item of DEFAULT_FSRS_SCHEDULER.preview({ card, now })) {
+    previewByGrade.set(item.grade, item.card);
+  }
 
   const buildOption = (rating: FsrsRating): FsrsPreviewOption => {
     const grade = ratingToGrade(rating);
-    const nextCard = recordLog[grade].card;
+    const nextCard = previewByGrade.get(grade);
+    if (!nextCard) {
+      throw new Error(`Missing FSRS preview result for rating ${rating}`);
+    }
     const intervalMinutes = Math.max(
       1,
-      Math.round((nextCard.due.getTime() - now.getTime()) / 60000),
+      Math.round((nextCard.dueAt.getTime() - now.getTime()) / 60000),
     );
     return {
       rating,
-      dueAt: nextCard.due.toISOString(),
-      scheduledDays: nextCard.scheduled_days,
+      dueAt: nextCard.dueAt.toISOString(),
+      scheduledDays: nextCard.scheduledDays,
       intervalMinutes,
       intervalLabelZh: formatIntervalLabel(intervalMinutes, "zh-CN"),
       intervalLabelEn: formatIntervalLabel(intervalMinutes, "en"),
@@ -174,29 +233,28 @@ export function reviewMistakeCard(
   const card = toTsFsrsCard(input, now);
   const stateBefore = Number(card.state);
   const grade = ratingToGrade(rating);
-  const next = DEFAULT_FSRS_INSTANCE.next(card, now, grade);
-  const nextCard = next.card;
+  const { card: nextCard } = DEFAULT_FSRS_SCHEDULER.review({ card, now, grade });
 
   const fsrsState: MistakeFsrsState = {
-    dueAt: nextCard.due.toISOString(),
+    dueAt: nextCard.dueAt.toISOString(),
     state: nextCard.state,
     stability: Math.round(nextCard.stability * 10000) / 10000,
     difficulty: Math.round(nextCard.difficulty * 10000) / 10000,
     reps: nextCard.reps,
     lapses: nextCard.lapses,
-    scheduledDays: nextCard.scheduled_days,
-    learningSteps: nextCard.learning_steps,
+    scheduledDays: nextCard.scheduledDays,
+    learningSteps: nextCard.learningStep,
     lastReviewAt: now.toISOString(),
     retrievability: computeRetrievability(
       {
-        dueAt: nextCard.due.toISOString(),
+        dueAt: nextCard.dueAt.toISOString(),
         fsrsState: nextCard.state,
         fsrsStability: nextCard.stability,
         fsrsDifficulty: nextCard.difficulty,
         fsrsReps: nextCard.reps,
         fsrsLapses: nextCard.lapses,
-        fsrsScheduledDays: nextCard.scheduled_days,
-        fsrsLearningSteps: nextCard.learning_steps,
+        fsrsScheduledDays: nextCard.scheduledDays,
+        fsrsLearningSteps: nextCard.learningStep,
         fsrsLastReviewAt: now.toISOString(),
       },
       now,
@@ -212,11 +270,4 @@ export function reviewMistakeCard(
       rating,
     ),
   };
-}
-
-export function scoreRatioToFsrsRating(scoreRatio: number): FsrsRating {
-  if (scoreRatio >= 0.95) return 4; // Easy
-  if (scoreRatio >= 0.75) return 3; // Good
-  if (scoreRatio >= 0.5) return 2; // Hard
-  return 1; // Again
 }

@@ -66,7 +66,7 @@ export function ChatComposer({
   function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key !== "Enter") return;
     if (e.shiftKey) return; // Shift+Enter inserts newline
-    if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+    if (composingRef.current || e.nativeEvent.isComposing) {
       return; // Never submit during Chinese/Japanese/Korean IME composition
     }
     e.preventDefault();
