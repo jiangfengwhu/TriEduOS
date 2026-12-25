@@ -1,0 +1,570 @@
+#!/usr/bin/env node
+/**
+ * TriEduOS Tri-Role 18-Entry Zero-Error Read-Only Smoke Suite (Playwright Chromium)
+ *
+ * Inspects all 18 core sidebar entries across Teacher (7), Student (6), and Parent (5)
+ * demo accounts in read-only mode, asserting:
+ *   1. Zero uncaught `pageerror` exceptions
+ *   2. Zero `console.error` logs (including `[TriEduOS ErrorBoundary]`)
+ *   3. Zero HTTP 5xx responses
+ *   4. No `ErrorBoundary` fallback UI rendered
+ *
+ * Environment variables:
+ *   SMOKE_BASE_URL        Target origin (default: http://127.0.0.1:8787, or https://eduos.297782.xyz with --live)
+ *   SMOKE_OUTPUT_DIR      Output directory for JSON report & screenshots (default: e2e/artifacts)
+ *   SMOKE_REPORT_PATH     Explicit JSON report path (default: <SMOKE_OUTPUT_DIR>/trirole-smoke-report.json)
+ *   SMOKE_TIMEOUT_MS      Per-page/navigation timeout in ms (default: 25000)
+ *   SMOKE_SETTLE_MS       Post-navigation settle wait in ms (default: 1200)
+ *   SMOKE_RETRIES         Transient network error retry count (default: 1)
+ *   SMOKE_EXECUTABLE_PATH Optional explicit Chromium binary path
+ *   GITHUB_STEP_SUMMARY   When set, appends Markdown summary table for GitHub Actions Job Summary
+ */
+
+import { existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { chromium } from "@playwright/test";
+
+export const DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8787";
+export const DEFAULT_LIVE_BASE_URL = "https://eduos.297782.xyz";
+
+export const ERROR_BOUNDARY_SIGNATURES = [
+  "页面渲染遇到一点小问题",
+  "已自动隔离本次异常",
+  "Something went wrong",
+  "This error was safely isolated",
+];
+
+export const TRI_ROLE_ENTRIES = [
+  {
+    role: "teacher",
+    roleLabel: "教师端",
+    demoButtonPattern: /演示教师|Demo Teacher/i,
+    navItems: [
+      { id: "overview", labelZh: "教学总览", labelEn: "Teaching Overview" },
+      { id: "textbooks", labelZh: "教材与课标库", labelEn: "Textbooks & Standards" },
+      { id: "lesson-prep", labelZh: "AI 备课与课件", labelEn: "AI Lesson Prep" },
+      { id: "classes", labelZh: "班级与考勤", labelEn: "Classes & Attendance" },
+      { id: "grading", labelZh: "作业与批改", labelEn: "Assignments & Grading" },
+      { id: "admin", labelZh: "班务与公告", labelEn: "Admin & Announcements" },
+      { id: "messages", labelZh: "家校互通消息", labelEn: "Parent-Teacher Messages" },
+    ],
+  },
+  {
+    role: "student",
+    roleLabel: "学生端",
+    demoButtonPattern: /演示学生|Demo Student/i,
+    navItems: [
+      { id: "overview", labelZh: "学习总览与课表", labelEn: "Study Overview & Timetable" },
+      { id: "textbooks", labelZh: "教材与知识点", labelEn: "Textbooks & Knowledge" },
+      { id: "homework", labelZh: "作业与测验", labelEn: "Homework & Quizzes" },
+      { id: "mistakes", labelZh: "错题本与举一反三", labelEn: "Mistake Notebook" },
+      { id: "ai-tutor", labelZh: "苏格拉底 AI 学伴", labelEn: "Socratic AI Tutor" },
+      { id: "progress", labelZh: "学情与掌握度", labelEn: "Progress & Mastery" },
+    ],
+  },
+  {
+    role: "parent",
+    roleLabel: "家长端",
+    demoButtonPattern: /演示家长|Demo Parent/i,
+    navItems: [
+      { id: "overview", labelZh: "学情总览与动态", labelEn: "Learning Overview" },
+      { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards" },
+      { id: "weekly-reports", labelZh: "AI 学情周报", labelEn: "AI Weekly Reports" },
+      { id: "attendance", labelZh: "课表考勤与通知", labelEn: "Timetable, Attendance & Notices" },
+      { id: "communication", labelZh: "家校实时互通", labelEn: "Home-School Messaging" },
+    ],
+  },
+];
+
+function parsePositiveInt(raw, fallback) {
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function parseNonNegativeInt(raw, fallback) {
+  const n = Number.parseInt(String(raw ?? ""), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function isTransientNetworkError(err) {
+  const msg = String(err?.message ?? err ?? "");
+  return /net::ERR_|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Timeout|Navigation failed because page was closed|Target page, context or browser has been closed/i.test(
+    msg,
+  );
+}
+
+function resolveBaseUrl(argv, env) {
+  const isLiveFlag = argv.includes("--live");
+  const fromEnv = (env.SMOKE_BASE_URL ?? "").trim();
+  const raw = fromEnv || (isLiveFlag ? DEFAULT_LIVE_BASE_URL : DEFAULT_LOCAL_BASE_URL);
+  return raw.replace(/\/+$/, "");
+}
+
+function resolveChromiumLaunchOptions(env) {
+  const launchOptions = {
+    headless: true,
+    args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+  };
+
+  const explicit = (env.SMOKE_EXECUTABLE_PATH ?? "").trim();
+  if (explicit && existsSync(explicit)) {
+    launchOptions.executablePath = explicit;
+    return launchOptions;
+  }
+
+  // Prefer Playwright-managed Chromium; fallback to system google-chrome if Playwright binary is absent
+  try {
+    const pwExec = chromium.executablePath();
+    if (pwExec && existsSync(pwExec)) {
+      return launchOptions;
+    }
+  } catch {
+    // ignore and fallback
+  }
+
+  if (existsSync("/usr/bin/google-chrome")) {
+    launchOptions.executablePath = "/usr/bin/google-chrome";
+  }
+  return launchOptions;
+}
+
+async function detectErrorBoundaryUI(page) {
+  const bodyText = await page
+    .locator("body")
+    .innerText({ timeout: 5000 })
+    .catch(() => "");
+  const matched = ERROR_BOUNDARY_SIGNATURES.filter((sig) => bodyText.includes(sig));
+  return {
+    triggered: matched.length > 0,
+    matchedSignatures: matched,
+  };
+}
+
+async function waitForSettle(page, settleMs) {
+  await page.waitForLoadState("networkidle", { timeout: 6000 }).catch(() => {});
+  await page.waitForTimeout(settleMs);
+}
+
+async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+  const demoBtn = page.getByRole("button", { name: roleSpec.demoButtonPattern }).first();
+  await demoBtn.waitFor({ state: "visible", timeout: timeoutMs });
+  await demoBtn.click();
+
+  // Wait for desktop sidebar navigation to render
+  const sidebarNav = page.locator("aside nav").first();
+  await sidebarNav.waitFor({ state: "visible", timeout: timeoutMs });
+  await waitForSettle(page, settleMs);
+}
+
+async function inspectSingleEntry({
+  page,
+  roleSpec,
+  item,
+  isInitialTab,
+  timeoutMs,
+  settleMs,
+  screenshotsDir,
+}) {
+  const startedAt = Date.now();
+  const pageErrors = [];
+  const consoleErrors = [];
+  const http5xx = [];
+  let navigationError = null;
+
+  const onPageError = (err) => {
+    pageErrors.push(err?.stack || err?.message || String(err));
+  };
+  const onConsole = (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  };
+  const onResponse = (res) => {
+    const status = res.status();
+    if (status >= 500) {
+      http5xx.push({
+        status,
+        method: res.request().method(),
+        url: res.url(),
+      });
+    }
+  };
+
+  page.on("pageerror", onPageError);
+  page.on("console", onConsole);
+  page.on("response", onResponse);
+
+  let errorBoundary = { triggered: false, matchedSignatures: [] };
+  let screenshotPath = null;
+
+  try {
+    const navScope = page.locator("aside nav").first();
+    const navBtn = navScope
+      .locator("button")
+      .filter({ hasText: new RegExp(`${item.labelZh}|${item.labelEn}`, "i") })
+      .first();
+
+    await navBtn.waitFor({ state: "visible", timeout: timeoutMs });
+    if (!isInitialTab) {
+      await navBtn.click({ timeout: timeoutMs });
+      await waitForSettle(page, settleMs);
+    } else {
+      await waitForSettle(page, Math.min(settleMs, 800));
+    }
+
+    errorBoundary = await detectErrorBoundaryUI(page);
+  } catch (err) {
+    navigationError = err?.message || String(err);
+  } finally {
+    page.off("pageerror", onPageError);
+    page.off("console", onConsole);
+    page.off("response", onResponse);
+  }
+
+  const passed =
+    navigationError === null &&
+    pageErrors.length === 0 &&
+    consoleErrors.length === 0 &&
+    http5xx.length === 0 &&
+    !errorBoundary.triggered;
+
+  if (!passed) {
+    mkdirSync(screenshotsDir, { recursive: true });
+    screenshotPath = join(screenshotsDir, `${roleSpec.role}-${item.id}.png`);
+    await page
+      .screenshot({ path: screenshotPath, fullPage: true, timeout: 10000 })
+      .catch(() => {
+        screenshotPath = null;
+      });
+  }
+
+  return {
+    role: roleSpec.role,
+    roleLabel: roleSpec.roleLabel,
+    tabId: item.id,
+    label: item.labelZh,
+    labelEn: item.labelEn,
+    passed,
+    durationMs: Date.now() - startedAt,
+    navigationError,
+    pageErrors,
+    consoleErrors,
+    http5xx,
+    errorBoundaryTriggered: errorBoundary.triggered,
+    errorBoundarySignatures: errorBoundary.matchedSignatures,
+    screenshotPath,
+  };
+}
+
+export function buildMarkdownSummary(report) {
+  const { summary, baseUrl, durationMs, entries } = report;
+  const statusIcon = summary.failed === 0 ? "✅" : "❌";
+  const lines = [
+    `## ${statusIcon} TriEduOS 三端 18 入口零报错冒烟巡检报告`,
+    "",
+    `- **目标地址**：\`${baseUrl}\``,
+    `- **通过率**：**${summary.passed}/${summary.total} (${summary.passRate}%)**`,
+    `- **总耗时**：${(durationMs / 1000).toFixed(2)}s`,
+    `- **执行时间**：${report.startedAt}`,
+    "",
+    "| 角色 | 入口 | 状态 | 耗时 (ms) | pageerror | console.error | HTTP 5xx | ErrorBoundary |",
+    "| --- | --- | :---: | ---: | ---: | ---: | ---: | :---: |",
+  ];
+
+  for (const e of entries) {
+    const badge = e.passed ? "✅ 通过" : "❌ 失败";
+    const eb = e.errorBoundaryTriggered ? "⚠️ 触发" : "0";
+    lines.push(
+      `| ${e.roleLabel} | ${e.label} (\`${e.tabId}\`) | ${badge} | ${e.durationMs} | ${e.pageErrors.length} | ${e.consoleErrors.length} | ${e.http5xx.length} | ${eb} |`,
+    );
+  }
+
+  const failedEntries = entries.filter((e) => !e.passed);
+  if (failedEntries.length > 0) {
+    lines.push("", "### 失败详情");
+    for (const f of failedEntries) {
+      lines.push(`- **${f.roleLabel} / ${f.label} (\`${f.tabId}\`)**`);
+      if (f.navigationError) lines.push(`  - 导航异常：\`${f.navigationError}\``);
+      for (const pe of f.pageErrors) lines.push(`  - pageerror：\`${pe.split("\n")[0]}\``);
+      for (const ce of f.consoleErrors) lines.push(`  - console.error：\`${ce.slice(0, 240)}\``);
+      for (const h of f.http5xx) lines.push(`  - HTTP ${h.status}：\`${h.method} ${h.url}\``);
+      if (f.errorBoundaryTriggered) {
+        lines.push(`  - ErrorBoundary UI：命中 ${f.errorBoundarySignatures.join("、")}`);
+      }
+      if (f.screenshotPath) lines.push(`  - 失败截图：\`${f.screenshotPath}\``);
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+async function runRoleWithRetry({
+  browser,
+  baseUrl,
+  roleSpec,
+  timeoutMs,
+  settleMs,
+  retries,
+  screenshotsDir,
+}) {
+  let attempt = 0;
+  let lastEntries = [];
+
+  while (attempt <= retries) {
+    attempt += 1;
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      locale: "zh-CN",
+    });
+    const page = await context.newPage();
+
+    const loginPageErrors = [];
+    const loginConsoleErrors = [];
+    const loginHttp5xx = [];
+
+    const onLoginPageError = (err) => loginPageErrors.push(err?.stack || err?.message || String(err));
+    const onLoginConsole = (msg) => {
+      if (msg.type() === "error") loginConsoleErrors.push(msg.text());
+    };
+    const onLoginResponse = (res) => {
+      if (res.status() >= 500) {
+        loginHttp5xx.push({ status: res.status(), method: res.request().method(), url: res.url() });
+      }
+    };
+
+    try {
+      page.on("pageerror", onLoginPageError);
+      page.on("console", onLoginConsole);
+      page.on("response", onLoginResponse);
+
+      await loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs);
+
+      page.off("pageerror", onLoginPageError);
+      page.off("console", onLoginConsole);
+      page.off("response", onLoginResponse);
+
+      const entries = [];
+      let transientOnlyFailure = false;
+
+      for (let i = 0; i < roleSpec.navItems.length; i += 1) {
+        const item = roleSpec.navItems[i];
+        const result = await inspectSingleEntry({
+          page,
+          roleSpec,
+          item,
+          isInitialTab: i === 0,
+          timeoutMs,
+          settleMs,
+          screenshotsDir,
+        });
+
+        // Attach any login-phase errors to the initial overview entry so nothing is silently lost
+        if (i === 0 && (loginPageErrors.length || loginConsoleErrors.length || loginHttp5xx.length)) {
+          result.pageErrors.unshift(...loginPageErrors);
+          result.consoleErrors.unshift(...loginConsoleErrors);
+          result.http5xx.unshift(...loginHttp5xx);
+          result.passed = false;
+        }
+
+        entries.push(result);
+
+        if (
+          !result.passed &&
+          result.navigationError &&
+          isTransientNetworkError(result.navigationError) &&
+          result.pageErrors.length === 0 &&
+          result.consoleErrors.length === 0 &&
+          result.http5xx.length === 0 &&
+          !result.errorBoundaryTriggered
+        ) {
+          transientOnlyFailure = true;
+        }
+      }
+
+      lastEntries = entries;
+      const hasRealFailure = entries.some(
+        (e) =>
+          !e.passed &&
+          (e.pageErrors.length > 0 ||
+            e.consoleErrors.length > 0 ||
+            e.http5xx.length > 0 ||
+            e.errorBoundaryTriggered ||
+            (e.navigationError && !isTransientNetworkError(e.navigationError))),
+      );
+
+      await context.close();
+
+      if (!transientOnlyFailure || hasRealFailure || attempt > retries) {
+        return entries;
+      }
+
+      console.warn(
+        `[smoke] Transient network error on role=${roleSpec.role} (attempt ${attempt}/${retries + 1}); retrying once...`,
+      );
+    } catch (err) {
+      await context.close().catch(() => {});
+      if (isTransientNetworkError(err) && attempt <= retries) {
+        console.warn(
+          `[smoke] Transient login/network error on role=${roleSpec.role} (attempt ${attempt}/${retries + 1}): ${err?.message || err}`,
+        );
+        continue;
+      }
+
+      // Record fatal login failure across all entries of this role
+      const errMsg = err?.message || String(err);
+      return roleSpec.navItems.map((item) => ({
+        role: roleSpec.role,
+        roleLabel: roleSpec.roleLabel,
+        tabId: item.id,
+        label: item.labelZh,
+        labelEn: item.labelEn,
+        passed: false,
+        durationMs: 0,
+        navigationError: `Login/bootstrap failed: ${errMsg}`,
+        pageErrors: [...loginPageErrors],
+        consoleErrors: [...loginConsoleErrors],
+        http5xx: [...loginHttp5xx],
+        errorBoundaryTriggered: false,
+        errorBoundarySignatures: [],
+        screenshotPath: null,
+      }));
+    }
+  }
+
+  return lastEntries;
+}
+
+export async function runTriRoleSmoke(argv = process.argv.slice(2), env = process.env) {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(
+      [
+        "Usage: node e2e/trirole-smoke.mjs [--live] [--dry-run]",
+        "",
+        "Options:",
+        "  --live      Default SMOKE_BASE_URL to https://eduos.297782.xyz",
+        "  --dry-run   Print resolved configuration & 18 target entries without launching Chromium",
+      ].join("\n"),
+    );
+    return { exitCode: 0, report: null };
+  }
+
+  const baseUrl = resolveBaseUrl(argv, env);
+  const outputDir = resolve(env.SMOKE_OUTPUT_DIR || "e2e/artifacts");
+  const reportPath = resolve(env.SMOKE_REPORT_PATH || join(outputDir, "trirole-smoke-report.json"));
+  const screenshotsDir = join(outputDir, "screenshots");
+  const timeoutMs = parsePositiveInt(env.SMOKE_TIMEOUT_MS, 25000);
+  const settleMs = parsePositiveInt(env.SMOKE_SETTLE_MS, 1200);
+  const retries = parseNonNegativeInt(env.SMOKE_RETRIES, 1);
+
+  if (argv.includes("--dry-run")) {
+    const total = TRI_ROLE_ENTRIES.reduce((acc, r) => acc + r.navItems.length, 0);
+    console.log(
+      JSON.stringify(
+        {
+          mode: "dry-run",
+          baseUrl,
+          outputDir,
+          reportPath,
+          timeoutMs,
+          settleMs,
+          retries,
+          totalEntries: total,
+          roles: TRI_ROLE_ENTRIES.map((r) => ({
+            role: r.role,
+            count: r.navItems.length,
+            entries: r.navItems.map((i) => `${i.id}:${i.labelZh}`),
+          })),
+        },
+        null,
+        2,
+      ),
+    );
+    return { exitCode: 0, report: null };
+  }
+
+  const startedAt = new Date();
+  const launchOptions = resolveChromiumLaunchOptions(env);
+  console.log(`[smoke] Starting TriEduOS 18-entry zero-error smoke check against ${baseUrl}`);
+
+  const browser = await chromium.launch(launchOptions);
+  const allEntries = [];
+
+  try {
+    for (const roleSpec of TRI_ROLE_ENTRIES) {
+      console.log(
+        `[smoke] Inspecting role=${roleSpec.role} (${roleSpec.roleLabel}, ${roleSpec.navItems.length} entries)...`,
+      );
+      const roleEntries = await runRoleWithRetry({
+        browser,
+        baseUrl,
+        roleSpec,
+        timeoutMs,
+        settleMs,
+        retries,
+        screenshotsDir,
+      });
+      for (const entry of roleEntries) {
+        const icon = entry.passed ? "PASS" : "FAIL";
+        console.log(
+          `  [${icon}] ${entry.role}/${entry.tabId} (${entry.label}) - ${entry.durationMs}ms` +
+            (entry.passed
+              ? ""
+              : ` | pageErrors=${entry.pageErrors.length} consoleErrors=${entry.consoleErrors.length} http5xx=${entry.http5xx.length} errorBoundary=${entry.errorBoundaryTriggered}`),
+        );
+      }
+      allEntries.push(...roleEntries);
+    }
+  } finally {
+    await browser.close();
+  }
+
+  const finishedAt = new Date();
+  const total = allEntries.length;
+  const passed = allEntries.filter((e) => e.passed).length;
+  const failed = total - passed;
+  const passRate = total > 0 ? Number(((passed / total) * 100).toFixed(1)) : 0;
+
+  const report = {
+    baseUrl,
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: finishedAt.getTime() - startedAt.getTime(),
+    summary: {
+      total,
+      passed,
+      failed,
+      passRate,
+    },
+    entries: allEntries,
+  };
+
+  mkdirSync(dirname(reportPath), { recursive: true });
+  writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
+  console.log(
+    `[smoke] Completed: ${passed}/${total} (${passRate}%) in ${(report.durationMs / 1000).toFixed(2)}s -> ${reportPath}`,
+  );
+
+  if (env.GITHUB_STEP_SUMMARY) {
+    const md = buildMarkdownSummary(report);
+    appendFileSync(env.GITHUB_STEP_SUMMARY, `${md}\n`, "utf8");
+  }
+
+  return { exitCode: failed === 0 ? 0 : 1, report };
+}
+
+const isMainModule =
+  typeof process !== "undefined" &&
+  process.argv[1] &&
+  resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname);
+
+if (isMainModule) {
+  runTriRoleSmoke()
+    .then(({ exitCode }) => {
+      process.exit(exitCode);
+    })
+    .catch((err) => {
+      console.error("[smoke] Fatal runner error:", err);
+      process.exit(1);
+    });
+}
