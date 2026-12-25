@@ -135,7 +135,7 @@ export default function MafsFunctionCanvas({
             p ? (
               <Plot.Parametric
                 key={`param-${idx}`}
-                t={p.domain ?? [0, Math.PI * 2]}
+                domain={p.domain ?? [0, Math.PI * 2]}
                 xy={(t) => [
                   p.evalX({ t, a: my, b: mx }),
                   p.evalY({ t, a: my, b: mx }),

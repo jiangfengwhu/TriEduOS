@@ -38,7 +38,6 @@ import type {
   ConfirmAgentActionResponse,
   CreateAgentRunRequest,
   CreateAgentRunResponse,
-  CreateAgentSessionRequest,
   CreateAssignmentRequest,
   CreateDocumentAnnotationRequest,
   CreateLeaveRequestInput,
@@ -2007,15 +2006,6 @@ export function listAgentSessionsApi(
   if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
   const query = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ sessions: AgentSessionItem[] }>(`/agent/sessions${query}`, { signal });
-}
-
-export function createAgentSessionApi(
-  payload: CreateAgentSessionRequest = {},
-): Promise<{ session: AgentSessionItem }> {
-  return requestJson<{ session: AgentSessionItem }>("/agent/sessions", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
 }
 
 export function fetchAgentSessionDetailApi(

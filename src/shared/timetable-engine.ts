@@ -1,9 +1,6 @@
-import { solve as solveLP, type Model } from "yalps";
 import type {
   DayOfWeek,
   HardSoftScore,
-  TeacherQuotaAllocationInput,
-  TeacherQuotaAllocationResult,
   TimetableConflict,
   TimetableRecommendedSlot,
 } from "./types";
@@ -1063,106 +1060,5 @@ export function solveTimetableHeuristic(
     conflicts,
     durationMs: Date.now() - startMs,
     iterations: maxIterations,
-  };
-}
-
-// ==================== Lightweight LP/ILP Teacher Quota & Elective Allocator (YALPS 0.6.4, MIT) ====================
-
-/**
- * Solves teacher weekly period quota / elective assignment subproblems using MIT-licensed yalps@0.6.4.
- * Assigns each (classId, subject) requirement to eligible teachers while respecting maxWeeklyPeriods
- * and balancing teacher loads + subject preferences.
- */
-export function allocateTeacherQuotasWithYALPS(
-  input: TeacherQuotaAllocationInput,
-): TeacherQuotaAllocationResult {
-  if (input.teachers.length === 0 || input.requirements.length === 0) {
-    return {
-      feasible: true,
-      status: "optimal",
-      assignments: [],
-      teacherLoads: {},
-    };
-  }
-
-  const constraints: Record<string, { equal?: number; max?: number; min?: number }> = {};
-  const variables: Record<string, Record<string, number>> = {};
-  const integers: string[] = [];
-
-  const teacherMap = new Map(input.teachers.map((t) => [t.teacherId, t]));
-
-  // Teacher max capacity constraints
-  for (const teacher of input.teachers) {
-    constraints[`cap_${teacher.teacherId}`] = { max: Math.max(0, teacher.maxWeeklyPeriods) };
-  }
-
-  const varMeta = new Map<
-    string,
-    { classId: string; subject: string; teacherId: string; periods: number }
-  >();
-
-  // Each requirement must be assigned to exactly 1 eligible teacher (binary choice)
-  input.requirements.forEach((req, rIdx) => {
-    const reqKey = `req_${rIdx}`;
-    constraints[reqKey] = { equal: 1 };
-
-    const eligible = req.eligibleTeacherIds.filter((tid) => teacherMap.has(tid));
-    eligible.forEach((teacherId, tOrder) => {
-      const teacher = teacherMap.get(teacherId)!;
-      const varName = `x_${rIdx}_${teacherId}`;
-      const prefersSubject =
-        teacher.preferredSubjects?.some(
-          (s) => s.trim().toLowerCase() === req.subject.trim().toLowerCase(),
-        ) ?? false;
-      // Objective score: prefer matching subjects and teachers with higher remaining capacity
-      const score = (prefersSubject ? 100 : 60) + teacher.maxWeeklyPeriods * 0.5 - tOrder * 0.01;
-
-      variables[varName] = {
-        score,
-        [reqKey]: 1,
-        [`cap_${teacherId}`]: req.weeklyPeriods,
-      };
-      integers.push(varName);
-      varMeta.set(varName, {
-        classId: req.classId,
-        subject: req.subject,
-        teacherId,
-        periods: req.weeklyPeriods,
-      });
-    });
-  });
-
-  const model: Model = {
-    direction: "maximize",
-    objective: "score",
-    constraints,
-    variables,
-    integers,
-  };
-
-  const solution = solveLP(model);
-  const teacherLoads: Record<string, number> = {};
-  for (const t of input.teachers) {
-    teacherLoads[t.teacherId] = 0;
-  }
-
-  const assignments: TeacherQuotaAllocationResult["assignments"] = [];
-  if (solution.status === "optimal") {
-    for (const [varName, value] of solution.variables) {
-      if (value >= 0.5) {
-        const meta = varMeta.get(varName);
-        if (meta) {
-          assignments.push(meta);
-          teacherLoads[meta.teacherId] = (teacherLoads[meta.teacherId] ?? 0) + meta.periods;
-        }
-      }
-    }
-  }
-
-  return {
-    feasible: solution.status === "optimal",
-    status: solution.status,
-    assignments,
-    teacherLoads,
   };
 }

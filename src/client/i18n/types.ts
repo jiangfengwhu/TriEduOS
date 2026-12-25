@@ -173,8 +173,6 @@ export interface TranslationDictionary {
     resetPasswordSubmitting: string;
     resetPasswordSuccess: string;
     accountSecurityButton: string;
-    changePasswordTitle: string;
-    changePasswordSubtitle: string;
     currentPasswordLabel: string;
     currentPasswordPlaceholder: string;
     changePasswordSubmit: string;
@@ -584,7 +582,6 @@ export interface TranslationDictionary {
   };
   student: {
     welcomeTitle: string;
-    welcomeSubtitle: string;
     statCourses: string;
     statPendingHomework: string;
     statAvgScore: string;
@@ -1159,7 +1156,6 @@ export interface TranslationDictionary {
     leaveReasonLabel: string;
     leaveReasonPlaceholder: string;
     leaveAttachmentLabel: string;
-    leaveAttachmentHint: string;
     leaveUploadBtn: string;
     leaveUploading: string;
     leaveRemoveAttachment: string;
@@ -1186,15 +1182,11 @@ export interface TranslationDictionary {
     leaveRejectedSuccess: string;
     leaveReviewerNoteLabel: string;
     attNotifyGuardiansLabel: string;
-    attNotifiedParentsToast: string;
 
     // 2. Rich messaging (attachments, recall, AI translation)
     msgAttachBtn: string;
-    msgUploadingAttachment: string;
-    msgAttachmentHint: string;
     msgRemoveAttachment: string;
     msgDownloadAttachment: string;
-    msgPreviewImage: string;
     msgRecallBtn: string;
     msgRecallConfirmTitle: string;
     msgRecallConfirmDesc: string;
@@ -1204,8 +1196,6 @@ export interface TranslationDictionary {
     msgHideTranslationBtn: string;
     msgTranslating: string;
     msgTranslationLabel: string;
-    msgTranslationCachedBadge: string;
-    msgTranslationUnavailable: string;
 
     // 3. Multi-child management & account settings (profile + sessions)
     manageChildrenBtn: string;
@@ -1218,7 +1208,6 @@ export interface TranslationDictionary {
     unlinkConfirmDesc: string;
     unlinkSuccess: string;
     accountSettingsTitle: string;
-    accountSettingsSubtitle: string;
     accountTabProfile: string;
     accountTabSessions: string;
     accountTabPassword: string;
@@ -1230,7 +1219,6 @@ export interface TranslationDictionary {
     profileSavingBtn: string;
     profileSavedSuccess: string;
     demoReadonlyNotice: string;
-    sessionsTitle: string;
     sessionsSubtitle: string;
     sessionsEmpty: string;
     sessionCurrentBadge: string;
@@ -1302,7 +1290,6 @@ export interface TranslationDictionary {
     floatingBtnLabel: string;
     shortcutHint: string;
     runningBadge: string;
-    pendingApprovalBadge: string;
     newSessionBtn: string;
     sessionHistoryLabel: string;
     noSessionsYet: string;

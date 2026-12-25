@@ -1187,11 +1187,6 @@ export interface UpdateMistakeRequest {
   notes?: string;
 }
 
-export interface ReviewMistakeRequest {
-  rating: FsrsRating;
-  elapsedMs?: number;
-}
-
 export interface MistakePreviousFsrsSnapshot {
   dueAt: string | null;
   state: number;
@@ -1258,24 +1253,6 @@ export interface DueMistakesResponse {
   totalDue?: number;
   reviewedToday?: number;
   stats?: MistakeReviewStats;
-}
-
-export interface RecognizeMistakePhotoRequest extends AIRequestProviderConfig {
-  imageKey?: string;
-  imageDataUrl?: string;
-}
-
-export interface RecognizeMistakePhotoResponse {
-  recognized: boolean;
-  reason?: string;
-  draft: {
-    subject: string;
-    knowledgePoint: string;
-    questionText: string;
-    studentAnswer: string;
-    correctAnswer: string;
-    errorReason: string;
-  } | null;
 }
 
 export interface ImportMistakeFromSubmissionRequest {
@@ -1913,34 +1890,6 @@ export interface UpsertClassTextbookBindingRequest {
   note?: string;
 }
 
-export interface TextbookContextSummary {
-  textbookId: string;
-  regionCode: string;
-  regionNameZh: string;
-  regionNameEn: string;
-  schoolSystem: SchoolSystem;
-  stage: K12Stage;
-  gradeLevel: number;
-  semester: string;
-  subjectCode: string;
-  subjectZh: string;
-  subjectEn: string;
-  titleZh: string;
-  titleEn: string;
-  editionName: string;
-  publisher: string;
-  revisionYear: number;
-  curriculumStandardZh: string;
-  curriculumStandardEn: string;
-  chapterId?: string | null;
-  chapterCode?: string;
-  chapterTitleZh?: string;
-  chapterTitleEn?: string;
-  learningObjectives?: string;
-  keyPoints?: string[];
-  chapterCurriculumStandard?: string;
-}
-
 // -------------------- Loop 8: Textbook Progress, Knowledge Graph (BKT) & OER Bank --------------------
 
 export type ChapterProgressStatus = "not_started" | "in_progress" | "mastered";
@@ -1964,16 +1913,6 @@ export interface TextbookProgressResponse {
     bookmarkedCount: number;
     completionPercent: number;
   };
-}
-
-export interface UpdateChapterProgressRequest {
-  status?: ChapterProgressStatus;
-  isBookmarked?: boolean;
-}
-
-export interface GenerateChapterPracticeRequest extends AIRequestProviderConfig {
-  knowledgePoint?: string;
-  questionCount?: number;
 }
 
 export interface KnowledgeGraphNode {
@@ -2163,14 +2102,6 @@ export interface UserSessionSummary {
 export interface ActiveSessionsResponse {
   sessions: UserSessionSummary[];
   isDemo: boolean;
-}
-
-export interface RevokeSessionsRequest {
-  keepCurrent?: boolean;
-}
-
-export interface UpdateChildRelationshipRequest {
-  relationship: "mother" | "father" | "guardian";
 }
 
 export type NotificationCategory =
@@ -2398,17 +2329,6 @@ export type AgentPendingActionStatus =
   | "expired"
   | "failed";
 
-export type AgentAuditDecision =
-  | "auto_executed"
-  | "pending_created"
-  | "confirmed"
-  | "rejected"
-  | "expired"
-  | "validation_failed"
-  | "execution_failed";
-
-export type AgentAuditOutcomeStatus = "ok" | "pending" | "rejected" | "expired" | "error";
-
 export interface AgentEditableField {
   name: string;
   label: string;
@@ -2558,31 +2478,6 @@ export interface AgentPendingActionItem {
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface AgentAuditLogItem {
-  id: string;
-  schoolId: string;
-  actorUserId: string;
-  actorRole: UserRole;
-  sessionId: string | null;
-  runId: string | null;
-  pendingActionId: string | null;
-  toolName: string;
-  riskLevel: "read" | "write" | "high_risk";
-  decision: AgentAuditDecision;
-  paramsBefore: Record<string, unknown>;
-  paramsAfter: Record<string, unknown> | null;
-  outcomeStatus: AgentAuditOutcomeStatus;
-  errorCode: string | null;
-  errorMessage: string | null;
-  idempotencyKey: string | null;
-  createdAt: string;
-}
-
-export interface CreateAgentSessionRequest {
-  title?: string;
-  studentId?: string | null;
 }
 
 export interface CreateAgentRunRequest extends AIRequestProviderConfig {

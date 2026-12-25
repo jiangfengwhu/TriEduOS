@@ -40,10 +40,7 @@ export const API_ERROR_CODES = [
   "CLASS_NOT_FOUND",
   // Assignments, grading & attendance
   "INVALID_SCORE",
-  "INVALID_RUBRIC_SCORE",
-  "ASSIGNMENT_NOT_OPEN",
   "ALREADY_GRADED",
-  "CANNOT_UNSUBMIT",
   "REMIND_COOLDOWN",
   "TIMETABLE_CONFLICT",
   "INVALID_CLASS_NAME",
@@ -70,7 +67,6 @@ export const API_ERROR_CODES = [
   "MISSING_KEY",
   // Knowledge graph & OER compliance
   "DAG_CYCLE_DETECTED",
-  "LICENSE_COMPLIANCE_REJECTED",
   // Database
   "DB_UNAVAILABLE",
   // Agent runtime & HITL guardrails
