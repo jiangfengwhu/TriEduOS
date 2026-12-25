@@ -1,0 +1,717 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+func TestGetStudentHub_ConcurrentAndSingleAssignmentQuery(t *testing.T) {
+	student := &auth.AuthUser{ID: "stu_hub_1", Role: "student", SchoolID: "sch_1"}
+	now := time.Now().UTC()
+
+	var (
+		assignmentCalls atomic.Int32
+		summaryCalls    atomic.Int32
+		classCalls      atomic.Int32
+		announceCalls   atomic.Int32
+		mistakeCalls    atomic.Int32
+	)
+
+	// Barrier verifies that all 4 core independent subqueries enter concurrently.
+	const coreParallelCount = 4
+	var startedCount atomic.Int32
+	allStarted := make(chan struct{})
+	var closeOnce sync.Once
+	waitBarrier := func(ctx context.Context) {
+		if startedCount.Add(1) == coreParallelCount {
+			closeOnce.Do(func() { close(allStarted) })
+		}
+		select {
+		case <-allStarted:
+		case <-time.After(2 * time.Second):
+			t.Errorf("timed out waiting for GetStudentHub subqueries to run concurrently")
+		case <-ctx.Done():
+		}
+	}
+
+	questionsJSON, _ := json.Marshal([]AssignmentQuestion{
+		{ID: "q1", Prompt: "1+1=?", Points: 10, Type: "multiple-choice", Options: []string{"A. 1", "B. 2"}, AnswerKey: "B"},
+	})
+	svc := &AssignmentService{}
+	score88 := 88.0
+	gradedAt := now.Add(-2 * time.Hour)
+	subAt := now.Add(-3 * time.Hour)
+
+	ungradedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment: repository.AssignmentRecord{
+			ID: "asg_ungraded", CourseID: "crs_math", ClassID: "cls_1", TeacherUserID: "tch_1",
+			TitleZh: "未批改测验", TitleEn: "Ungraded Quiz",
+			QuestionsJSON: string(questionsJSON), RubricJSON: "[]", KnowledgePtsJSON: "[]",
+			DueAt: now.Add(24 * time.Hour), MaxScore: 100, Status: "published", AssignmentType: "quiz",
+			CreatedAt: now.Add(-4 * time.Hour),
+		},
+		Student:          student,
+		ClassName:        "八年级1班",
+		ClassNameEn:      "Grade 8 Class 1",
+		CourseNameZh:     "数学",
+		CourseNameEn:     "Math",
+		SubmissionID:     strPtr("sub_u1"),
+		SubmissionStatus: strPtr("submitted"),
+		SubmittedAt:      &subAt,
+		Now:              now,
+	})
+	gradedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment: repository.AssignmentRecord{
+			ID: "asg_graded", CourseID: "crs_math", ClassID: "cls_1", TeacherUserID: "tch_1",
+			TitleZh: "已批改测验", TitleEn: "Graded Quiz",
+			QuestionsJSON: string(questionsJSON), RubricJSON: "[]", KnowledgePtsJSON: "[]",
+			DueAt: now.Add(-24 * time.Hour), MaxScore: 100, Status: "published", AssignmentType: "quiz",
+			CreatedAt: now.Add(-48 * time.Hour),
+		},
+		Student:          student,
+		ClassName:        "八年级1班",
+		ClassNameEn:      "Grade 8 Class 1",
+		CourseNameZh:     "数学",
+		CourseNameEn:     "Math",
+		SubmissionID:     strPtr("sub_g1"),
+		SubmissionStatus: strPtr("graded"),
+		Score:            &score88,
+		SubmittedAt:      &subAt,
+		GradedAt:         &gradedAt,
+		Now:              now,
+	})
+
+	svc.hubHooks = &studentHubHooks{
+		listClasses: func(ctx context.Context, _ *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+			classCalls.Add(1)
+			waitBarrier(ctx)
+			return []repository.SchoolClassSummary{{ID: "cls_1", ClassName: "八年级1班"}}, nil
+		},
+		listAssignments: func(ctx context.Context, _ *auth.AuthUser) ([]map[string]any, error) {
+			assignmentCalls.Add(1)
+			waitBarrier(ctx)
+			return []map[string]any{ungradedItem, gradedItem}, nil
+		},
+		listAssignmentSummary: func(ctx context.Context, _ string) ([]studentAssignmentScoreSummary, error) {
+			summaryCalls.Add(1)
+			return nil, nil
+		},
+		listAnnouncements: func(ctx context.Context, _ *auth.AuthUser, _ string) ([]repository.AnnouncementItem, error) {
+			announceCalls.Add(1)
+			waitBarrier(ctx)
+			return []repository.AnnouncementItem{{ID: "ann_1", TitleZh: "开学通知"}}, nil
+		},
+		queryMistakes: func(ctx context.Context, _ string) StudentMistakeSummaryInput {
+			mistakeCalls.Add(1)
+			waitBarrier(ctx)
+			return StudentMistakeSummaryInput{
+				Total: 5, Unmastered: 2, Reviewing: 1, Mastered: 2, DueCount: 2, PracticeSessionsCompleted: 1,
+				BySubject: []StudentMistakeSubjectRow{{CourseID: strPtr("crs_math"), Subject: "数学", Total: 5, Mastered: 2}},
+			}
+		},
+		listTimetable: func(_ context.Context, classIDs []string) []repository.TimetableSlot {
+			return []repository.TimetableSlot{{ID: "tt_1", ClassID: classIDs[0], Subject: "数学"}}
+		},
+		listMaterials: func(_ context.Context, classIDs []string) []map[string]any {
+			return []map[string]any{{"id": "lp_1", "classId": classIDs[0]}}
+		},
+		listR2Materials: func(_ context.Context) []storage.ObjectSummary {
+			return []storage.ObjectSummary{{Key: "notes/math.pdf"}}
+		},
+		queryAttendance: func(_ context.Context, _ string) []repository.AttendanceItem {
+			return []repository.AttendanceItem{{ID: "att_1", Status: "present", RecordDate: now.Format("2006-01-02")}}
+		},
+		queryClassPercents: func(_ context.Context, _ []string) []float64 {
+			return []float64{75, 88, 92}
+		},
+		queryActiveDates: func(_ context.Context, _ string, _ time.Time) map[string]struct{} {
+			return map[string]struct{}{now.Format("2006-01-02"): {}}
+		},
+		queryReviewedToday: func(_ context.Context, _ string, _ time.Time) int {
+			return 2
+		},
+	}
+
+	hub, err := svc.GetStudentHub(context.Background(), student)
+	if err != nil {
+		t.Fatalf("GetStudentHub returned unexpected error: %v", err)
+	}
+
+	if got := assignmentCalls.Load(); got != 1 {
+		t.Fatalf("expected ListStudentAssignments to be called exactly once, got %d", got)
+	}
+	if got := summaryCalls.Load(); got != 0 {
+		t.Fatalf("expected GetStudentHub to reuse ListStudentAssignments without calling summary query, got %d", got)
+	}
+	if classCalls.Load() != 1 || announceCalls.Load() != 1 || mistakeCalls.Load() != 1 {
+		t.Fatalf("unexpected subquery call counts: classes=%d anns=%d mistakes=%d",
+			classCalls.Load(), announceCalls.Load(), mistakeCalls.Load())
+	}
+
+	// Verify StripAnswerKeysForStudent safety is preserved in GetStudentHub assignments payload
+	asgs, ok := hub["assignments"].([]map[string]any)
+	if !ok || len(asgs) != 2 {
+		t.Fatalf("expected 2 assignments in hub, got %#v", hub["assignments"])
+	}
+	ungradedQs := asgs[0]["questions"].([]AssignmentQuestion)
+	if len(ungradedQs) != 1 || ungradedQs[0].AnswerKey != "" {
+		t.Fatalf("ungraded assignment leaked answerKey: %+v", ungradedQs)
+	}
+	gradedQs := asgs[1]["questions"].([]AssignmentQuestion)
+	if len(gradedQs) != 1 || gradedQs[0].AnswerKey != "B" {
+		t.Fatalf("graded assignment must preserve answerKey, got: %+v", gradedQs)
+	}
+
+	// Verify progress was computed from the single assignments fetch
+	prog, ok := hub["progress"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected progress map in hub response")
+	}
+	overview := prog["overview"].(map[string]any)
+	if overview["totalAssignments"] != 2 || overview["completedAssignments"] != 2 || overview["gradedAssignments"] != 1 {
+		t.Fatalf("unexpected progress overview: %+v", overview)
+	}
+	ms := hub["mistakesSummary"].(map[string]any)
+	if ms["total"] != 5 || ms["totalCount"] != 5 || ms["dueCount"] != 2 {
+		t.Fatalf("unexpected mistakesSummary: %+v", ms)
+	}
+}
+
+func TestGetStudentHub_GracefulDegradationOnSubqueryErrors(t *testing.T) {
+	student := &auth.AuthUser{ID: "stu_err", Role: "student", SchoolID: "sch_1"}
+	svc := &AssignmentService{
+		hubHooks: &studentHubHooks{
+			listClasses: func(_ context.Context, _ *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+				return nil, errors.New("db classes unavailable")
+			},
+			listAssignments: func(_ context.Context, _ *auth.AuthUser) ([]map[string]any, error) {
+				return nil, errors.New("db assignments unavailable")
+			},
+			listAnnouncements: func(_ context.Context, _ *auth.AuthUser, _ string) ([]repository.AnnouncementItem, error) {
+				return nil, errors.New("db announcements unavailable")
+			},
+			listR2Materials:    func(_ context.Context) []storage.ObjectSummary { return nil },
+			queryMistakes:      func(_ context.Context, _ string) StudentMistakeSummaryInput { return StudentMistakeSummaryInput{} },
+			queryAttendance:    func(_ context.Context, _ string) []repository.AttendanceItem { return nil },
+			queryActiveDates:   func(_ context.Context, _ string, _ time.Time) map[string]struct{} { return nil },
+			queryReviewedToday: func(_ context.Context, _ string, _ time.Time) int { return 0 },
+		},
+	}
+
+	hub, err := svc.GetStudentHub(context.Background(), student)
+	if err != nil {
+		t.Fatalf("expected GetStudentHub to degrade gracefully, got error: %v", err)
+	}
+	if classes, ok := hub["enrolledClasses"].([]repository.SchoolClassSummary); !ok || classes == nil || len(classes) != 0 {
+		t.Fatalf("expected non-nil empty enrolledClasses slice, got %#v", hub["enrolledClasses"])
+	}
+	if asgs, ok := hub["assignments"].([]map[string]any); !ok || asgs == nil || len(asgs) != 0 {
+		t.Fatalf("expected non-nil empty assignments slice, got %#v", hub["assignments"])
+	}
+	if anns, ok := hub["announcements"].([]repository.AnnouncementItem); !ok || anns == nil || len(anns) != 0 {
+		t.Fatalf("expected non-nil empty announcements slice, got %#v", hub["announcements"])
+	}
+	if tt, ok := hub["timetable"].([]repository.TimetableSlot); !ok || tt == nil || len(tt) != 0 {
+		t.Fatalf("expected non-nil empty timetable slice, got %#v", hub["timetable"])
+	}
+	if _, ok := hub["progress"].(map[string]any); !ok {
+		t.Fatalf("expected progress payload even when subqueries fail")
+	}
+}
+
+func TestGetStudentProgress_LightweightProjectionEquivalence(t *testing.T) {
+	student := &auth.AuthUser{ID: "stu_prog_1", Role: "student", SchoolID: "sch_1"}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	duePast := now.Add(-48 * time.Hour)
+	dueFuture := now.Add(48 * time.Hour)
+	g1 := now.Add(-72 * time.Hour)
+	g2 := now.Add(-24 * time.Hour)
+	g3 := now.Add(-12 * time.Hour)
+
+	svc := &AssignmentService{}
+	type testCaseRow struct {
+		asgID, courseID, courseZh, courseEn, titleZh, titleEn string
+		dueAt                                                 time.Time
+		maxScore                                              int
+		status                                                *string
+		score                                                 *float64
+		gradedAt                                              *time.Time
+	}
+
+	rows := []testCaseRow{
+		// Graded normal score
+		{"a1", "crs_math", "数学", "Math", "测验1", "Quiz 1", duePast, 100, strPtr("graded"), floatPtr(85.5), &g1},
+		// Graded zero score (MUST be included in score stats, NOT skipped)
+		{"a2", "crs_math", "数学", "Math", "测验2", "Quiz 2", duePast, 50, strPtr("graded"), floatPtr(0.0), &g2},
+		// Graded with maxScore <= 0 (MUST be skipped to avoid division by zero)
+		{"a3", "crs_math", "数学", "Math", "无满分测验", "Zero Max", duePast, 0, strPtr("graded"), floatPtr(10.0), &g3},
+		// Submitted without score (counts toward completed, skipped in score stats)
+		{"a4", "crs_phys", "物理", "Physics", "实验报告", "Lab Report", dueFuture, 100, strPtr("submitted"), nil, nil},
+		// Late submission without score (counts toward completed)
+		{"a5", "crs_phys", "物理", "Physics", "补交作业", "Late HW", duePast, 100, strPtr("late"), nil, nil},
+		// Returned assignment (counts toward returned & pending)
+		{"a6", "crs_eng", "英语", "English", "作文订正", "Essay Rev", dueFuture, 100, strPtr("returned"), nil, nil},
+		// Pending overdue assignment (nil submission status -> "pending", isOverdue=true)
+		{"a7", "crs_eng", "英语", "English", "逾期作业", "Overdue HW", duePast, 100, nil, nil, nil},
+		// Pending non-overdue assignment
+		{"a8", "", "", "", "综合实践", "General Project", dueFuture, 20, strPtr("graded"), floatPtr(18.0), &g3},
+	}
+
+	fullAsgs := make([]map[string]any, 0, len(rows))
+	lightSummaries := make([]studentAssignmentScoreSummary, 0, len(rows))
+	for _, r := range rows {
+		fullAsgs = append(fullAsgs, svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+			Assignment: repository.AssignmentRecord{
+				ID: r.asgID, CourseID: r.courseID, ClassID: "cls_1", TeacherUserID: "tch_1",
+				TitleZh: r.titleZh, TitleEn: r.titleEn,
+				DescriptionZh:    "很长的作业描述内容",
+				QuestionsJSON:    `[{"id":"q1","prompt":"题目","points":10,"type":"short-answer","answerKey":"secret"}]`,
+				RubricJSON:       `[{"criterion":"准确性","maxPoints":10}]`,
+				KnowledgePtsJSON: `["函数","方程"]`,
+				DueAt:            r.dueAt, MaxScore: r.maxScore, Status: "published", AssignmentType: "homework",
+				CreatedAt: now.Add(-96 * time.Hour),
+			},
+			Student:          student,
+			ClassName:        "八年级1班",
+			ClassNameEn:      "Grade 8 Class 1",
+			CourseNameZh:     r.courseZh,
+			CourseNameEn:     r.courseEn,
+			SubmissionStatus: r.status,
+			Score:            r.score,
+			GradedAt:         r.gradedAt,
+			Now:              now,
+		}))
+
+		st := "pending"
+		if r.status != nil && *r.status != "" {
+			st = *r.status
+		}
+		gradedAtStr := ""
+		if gp := repository.FormatISOPtr(r.gradedAt); gp != nil {
+			gradedAtStr = *gp
+		}
+		lightSummaries = append(lightSummaries, studentAssignmentScoreSummary{
+			ID:               r.asgID,
+			CourseID:         r.courseID,
+			CourseNameZh:     r.courseZh,
+			CourseNameEn:     r.courseEn,
+			TitleZh:          r.titleZh,
+			TitleEn:          r.titleEn,
+			DueAtStr:         repository.FormatISO(r.dueAt),
+			MaxScore:         r.maxScore,
+			SubmissionStatus: st,
+			Score:            r.score,
+			GradedAtStr:      gradedAtStr,
+			IsOverdue:        st == "pending" && r.dueAt.Before(now),
+		})
+	}
+
+	mistakes := StudentMistakeSummaryInput{
+		Total: 6, Unmastered: 2, Reviewing: 1, Mastered: 3, DueCount: 2, PracticeSessionsCompleted: 2,
+		BySubject: []StudentMistakeSubjectRow{
+			{CourseID: strPtr("crs_math"), Subject: "数学", Total: 4, Mastered: 2},
+			{CourseID: strPtr("crs_chem"), Subject: "化学", Total: 2, Mastered: 1},
+		},
+	}
+	attendance := []repository.AttendanceItem{
+		{ID: "att_1", Status: "present", RecordDate: "2026-06-14"},
+		{ID: "att_2", Status: "late", RecordDate: "2026-06-13"},
+	}
+	classPercents := []float64{60, 75, 85, 95}
+
+	fromFull := BuildStudentProgressPayload(fullAsgs, mistakes, attendance, classPercents)
+	fromLight := computeStudentProgressFromSummaries(lightSummaries, mistakes, attendance, classPercents)
+
+	if !reflect.DeepEqual(fromFull, fromLight) {
+		bFull, _ := json.MarshalIndent(fromFull, "", "  ")
+		bLight, _ := json.MarshalIndent(fromLight, "", "  ")
+		t.Fatalf("lightweight projection output differs from full assignment payload:\nFULL:\n%s\nLIGHT:\n%s", bFull, bLight)
+	}
+
+	// Spot-check key edge-case invariants
+	overview := fromLight["overview"].(map[string]any)
+	// Total=8, completed=6 (4 graded + 1 submitted + 1 late), graded=4, returned=1, pending=2 (returned + pending), overdue=1
+	if overview["totalAssignments"] != 8 || overview["completedAssignments"] != 6 ||
+		overview["gradedAssignments"] != 4 || overview["returnedAssignments"] != 1 ||
+		overview["pendingAssignments"] != 2 || overview["overdueAssignments"] != 1 {
+		t.Fatalf("unexpected overview counts: %+v", overview)
+	}
+	// Graded percents: a1=85.5, a2=0.0, a8=90.0 (a3 skipped due to maxScore=0) -> count=3
+	asgStats := fromLight["assignmentStats"].(map[string]any)
+	if asgStats["gradedCount"] != 3 {
+		t.Fatalf("expected gradedCount=3 (0-score included, maxScore=0 skipped), got %v", asgStats["gradedCount"])
+	}
+
+	// Verify standalone GetStudentProgress calls listStudentAssignmentScoreSummaries and NEVER ListStudentAssignments
+	var fullCalls, lightCalls atomic.Int32
+	svc.hubHooks = &studentHubHooks{
+		listAssignments: func(_ context.Context, _ *auth.AuthUser) ([]map[string]any, error) {
+			fullCalls.Add(1)
+			return fullAsgs, nil
+		},
+		listAssignmentSummary: func(_ context.Context, _ string) ([]studentAssignmentScoreSummary, error) {
+			lightCalls.Add(1)
+			return lightSummaries, nil
+		},
+		listClasses: func(_ context.Context, _ *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+			return []repository.SchoolClassSummary{{ID: "cls_1"}}, nil
+		},
+		queryMistakes:      func(_ context.Context, _ string) StudentMistakeSummaryInput { return mistakes },
+		queryAttendance:    func(_ context.Context, _ string) []repository.AttendanceItem { return attendance },
+		queryClassPercents: func(_ context.Context, _ []string) []float64 { return classPercents },
+	}
+
+	standaloneRes, err := svc.GetStudentProgress(context.Background(), student)
+	if err != nil {
+		t.Fatalf("GetStudentProgress failed: %v", err)
+	}
+	if lightCalls.Load() != 1 || fullCalls.Load() != 0 {
+		t.Fatalf("expected standalone GetStudentProgress to use lightweight summary query once (light=%d, full=%d)",
+			lightCalls.Load(), fullCalls.Load())
+	}
+	if !reflect.DeepEqual(fromFull, standaloneRes) {
+		t.Fatalf("standalone GetStudentProgress output does not match BuildStudentProgressPayload")
+	}
+
+	// Verify GetStudentProgress propagates primary summary query errors
+	svc.hubHooks.listAssignmentSummary = func(_ context.Context, _ string) ([]studentAssignmentScoreSummary, error) {
+		return nil, errors.New("summary query failed")
+	}
+	if _, err := svc.GetStudentProgress(context.Background(), student); err == nil {
+		t.Fatalf("expected GetStudentProgress to return error when summary query fails")
+	}
+}
+
+func TestListAssignmentSubmissions_FastPathAndSkipUnsubmittedDecoding(t *testing.T) {
+	// 1. Pagination clamping checks
+	cases := []struct {
+		inLimit, inOffset     int
+		wantLimit, wantOffset int
+	}{
+		{0, 0, defaultSubmissionListLimit, 0},
+		{-10, -5, defaultSubmissionListLimit, 0},
+		{50, 100, 50, 100},
+		{9999, 20, maxSubmissionListLimit, 20},
+	}
+	for _, tc := range cases {
+		gotL, gotO := normalizeSubmissionPagination(tc.inLimit, tc.inOffset)
+		if gotL != tc.wantLimit || gotO != tc.wantOffset {
+			t.Fatalf("normalizeSubmissionPagination(%d,%d) = (%d,%d), want (%d,%d)",
+				tc.inLimit, tc.inOffset, gotL, gotO, tc.wantLimit, tc.wantOffset)
+		}
+	}
+
+	// 2. Unsubmitted student (SubmissionID == nil) MUST skip JSON decoding even if raw JSON fields are populated
+	unsub := buildAssignmentSubmissionItem(assignmentSubmissionRowParams{
+		AssignmentID:       "asg_1",
+		StudentID:          "stu_unsub",
+		StudentName:        "张三",
+		StudentNameEn:      "Zhang San",
+		StudentEmail:       "zs@example.com",
+		SubmissionID:       nil,
+		AnswersJSON:        strPtr(`[{"questionId":"q1","answer":"A"}]`),
+		AIFeedbackJSON:     strPtr(`{"summary":"should not decode"}`),
+		RubricScoresJSON:   strPtr(`{"r1":10}`),
+		AutoObjSummaryJSON: strPtr(`{"correct":1}`),
+		QuestionScoresJSON: strPtr(`[{"questionId":"q1","score":10}]`),
+		FlaggedJSON:        strPtr(`["q1"]`),
+	})
+	if unsub["id"] != "pending_stu_unsub" || unsub["status"] != "pending" {
+		t.Fatalf("unexpected unsubmitted id/status: id=%v status=%v", unsub["id"], unsub["status"])
+	}
+	if ans, ok := unsub["answers"].([]map[string]any); !ok || len(ans) != 0 {
+		t.Fatalf("expected empty answers for unsubmitted student, got %#v", unsub["answers"])
+	}
+	if flagged, ok := unsub["flaggedQuestionIds"].([]string); !ok || len(flagged) != 0 {
+		t.Fatalf("expected empty flaggedQuestionIds for unsubmitted student, got %#v", unsub["flaggedQuestionIds"])
+	}
+	if unsub["aiFeedback"] != nil || unsub["rubricScores"] != nil || unsub["autoObjectiveSummary"] != nil {
+		t.Fatalf("expected nil JSON objects for unsubmitted student, got ai=%v rub=%v auto=%v",
+			unsub["aiFeedback"], unsub["rubricScores"], unsub["autoObjectiveSummary"])
+	}
+	if qs, ok := unsub["questionScores"].([]QuestionScoreItem); !ok || len(qs) != 0 {
+		t.Fatalf("expected empty questionScores for unsubmitted student, got %#v", unsub["questionScores"])
+	}
+
+	// 3. Submitted student with trivial JSON ("", "[]", "{}", "null") takes fast path cleanly
+	trivial := buildAssignmentSubmissionItem(assignmentSubmissionRowParams{
+		AssignmentID:       "asg_1",
+		StudentID:          "stu_triv",
+		StudentName:        "李四",
+		SubmissionID:       strPtr("sub_triv"),
+		Status:             strPtr("submitted"),
+		Content:            strPtr("书面作业内容"),
+		AnswersJSON:        strPtr("[]"),
+		AIFeedbackJSON:     strPtr("{}"),
+		RubricScoresJSON:   strPtr(""),
+		AutoObjSummaryJSON: strPtr("null"),
+		QuestionScoresJSON: strPtr("[]"),
+		FlaggedJSON:        strPtr(" [] "),
+	})
+	if trivial["id"] != "sub_triv" || trivial["status"] != "submitted" || trivial["content"] != "书面作业内容" {
+		t.Fatalf("unexpected trivial submission metadata: %+v", trivial)
+	}
+	if ans := trivial["answers"].([]map[string]any); len(ans) != 0 {
+		t.Fatalf("expected empty answers for trivial JSON, got %#v", ans)
+	}
+	if trivial["aiFeedback"] != nil || trivial["rubricScores"] != nil || trivial["autoObjectiveSummary"] != nil {
+		t.Fatalf("expected nil for trivial JSON values, got ai=%v rub=%v auto=%v",
+			trivial["aiFeedback"], trivial["rubricScores"], trivial["autoObjectiveSummary"])
+	}
+
+	// 4. Submitted student with real JSON payloads decodes all fields accurately
+	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.UTC)
+	rev := 2
+	realSub := buildAssignmentSubmissionItem(assignmentSubmissionRowParams{
+		AssignmentID:       "asg_1",
+		StudentID:          "stu_real",
+		StudentName:        "王五",
+		SubmissionID:       strPtr("sub_real"),
+		Status:             strPtr("graded"),
+		Score:              floatPtr(92.5),
+		SubmittedAt:        &now,
+		GradedAt:           &now,
+		RevisionCount:      &rev,
+		AnswersJSON:        strPtr(`[{"questionId":"q1","answer":"B"}]`),
+		AIFeedbackJSON:     strPtr(`{"summary":"思路清晰"}`),
+		RubricScoresJSON:   strPtr(`{"clarity":10}`),
+		AutoObjSummaryJSON: strPtr(`{"total":1,"correct":1}`),
+		QuestionScoresJSON: strPtr(`[{"questionId":"q1","earned":10,"max":10}]`),
+		FlaggedJSON:        strPtr(`["q2"]`),
+	})
+	if ans := realSub["answers"].([]map[string]any); len(ans) != 1 || ans[0]["answer"] != "B" {
+		t.Fatalf("expected decoded answers, got %#v", ans)
+	}
+	if aiFB, ok := realSub["aiFeedback"].(map[string]any); !ok || aiFB["summary"] != "思路清晰" {
+		t.Fatalf("expected decoded aiFeedback, got %#v", realSub["aiFeedback"])
+	}
+	if rub, ok := realSub["rubricScores"].(map[string]any); !ok || rub["clarity"] != float64(10) {
+		t.Fatalf("expected decoded rubricScores, got %#v", realSub["rubricScores"])
+	}
+	if autoObj, ok := realSub["autoObjectiveSummary"].(map[string]any); !ok || autoObj["correct"] != float64(1) {
+		t.Fatalf("expected decoded autoObjectiveSummary, got %#v", realSub["autoObjectiveSummary"])
+	}
+	if qs := realSub["questionScores"].([]QuestionScoreItem); len(qs) != 1 || qs[0].QuestionID != "q1" {
+		t.Fatalf("expected decoded questionScores, got %#v", qs)
+	}
+	if flagged := realSub["flaggedQuestionIds"].([]string); len(flagged) != 1 || flagged[0] != "q2" {
+		t.Fatalf("expected decoded flaggedQuestionIds, got %#v", flagged)
+	}
+}
+
+func makeBenchmarkSubmissionRows(n int) []assignmentSubmissionRowParams {
+	rows := make([]assignmentSubmissionRowParams, n)
+	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < n; i++ {
+		uid := fmt.Sprintf("stu_%03d", i)
+		p := assignmentSubmissionRowParams{
+			AssignmentID:  "asg_bench",
+			StudentID:     uid,
+			StudentName:   fmt.Sprintf("学生%03d", i),
+			StudentNameEn: fmt.Sprintf("Student %03d", i),
+			StudentEmail:  fmt.Sprintf("stu%03d@example.com", i),
+		}
+		// Realistic class distribution: 40% unsubmitted, 40% submitted with default empty JSON, 20% full quiz JSON
+		switch i % 5 {
+		case 0, 1:
+			// Unsubmitted (LEFT JOIN NULL)
+		case 2, 3:
+			// Submitted written homework with default '[]' / '{}'
+			p.SubmissionID = strPtr("sub_" + uid)
+			p.Status = strPtr("submitted")
+			p.Content = strPtr("这是我的作业作答内容")
+			p.SubmittedAt = &now
+			p.AnswersJSON = strPtr("[]")
+			p.FlaggedJSON = strPtr("[]")
+			p.AIFeedbackJSON = strPtr("{}")
+			p.RubricScoresJSON = strPtr("{}")
+			p.AutoObjSummaryJSON = strPtr("{}")
+			p.QuestionScoresJSON = strPtr("[]")
+		case 4:
+			// Submitted quiz with real JSON payloads
+			p.SubmissionID = strPtr("sub_" + uid)
+			p.Status = strPtr("graded")
+			p.Score = floatPtr(88.0)
+			p.SubmittedAt = &now
+			p.GradedAt = &now
+			p.AnswersJSON = strPtr(`[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"C"}]`)
+			p.FlaggedJSON = strPtr(`["q2"]`)
+			p.AIFeedbackJSON = strPtr(`{"summary":"Good job"}`)
+			p.RubricScoresJSON = strPtr(`{"accuracy":9}`)
+		}
+		rows[i] = p
+	}
+	return rows
+}
+
+func legacyBuildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
+	st := "pending"
+	if p.Status != nil && *p.Status != "" {
+		st = *p.Status
+	}
+	answers := make([]map[string]any, 0)
+	if p.AnswersJSON != nil && *p.AnswersJSON != "" {
+		_ = json.Unmarshal([]byte(*p.AnswersJSON), &answers)
+	}
+	var aiFB any
+	if p.AIFeedbackJSON != nil && *p.AIFeedbackJSON != "" {
+		_ = json.Unmarshal([]byte(*p.AIFeedbackJSON), &aiFB)
+	}
+	var rubScores any
+	if p.RubricScoresJSON != nil && *p.RubricScoresJSON != "" {
+		_ = json.Unmarshal([]byte(*p.RubricScoresJSON), &rubScores)
+	}
+	var autoObjSummary any
+	if p.AutoObjSummaryJSON != nil && *p.AutoObjSummaryJSON != "" {
+		_ = json.Unmarshal([]byte(*p.AutoObjSummaryJSON), &autoObjSummary)
+	}
+	var questionScores []QuestionScoreItem
+	if p.QuestionScoresJSON != nil && *p.QuestionScoresJSON != "" {
+		_ = json.Unmarshal([]byte(*p.QuestionScoresJSON), &questionScores)
+	}
+	flagged := make([]string, 0)
+	if p.FlaggedJSON != nil && *p.FlaggedJSON != "" {
+		_ = json.Unmarshal([]byte(*p.FlaggedJSON), &flagged)
+	}
+	rc := 0
+	if p.RevisionCount != nil {
+		rc = *p.RevisionCount
+	}
+	cntStr := ""
+	if p.Content != nil {
+		cntStr = *p.Content
+	}
+	effectiveID := "pending_" + p.StudentID
+	if p.SubmissionID != nil && *p.SubmissionID != "" {
+		effectiveID = *p.SubmissionID
+	}
+	return map[string]any{
+		"id": effectiveID, "assignmentId": p.AssignmentID, "studentId": p.StudentID, "studentUserId": p.StudentID,
+		"studentName": p.StudentName, "studentNameEn": p.StudentNameEn, "studentEmail": p.StudentEmail,
+		"content": cntStr, "attachmentKey": p.AttachmentKey, "answers": answers, "quizAnswers": answers,
+		"score": p.Score, "feedback": p.Feedback, "aiSuggestedScore": p.AISuggestedScore,
+		"aiFeedback": aiFB, "rubricScores": rubScores, "autoObjectiveScore": p.AutoObjectiveScore,
+		"autoObjectiveSummary": autoObjSummary, "questionScores": questionScores, "status": st,
+		"submittedAt": repository.FormatISOPtr(p.SubmittedAt), "gradedAt": repository.FormatISOPtr(p.GradedAt),
+		"returnedAt": repository.FormatISOPtr(p.ReturnedAt), "returnReason": p.ReturnReason,
+		"revisionCount": rc, "startedAt": repository.FormatISOPtr(p.StartedAt), "flaggedQuestionIds": flagged,
+	}
+}
+
+func BenchmarkBuildAssignmentSubmissionItem_50Students(b *testing.B) {
+	rows := makeBenchmarkSubmissionRows(50)
+	b.Run("LegacyEagerUnmarshal", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			out := make([]map[string]any, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, legacyBuildAssignmentSubmissionItem(r))
+			}
+			_ = out
+		}
+	})
+	b.Run("OptimizedFastPath", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			out := make([]map[string]any, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, buildAssignmentSubmissionItem(r))
+			}
+			_ = out
+		}
+	})
+}
+
+func BenchmarkBuildAssignmentSubmissionItem_200Students(b *testing.B) {
+	rows := makeBenchmarkSubmissionRows(200)
+	b.Run("LegacyEagerUnmarshal", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			out := make([]map[string]any, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, legacyBuildAssignmentSubmissionItem(r))
+			}
+			_ = out
+		}
+	})
+	b.Run("OptimizedFastPath", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			out := make([]map[string]any, 0, len(rows))
+			for _, r := range rows {
+				out = append(out, buildAssignmentSubmissionItem(r))
+			}
+			_ = out
+		}
+	})
+}
+
+func BenchmarkComputeStudentProgress_LightweightVsFullMap(b *testing.B) {
+	svc := &AssignmentService{}
+	student := &auth.AuthUser{ID: "stu_bench", Role: "student", SchoolID: "sch_1"}
+	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	const n = 100
+	fullParams := make([]StudentAssignmentRowParams, n)
+	summaries := make([]studentAssignmentScoreSummary, n)
+	qJSON := `[{"id":"q1","prompt":"计算函数导数","points":10,"type":"multiple-choice","options":["A","B","C","D"],"answerKey":"B"},{"id":"q2","prompt":"证明勾股定理","points":20,"type":"short-answer","answerKey":"参考证明步骤"}]`
+	rubJSON := `[{"criterion":"步骤完整","maxPoints":10},{"criterion":"结论正确","maxPoints":20}]`
+	kpJSON := `["导数","几何证明","函数单调性"]`
+	ansJSON := `[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"我的证明过程"}]`
+
+	for i := 0; i < n; i++ {
+		sc := float64(60 + (i % 41))
+		gAt := now.Add(-time.Duration(i+1) * time.Hour)
+		due := now.Add(-time.Duration(i) * time.Hour)
+		fullParams[i] = StudentAssignmentRowParams{
+			Assignment: repository.AssignmentRecord{
+				ID: fmt.Sprintf("asg_%03d", i), CourseID: "crs_math", ClassID: "cls_1", TeacherUserID: "tch_1",
+				TitleZh: fmt.Sprintf("作业%03d", i), TitleEn: fmt.Sprintf("HW %03d", i),
+				QuestionsJSON: qJSON, RubricJSON: rubJSON, KnowledgePtsJSON: kpJSON,
+				DueAt: due, MaxScore: 100, Status: "published", AssignmentType: "quiz", CreatedAt: due,
+			},
+			Student: student, CourseNameZh: "数学", CourseNameEn: "Math",
+			SubmissionID: strPtr(fmt.Sprintf("sub_%03d", i)), SubmissionStatus: strPtr("graded"),
+			Score: &sc, AnswersJSON: strPtr(ansJSON), GradedAt: &gAt, Now: now,
+		}
+		summaries[i] = studentAssignmentScoreSummary{
+			ID: fmt.Sprintf("asg_%03d", i), CourseID: "crs_math", CourseNameZh: "数学", CourseNameEn: "Math",
+			TitleZh: fmt.Sprintf("作业%03d", i), TitleEn: fmt.Sprintf("HW %03d", i),
+			DueAtStr: repository.FormatISO(due), MaxScore: 100, SubmissionStatus: "graded",
+			Score: &sc, GradedAtStr: repository.FormatISO(gAt),
+		}
+	}
+
+	mistakes := StudentMistakeSummaryInput{Total: 10, Mastered: 5, DueCount: 2}
+	att := []repository.AttendanceItem{{ID: "att_1", Status: "present", RecordDate: "2026-06-14"}}
+	classPcts := []float64{70, 80, 90}
+
+	b.Run("LegacyFullBuildAndCompute", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			asgs := make([]map[string]any, 0, n)
+			for _, p := range fullParams {
+				asgs = append(asgs, svc.BuildStudentAssignmentItem(p))
+			}
+			_ = BuildStudentProgressPayload(asgs, mistakes, att, classPcts)
+		}
+	})
+	b.Run("LightweightProjectionCompute", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = computeStudentProgressFromSummaries(summaries, mistakes, att, classPcts)
+		}
+	})
+}
