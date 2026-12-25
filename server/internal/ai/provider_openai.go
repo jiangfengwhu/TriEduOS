@@ -139,6 +139,7 @@ type openAICompatParams struct {
 	Client            *http.Client
 	BaseURL           string
 	APIKey            string
+	ExtraSecrets      []string
 	Model             string
 	Messages          []Message
 	Tools             []ToolDefinition
@@ -192,12 +193,13 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		} `json:"usage"`
 	}
 	if err := doAIJSONRequest(ctx, aiHTTPRequest{
-		Client:     p.Client,
-		Endpoint:   endpoint,
-		Body:       bodyMap,
-		Headers:    headers,
-		Secret:     p.APIKey,
-		ErrorLabel: p.ErrorLabel,
+		Client:       p.Client,
+		Endpoint:     endpoint,
+		Body:         bodyMap,
+		Headers:      headers,
+		Secret:       p.APIKey,
+		ExtraSecrets: p.ExtraSecrets,
+		ErrorLabel:   p.ErrorLabel,
 	}, &parsed); err != nil {
 		return InvocationResult{}, err
 	}
@@ -262,12 +264,13 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	}
 
 	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
-		Client:     p.Client,
-		Endpoint:   endpoint,
-		Body:       bodyMap,
-		Headers:    headers,
-		Secret:     p.APIKey,
-		ErrorLabel: p.ErrorLabel,
+		Client:       p.Client,
+		Endpoint:     endpoint,
+		Body:         bodyMap,
+		Headers:      headers,
+		Secret:       p.APIKey,
+		ExtraSecrets: p.ExtraSecrets,
+		ErrorLabel:   p.ErrorLabel,
 	})
 	if err != nil {
 		return InvocationResult{}, err
@@ -385,7 +388,13 @@ func (p *OpenAIProvider) Capabilities() ProviderCapabilities {
 	}
 }
 func (p *OpenAIProvider) IsConfigured() bool { return p.apiKey != "" }
-func (p *OpenAIProvider) IsConfiguredForRequest(apiKey, _ string) bool {
+func (p *OpenAIProvider) isCustomEndpoint(baseURL string) bool {
+	return isCustomBaseURL(baseURL, p.baseURL)
+}
+func (p *OpenAIProvider) IsConfiguredForRequest(apiKey, baseURL string) bool {
+	if p.isCustomEndpoint(baseURL) {
+		return strings.TrimSpace(apiKey) != ""
+	}
 	return strings.TrimSpace(apiKey) != "" || p.apiKey != ""
 }
 func (p *OpenAIProvider) GetStatus(isDefault bool) ProviderStatus {
@@ -393,17 +402,24 @@ func (p *OpenAIProvider) GetStatus(isDefault bool) ProviderStatus {
 }
 
 func (p *OpenAIProvider) resolveParams(req ChatRequest) (openAICompatParams, error) {
+	baseURL := p.baseURL
+	customEndpoint := p.isCustomEndpoint(req.BaseURL)
+	if strings.TrimSpace(req.BaseURL) != "" {
+		baseURL = NormalizeBaseURL(req.BaseURL)
+	}
+
 	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
+	if customEndpoint {
+		if apiKey == "" {
+			return openAICompatParams{}, ErrCustomEndpointRequiresAPIKey
+		}
+	} else if apiKey == "" {
 		apiKey = p.apiKey
 	}
 	if apiKey == "" {
 		return openAICompatParams{}, fmt.Errorf("OPENAI_API_KEY is not configured")
 	}
-	baseURL := p.baseURL
-	if strings.TrimSpace(req.BaseURL) != "" {
-		baseURL = NormalizeBaseURL(req.BaseURL)
-	}
+
 	model := strings.TrimSpace(req.Model)
 	if model == "" {
 		model = p.defaultModel
@@ -412,6 +428,7 @@ func (p *OpenAIProvider) resolveParams(req ChatRequest) (openAICompatParams, err
 		Client:            p.client,
 		BaseURL:           baseURL,
 		APIKey:            apiKey,
+		ExtraSecrets:      []string{p.apiKey},
 		Model:             model,
 		Messages:          req.Messages,
 		Tools:             req.Tools,
@@ -473,8 +490,14 @@ func (p *CustomOpenAIProvider) Capabilities() ProviderCapabilities {
 	}
 }
 func (p *CustomOpenAIProvider) IsConfigured() bool { return p.baseURL != "" }
-func (p *CustomOpenAIProvider) IsConfiguredForRequest(_, baseURL string) bool {
-	return strings.TrimSpace(baseURL) != "" || p.baseURL != ""
+func (p *CustomOpenAIProvider) isCustomEndpoint(baseURL string) bool {
+	return isCustomBaseURL(baseURL, p.baseURL)
+}
+func (p *CustomOpenAIProvider) IsConfiguredForRequest(apiKey, baseURL string) bool {
+	if p.isCustomEndpoint(baseURL) {
+		return strings.TrimSpace(apiKey) != ""
+	}
+	return p.baseURL != ""
 }
 func (p *CustomOpenAIProvider) GetStatus(isDefault bool) ProviderStatus {
 	return buildProviderStatus(
@@ -486,6 +509,7 @@ func (p *CustomOpenAIProvider) GetStatus(isDefault bool) ProviderStatus {
 }
 
 func (p *CustomOpenAIProvider) resolveParams(req ChatRequest) (openAICompatParams, error) {
+	customEndpoint := p.isCustomEndpoint(req.BaseURL)
 	baseURL := NormalizeBaseURL(req.BaseURL)
 	if baseURL == "" {
 		baseURL = p.baseURL
@@ -494,7 +518,11 @@ func (p *CustomOpenAIProvider) resolveParams(req ChatRequest) (openAICompatParam
 		return openAICompatParams{}, fmt.Errorf("Custom provider Base URL is not configured")
 	}
 	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
+	if customEndpoint {
+		if apiKey == "" {
+			return openAICompatParams{}, ErrCustomEndpointRequiresAPIKey
+		}
+	} else if apiKey == "" {
 		apiKey = p.apiKey
 	}
 	model := strings.TrimSpace(req.Model)
@@ -505,6 +533,7 @@ func (p *CustomOpenAIProvider) resolveParams(req ChatRequest) (openAICompatParam
 		Client:            p.client,
 		BaseURL:           baseURL,
 		APIKey:            apiKey,
+		ExtraSecrets:      []string{p.apiKey},
 		Model:             model,
 		Messages:          req.Messages,
 		Tools:             req.Tools,

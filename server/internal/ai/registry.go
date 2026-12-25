@@ -22,16 +22,22 @@ const (
 
 // Registry manages configured AI provider adapters, fallback routing, streaming, and tool execution loops.
 type Registry struct {
-	order           []ProviderID
-	providers       map[ProviderID]ProviderAdapter
-	defaultProvider ProviderID
-	mockProvider    *MockAIProvider
-	cfg             config.AIConfig
-	client          *http.Client
+	order                []ProviderID
+	providers            map[ProviderID]ProviderAdapter
+	defaultProvider      ProviderID
+	mockProvider         *MockAIProvider
+	cfg                  config.AIConfig
+	client               *http.Client
+	allowLoopbackForTest bool
+}
+
+type customEndpointChecker interface {
+	isCustomEndpoint(baseURL string) bool
 }
 
 // NewRegistry builds the standard multi-vendor Registry (OpenAI, Gemini, Anthropic, Custom, Mock).
 func NewRegistry(cfg config.AIConfig, client *http.Client) *Registry {
+	customClientInjected := client != nil
 	if client == nil {
 		client = defaultHTTPClient()
 	}
@@ -57,13 +63,44 @@ func NewRegistry(cfg config.AIConfig, client *http.Client) *Registry {
 	}
 
 	return &Registry{
-		order:           order,
-		providers:       m,
-		defaultProvider: defProvider,
-		mockProvider:    mock,
-		cfg:             cfg,
-		client:          client,
+		order:                order,
+		providers:            m,
+		defaultProvider:      defProvider,
+		mockProvider:         mock,
+		cfg:                  cfg,
+		client:               client,
+		allowLoopbackForTest: customClientInjected && !isProductionEnv(),
 	}
+}
+
+func (r *Registry) sanitizeErrorText(text, reqAPIKey string) string {
+	return SanitizeSecrets(
+		text,
+		reqAPIKey,
+		r.cfg.OpenAIAPIKey,
+		r.cfg.GeminiAPIKey,
+		r.cfg.AnthropicAPIKey,
+		r.cfg.CustomAIAPIKey,
+	)
+}
+
+func (r *Registry) validateRequestEndpoint(adapter ProviderAdapter, apiKey, baseURL string) error {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return nil
+	}
+	isProd := isProductionEnv()
+	allowLoopback := !isProd && (r.allowLoopbackForTest || isLoopbackTestBypassEnabled())
+	if _, err := ValidateBaseURLWithOptions(trimmed, BaseURLValidationOptions{
+		IsProd:               isProd,
+		AllowLoopbackForTest: allowLoopback,
+	}); err != nil {
+		return err
+	}
+	if checker, ok := adapter.(customEndpointChecker); ok && checker.isCustomEndpoint(trimmed) && strings.TrimSpace(apiKey) == "" {
+		return ErrCustomEndpointRequiresAPIKey
+	}
+	return nil
 }
 
 func (r *Registry) DefaultProviderID() ProviderID {
@@ -144,6 +181,10 @@ func (r *Registry) prepareChatRequest(req ChatRequest) (preparedRequest, error) 
 	adapter, ok := r.providers[requested]
 	if !ok {
 		return preparedRequest{}, fmt.Errorf("Unknown AI provider: %s", requested)
+	}
+
+	if err := r.validateRequestEndpoint(adapter, req.APIKey, req.BaseURL); err != nil {
+		return preparedRequest{}, err
 	}
 
 	allowFallback := true
@@ -249,7 +290,7 @@ func (r *Registry) Chat(ctx context.Context, req ChatRequest) (ChatResponse, err
 
 	res, err := prep.adapter.Chat(ctx, prep.normalized)
 	if err != nil {
-		safeReason := SanitizeSecret(err.Error(), req.APIKey)
+		safeReason := r.sanitizeErrorText(err.Error(), req.APIKey)
 		if !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
@@ -320,7 +361,7 @@ func (r *Registry) ChatStream(
 			), nil
 		}
 
-		safeReason := SanitizeSecret(streamErr.Error(), req.APIKey)
+		safeReason := r.sanitizeErrorText(streamErr.Error(), req.APIKey)
 		if emitted || !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
@@ -388,6 +429,16 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		model = adapter.DefaultModel()
 	}
 
+	if err := r.validateRequestEndpoint(adapter, req.APIKey, req.BaseURL); err != nil {
+		return TestConnectionResponse{
+			OK:        false,
+			Provider:  providerID,
+			Model:     model,
+			LatencyMs: maxLatency(startedAt),
+			Error:     r.sanitizeErrorText(err.Error(), req.APIKey),
+		}
+	}
+
 	if !adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL) {
 		return TestConnectionResponse{
 			OK:        false,
@@ -412,7 +463,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 			Provider:  providerID,
 			Model:     model,
 			LatencyMs: maxLatency(startedAt),
-			Error:     SanitizeSecret(err.Error(), req.APIKey),
+			Error:     r.sanitizeErrorText(err.Error(), req.APIKey),
 		}
 	}
 
@@ -482,7 +533,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest) (ChatRespo
 		reactReq.Messages = BuildReactPromptMessages(prep.normalized.Messages, prep.normalized.Tools, prep.normalized.ToolChoice)
 		res, reactErr := prep.adapter.Chat(ctx, reactReq)
 		if reactErr != nil {
-			safeReason := SanitizeSecret(reactErr.Error(), req.APIKey)
+			safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey)
 			if !prep.allowFallback || ctx.Err() != nil {
 				return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
 			}
@@ -527,7 +578,7 @@ func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest) (ChatRespo
 		if IsToolProtocolUnsupportedError(chatErr) {
 			return invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
 		}
-		safeReason := SanitizeSecret(chatErr.Error(), req.APIKey)
+		safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey)
 		if !prep.allowFallback || ctx.Err() != nil {
 			return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
 		}
@@ -651,16 +702,16 @@ func (r *Registry) ChatWithToolsStream(
 		if stepResp.UsedFallback {
 			usedFallback = true
 			if stepResp.FallbackReason != "" {
-				fallbackReason = SanitizeSecret(stepResp.FallbackReason, req.APIKey)
+				fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey)
 			}
 		} else if stepResp.FallbackReason != "" && fallbackReason == "" {
-			fallbackReason = SanitizeSecret(stepResp.FallbackReason, req.APIKey)
+			fallbackReason = r.sanitizeErrorText(stepResp.FallbackReason, req.APIKey)
 		}
 
 		if len(stepResp.ToolCalls) == 0 {
 			stepResp.SessionID = sessionID
 			stepResp.RequestedProvider = requested
-			stepResp.Reply = SanitizeSecret(stepResp.Reply, req.APIKey)
+			stepResp.Reply = r.sanitizeErrorText(stepResp.Reply, req.APIKey)
 			if stepResp.FinishReason == "" {
 				stepResp.FinishReason = "stop"
 			}
@@ -758,7 +809,7 @@ func (r *Registry) ChatWithToolsStream(
 		if finalResp, sumErr := r.ChatStream(ctx, summaryReq, onDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
 			finalResp.SessionID = sessionID
 			finalResp.RequestedProvider = requested
-			finalResp.Reply = SanitizeSecret(finalResp.Reply, req.APIKey)
+			finalResp.Reply = r.sanitizeErrorText(finalResp.Reply, req.APIKey)
 			if finalResp.FinishReason == "" {
 				finalResp.FinishReason = "stop"
 			}

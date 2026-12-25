@@ -35,21 +35,22 @@ const (
 // hard cap so long-running SSE responses are controlled by ctx and ResponseHeaderTimeout.
 var defaultNonStreamTimeout = 90 * time.Second
 
-// defaultHTTPTransport returns a tuned clone of http.DefaultTransport for external AI API calls.
+// defaultHTTPTransport returns a tuned clone of http.DefaultTransport for external AI API calls,
+// protected with an SSRF-safe DialContext that validates resolved IPs before dialing.
 func defaultHTTPTransport() *http.Transport {
 	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		tr = base.Clone()
 	} else {
 		tr = &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			DialContext: (&net.Dialer{
-				Timeout:   30 * time.Second,
-				KeepAlive: 30 * time.Second,
-			}).DialContext,
+			Proxy:             http.ProxyFromEnvironment,
 			ForceAttemptHTTP2: true,
 		}
 	}
+	tr.DialContext = newSafeDialContext(&net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}, nil)
 	tr.MaxIdleConns = defaultMaxIdleConns
 	tr.MaxIdleConnsPerHost = defaultMaxIdleConnsPerHost
 	tr.MaxConnsPerHost = defaultMaxConnsPerHost
@@ -60,11 +61,12 @@ func defaultHTTPTransport() *http.Transport {
 	return tr
 }
 
-// defaultHTTPClient constructs an *http.Client with a tuned connection pool and no global
-// Client.Timeout so long SSE streams are not forcibly truncated after 90 seconds.
+// defaultHTTPClient constructs an *http.Client with a tuned SSRF-safe connection pool,
+// strict redirect blocking, and no global Client.Timeout so long SSE streams are not truncated.
 func defaultHTTPClient() *http.Client {
 	return &http.Client{
-		Transport: defaultHTTPTransport(),
+		Transport:     defaultHTTPTransport(),
+		CheckRedirect: safeCheckRedirect,
 	}
 }
 
@@ -78,17 +80,33 @@ func resolveHTTPClient(client *http.Client) *http.Client {
 }
 
 type aiHTTPRequest struct {
-	Client     *http.Client
-	Endpoint   string
-	Body       any
-	Headers    map[string]string
-	Secret     string
-	ErrorLabel string
-	AcceptSSE  bool
+	Client       *http.Client
+	Endpoint     string
+	Body         any
+	Headers      map[string]string
+	Secret       string
+	ExtraSecrets []string
+	ErrorLabel   string
+	AcceptSSE    bool
 }
 
-func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, secret string) error {
-	errText := SanitizeSecret(string(rawBody), secret)
+func collectRequestSecrets(secret string, extra []string) []string {
+	if len(extra) == 0 {
+		if strings.TrimSpace(secret) == "" {
+			return nil
+		}
+		return []string{secret}
+	}
+	all := make([]string, 0, len(extra)+1)
+	if strings.TrimSpace(secret) != "" {
+		all = append(all, secret)
+	}
+	all = append(all, extra...)
+	return all
+}
+
+func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, secrets ...string) error {
+	errText := SanitizeSecrets(string(rawBody), secrets...)
 	if len(errText) > maxErrorSnippetBytes {
 		errText = errText[:maxErrorSnippetBytes]
 	}
@@ -96,6 +114,7 @@ func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, 
 }
 
 func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
+	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
 	payload, err := json.Marshal(req.Body)
 	if err != nil {
 		return nil, err
@@ -103,7 +122,7 @@ func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...))
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if req.AcceptSSE {
@@ -117,7 +136,7 @@ func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 
 	resp, err := resolveHTTPClient(req.Client).Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s", req.ErrorLabel, SanitizeSecret(err.Error(), req.Secret))
+		return nil, fmt.Errorf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...))
 	}
 	return resp, nil
 }
@@ -143,7 +162,7 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 		return fmt.Errorf("%s: %w", req.ErrorLabel, err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawBody, req.Secret)
+		return formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawBody, collectRequestSecrets(req.Secret, req.ExtraSecrets)...)
 	}
 	if dest != nil {
 		if err := json.Unmarshal(rawBody, dest); err != nil {
@@ -164,7 +183,7 @@ func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
 		_ = resp.Body.Close()
-		return nil, formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawErr, req.Secret)
+		return nil, formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawErr, collectRequestSecrets(req.Secret, req.ExtraSecrets)...)
 	}
 	return resp, nil
 }
