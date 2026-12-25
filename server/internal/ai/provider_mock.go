@@ -61,6 +61,13 @@ func (p *MockAIProvider) Chat(_ context.Context, req ChatRequest) (InvocationRes
 		model = p.DefaultModel()
 	}
 
+	if len(req.Tools) > 0 && req.ToolChoice != "none" {
+		plan := BuildMockReactPlan(req.Messages, req.Tools, req.ToolChoice, locale)
+		res := buildInvocationResult(plan.Reply, model, req.Messages, 0, 0, 0, plan.ToolCalls, plan.FinishReason)
+		res.UsedReactFallback = true
+		return res, nil
+	}
+
 	reply := buildMockReply(lastUser, role, locale)
 	return buildInvocationResult(reply, model, req.Messages, 0, 0, 0, nil, "stop"), nil
 }

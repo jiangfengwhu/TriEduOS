@@ -1,0 +1,326 @@
+package agent
+
+import (
+	"fmt"
+	"strings"
+)
+
+const (
+	DefaultWriteActionTTLSeconds    = 15 * 60
+	DefaultHighRiskActionTTLSeconds = 10 * 60
+)
+
+type HitlPolicyDecision struct {
+	RequiresConfirmation bool
+	EffectiveRiskLevel   RiskLevel
+	TTLSeconds           int
+	EditableFields       []EditableField
+	ImpactSummary        string
+}
+
+var toolEditableFieldWhitelist = map[string][]string{
+	"publish_announcement":        {"classId", "titleZh", "titleEn", "bodyZh", "bodyEn", "audience", "priority"},
+	"remind_unread_parents":       {"parentIds"},
+	"create_class_assignment":     {"classId", "targetClassIds", "titleZh", "titleEn", "descriptionZh", "descriptionEn", "dueAt", "publishAt", "assignmentType", "status", "maxScore"},
+	"grade_assignment_submission": {"score", "feedback"},
+	"remind_missing_submissions":  {"message"},
+	"record_class_attendance":     {"recordDate", "attendanceDate", "records", "notifyGuardiansOnAnomaly"},
+	"review_leave_request":        {"decision", "reviewerNote", "reviewNote"},
+	"create_parent_leave_request": {"leaveType", "startDate", "endDate", "reason"},
+	"send_home_school_message":    {"body", "subject"},
+	"list_and_ack_notifications":  {"markAllRead"},
+	"schedule_mistake_review":     {"rating", "elapsedMs"},
+}
+
+var fieldLabels = map[string]string{
+	"titleZh":                  "中文标题",
+	"titleEn":                  "英文标题",
+	"bodyZh":                   "中文正文",
+	"bodyEn":                   "英文正文",
+	"descriptionZh":            "中文说明",
+	"descriptionEn":            "英文说明",
+	"body":                     "消息内容",
+	"audience":                 "目标受众",
+	"priority":                 "优先级",
+	"classId":                  "目标班级",
+	"targetClassIds":           "多班级目标列表",
+	"parentIds":                "提醒家长列表",
+	"subject":                  "学科 / 主题",
+	"dueAt":                    "截止时间",
+	"publishAt":                "定时发布时间",
+	"assignmentType":           "作业类型",
+	"status":                   "发布状态",
+	"maxScore":                 "满分分值",
+	"score":                    "评分",
+	"feedback":                 "评语反馈",
+	"message":                  "催交提醒内容",
+	"recordDate":               "考勤日期",
+	"attendanceDate":           "考勤日期",
+	"records":                  "考勤明细",
+	"notifyGuardiansOnAnomaly": "异常时通知家长",
+	"decision":                 "审批结论",
+	"reviewerNote":             "审批备注",
+	"reviewNote":               "审批备注",
+	"leaveType":                "请假类型",
+	"startDate":                "开始日期",
+	"endDate":                  "结束日期",
+	"reason":                   "请假原因",
+	"markAllRead":              "全部标记已读",
+	"rating":                   "掌握度评分",
+	"elapsedMs":                "复习耗时（毫秒）",
+}
+
+func mapSchemaType(s *JSONSchema) string {
+	if s == nil {
+		return "string"
+	}
+	switch s.Type {
+	case "string", "number", "integer", "boolean", "array", "object":
+		return s.Type
+	default:
+		return "string"
+	}
+}
+
+func BuildEditableFields(tool *ToolDefinition) []EditableField {
+	props := tool.InputSchema.Properties
+	reqSet := make(map[string]bool, len(tool.InputSchema.Required))
+	for _, r := range tool.InputSchema.Required {
+		reqSet[r] = true
+	}
+
+	var allowedNames []string
+	if wl, ok := toolEditableFieldWhitelist[tool.Name]; ok {
+		for _, name := range wl {
+			if _, exists := props[name]; exists {
+				allowedNames = append(allowedNames, name)
+			}
+		}
+	} else {
+		for name := range props {
+			if !strings.HasSuffix(name, "Id") && !strings.HasSuffix(name, "Ids") && name != "id" {
+				allowedNames = append(allowedNames, name)
+			}
+		}
+	}
+
+	fields := make([]EditableField, 0, len(allowedNames))
+	for _, name := range allowedNames {
+		prop := props[name]
+		label := fieldLabels[name]
+		if label == "" && prop != nil && prop.Description != "" {
+			label = prop.Description
+		}
+		if label == "" {
+			label = name
+		}
+		ef := EditableField{
+			Name:     name,
+			Label:    label,
+			Type:     mapSchemaType(prop),
+			Required: reqSet[name],
+		}
+		if prop != nil {
+			if len(prop.Enum) > 0 {
+				ef.Enum = prop.Enum
+			}
+			ef.Description = prop.Description
+		}
+		fields = append(fields, ef)
+	}
+	return fields
+}
+
+func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk RiskLevel) string {
+	riskTag := "【写操作需确认】"
+	if effectiveRisk == RiskHighRisk {
+		riskTag = "【高风险写操作】"
+	}
+
+	switch tool.Name {
+	case "publish_announcement":
+		scope := "全校师生及家长"
+		if cid, ok := args["classId"].(string); ok && strings.TrimSpace(cid) != "" {
+			scope = "班级 " + cid
+		}
+		title := "未命名公告"
+		if t, ok := args["titleZh"].(string); ok && strings.TrimSpace(t) != "" {
+			title = t
+		} else if t, ok := args["titleEn"].(string); ok && strings.TrimSpace(t) != "" {
+			title = t
+		}
+		return fmt.Sprintf("%s将向%s发布公告《%s》并推送站内通知，确认前不会写入数据库或发送通知。", riskTag, scope, title)
+	case "create_class_assignment":
+		title := "未命名作业"
+		if t, ok := args["titleZh"].(string); ok && strings.TrimSpace(t) != "" {
+			title = t
+		}
+		cid := "指定班级"
+		if c, ok := args["classId"].(string); ok && strings.TrimSpace(c) != "" {
+			cid = c
+		}
+		return fmt.Sprintf("%s将在班级 %s 创建作业《%s》并通知班级学生，确认前不会落库。", riskTag, cid, title)
+	case "grade_assignment_submission":
+		subID := "指定提交"
+		if s, ok := args["submissionId"].(string); ok && strings.TrimSpace(s) != "" {
+			subID = s
+		}
+		scoreText := "待定分数"
+		if sc, ok := args["score"]; ok && sc != nil {
+			scoreText = fmt.Sprintf("%v 分", sc)
+		}
+		return fmt.Sprintf("%s将为作业提交 %s 录入成绩（%s）并更新学生成绩通知。", riskTag, subID, scoreText)
+	case "remind_missing_submissions", "remind_unread_parents":
+		return fmt.Sprintf("%s将批量向未完成或未读家长/学生发送站内催办提醒，确认前不会触发外发消息。", riskTag)
+	case "record_class_attendance":
+		count := 0
+		if recs, ok := toAnySlice(args["records"]); ok {
+			count = len(recs)
+		}
+		notify := "不自动外发家长通知"
+		if b, _ := args["notifyGuardiansOnAnomaly"].(bool); b {
+			notify = "并向异常学生家长发送通知"
+		}
+		return fmt.Sprintf("%s将批量写入 %d 条班级考勤记录（%s），确认前不会修改考勤表。", riskTag, count, notify)
+	case "review_leave_request":
+		decision := "审批"
+		if d, _ := args["decision"].(string); d == "approved" {
+			decision = "批准"
+		} else if d == "rejected" {
+			decision = "驳回"
+		}
+		reqID := "指定请假单"
+		if id, ok := args["requestId"].(string); ok && id != "" {
+			reqID = id
+		}
+		return fmt.Sprintf("%s将%s请假申请 %s；若批准将同步覆盖对应日期考勤为请假并通知家长。", riskTag, decision, reqID)
+	case "create_parent_leave_request":
+		start, _ := args["startDate"].(string)
+		end, _ := args["endDate"].(string)
+		rangeStr := start
+		if end != "" {
+			rangeStr += " 至 " + end
+		}
+		return fmt.Sprintf("%s将提交学生请假申请（%s）并通知班主任审批。", riskTag, rangeStr)
+	case "send_home_school_message":
+		return fmt.Sprintf("%s将向家校沟通会话发送正式消息并推送站内提醒，确认前不会发出。", riskTag)
+	default:
+		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
+	}
+}
+
+func EvaluateHitlPolicy(tool *ToolDefinition, args map[string]any) HitlPolicyDecision {
+	if tool.RiskLevel == RiskRead && !tool.RequiresConfirmation {
+		return HitlPolicyDecision{
+			RequiresConfirmation: false,
+			EffectiveRiskLevel:   RiskRead,
+		}
+	}
+
+	// list_and_ack_notifications is read-only when neither markAllRead nor ackNotificationId is provided
+	if tool.Name == "list_and_ack_notifications" {
+		markAll, _ := args["markAllRead"].(bool)
+		ackID, _ := args["ackNotificationId"].(string)
+		if !markAll && strings.TrimSpace(ackID) == "" {
+			return HitlPolicyDecision{
+				RequiresConfirmation: false,
+				EffectiveRiskLevel:   RiskRead,
+			}
+		}
+	}
+
+	// record_class_attendance is read-only when records is empty/omitted
+	if tool.Name == "record_class_attendance" {
+		if recs, ok := toAnySlice(args["records"]); !ok || len(recs) == 0 {
+			return HitlPolicyDecision{
+				RequiresConfirmation: false,
+				EffectiveRiskLevel:   RiskRead,
+			}
+		}
+	}
+
+	effectiveRisk := tool.RiskLevel
+	if tool.Name == "publish_announcement" {
+		cid, _ := args["classId"].(string)
+		if strings.TrimSpace(cid) == "" {
+			effectiveRisk = RiskHighRisk
+		}
+	}
+
+	requiresConf := effectiveRisk == RiskHighRisk || effectiveRisk == RiskWrite || tool.RequiresConfirmation
+	ttl := DefaultWriteActionTTLSeconds
+	if effectiveRisk == RiskHighRisk {
+		ttl = DefaultHighRiskActionTTLSeconds
+	}
+
+	var editable []EditableField
+	var impact string
+	if requiresConf {
+		editable = BuildEditableFields(tool)
+		impact = BuildImpactSummary(tool, args, effectiveRisk)
+	}
+
+	return HitlPolicyDecision{
+		RequiresConfirmation: requiresConf,
+		EffectiveRiskLevel:   effectiveRisk,
+		TTLSeconds:           ttl,
+		EditableFields:       editable,
+		ImpactSummary:        impact,
+	}
+}
+
+type EditedParamsValidationResult struct {
+	OK               bool
+	MergedParams     map[string]any
+	ChangedFields    []string
+	Code             string
+	Message          string
+	DisallowedFields []string
+}
+
+func ValidateAndMergeEditedParams(
+	paramsSnapshot map[string]any,
+	editedParams map[string]any,
+	editableFields []EditableField,
+) EditedParamsValidationResult {
+	merged := make(map[string]any, len(paramsSnapshot))
+	for k, v := range paramsSnapshot {
+		merged[k] = v
+	}
+	if len(editedParams) == 0 {
+		return EditedParamsValidationResult{OK: true, MergedParams: merged}
+	}
+
+	allowed := make(map[string]bool, len(editableFields))
+	for _, f := range editableFields {
+		allowed[f.Name] = true
+	}
+
+	var disallowed []string
+	for k := range editedParams {
+		if !allowed[k] {
+			disallowed = append(disallowed, k)
+		}
+	}
+	if len(disallowed) > 0 {
+		return EditedParamsValidationResult{
+			OK:               false,
+			Code:             "FIELD_NOT_EDITABLE",
+			Message:          fmt.Sprintf("以下字段不允许在确认阶段编辑：%s", strings.Join(disallowed, ", ")),
+			DisallowedFields: disallowed,
+		}
+	}
+
+	var changed []string
+	for k, v := range editedParams {
+		if v != nil {
+			merged[k] = v
+			changed = append(changed, k)
+		}
+	}
+	return EditedParamsValidationResult{
+		OK:            true,
+		MergedParams:  merged,
+		ChangedFields: changed,
+	}
+}

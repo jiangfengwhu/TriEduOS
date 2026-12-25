@@ -6,6 +6,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
@@ -23,8 +24,11 @@ type Dependencies struct {
 	DBHealth              db.HealthChecker // Optional override for health check testing; defaults to DB pool.
 	Storage               storage.Store
 	Authenticator         *auth.Authenticator
-	AIRegistry            *ai.Registry            // Optional override for AI testing; defaults to Config.AI.
-	OnPasswordResetIssued func(email, token string) // Optional hook for email delivery or integration testing.
+	AIRegistry            *ai.Registry                   // Optional override for AI testing; defaults to Config.AI.
+	AgentRuntime          *agent.RuntimeService          // Optional override for Agent runtime testing.
+	AgentToolRegistry     *agent.ToolRegistry            // Optional override for Agent tool registry.
+	OnAgentRuntimeReady   func(*agent.RuntimeService)    // Optional hook to capture RuntimeService for graceful shutdown.
+	OnPasswordResetIssued func(email, token string)      // Optional hook for email delivery or integration testing.
 }
 
 // New constructs and configures the Gin HTTP engine with core middleware,
@@ -104,6 +108,31 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
 
+	// Phase 3B Agent runtime & handler
+	agentRuntime := deps.AgentRuntime
+	if agentRuntime == nil {
+		bundle := &agent.ServiceBundle{
+			Pool:          deps.DB,
+			AuthRepo:      authRepo,
+			ClassRepo:     classRepo,
+			CommRepo:      commRepo,
+			TextbookRepo:  textbookRepo,
+			AuthSvc:       authSvc,
+			ClassSvc:      classSvc,
+			AttendanceSvc: attSvc,
+			TimetableSvc:  ttSvc,
+			CommSvc:       commSvc,
+			TextbookSvc:   textbookSvc,
+			AssignmentSvc: asgSvc,
+			MistakeSvc:    mistakeSvc,
+		}
+		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
+	}
+	if deps.OnAgentRuntimeReady != nil {
+		deps.OnAgentRuntimeReady(agentRuntime)
+	}
+	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
+
 	api := engine.Group("/api")
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
@@ -117,6 +146,7 @@ func New(deps Dependencies) *gin.Engine {
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
+		agentHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.

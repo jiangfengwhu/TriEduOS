@@ -1,0 +1,1980 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// RuntimeService manages persistent Agent sessions, Go-native background goroutine runs,
+// HITL pending actions, audit logs, and graceful shutdown.
+type RuntimeService struct {
+	repo         *runtimeRepo
+	aiRegistry   *ai.Registry
+	toolRegistry *ToolRegistry
+	services     *ServiceBundle
+
+	baseCtx    context.Context
+	cancelBase context.CancelFunc
+	wg         sync.WaitGroup
+
+	mu            sync.Mutex
+	runCancels    map[string]context.CancelFunc
+	ephemeralOpts map[string]RunExecutionOptions
+	subscribers   map[string]map[chan struct{}]struct{}
+}
+
+func NewRuntimeService(
+	aiRegistry *ai.Registry,
+	toolRegistry *ToolRegistry,
+	services *ServiceBundle,
+) *RuntimeService {
+	if toolRegistry == nil {
+		toolRegistry = NewDefaultToolRegistry()
+	}
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	var repo *runtimeRepo
+	if services != nil && services.Pool != nil {
+		repo = newRuntimeRepo(services.Pool)
+	}
+	return &RuntimeService{
+		repo:          repo,
+		aiRegistry:    aiRegistry,
+		toolRegistry:  toolRegistry,
+		services:      services,
+		baseCtx:       baseCtx,
+		cancelBase:    cancelBase,
+		runCancels:    make(map[string]context.CancelFunc),
+		ephemeralOpts: make(map[string]RunExecutionOptions),
+		subscribers:   make(map[string]map[chan struct{}]struct{}),
+	}
+}
+
+// Shutdown cancels all background Agent goroutines and waits for them to finish until ctx expires.
+func (s *RuntimeService) Shutdown(ctx context.Context) error {
+	s.cancelBase()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// SubscribeRun returns a notification channel that is signaled whenever the run appends a step or changes state.
+func (s *RuntimeService) SubscribeRun(runID string) (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.mu.Lock()
+	if s.subscribers[runID] == nil {
+		s.subscribers[runID] = make(map[chan struct{}]struct{})
+	}
+	s.subscribers[runID][ch] = struct{}{}
+	s.mu.Unlock()
+
+	unsub := func() {
+		s.mu.Lock()
+		if m, ok := s.subscribers[runID]; ok {
+			delete(m, ch)
+			if len(m) == 0 {
+				delete(s.subscribers, runID)
+			}
+		}
+		s.mu.Unlock()
+	}
+	return ch, unsub
+}
+
+func (s *RuntimeService) notifyRun(runID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.subscribers[runID] {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// ScheduleRun executes an Agent run in a Go-native background goroutine decoupled from the HTTP request lifecycle.
+func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) {
+	// Store ephemeral provider credentials (e.g. BYOK apiKey/baseUrl) in memory for HITL resumption
+	s.mu.Lock()
+	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 {
+		s.ephemeralOpts[runID] = opts
+	} else if saved, ok := s.ephemeralOpts[runID]; ok {
+		opts = saved
+	}
+	s.mu.Unlock()
+
+	// Copy user value to avoid any shared pointer mutation across goroutines
+	userCopy := *user
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		runCtx, cancel := context.WithTimeout(s.baseCtx, time.Duration(DefaultRunTimeoutSeconds+30)*time.Second)
+
+		s.mu.Lock()
+		if prev, exists := s.runCancels[runID]; exists {
+			prev()
+		}
+		s.runCancels[runID] = cancel
+		s.mu.Unlock()
+
+		defer func() {
+			cancel()
+			s.mu.Lock()
+			delete(s.runCancels, runID)
+			s.mu.Unlock()
+		}()
+
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[AgentRuntime] recovered panic in background run %s: %v", runID, r)
+				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%v", r))
+			}
+		}()
+
+		if _, err := s.ExecuteRun(runCtx, runID, &userCopy, opts); err != nil {
+			log.Printf("[AgentRuntime] background run %s finished with error: %v", runID, err)
+		}
+	}()
+}
+
+func (s *RuntimeService) failRunAfterPanic(runID string, user *auth.AuthUser, msg string) {
+	if s.repo == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	_, _ = s.repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'failed', error_code = 'INTERNAL_PANIC', error_message = $1,
+		    completed_at = $2, heartbeat_at = $2, updated_at = $2
+		WHERE id = $3 AND status NOT IN ('cancelled', 'completed')`,
+		msg, now, runID,
+	)
+	_, _ = s.repo.appendStep(ctx, runID, "error", "执行失败", map[string]any{
+		"code":    "INTERNAL_PANIC",
+		"message": msg,
+	})
+	s.repo.dispatchAgentNotification(ctx, user.SchoolID, user.ID, user.Role, nil, "warning", "AI 助手任务执行失败", truncateRunes(msg, 140), runID)
+	s.notifyRun(runID)
+}
+
+func (s *RuntimeService) requireRepo() (*runtimeRepo, error) {
+	if s.repo == nil || s.repo.pool == nil {
+		return nil, apierror.New(http.StatusServiceUnavailable, "DB_UNAVAILABLE", "Database is not configured")
+	}
+	return s.repo, nil
+}
+
+func (s *RuntimeService) verifyParentChildAccess(ctx context.Context, user *auth.AuthUser, studentID *string) (*string, error) {
+	if studentID == nil || strings.TrimSpace(*studentID) == "" {
+		return nil, nil
+	}
+	trimmed := strings.TrimSpace(*studentID)
+	if user.Role != "parent" {
+		return &trimmed, nil
+	}
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	var linked bool
+	err = repo.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1 FROM parent_student_links psl
+			JOIN users u ON u.id = psl.student_user_id
+			WHERE psl.parent_user_id = $1 AND psl.student_user_id = $2 AND u.school_id = $3
+		)`, user.ID, trimmed, user.SchoolID).Scan(&linked)
+	if err != nil || !linked {
+		return nil, apierror.Forbidden("FORBIDDEN", "无权访问未绑定的学生会话数据。")
+	}
+	return &trimmed, nil
+}
+
+func (s *RuntimeService) assertSessionOwnership(ctx context.Context, user *auth.AuthUser, sessionID string) (*sessionRow, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	row, err := repo.getSessionByID(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("SESSION_NOT_FOUND", "未找到对应的 Agent 会话。")
+	}
+	if row.SchoolID != user.SchoolID || row.UserID != user.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "无权访问其他用户的 Agent 会话。")
+	}
+	return row, nil
+}
+
+func (s *RuntimeService) assertRunOwnership(ctx context.Context, user *auth.AuthUser, runID string) (*runRow, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	row, err := repo.getRunByID(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("RUN_NOT_FOUND", "未找到对应的 Agent 运行记录。")
+	}
+	if row.SchoolID != user.SchoolID || row.UserID != user.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "无权访问其他用户的 Agent 运行记录。")
+	}
+	return row, nil
+}
+
+func (s *RuntimeService) assertActionOwnership(ctx context.Context, user *auth.AuthUser, actionID string) (*pendingActionRow, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	row, err := repo.getActionByID(ctx, actionID)
+	if err != nil {
+		return nil, err
+	}
+	if row == nil {
+		return nil, apierror.NotFound("ACTION_NOT_FOUND", "未找到对应的待确认动作。")
+	}
+	if row.SchoolID != user.SchoolID || row.ActorUserID != user.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "仅动作发起人本人可查看或处理该待确认动作。")
+	}
+	return row, nil
+}
+
+// -------------------- Session Management --------------------
+
+func (s *RuntimeService) CreateSession(ctx context.Context, user *auth.AuthUser, in CreateSessionRequest) (SessionItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return SessionItem{}, err
+	}
+	verifiedStudentID, err := s.verifyParentChildAccess(ctx, user, in.StudentID)
+	if err != nil {
+		return SessionItem{}, err
+	}
+	id := "agses_" + ai.RandomHex(6)
+	now := time.Now().UTC()
+	title := truncateRunes(strings.TrimSpace(in.Title), 120)
+	if title == "" {
+		title = "新对话"
+	}
+	_, err = repo.pool.Exec(ctx, `
+		INSERT INTO agent_sessions (id, school_id, user_id, role, student_id, title, status, last_run_id, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,'active',NULL,$7,$7)`,
+		id, user.SchoolID, user.ID, user.Role, verifiedStudentID, title, now,
+	)
+	if err != nil {
+		return SessionItem{}, err
+	}
+	row, err := repo.getSessionByID(ctx, id)
+	if err != nil || row == nil {
+		return SessionItem{}, fmt.Errorf("failed to load created session: %w", err)
+	}
+	return mapSessionRow(*row), nil
+}
+
+func (s *RuntimeService) ListSessions(ctx context.Context, user *auth.AuthUser, studentID *string, limit int) ([]SessionItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	verifiedStudentID, err := s.verifyParentChildAccess(ctx, user, studentID)
+	if err != nil {
+		return nil, err
+	}
+
+	var rows interface {
+		Next() bool
+		Scan(dest ...any) error
+		Close()
+		Err() error
+	}
+	if verifiedStudentID != nil {
+		rows, err = repo.pool.Query(ctx, `
+			SELECT `+sessionSelectCols+` FROM agent_sessions
+			WHERE school_id = $1 AND user_id = $2 AND status = 'active' AND student_id = $3
+			ORDER BY updated_at DESC LIMIT $4`,
+			user.SchoolID, user.ID, *verifiedStudentID, limit,
+		)
+	} else {
+		rows, err = repo.pool.Query(ctx, `
+			SELECT `+sessionSelectCols+` FROM agent_sessions
+			WHERE school_id = $1 AND user_id = $2 AND status = 'active'
+			ORDER BY updated_at DESC LIMIT $3`,
+			user.SchoolID, user.ID, limit,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]SessionItem, 0)
+	for rows.Next() {
+		sr, sErr := scanSession(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, mapSessionRow(sr))
+	}
+	return out, rows.Err()
+}
+
+func (s *RuntimeService) GetSessionDetail(ctx context.Context, user *auth.AuthUser, sessionID string) (SessionDetailResponse, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return SessionDetailResponse{}, err
+	}
+	sessRow, err := s.assertSessionOwnership(ctx, user, sessionID)
+	if err != nil {
+		return SessionDetailResponse{}, err
+	}
+
+	_, _ = s.ExpireStaleActionsForUser(ctx, user.ID, user.SchoolID)
+
+	rRows, err := repo.pool.Query(ctx, `
+		SELECT `+runSelectCols+` FROM agent_runs
+		WHERE session_id = $1 AND user_id = $2 AND school_id = $3
+		ORDER BY created_at DESC LIMIT 20`,
+		sessionID, user.ID, user.SchoolID,
+	)
+	if err != nil {
+		return SessionDetailResponse{}, err
+	}
+	var rawRuns []runRow
+	for rRows.Next() {
+		rr, sErr := scanRun(rRows)
+		if sErr != nil {
+			rRows.Close()
+			return SessionDetailResponse{}, sErr
+		}
+		rawRuns = append(rawRuns, rr)
+	}
+	rRows.Close()
+
+	runs := make([]RunItem, 0, len(rawRuns))
+	runIDs := make([]any, 0, len(rawRuns))
+	for _, rr := range rawRuns {
+		updated := s.reconcileRunTimeout(ctx, rr)
+		runs = append(runs, mapRunRow(updated))
+		runIDs = append(runIDs, updated.ID)
+	}
+
+	steps := make([]RunStepItem, 0)
+	if len(runIDs) > 0 {
+		query := fmt.Sprintf(`SELECT `+stepSelectCols+` FROM agent_run_steps WHERE run_id IN (%s) ORDER BY created_at ASC, seq ASC`, buildInClause(1, len(runIDs)))
+		sRows, sErr := repo.pool.Query(ctx, query, runIDs...)
+		if sErr == nil {
+			for sRows.Next() {
+				if st, scErr := scanStep(sRows); scErr == nil {
+					steps = append(steps, mapStepRow(st))
+				}
+			}
+			sRows.Close()
+		}
+	}
+
+	aRows, err := repo.pool.Query(ctx, `
+		SELECT `+actionSelectCols+` FROM agent_pending_actions
+		WHERE session_id = $1 AND actor_user_id = $2 AND school_id = $3
+		ORDER BY created_at DESC LIMIT 20`,
+		sessionID, user.ID, user.SchoolID,
+	)
+	if err != nil {
+		return SessionDetailResponse{}, err
+	}
+	defer aRows.Close()
+	actions := make([]PendingActionItem, 0)
+	for aRows.Next() {
+		ar, sErr := scanPendingAction(aRows)
+		if sErr != nil {
+			return SessionDetailResponse{}, sErr
+		}
+		actions = append(actions, mapPendingActionRow(ar))
+	}
+
+	return SessionDetailResponse{
+		Session:        mapSessionRow(*sessRow),
+		Runs:           runs,
+		Steps:          steps,
+		PendingActions: actions,
+	}, nil
+}
+
+func (s *RuntimeService) ArchiveSession(ctx context.Context, user *auth.AuthUser, sessionID string) (SessionItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return SessionItem{}, err
+	}
+	if _, err := s.assertSessionOwnership(ctx, user, sessionID); err != nil {
+		return SessionItem{}, err
+	}
+	now := time.Now().UTC()
+	if _, err := repo.pool.Exec(ctx, `
+		UPDATE agent_sessions SET status = 'archived', updated_at = $1
+		WHERE id = $2 AND user_id = $3 AND school_id = $4`,
+		now, sessionID, user.ID, user.SchoolID,
+	); err != nil {
+		return SessionItem{}, err
+	}
+	row, err := repo.getSessionByID(ctx, sessionID)
+	if err != nil || row == nil {
+		return SessionItem{}, fmt.Errorf("failed to reload archived session: %w", err)
+	}
+	return mapSessionRow(*row), nil
+}
+
+// -------------------- Run Creation & Execution --------------------
+
+func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in CreateRunRequest) (CreateRunResponse, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return CreateRunResponse{}, err
+	}
+	message := strings.TrimSpace(in.Message)
+	if message == "" {
+		return CreateRunResponse{}, apierror.BadRequest("VALIDATION_ERROR", "message 不能为空。")
+	}
+
+	var session SessionItem
+	if strings.TrimSpace(in.SessionID) != "" {
+		existing, err := s.assertSessionOwnership(ctx, user, strings.TrimSpace(in.SessionID))
+		if err != nil {
+			return CreateRunResponse{}, err
+		}
+		session = mapSessionRow(*existing)
+	} else {
+		session, err = s.CreateSession(ctx, user, CreateSessionRequest{
+			Title:     truncateRunes(message, 48),
+			StudentID: in.StudentID,
+		})
+		if err != nil {
+			return CreateRunResponse{}, err
+		}
+	}
+
+	verifiedStudentID := session.StudentID
+	if verifiedStudentID == nil {
+		verifiedStudentID, err = s.verifyParentChildAccess(ctx, user, in.StudentID)
+		if err != nil {
+			return CreateRunResponse{}, err
+		}
+	}
+
+	runID := "agrun_" + ai.RandomHex(6)
+	now := time.Now().UTC()
+	timeoutSec := in.TimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = DefaultRunTimeoutSeconds
+	}
+	if timeoutSec < 15 {
+		timeoutSec = 15
+	}
+	if timeoutSec > 600 {
+		timeoutSec = 600
+	}
+	timeoutAt := now.Add(time.Duration(timeoutSec) * time.Second)
+
+	locale := in.Locale
+	if locale == "" {
+		locale = user.PreferredLocale
+	}
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	historyMessages := make([]ai.Message, 0, 12)
+	if in.AgentContext != nil {
+		var ctxLines []string
+		tab := in.AgentContext.TabLabel
+		if tab == "" {
+			tab = in.AgentContext.ActiveTab
+		}
+		ctxLines = append(ctxLines, fmt.Sprintf("角色: %s | 页面: %s", in.AgentContext.Role, tab))
+		if in.AgentContext.ClassID != "" {
+			if in.AgentContext.ClassName != "" {
+				ctxLines = append(ctxLines, fmt.Sprintf("当前班级: %s (%s)", in.AgentContext.ClassName, in.AgentContext.ClassID))
+			} else {
+				ctxLines = append(ctxLines, "当前班级: "+in.AgentContext.ClassID)
+			}
+		}
+		if in.AgentContext.StudentID != "" {
+			if in.AgentContext.StudentName != "" {
+				ctxLines = append(ctxLines, fmt.Sprintf("当前关联学生: %s (%s)", in.AgentContext.StudentName, in.AgentContext.StudentID))
+			} else {
+				ctxLines = append(ctxLines, "当前关联学生: "+in.AgentContext.StudentID)
+			}
+		}
+		if len(in.AgentContext.Entities) > 0 {
+			limit := len(in.AgentContext.Entities)
+			if limit > 6 {
+				limit = 6
+			}
+			parts := make([]string, 0, limit)
+			for _, e := range in.AgentContext.Entities[:limit] {
+				sub := ""
+				if e.Sublabel != "" {
+					sub = " - " + e.Sublabel
+				}
+				parts = append(parts, fmt.Sprintf("[%s] %s (%s)%s", e.Type, e.Label, e.ID, sub))
+			}
+			ctxLines = append(ctxLines, "聚焦业务对象: "+strings.Join(parts, "；"))
+		}
+		if in.AgentContext.Summary != "" {
+			ctxLines = append(ctxLines, "页面摘要: "+truncateRunes(in.AgentContext.Summary, 400))
+		}
+		historyMessages = append(historyMessages, ai.Message{
+			Role:    "system",
+			Content: "[TriEduOS 实时工作台上下文]\n" + strings.Join(ctxLines, "\n"),
+		})
+	}
+
+	if session.LastRunID != nil && *session.LastRunID != "" {
+		var prevMsgJSON string
+		if err := repo.pool.QueryRow(ctx, `SELECT messages_json FROM agent_runs WHERE id = $1 AND user_id = $2 LIMIT 1`, *session.LastRunID, user.ID).Scan(&prevMsgJSON); err == nil {
+			prevMsgs := safeJSONUnmarshal(prevMsgJSON, []ai.Message{})
+			if len(prevMsgs) > 10 {
+				prevMsgs = prevMsgs[len(prevMsgs)-10:]
+			}
+			for _, m := range prevMsgs {
+				if m.Role == "user" || m.Role == "assistant" {
+					historyMessages = append(historyMessages, ai.Message{Role: m.Role, Content: m.Content})
+				}
+			}
+		}
+	}
+	historyMessages = append(historyMessages, ai.Message{Role: "user", Content: message})
+	msgBytes, _ := json.Marshal(historyMessages)
+
+	var provPtr *string
+	if strings.TrimSpace(in.Provider) != "" {
+		if norm, ok := ai.NormalizeProviderID(in.Provider); ok {
+			p := string(norm)
+			provPtr = &p
+		}
+	}
+	modelPtr := strPtr(in.Model)
+
+	if _, err := repo.pool.Exec(ctx, `
+		INSERT INTO agent_runs (
+			id, session_id, school_id, user_id, role, student_id, status,
+			provider, model, locale, input_message, messages_json,
+			final_output, result_cards_json, error_code, error_message,
+			last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11,'','[]',NULL,NULL,0,$12,$13,NULL,NULL,$12,$12)`,
+		runID, session.ID, user.SchoolID, user.ID, user.Role, verifiedStudentID,
+		provPtr, modelPtr, locale, message, string(msgBytes), now, timeoutAt,
+	); err != nil {
+		return CreateRunResponse{}, err
+	}
+
+	_, _ = repo.pool.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, session.ID)
+
+	step, err := repo.appendStep(ctx, runID, "status_change", "任务已入队", map[string]any{
+		"status":    "queued",
+		"sessionId": session.ID,
+	})
+	if err != nil {
+		return CreateRunResponse{}, err
+	}
+
+	rRow, err := repo.getRunByID(ctx, runID)
+	if err != nil || rRow == nil {
+		return CreateRunResponse{}, fmt.Errorf("failed to reload created run: %w", err)
+	}
+	session.LastRunID = &runID
+	session.UpdatedAt = formatTime(now)
+
+	return CreateRunResponse{
+		Session: session,
+		Run:     mapRunRow(*rRow),
+		LastSeq: step.Seq,
+	}, nil
+}
+
+func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *auth.AuthUser, opts RunExecutionOptions) (RunItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return RunItem{}, err
+	}
+	initialRow, err := repo.getRunByID(ctx, runID)
+	if err != nil {
+		return RunItem{}, err
+	}
+	if initialRow == nil || initialRow.UserID != user.ID || initialRow.SchoolID != user.SchoolID {
+		return RunItem{}, apierror.NotFound("RUN_NOT_FOUND", "未找到对应的 Agent 运行记录。")
+	}
+
+	switch initialRow.Status {
+	case "cancelled", "completed", "failed", "timed_out":
+		return mapRunRow(*initialRow), nil
+	}
+
+	now := time.Now().UTC()
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'running',
+		    started_at = COALESCE(started_at, $1),
+		    heartbeat_at = $1,
+		    updated_at = $1
+		WHERE id = $2 AND status IN ('queued', 'running', 'awaiting_confirmation')`,
+		now, runID,
+	)
+	_, _ = repo.appendStep(ctx, runID, "status_change", "后台执行中", map[string]any{"status": "running"})
+	s.notifyRun(runID)
+
+	locale := "zh-CN"
+	if initialRow.Locale == "en" {
+		locale = "en"
+	}
+	workingMessages := safeJSONUnmarshal(initialRow.MessagesJSON, []ai.Message{{Role: "user", Content: initialRow.InputMessage}})
+	collectedCards := safeJSONUnmarshal(initialRow.ResultCardsJSON, []map[string]any{})
+	if collectedCards == nil {
+		collectedCards = []map[string]any{}
+	}
+
+	visibleTools := s.toolRegistry.ListToolsForUser(user)
+	aiTools := make([]ai.ToolDefinition, 0, len(visibleTools))
+	for _, vt := range visibleTools {
+		aiTools = append(aiTools, ai.ToolDefinition{
+			Name:        vt.Name,
+			Description: vt.Description,
+			Parameters:  vt.Parameters,
+		})
+	}
+
+	pausedForConfirmation := false
+	cancelledDuringLoop := false
+
+	isRunCancelled := func() bool {
+		if ctx.Err() != nil {
+			// Check if explicitly cancelled in DB
+			var st string
+			if qErr := repo.pool.QueryRow(context.Background(), `SELECT status FROM agent_runs WHERE id = $1 LIMIT 1`, runID).Scan(&st); qErr == nil && st == "cancelled" {
+				return true
+			}
+		}
+		var st string
+		if qErr := repo.pool.QueryRow(ctx, `SELECT status FROM agent_runs WHERE id = $1 LIMIT 1`, runID).Scan(&st); qErr != nil || st == "cancelled" {
+			return true
+		}
+		return false
+	}
+
+	_, _ = repo.appendStep(ctx, runID, "plan", "正在分析意图并规划执行步骤", map[string]any{
+		"availableToolsCount": len(aiTools),
+		"role":                user.Role,
+	})
+	s.notifyRun(runID)
+
+	provider := opts.Provider
+	if provider == "" && initialRow.Provider != nil && *initialRow.Provider != "" {
+		if norm, ok := ai.NormalizeProviderID(*initialRow.Provider); ok {
+			provider = norm
+		}
+	}
+	model := opts.Model
+	if model == "" && initialRow.Model != nil {
+		model = *initialRow.Model
+	}
+	maxSteps := opts.MaxSteps
+	if maxSteps <= 0 {
+		maxSteps = 6
+	}
+	aiRole := user.Role
+	if aiRole == "admin" {
+		aiRole = "teacher"
+	}
+
+	chatResp, chatErr := s.aiRegistry.ChatWithTools(ctx, ai.ChatRequest{
+		Provider:      provider,
+		Model:         model,
+		APIKey:        opts.APIKey,
+		BaseURL:       opts.BaseURL,
+		AllowFallback: ai.BoolPtr(opts.AllowFallback),
+		SessionID:     initialRow.SessionID,
+		Role:          aiRole,
+		Locale:        locale,
+		Messages:      workingMessages,
+		Tools:         aiTools,
+		MaxSteps:      maxSteps,
+	}, func(stepCtx context.Context, tc ai.ToolCall, step int, _ string) (ai.ToolExecutionOutcome, error) {
+		if isRunCancelled() {
+			cancelledDuringLoop = true
+			return ai.ToolExecutionOutcome{
+				Output:   `{"ok":false,"error":"RUN_CANCELLED","message":"任务已被用户取消"}`,
+				IsError:  true,
+				StopLoop: true,
+			}, nil
+		}
+
+		_, _ = repo.appendStep(stepCtx, runID, "tool_call", "调用工具："+tc.Name, map[string]any{
+			"step":       step,
+			"toolCallId": tc.ID,
+			"toolName":   tc.Name,
+			"arguments":  tc.Arguments,
+		})
+		s.notifyRun(runID)
+
+		toolDef := s.toolRegistry.Get(tc.Name)
+		if toolDef == nil {
+			errCode := "TOOL_NOT_FOUND"
+			errMsg := fmt.Sprintf(`工具 %q 未注册`, tc.Name)
+			_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+				SchoolID:      user.SchoolID,
+				ActorUserID:   user.ID,
+				ActorRole:     user.Role,
+				SessionID:     &initialRow.SessionID,
+				RunID:         &runID,
+				ToolName:      tc.Name,
+				RiskLevel:     RiskRead,
+				Decision:      "validation_failed",
+				ParamsBefore:  tc.Arguments,
+				OutcomeStatus: "error",
+				ErrorCode:     &errCode,
+				ErrorMessage:  &errMsg,
+			})
+			_, _ = repo.appendStep(stepCtx, runID, "tool_result", "工具未找到："+tc.Name, map[string]any{
+				"toolCallId": tc.ID,
+				"toolName":   tc.Name,
+				"ok":         false,
+				"errorCode":  errCode,
+			})
+			s.notifyRun(runID)
+			return ai.ToolExecutionOutcome{Output: `{"ok":false,"error":"TOOL_NOT_FOUND"}`, IsError: true}, nil
+		}
+
+		policy := EvaluateHitlPolicy(toolDef, tc.Arguments)
+		if policy.RequiresConfirmation {
+			// 1. RBAC check
+			if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
+				_, code, msg := ExtractErrorInfo(roleErr)
+				_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+					SchoolID:      user.SchoolID,
+					ActorUserID:   user.ID,
+					ActorRole:     user.Role,
+					SessionID:     &initialRow.SessionID,
+					RunID:         &runID,
+					ToolName:      toolDef.Name,
+					RiskLevel:     policy.EffectiveRiskLevel,
+					Decision:      "validation_failed",
+					ParamsBefore:  tc.Arguments,
+					OutcomeStatus: "error",
+					ErrorCode:     &code,
+					ErrorMessage:  &msg,
+				})
+				_, _ = repo.appendStep(stepCtx, runID, "tool_result", "权限校验未通过："+toolDef.Name, map[string]any{
+					"toolCallId": tc.ID, "toolName": toolDef.Name, "ok": false, "errorCode": code, "message": msg,
+				})
+				s.notifyRun(runID)
+				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
+				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
+			}
+
+			// 2. JSON Schema validation
+			validation := ValidateJSONSchema(toolDef.InputSchema, tc.Arguments)
+			if !validation.OK {
+				code := "VALIDATION_ERROR"
+				msg := validation.Message
+				_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+					SchoolID:      user.SchoolID,
+					ActorUserID:   user.ID,
+					ActorRole:     user.Role,
+					SessionID:     &initialRow.SessionID,
+					RunID:         &runID,
+					ToolName:      toolDef.Name,
+					RiskLevel:     policy.EffectiveRiskLevel,
+					Decision:      "validation_failed",
+					ParamsBefore:  tc.Arguments,
+					OutcomeStatus: "error",
+					ErrorCode:     &code,
+					ErrorMessage:  &msg,
+				})
+				_, _ = repo.appendStep(stepCtx, runID, "tool_result", "参数校验失败："+toolDef.Name, map[string]any{
+					"toolCallId": tc.ID, "toolName": toolDef.Name, "ok": false, "errorCode": code, "message": msg,
+				})
+				s.notifyRun(runID)
+				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
+				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
+			}
+
+			// 3. Multi-tenant data isolation guard
+			execCtx := &ToolExecutionContext{
+				User:         user,
+				Services:     s.services,
+				Confirmed:    false,
+				Locale:       locale,
+				MaxListItems: DefaultMaxListItems,
+			}
+			if toolDef.Guard != nil {
+				if gErr := toolDef.Guard(stepCtx, validation.Value, execCtx); gErr != nil {
+					_, code, msg := ExtractErrorInfo(gErr)
+					_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+						SchoolID:      user.SchoolID,
+						ActorUserID:   user.ID,
+						ActorRole:     user.Role,
+						SessionID:     &initialRow.SessionID,
+						RunID:         &runID,
+						ToolName:      toolDef.Name,
+						RiskLevel:     policy.EffectiveRiskLevel,
+						Decision:      "validation_failed",
+						ParamsBefore:  validation.Value,
+						OutcomeStatus: "error",
+						ErrorCode:     &code,
+						ErrorMessage:  &msg,
+					})
+					_, _ = repo.appendStep(stepCtx, runID, "tool_result", "数据范围校验未通过："+toolDef.Name, map[string]any{
+						"toolCallId": tc.ID, "toolName": toolDef.Name, "ok": false, "errorCode": code, "message": msg,
+					})
+					s.notifyRun(runID)
+					outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
+					return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
+				}
+			}
+
+			// 4. Build confirmation preview & persist pending action (ZERO business writes!)
+			preview := ConfirmationPreview{
+				Title:   "待确认操作：" + toolDef.Name,
+				Summary: policy.ImpactSummary,
+			}
+			if toolDef.BuildConfirmationPreview != nil {
+				if p, pErr := toolDef.BuildConfirmationPreview(stepCtx, validation.Value, execCtx); pErr == nil {
+					preview = p
+				}
+			}
+
+			actionID := "agact_" + ai.RandomHex(6)
+			idemKey := "idem_" + ai.RandomHex(12)
+			createdNow := time.Now().UTC()
+			expiresAt := createdNow.Add(time.Duration(policy.TTLSeconds) * time.Second)
+
+			confirmStep, _ := repo.appendStep(stepCtx, runID, "confirmation_required", preview.Title, map[string]any{
+				"actionId":       actionID,
+				"toolName":       toolDef.Name,
+				"toolCallId":     tc.ID,
+				"riskLevel":      policy.EffectiveRiskLevel,
+				"summary":        preview.Summary,
+				"impactSummary":  policy.ImpactSummary,
+				"paramsSnapshot": validation.Value,
+				"editableFields": policy.EditableFields,
+				"idempotencyKey": idemKey,
+				"expiresAt":      formatTime(expiresAt),
+			})
+
+			paramsBytes, _ := json.Marshal(validation.Value)
+			editableBytes, _ := json.Marshal(policy.EditableFields)
+
+			_, _ = repo.pool.Exec(stepCtx, `
+				INSERT INTO agent_pending_actions (
+					id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
+					tool_name, tool_call_id, risk_level, title, summary, impact_summary,
+					params_snapshot_json, editable_fields_json, edited_params_json,
+					idempotency_key, status, expires_at, created_at, updated_at
+				) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+				actionID, runID, initialRow.SessionID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
+				toolDef.Name, tc.ID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
+				string(paramsBytes), string(editableBytes), idemKey, expiresAt, createdNow,
+			)
+
+			_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+				SchoolID:        user.SchoolID,
+				ActorUserID:     user.ID,
+				ActorRole:       user.Role,
+				SessionID:       &initialRow.SessionID,
+				RunID:           &runID,
+				PendingActionID: &actionID,
+				ToolName:        toolDef.Name,
+				RiskLevel:       policy.EffectiveRiskLevel,
+				Decision:        "pending_created",
+				ParamsBefore:    validation.Value,
+				OutcomeStatus:   "pending",
+				IdempotencyKey:  &idemKey,
+			})
+
+			confirmCard := ResultCard{
+				CardType:  "confirmation",
+				Title:     preview.Title,
+				Summary:   preview.Summary,
+				Status:    "pending_confirmation",
+				RiskLevel: policy.EffectiveRiskLevel,
+				Metrics:   preview.Metrics,
+				Items:     preview.Items,
+				AuditID:   CreateAuditID(),
+				Actions: []ResultCardAction{
+					{
+						ID:    "confirm",
+						Label: "确认执行",
+						Kind:  "confirm",
+						Payload: map[string]any{
+							"actionId":       actionID,
+							"idempotencyKey": idemKey,
+							"toolName":       toolDef.Name,
+							"editableFields": policy.EditableFields,
+						},
+					},
+					{
+						ID:      "cancel",
+						Label:   "取消",
+						Kind:    "cancel",
+						Payload: map[string]any{"actionId": actionID, "toolName": toolDef.Name},
+					},
+				},
+			}
+
+			collectedCards = append(collectedCards, cardToMap(confirmCard))
+			_, _ = repo.appendStep(stepCtx, runID, "result_card", confirmCard.Title, map[string]any{
+				"card":     confirmCard,
+				"actionId": actionID,
+			})
+
+			workingMessages = append(workingMessages, ai.Message{
+				Role:      "assistant",
+				Content:   "",
+				ToolCalls: []ai.ToolCall{tc},
+			})
+			wmBytes, _ := json.Marshal(workingMessages)
+			cardsBytes, _ := json.Marshal(collectedCards)
+
+			_, _ = repo.pool.Exec(stepCtx, `
+				UPDATE agent_runs
+				SET status = 'awaiting_confirmation',
+				    messages_json = $1,
+				    result_cards_json = $2,
+				    heartbeat_at = $3,
+				    updated_at = $3
+				WHERE id = $4`,
+				string(wmBytes), string(cardsBytes), createdNow, runID,
+			)
+
+			_, _ = repo.appendStep(stepCtx, runID, "status_change", "等待人工确认", map[string]any{
+				"status":   "awaiting_confirmation",
+				"actionId": actionID,
+			})
+
+			sev := "info"
+			if policy.EffectiveRiskLevel == RiskHighRisk {
+				sev = "warning"
+			}
+			repo.dispatchAgentNotification(
+				stepCtx, user.SchoolID, user.ID, user.Role, initialRow.StudentID,
+				sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
+			)
+			s.notifyRun(runID)
+
+			pausedForConfirmation = true
+			outBytes, _ := json.Marshal(map[string]any{
+				"ok":       true,
+				"status":   "awaiting_confirmation",
+				"actionId": actionID,
+				"message":  "操作已挂起，等待用户确认。",
+			})
+			return ai.ToolExecutionOutcome{Output: string(outBytes), StopLoop: true}, nil
+		}
+
+		// Read-only tool: auto-execute immediately
+		toolRes := s.toolRegistry.Execute(stepCtx, tc.Name, tc.Arguments, ToolExecuteOptions{
+			User:      user,
+			Services:  s.services,
+			Confirmed: false,
+			Locale:    locale,
+		})
+
+		outcomeStatus := "ok"
+		var errCodePtr, errMsgPtr *string
+		if !toolRes.OK {
+			outcomeStatus = "error"
+			errCodePtr = strPtr(toolRes.Card.ErrorCode)
+			errMsgPtr = strPtr(toolRes.Card.Summary)
+		}
+		_, _ = repo.writeAuditLog(stepCtx, writeAuditInput{
+			SchoolID:      user.SchoolID,
+			ActorUserID:   user.ID,
+			ActorRole:     user.Role,
+			SessionID:     &initialRow.SessionID,
+			RunID:         &runID,
+			ToolName:      tc.Name,
+			RiskLevel:     toolDef.RiskLevel,
+			Decision:      "auto_executed",
+			ParamsBefore:  tc.Arguments,
+			ParamsAfter:   tc.Arguments,
+			OutcomeStatus: outcomeStatus,
+			ErrorCode:     errCodePtr,
+			ErrorMessage:  errMsgPtr,
+		})
+
+		_, _ = repo.appendStep(stepCtx, runID, "tool_result", toolRes.Card.Title, map[string]any{
+			"toolCallId": tc.ID,
+			"toolName":   tc.Name,
+			"ok":         toolRes.OK,
+			"summary":    toolRes.Card.Summary,
+			"auditId":    toolRes.Audit.AuditID,
+		})
+
+		collectedCards = append(collectedCards, cardToMap(toolRes.Card))
+		_, _ = repo.appendStep(stepCtx, runID, "result_card", toolRes.Card.Title, map[string]any{
+			"card": toolRes.Card,
+		})
+
+		workingMessages = append(workingMessages,
+			ai.Message{Role: "assistant", Content: "", ToolCalls: []ai.ToolCall{tc}},
+			ai.Message{Role: "tool", ToolCallID: tc.ID, ToolName: tc.Name, Content: toolRes.LLMSummary},
+		)
+		wmBytes, _ := json.Marshal(workingMessages)
+		cardsBytes, _ := json.Marshal(collectedCards)
+		stepNow := time.Now().UTC()
+		_, _ = repo.pool.Exec(stepCtx, `
+			UPDATE agent_runs
+			SET messages_json = $1, result_cards_json = $2, heartbeat_at = $3, updated_at = $3
+			WHERE id = $4`,
+			string(wmBytes), string(cardsBytes), stepNow, runID,
+		)
+		s.notifyRun(runID)
+
+		return ai.ToolExecutionOutcome{
+			Output:  toolRes.LLMSummary,
+			IsError: !toolRes.OK,
+		}, nil
+	})
+
+	if chatErr != nil {
+		if isRunCancelled() {
+			latest, _ := repo.getRunByID(context.Background(), runID)
+			if latest != nil {
+				return mapRunRow(*latest), nil
+			}
+		}
+		safeMsg := ai.SanitizeSecret(chatErr.Error(), opts.APIKey)
+		errCode := "RUN_EXECUTION_FAILED"
+		failedNow := time.Now().UTC()
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer bgCancel()
+		_, _ = repo.pool.Exec(bgCtx, `
+			UPDATE agent_runs
+			SET status = 'failed', error_code = $1, error_message = $2,
+			    completed_at = $3, heartbeat_at = $3, updated_at = $3
+			WHERE id = $4 AND status NOT IN ('cancelled', 'completed')`,
+			errCode, safeMsg, failedNow, runID,
+		)
+		_, _ = repo.appendStep(bgCtx, runID, "error", "执行失败", map[string]any{
+			"code":    errCode,
+			"message": safeMsg,
+		})
+		repo.dispatchAgentNotification(bgCtx, user.SchoolID, user.ID, user.Role, initialRow.StudentID, "warning", "AI 助手任务执行失败", truncateRunes(safeMsg, 140), runID)
+		s.cleanupEphemeralOpts(runID)
+		s.notifyRun(runID)
+
+		latest, _ := repo.getRunByID(bgCtx, runID)
+		if latest != nil {
+			return mapRunRow(*latest), nil
+		}
+		return RunItem{}, chatErr
+	}
+
+	if pausedForConfirmation || cancelledDuringLoop || isRunCancelled() {
+		if cancelledDuringLoop {
+			s.cleanupEphemeralOpts(runID)
+		}
+		latest, _ := repo.getRunByID(context.Background(), runID)
+		if latest != nil {
+			return mapRunRow(*latest), nil
+		}
+		return RunItem{}, nil
+	}
+
+	finalReply := ai.SanitizeSecret(chatResp.Reply, opts.APIKey)
+	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: finalReply})
+	completedNow := time.Now().UTC()
+
+	finishReason := chatResp.FinishReason
+	if finishReason == "" {
+		finishReason = "stop"
+	}
+	_, _ = repo.appendStep(ctx, runID, "assistant_message", "生成最终回复", map[string]any{
+		"content":      finalReply,
+		"provider":     chatResp.Provider,
+		"model":        chatResp.Model,
+		"finishReason": finishReason,
+	})
+
+	wmBytes, _ := json.Marshal(workingMessages)
+	cardsBytes, _ := json.Marshal(collectedCards)
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'completed',
+		    provider = $1,
+		    model = $2,
+		    messages_json = $3,
+		    final_output = $4,
+		    result_cards_json = $5,
+		    completed_at = $6,
+		    heartbeat_at = $6,
+		    updated_at = $6
+		WHERE id = $7 AND status NOT IN ('cancelled', 'awaiting_confirmation')`,
+		string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), completedNow, runID,
+	)
+
+	_, _ = repo.appendStep(ctx, runID, "status_change", "任务已完成", map[string]any{"status": "completed"})
+
+	notifBody := truncateRunes(finalReply, 140)
+	if notifBody == "" {
+		notifBody = "您的后台 AI 助手任务已完成，点击查看结果。"
+	}
+	repo.dispatchAgentNotification(ctx, user.SchoolID, user.ID, user.Role, initialRow.StudentID, "info", "AI 助手任务已完成", notifBody, runID)
+	s.cleanupEphemeralOpts(runID)
+	s.notifyRun(runID)
+
+	finalRow, err := repo.getRunByID(ctx, runID)
+	if err != nil || finalRow == nil {
+		return RunItem{}, err
+	}
+	return mapRunRow(*finalRow), nil
+}
+
+func (s *RuntimeService) cleanupEphemeralOpts(runID string) {
+	s.mu.Lock()
+	delete(s.ephemeralOpts, runID)
+	s.mu.Unlock()
+}
+
+// -------------------- Timeout & Expiry Reconciliation --------------------
+
+func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) runRow {
+	if row.Status != "queued" && row.Status != "running" {
+		return row
+	}
+	now := time.Now().UTC()
+	isPastTimeout := now.After(row.TimeoutAt)
+	isStaleHeartbeat := now.Sub(row.HeartbeatAt) > time.Duration(HeartbeatStaleSeconds)*time.Second
+	if !isPastTimeout && !isStaleHeartbeat {
+		return row
+	}
+
+	reason := "后台任务心跳超时中断，已自动标记为超时，可重试继续。"
+	if isPastTimeout {
+		reason = "后台任务超过最大执行时限，已自动标记为超时，可重试继续。"
+	}
+	tag, err := s.repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1,
+		    completed_at = $2, updated_at = $2
+		WHERE id = $3 AND status IN ('queued', 'running')`,
+		reason, now, row.ID,
+	)
+	if err == nil && tag.RowsAffected() > 0 {
+		_, _ = s.repo.appendStep(ctx, row.ID, "error", "任务执行超时", map[string]any{"code": "RUN_TIMEOUT", "message": reason})
+		_, _ = s.repo.appendStep(ctx, row.ID, "status_change", "任务已超时", map[string]any{"status": "timed_out"})
+		s.repo.dispatchAgentNotification(ctx, row.SchoolID, row.UserID, row.Role, row.StudentID, "warning", "AI 助手任务已超时", reason, row.ID)
+		s.notifyRun(row.ID)
+	}
+	if refreshed, err := s.repo.getRunByID(ctx, row.ID); err == nil && refreshed != nil {
+		return *refreshed
+	}
+	return row
+}
+
+func (s *RuntimeService) expireSinglePendingActionIfNeeded(ctx context.Context, row pendingActionRow) pendingActionRow {
+	if row.Status != "pending" {
+		return row
+	}
+	now := time.Now().UTC()
+	if row.ExpiresAt.After(now) {
+		return row
+	}
+	tag, err := s.repo.pool.Exec(ctx, `
+		UPDATE agent_pending_actions
+		SET status = 'expired', error_message = '待确认动作已超过有效期限，禁止执行。', updated_at = $1
+		WHERE id = $2 AND status = 'pending' AND expires_at <= $1`,
+		now, row.ID,
+	)
+	if err == nil && tag.RowsAffected() > 0 {
+		errCode := "ACTION_EXPIRED"
+		errMsg := "待确认动作已超期失效"
+		_, _ = s.repo.writeAuditLog(ctx, writeAuditInput{
+			SchoolID:        row.SchoolID,
+			ActorUserID:     row.ActorUserID,
+			ActorRole:       row.ActorRole,
+			SessionID:       &row.SessionID,
+			RunID:           &row.RunID,
+			PendingActionID: &row.ID,
+			ToolName:        row.ToolName,
+			RiskLevel:       RiskLevel(row.RiskLevel),
+			Decision:        "expired",
+			ParamsBefore:    safeJSONUnmarshal(row.ParamsSnapshotJSON, map[string]any{}),
+			OutcomeStatus:   "expired",
+			ErrorCode:       &errCode,
+			ErrorMessage:    &errMsg,
+			IdempotencyKey:  &row.IdempotencyKey,
+		})
+		_, _ = s.repo.pool.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'failed', error_code = 'ACTION_EXPIRED',
+			    error_message = '待确认操作已过期，任务已终止。', completed_at = $1, updated_at = $1
+			WHERE id = $2 AND status = 'awaiting_confirmation'`,
+			now, row.RunID,
+		)
+		_, _ = s.repo.appendStep(ctx, row.RunID, "error", "待确认操作已过期", map[string]any{
+			"actionId": row.ID,
+			"code":     "ACTION_EXPIRED",
+		})
+		s.notifyRun(row.RunID)
+	}
+	if refreshed, err := s.repo.getActionByID(ctx, row.ID); err == nil && refreshed != nil {
+		return *refreshed
+	}
+	return row
+}
+
+func (s *RuntimeService) ExpireStaleActionsForUser(ctx context.Context, userID, schoolID string) (int, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return 0, err
+	}
+	rows, err := repo.pool.Query(ctx, `
+		SELECT `+actionSelectCols+` FROM agent_pending_actions
+		WHERE actor_user_id = $1 AND school_id = $2 AND status = 'pending' AND expires_at <= NOW()`,
+		userID, schoolID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var stale []pendingActionRow
+	for rows.Next() {
+		if ar, sErr := scanPendingAction(rows); sErr == nil {
+			stale = append(stale, ar)
+		}
+	}
+	rows.Close()
+
+	expired := 0
+	for _, ar := range stale {
+		upd := s.expireSinglePendingActionIfNeeded(ctx, ar)
+		if upd.Status == "expired" {
+			expired++
+		}
+	}
+	return expired, nil
+}
+
+// -------------------- Run Query, Cursor Recovery & Cancel --------------------
+
+func (s *RuntimeService) GetRunDetail(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (RunDetailResponse, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return RunDetailResponse{}, err
+	}
+	if _, err := s.assertRunOwnership(ctx, user, runID); err != nil {
+		return RunDetailResponse{}, err
+	}
+
+	aRows, err := repo.pool.Query(ctx, `
+		SELECT `+actionSelectCols+` FROM agent_pending_actions
+		WHERE run_id = $1 AND actor_user_id = $2 AND school_id = $3
+		ORDER BY created_at ASC`,
+		runID, user.ID, user.SchoolID,
+	)
+	if err != nil {
+		return RunDetailResponse{}, err
+	}
+	var rawActions []pendingActionRow
+	for aRows.Next() {
+		if ar, sErr := scanPendingAction(aRows); sErr == nil {
+			rawActions = append(rawActions, ar)
+		}
+	}
+	aRows.Close()
+
+	reconciledActions := make([]PendingActionItem, 0, len(rawActions))
+	for _, ar := range rawActions {
+		upd := s.expireSinglePendingActionIfNeeded(ctx, ar)
+		reconciledActions = append(reconciledActions, mapPendingActionRow(upd))
+	}
+
+	rRow, err := repo.getRunByID(ctx, runID)
+	if err != nil || rRow == nil {
+		return RunDetailResponse{}, apierror.NotFound("RUN_NOT_FOUND", "未找到对应的 Agent 运行记录。")
+	}
+	reconciledRun := s.reconcileRunTimeout(ctx, *rRow)
+
+	if afterSeq < 0 {
+		afterSeq = 0
+	}
+	sRows, err := repo.pool.Query(ctx, `
+		SELECT `+stepSelectCols+` FROM agent_run_steps
+		WHERE run_id = $1 AND seq > $2
+		ORDER BY seq ASC`,
+		runID, afterSeq,
+	)
+	if err != nil {
+		return RunDetailResponse{}, err
+	}
+	defer sRows.Close()
+
+	steps := make([]RunStepItem, 0)
+	for sRows.Next() {
+		st, sErr := scanStep(sRows)
+		if sErr != nil {
+			return RunDetailResponse{}, sErr
+		}
+		steps = append(steps, mapStepRow(st))
+	}
+
+	runItem := mapRunRow(reconciledRun)
+	lastSeq := runItem.LastSeq
+	if afterSeq > lastSeq {
+		lastSeq = afterSeq
+	}
+	if len(steps) > 0 {
+		lastSeq = steps[len(steps)-1].Seq
+	}
+
+	return RunDetailResponse{
+		Run:            runItem,
+		Steps:          steps,
+		PendingActions: reconciledActions,
+		LastSeq:        lastSeq,
+	}, nil
+}
+
+func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, runID string) (RunItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return RunItem{}, err
+	}
+	rRow, err := s.assertRunOwnership(ctx, user, runID)
+	if err != nil {
+		return RunItem{}, err
+	}
+	switch rRow.Status {
+	case "completed", "failed", "cancelled", "timed_out":
+		return mapRunRow(*rRow), nil
+	}
+
+	// Cancel active goroutine context if running
+	s.mu.Lock()
+	if cancel, ok := s.runCancels[runID]; ok {
+		cancel()
+	}
+	s.mu.Unlock()
+
+	now := time.Now().UTC()
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'cancelled', completed_at = $1, updated_at = $1
+		WHERE id = $2 AND user_id = $3 AND school_id = $4
+		  AND status IN ('queued', 'running', 'awaiting_confirmation')`,
+		now, runID, user.ID, user.SchoolID,
+	)
+
+	aRows, err := repo.pool.Query(ctx, `
+		SELECT `+actionSelectCols+` FROM agent_pending_actions
+		WHERE run_id = $1 AND actor_user_id = $2 AND status = 'pending'`,
+		runID, user.ID,
+	)
+	if err == nil {
+		var pending []pendingActionRow
+		for aRows.Next() {
+			if ar, sErr := scanPendingAction(aRows); sErr == nil {
+				pending = append(pending, ar)
+			}
+		}
+		aRows.Close()
+		reason := "所属运行已被用户取消"
+		for _, ar := range pending {
+			tag, uErr := repo.pool.Exec(ctx, `
+				UPDATE agent_pending_actions
+				SET status = 'rejected', decided_by = $1, decided_at = $2,
+				    error_message = $3, updated_at = $2
+				WHERE id = $4 AND status = 'pending'`,
+				user.ID, now, reason, ar.ID,
+			)
+			if uErr == nil && tag.RowsAffected() > 0 {
+				_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+					SchoolID:        user.SchoolID,
+					ActorUserID:     user.ID,
+					ActorRole:       user.Role,
+					SessionID:       &ar.SessionID,
+					RunID:           &runID,
+					PendingActionID: &ar.ID,
+					ToolName:        ar.ToolName,
+					RiskLevel:       RiskLevel(ar.RiskLevel),
+					Decision:        "rejected",
+					ParamsBefore:    safeJSONUnmarshal(ar.ParamsSnapshotJSON, map[string]any{}),
+					OutcomeStatus:   "rejected",
+					ErrorMessage:    &reason,
+					IdempotencyKey:  &ar.IdempotencyKey,
+				})
+			}
+		}
+	}
+
+	_, _ = repo.appendStep(ctx, runID, "status_change", "任务已取消", map[string]any{"status": "cancelled"})
+	s.cleanupEphemeralOpts(runID)
+	s.notifyRun(runID)
+
+	updated, err := repo.getRunByID(ctx, runID)
+	if err != nil || updated == nil {
+		return RunItem{}, err
+	}
+	return mapRunRow(*updated), nil
+}
+
+// -------------------- HITL Pending Actions & Audit Logs --------------------
+
+func (s *RuntimeService) ListPendingActions(ctx context.Context, user *auth.AuthUser, status, runID string, limit int) ([]PendingActionItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	_, _ = s.ExpireStaleActionsForUser(ctx, user.ID, user.SchoolID)
+
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 50 {
+		limit = 50
+	}
+
+	conds := []string{"actor_user_id = $1", "school_id = $2"}
+	args := []any{user.ID, user.SchoolID}
+	idx := 3
+
+	if status != "" && status != "all" {
+		conds = append(conds, fmt.Sprintf("status = $%d", idx))
+		args = append(args, status)
+		idx++
+	}
+	if strings.TrimSpace(runID) != "" {
+		conds = append(conds, fmt.Sprintf("run_id = $%d", idx))
+		args = append(args, strings.TrimSpace(runID))
+		idx++
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`SELECT `+actionSelectCols+` FROM agent_pending_actions WHERE %s ORDER BY created_at DESC LIMIT $%d`,
+		strings.Join(conds, " AND "), idx)
+
+	rows, err := repo.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]PendingActionItem, 0)
+	for rows.Next() {
+		ar, sErr := scanPendingAction(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, mapPendingActionRow(ar))
+	}
+	return out, rows.Err()
+}
+
+func (s *RuntimeService) GetPendingAction(ctx context.Context, user *auth.AuthUser, actionID string) (PendingActionItem, error) {
+	row, err := s.assertActionOwnership(ctx, user, actionID)
+	if err != nil {
+		return PendingActionItem{}, err
+	}
+	upd := s.expireSinglePendingActionIfNeeded(ctx, *row)
+	return mapPendingActionRow(upd), nil
+}
+
+func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser, actionID string, in ConfirmActionRequest) (ConfirmActionOutcome, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
+	rowPtr, err := s.assertActionOwnership(ctx, user, actionID)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
+	actionRow := s.expireSinglePendingActionIfNeeded(ctx, *rowPtr)
+
+	if actionRow.Status == "executed" {
+		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		var res map[string]any
+		if actionRow.ResultJSON != nil {
+			res = safeJSONUnmarshal(*actionRow.ResultJSON, map[string]any{})
+		}
+		return ConfirmActionOutcome{
+			IdempotentReplay: true,
+			Action:           mapPendingActionRow(actionRow),
+			Result:           res,
+			Run:              mapRunRow(*runRow),
+			ShouldResumeRun:  false,
+		}, nil
+	}
+	if actionRow.Status == "expired" {
+		return ConfirmActionOutcome{}, apierror.New(http.StatusGone, "ACTION_EXPIRED", "该待确认操作已超过有效期限，禁止执行。")
+	}
+	if actionRow.Status == "confirmed" || actionRow.Status == "executing" {
+		return ConfirmActionOutcome{}, apierror.Conflict("ACTION_ALREADY_PROCESSING", "该操作已被确认并正在执行中，请勿重复提交。")
+	}
+	if actionRow.Status == "rejected" {
+		return ConfirmActionOutcome{}, apierror.Conflict("ACTION_ALREADY_REJECTED", "该待确认操作已被取消，无法再次确认。")
+	}
+	if actionRow.Status == "failed" {
+		return ConfirmActionOutcome{}, apierror.Conflict("ACTION_ALREADY_FAILED", "该待确认操作此前执行失败，请重新发起任务。")
+	}
+
+	if strings.TrimSpace(in.IdempotencyKey) != "" && strings.TrimSpace(in.IdempotencyKey) != actionRow.IdempotencyKey {
+		return ConfirmActionOutcome{}, apierror.BadRequest("IDEMPOTENCY_KEY_MISMATCH", "提交的幂等键与待确认记录不匹配。")
+	}
+
+	paramsSnap := safeJSONUnmarshal(actionRow.ParamsSnapshotJSON, map[string]any{})
+	editableFields := safeJSONUnmarshal(actionRow.EditableFieldsJSON, []EditableField{})
+
+	// 1. Strict whitelist validation on editedParams
+	mergeRes := ValidateAndMergeEditedParams(paramsSnap, in.EditedParams, editableFields)
+	if !mergeRes.OK {
+		_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+			SchoolID:        user.SchoolID,
+			ActorUserID:     user.ID,
+			ActorRole:       user.Role,
+			SessionID:       &actionRow.SessionID,
+			RunID:           &actionRow.RunID,
+			PendingActionID: &actionRow.ID,
+			ToolName:        actionRow.ToolName,
+			RiskLevel:       RiskLevel(actionRow.RiskLevel),
+			Decision:        "validation_failed",
+			ParamsBefore:    paramsSnap,
+			ParamsAfter:     in.EditedParams,
+			OutcomeStatus:   "error",
+			ErrorCode:       &mergeRes.Code,
+			ErrorMessage:    &mergeRes.Message,
+			IdempotencyKey:  &actionRow.IdempotencyKey,
+		})
+		return ConfirmActionOutcome{}, apierror.BadRequest(mergeRes.Code, mergeRes.Message)
+	}
+
+	toolDef := s.toolRegistry.Get(actionRow.ToolName)
+	if toolDef == nil {
+		return ConfirmActionOutcome{}, apierror.NotFound("TOOL_NOT_FOUND", fmt.Sprintf("工具 %s 不存在。", actionRow.ToolName))
+	}
+
+	// 2. Re-validate RBAC, Schema, and Multi-Tenant Data Isolation on merged params
+	if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
+		status, code, msg := ExtractErrorInfo(roleErr)
+		_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+			SchoolID:        user.SchoolID,
+			ActorUserID:     user.ID,
+			ActorRole:       user.Role,
+			SessionID:       &actionRow.SessionID,
+			RunID:           &actionRow.RunID,
+			PendingActionID: &actionRow.ID,
+			ToolName:        toolDef.Name,
+			RiskLevel:       RiskLevel(actionRow.RiskLevel),
+			Decision:        "validation_failed",
+			ParamsBefore:    paramsSnap,
+			ParamsAfter:     mergeRes.MergedParams,
+			OutcomeStatus:   "error",
+			ErrorCode:       &code,
+			ErrorMessage:    &msg,
+			IdempotencyKey:  &actionRow.IdempotencyKey,
+		})
+		return ConfirmActionOutcome{}, apierror.New(status, code, msg)
+	}
+
+	schemaCheck := ValidateJSONSchema(toolDef.InputSchema, mergeRes.MergedParams)
+	if !schemaCheck.OK {
+		code := "VALIDATION_ERROR"
+		msg := schemaCheck.Message
+		_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+			SchoolID:        user.SchoolID,
+			ActorUserID:     user.ID,
+			ActorRole:       user.Role,
+			SessionID:       &actionRow.SessionID,
+			RunID:           &actionRow.RunID,
+			PendingActionID: &actionRow.ID,
+			ToolName:        toolDef.Name,
+			RiskLevel:       RiskLevel(actionRow.RiskLevel),
+			Decision:        "validation_failed",
+			ParamsBefore:    paramsSnap,
+			ParamsAfter:     mergeRes.MergedParams,
+			OutcomeStatus:   "error",
+			ErrorCode:       &code,
+			ErrorMessage:    &msg,
+			IdempotencyKey:  &actionRow.IdempotencyKey,
+		})
+		return ConfirmActionOutcome{}, apierror.BadRequest(code, msg)
+	}
+
+	execCtx := &ToolExecutionContext{
+		User:         user,
+		Services:     s.services,
+		Confirmed:    true,
+		Locale:       user.PreferredLocale,
+		MaxListItems: DefaultMaxListItems,
+	}
+	if toolDef.Guard != nil {
+		if gErr := toolDef.Guard(ctx, schemaCheck.Value, execCtx); gErr != nil {
+			status, code, msg := ExtractErrorInfo(gErr)
+			_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+				SchoolID:        user.SchoolID,
+				ActorUserID:     user.ID,
+				ActorRole:       user.Role,
+				SessionID:       &actionRow.SessionID,
+				RunID:           &actionRow.RunID,
+				PendingActionID: &actionRow.ID,
+				ToolName:        toolDef.Name,
+				RiskLevel:       RiskLevel(actionRow.RiskLevel),
+				Decision:        "validation_failed",
+				ParamsBefore:    paramsSnap,
+				ParamsAfter:     schemaCheck.Value,
+				OutcomeStatus:   "error",
+				ErrorCode:       &code,
+				ErrorMessage:    &msg,
+				IdempotencyKey:  &actionRow.IdempotencyKey,
+			})
+			return ConfirmActionOutcome{}, apierror.New(status, code, msg)
+		}
+	}
+
+	// 3. Atomic single-consumption lock via conditional UPDATE
+	now := time.Now().UTC()
+	var editedJSON *string
+	if len(mergeRes.ChangedFields) > 0 {
+		b, _ := json.Marshal(schemaCheck.Value)
+		str := string(b)
+		editedJSON = &str
+	}
+
+	lockTag, err := repo.pool.Exec(ctx, `
+		UPDATE agent_pending_actions
+		SET status = 'confirmed',
+		    edited_params_json = $1,
+		    decided_by = $2,
+		    decided_at = $3,
+		    confirmed_at = $3,
+		    updated_at = $3
+		WHERE id = $4
+		  AND actor_user_id = $2
+		  AND school_id = $5
+		  AND status = 'pending'
+		  AND expires_at > $3`,
+		editedJSON, user.ID, now, actionID, user.SchoolID,
+	)
+	if err != nil {
+		return ConfirmActionOutcome{}, err
+	}
+
+	if lockTag.RowsAffected() == 0 {
+		latestPtr, _ := repo.getActionByID(ctx, actionID)
+		latest := s.expireSinglePendingActionIfNeeded(ctx, *latestPtr)
+		if latest.Status == "executed" {
+			runRow, _ := repo.getRunByID(ctx, latest.RunID)
+			var res map[string]any
+			if latest.ResultJSON != nil {
+				res = safeJSONUnmarshal(*latest.ResultJSON, map[string]any{})
+			}
+			return ConfirmActionOutcome{
+				IdempotentReplay: true,
+				Action:           mapPendingActionRow(latest),
+				Result:           res,
+				Run:              mapRunRow(*runRow),
+				ShouldResumeRun:  false,
+			}, nil
+		}
+		if latest.Status == "expired" {
+			return ConfirmActionOutcome{}, apierror.New(http.StatusGone, "ACTION_EXPIRED", "该待确认操作已超过有效期限，禁止执行。")
+		}
+		return ConfirmActionOutcome{}, apierror.Conflict("ACTION_ALREADY_PROCESSING", "该操作已被并发确认或状态已变更，已拦截重复执行。")
+	}
+
+	// 4. Lock acquired! Execute business write tool with Confirmed: true
+	execRes := s.toolRegistry.Execute(ctx, toolDef.Name, schemaCheck.Value, ToolExecuteOptions{
+		User:              user,
+		Services:          s.services,
+		Confirmed:         true,
+		ConfirmationToken: actionRow.IdempotencyKey,
+		Locale:            user.PreferredLocale,
+	})
+	finishedNow := time.Now().UTC()
+	cardBytes, _ := json.Marshal(execRes.Card)
+
+	if !execRes.OK {
+		errCode := execRes.Card.ErrorCode
+		if errCode == "" {
+			errCode = "TOOL_EXECUTION_FAILED"
+		}
+		errMsg := execRes.Card.Summary
+		_, _ = repo.pool.Exec(ctx, `
+			UPDATE agent_pending_actions
+			SET status = 'failed', error_message = $1, result_json = $2, updated_at = $3
+			WHERE id = $4`,
+			errMsg, string(cardBytes), finishedNow, actionID,
+		)
+		_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+			SchoolID:        user.SchoolID,
+			ActorUserID:     user.ID,
+			ActorRole:       user.Role,
+			SessionID:       &actionRow.SessionID,
+			RunID:           &actionRow.RunID,
+			PendingActionID: &actionID,
+			ToolName:        toolDef.Name,
+			RiskLevel:       RiskLevel(actionRow.RiskLevel),
+			Decision:        "execution_failed",
+			ParamsBefore:    paramsSnap,
+			ParamsAfter:     schemaCheck.Value,
+			OutcomeStatus:   "error",
+			ErrorCode:       &errCode,
+			ErrorMessage:    &errMsg,
+			IdempotencyKey:  &actionRow.IdempotencyKey,
+		})
+		_, _ = repo.appendStep(ctx, actionRow.RunID, "error", "确认后执行失败："+toolDef.Name, map[string]any{
+			"actionId": actionID, "errorCode": errCode, "message": errMsg,
+		})
+		_, _ = repo.pool.Exec(ctx, `
+			UPDATE agent_runs
+			SET status = 'failed', error_code = $1, error_message = $2, completed_at = $3, updated_at = $3
+			WHERE id = $4`,
+			errCode, errMsg, finishedNow, actionRow.RunID,
+		)
+		s.notifyRun(actionRow.RunID)
+		statusCode := http.StatusUnprocessableEntity
+		if errCode == "FORBIDDEN" {
+			statusCode = http.StatusForbidden
+		}
+		return ConfirmActionOutcome{}, apierror.New(statusCode, errCode, errMsg)
+	}
+
+	// Success
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_pending_actions
+		SET status = 'executed', executed_at = $1, result_json = $2, updated_at = $1
+		WHERE id = $3`,
+		finishedNow, string(cardBytes), actionID,
+	)
+	_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+		SchoolID:        user.SchoolID,
+		ActorUserID:     user.ID,
+		ActorRole:       user.Role,
+		SessionID:       &actionRow.SessionID,
+		RunID:           &actionRow.RunID,
+		PendingActionID: &actionID,
+		ToolName:        toolDef.Name,
+		RiskLevel:       RiskLevel(actionRow.RiskLevel),
+		Decision:        "confirmed",
+		ParamsBefore:    paramsSnap,
+		ParamsAfter:     schemaCheck.Value,
+		OutcomeStatus:   "ok",
+		IdempotencyKey:  &actionRow.IdempotencyKey,
+	})
+	_, _ = repo.appendStep(ctx, actionRow.RunID, "action_confirmed", "已确认并执行："+toolDef.Name, map[string]any{
+		"actionId":       actionID,
+		"toolName":       toolDef.Name,
+		"changedFields":  mergeRes.ChangedFields,
+		"idempotencyKey": actionRow.IdempotencyKey,
+	})
+	_, _ = repo.appendStep(ctx, actionRow.RunID, "tool_result", execRes.Card.Title, map[string]any{
+		"toolCallId": actionRow.ToolCallID,
+		"toolName":   toolDef.Name,
+		"ok":         true,
+		"summary":    execRes.Card.Summary,
+	})
+	_, _ = repo.appendStep(ctx, actionRow.RunID, "result_card", execRes.Card.Title, map[string]any{
+		"card": execRes.Card,
+	})
+
+	runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+	msgs := safeJSONUnmarshal(runRow.MessagesJSON, []ai.Message{})
+	tcID := actionRow.ToolCallID
+	if tcID == "" {
+		tcID = actionID
+	}
+	msgs = append(msgs, ai.Message{
+		Role:       "tool",
+		ToolCallID: tcID,
+		ToolName:   toolDef.Name,
+		Content:    execRes.LLMSummary,
+	})
+	cards := safeJSONUnmarshal(runRow.ResultCardsJSON, []map[string]any{})
+	cards = append(cards, cardToMap(execRes.Card))
+	msgsBytes, _ := json.Marshal(msgs)
+	cardsBytes, _ := json.Marshal(cards)
+
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'running', messages_json = $1, result_cards_json = $2,
+		    heartbeat_at = $3, updated_at = $3
+		WHERE id = $4`,
+		string(msgsBytes), string(cardsBytes), finishedNow, actionRow.RunID,
+	)
+	s.notifyRun(actionRow.RunID)
+
+	updAction, _ := repo.getActionByID(ctx, actionID)
+	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	return ConfirmActionOutcome{
+		IdempotentReplay: false,
+		Action:           mapPendingActionRow(*updAction),
+		Result:           cardToMap(execRes.Card),
+		Run:              mapRunRow(*updRun),
+		ShouldResumeRun:  true,
+	}, nil
+}
+
+func (s *RuntimeService) CancelAction(ctx context.Context, user *auth.AuthUser, actionID string, in CancelActionRequest) (CancelActionOutcome, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
+	rowPtr, err := s.assertActionOwnership(ctx, user, actionID)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
+	actionRow := s.expireSinglePendingActionIfNeeded(ctx, *rowPtr)
+
+	if actionRow.Status == "expired" {
+		return CancelActionOutcome{}, apierror.New(http.StatusGone, "ACTION_EXPIRED", "该待确认操作已超过有效期限。")
+	}
+	if actionRow.Status == "rejected" {
+		runRow, _ := repo.getRunByID(ctx, actionRow.RunID)
+		return CancelActionOutcome{
+			IdempotentReplay: true,
+			Action:           mapPendingActionRow(actionRow),
+			Run:              mapRunRow(*runRow),
+		}, nil
+	}
+	if actionRow.Status != "pending" {
+		return CancelActionOutcome{}, apierror.Conflict("ACTION_ALREADY_CONFIRMED", "该操作已被确认或已完成，无法取消。")
+	}
+
+	now := time.Now().UTC()
+	reason := strings.TrimSpace(in.Reason)
+	if reason == "" {
+		reason = "用户主动取消了该高风险操作。"
+	}
+
+	tag, err := repo.pool.Exec(ctx, `
+		UPDATE agent_pending_actions
+		SET status = 'rejected', decided_by = $1, decided_at = $2, error_message = $3, updated_at = $2
+		WHERE id = $4 AND actor_user_id = $1 AND school_id = $5 AND status = 'pending'`,
+		user.ID, now, reason, actionID, user.SchoolID,
+	)
+	if err != nil {
+		return CancelActionOutcome{}, err
+	}
+	if tag.RowsAffected() == 0 {
+		return CancelActionOutcome{}, apierror.Conflict("ACTION_STATE_CONFLICT", "操作状态已变更，无法取消。")
+	}
+
+	_, _ = repo.writeAuditLog(ctx, writeAuditInput{
+		SchoolID:        user.SchoolID,
+		ActorUserID:     user.ID,
+		ActorRole:       user.Role,
+		SessionID:       &actionRow.SessionID,
+		RunID:           &actionRow.RunID,
+		PendingActionID: &actionID,
+		ToolName:        actionRow.ToolName,
+		RiskLevel:       RiskLevel(actionRow.RiskLevel),
+		Decision:        "rejected",
+		ParamsBefore:    safeJSONUnmarshal(actionRow.ParamsSnapshotJSON, map[string]any{}),
+		OutcomeStatus:   "rejected",
+		ErrorMessage:    &reason,
+		IdempotencyKey:  &actionRow.IdempotencyKey,
+	})
+	_, _ = repo.appendStep(ctx, actionRow.RunID, "action_cancelled", "已取消操作："+actionRow.ToolName, map[string]any{
+		"actionId": actionID,
+		"toolName": actionRow.ToolName,
+		"reason":   reason,
+	})
+	_, _ = repo.pool.Exec(ctx, `
+		UPDATE agent_runs
+		SET status = 'cancelled', final_output = $1, completed_at = $2, heartbeat_at = $2, updated_at = $2
+		WHERE id = $3 AND status = 'awaiting_confirmation'`,
+		fmt.Sprintf("已根据您的指示取消操作（%s），未对业务数据进行任何修改。", reason), now, actionRow.RunID,
+	)
+	_, _ = repo.appendStep(ctx, actionRow.RunID, "status_change", "任务已终止", map[string]any{
+		"status": "cancelled",
+		"reason": reason,
+	})
+	s.cleanupEphemeralOpts(actionRow.RunID)
+	s.notifyRun(actionRow.RunID)
+
+	updAction, _ := repo.getActionByID(ctx, actionID)
+	updRun, _ := repo.getRunByID(ctx, actionRow.RunID)
+	return CancelActionOutcome{
+		IdempotentReplay: false,
+		Action:           mapPendingActionRow(*updAction),
+		Run:              mapRunRow(*updRun),
+	}, nil
+}
+
+func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser, runID, pendingActionID string, limit int) ([]AuditLogItem, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	conds := []string{"school_id = $1"}
+	args := []any{user.SchoolID}
+	idx := 2
+
+	if user.Role != "admin" {
+		conds = append(conds, fmt.Sprintf("actor_user_id = $%d", idx))
+		args = append(args, user.ID)
+		idx++
+	}
+	if strings.TrimSpace(runID) != "" {
+		conds = append(conds, fmt.Sprintf("run_id = $%d", idx))
+		args = append(args, strings.TrimSpace(runID))
+		idx++
+	}
+	if strings.TrimSpace(pendingActionID) != "" {
+		conds = append(conds, fmt.Sprintf("pending_action_id = $%d", idx))
+		args = append(args, strings.TrimSpace(pendingActionID))
+		idx++
+	}
+	args = append(args, limit)
+	query := fmt.Sprintf(`SELECT `+auditSelectCols+` FROM agent_audit_logs WHERE %s ORDER BY created_at DESC LIMIT $%d`,
+		strings.Join(conds, " AND "), idx)
+
+	rows, err := repo.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AuditLogItem, 0)
+	for rows.Next() {
+		al, sErr := scanAuditLog(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, mapAuditLogRow(al))
+	}
+	return out, rows.Err()
+}

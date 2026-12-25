@@ -1,0 +1,486 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+)
+
+func AssignmentGradingTools() []*ToolDefinition {
+	return []*ToolDefinition{
+		listClassAssignmentsTool(),
+		createClassAssignmentTool(),
+		gradeAssignmentSubmissionTool(),
+		remindMissingSubmissionsTool(),
+	}
+}
+
+func listClassAssignmentsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "list_class_assignments",
+		Description:  "查询班级作业列表（教师/管理员）或本人所属班级的作业列表（学生）。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "student", "admin"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Properties: map[string]*JSONSchema{
+				"classId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "班级 ID（教师/管理员查询时必填，学生查询时可选）"},
+				"status":  {Type: "string", Enum: []any{"draft", "published", "closed"}, Description: "按作业状态筛选"},
+				"limit":   {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			classID := strArg(args, "classId")
+			if execCtx.User.Role == "student" {
+				if classID != "" {
+					return AssertStudentEnrolledInClass(ctx, execCtx, classID, execCtx.User.ID)
+				}
+				return nil
+			}
+			if classID == "" {
+				return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "classId is required for teacher or admin assignment queries")
+			}
+			return AssertCanReadClass(ctx, execCtx, classID)
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			classID := strArg(args, "classId")
+			statusFilter := strArg(args, "status")
+			limit := intArg(args, "limit", execCtx.MaxListItems)
+			if limit > execCtx.MaxListItems {
+				limit = execCtx.MaxListItems
+			}
+
+			if execCtx.User.Role == "student" {
+				list, err := execCtx.Services.AssignmentSvc.ListStudentAssignments(ctx, execCtx.User)
+				if err != nil {
+					return ToolHandlerResult{}, err
+				}
+				filtered := make([]map[string]any, 0, len(list))
+				for _, a := range list {
+					if classID != "" && mapStr(a, "classId") != classID {
+						continue
+					}
+					if statusFilter != "" && mapStr(a, "status") != statusFilter {
+						continue
+					}
+					filtered = append(filtered, a)
+				}
+				mapped := make([]ResultCardItem, 0, len(filtered))
+				for _, a := range filtered {
+					mapped = append(mapped, ResultCardItem{
+						ID:       mapStr(a, "id"),
+						Title:    mapStr(a, "titleZh"),
+						Subtitle: fmt.Sprintf("截止 %s · 状态 %s", mapStr(a, "dueAt"), mapStr(a, "submissionStatus")),
+						Badge:    mapStr(a, "assignmentType"),
+						Meta:     map[string]any{"classId": a["classId"], "maxScore": a["maxScore"], "score": a["score"]},
+					})
+				}
+				items, total, truncated := TruncateItems(mapped, limit)
+				tCopy := total
+				var sliceData []map[string]any
+				if len(filtered) > limit {
+					sliceData = filtered[:limit]
+				} else {
+					sliceData = filtered
+				}
+				suffix := ""
+				if truncated {
+					suffix = fmt.Sprintf("（已展示前 %d 项）", len(items))
+				}
+				return ToolHandlerResult{
+					CardType: "assignment",
+					Title:    "我的作业列表",
+					Summary:  fmt.Sprintf("共找到 %d 项作业%s。", total, suffix),
+					Metrics: []ResultCardMetric{
+						{Label: "作业总数", Value: total},
+						{Label: "当前展示", Value: len(items)},
+					},
+					Items:      items,
+					TotalCount: &tCopy,
+					Truncated:  truncated,
+					Data:       map[string]any{"assignments": sliceData, "totalCount": total},
+				}, nil
+			}
+
+			list, err := execCtx.Services.AssignmentSvc.ListClassAssignments(ctx, execCtx.User, classID)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			filtered := make([]map[string]any, 0, len(list))
+			for _, a := range list {
+				if statusFilter != "" && mapStr(a, "status") != statusFilter {
+					continue
+				}
+				filtered = append(filtered, a)
+			}
+			mapped := make([]ResultCardItem, 0, len(filtered))
+			for _, a := range filtered {
+				mapped = append(mapped, ResultCardItem{
+					ID:       mapStr(a, "id"),
+					Title:    mapStr(a, "titleZh"),
+					Subtitle: fmt.Sprintf("截止 %s · 满分 %v", mapStr(a, "dueAt"), a["maxScore"]),
+					Badge:    mapStr(a, "status"),
+					Meta:     map[string]any{"classId": a["classId"], "assignmentType": a["assignmentType"], "submittedCount": a["submittedCount"]},
+				})
+			}
+			items, total, truncated := TruncateItems(mapped, limit)
+			tCopy := total
+			var sliceData []map[string]any
+			if len(filtered) > limit {
+				sliceData = filtered[:limit]
+			} else {
+				sliceData = filtered
+			}
+			suffix := ""
+			if truncated {
+				suffix = fmt.Sprintf("（已展示前 %d 项）", len(items))
+			}
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    "班级作业列表",
+				Summary:  fmt.Sprintf("班级 %s 共有 %d 项作业%s。", classID, total, suffix),
+				Metrics: []ResultCardMetric{
+					{Label: "作业总数", Value: total},
+					{Label: "当前展示", Value: len(items)},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				Data:       map[string]any{"assignments": sliceData, "totalCount": total},
+			}, nil
+		},
+	}
+}
+
+func createClassAssignmentTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "create_class_assignment",
+		Description:  "为一个或多个自己任教的班级布置新作业或随堂测验。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"classId", "titleZh", "dueAt"},
+			Properties: map[string]*JSONSchema{
+				"classId":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "主班级 ID"},
+				"targetClassIds":   {Type: "array", MaxItems: IntPtr(10), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)}, Description: "可选，同时布置给其他自己任教的班级 ID"},
+				"titleZh":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "作业中文标题"},
+				"titleEn":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "作业英文标题"},
+				"descriptionZh":    {Type: "string", MaxLength: IntPtr(2000), Description: "作业要求说明（中文）"},
+				"descriptionEn":    {Type: "string", MaxLength: IntPtr(2000), Description: "作业要求说明（英文）"},
+				"dueAt":            {Type: "string", MinLength: IntPtr(8), MaxLength: IntPtr(40), Description: "截止时间（ISO 字符串）"},
+				"publishAt":        {Type: "string", MinLength: IntPtr(8), MaxLength: IntPtr(40), Description: "可选定时发布时间"},
+				"assignmentType":   {Type: "string", Enum: []any{"homework", "quiz"}},
+				"status":           {Type: "string", Enum: []any{"draft", "published", "closed"}},
+				"maxScore":         {Type: "number", Minimum: Float64Ptr(1), Maximum: Float64Ptr(1000)},
+				"timeLimitMinutes": {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(300)},
+				"knowledgePoints":  {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(80)}},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			seen := map[string]bool{}
+			cids := append([]string{strArg(args, "classId")}, strSliceArg(args, "targetClassIds")...)
+			for _, cid := range cids {
+				if cid == "" || seen[cid] {
+					continue
+				}
+				seen[cid] = true
+				if err := AssertTeacherOwnsClass(ctx, execCtx, cid); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			classID := strArg(args, "classId")
+			asgType := strArg(args, "assignmentType")
+			if asgType == "" {
+				asgType = "homework"
+			}
+			status := strArg(args, "status")
+			if status == "" {
+				status = "published"
+			}
+			maxScore := intArg(args, "maxScore", 100)
+			var pubAt *string
+			if p := strArg(args, "publishAt"); p != "" {
+				pubAt = &p
+			}
+			var timeLimit *int
+			if tl, ok := floatArg(args, "timeLimitMinutes"); ok && tl > 0 {
+				v := int(tl)
+				timeLimit = &v
+			}
+
+			primary, all, err := execCtx.Services.AssignmentSvc.CreateClassAssignment(ctx, execCtx.User, classID, service.CreateAssignmentInput{
+				TitleZh:          strArg(args, "titleZh"),
+				TitleEn:          strArg(args, "titleEn"),
+				DescriptionZh:    strArg(args, "descriptionZh"),
+				DescriptionEn:    strArg(args, "descriptionEn"),
+				DueAt:            strArg(args, "dueAt"),
+				PublishAt:        pubAt,
+				AssignmentType:   asgType,
+				Status:           status,
+				MaxScore:         maxScore,
+				TimeLimitMinutes: timeLimit,
+				KnowledgePoints:  strSliceArg(args, "knowledgePoints"),
+				TargetClassIDs:   strSliceArg(args, "targetClassIds"),
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			if len(all) == 0 && primary != nil {
+				all = []map[string]any{primary}
+			}
+			items := make([]ResultCardItem, 0, len(all))
+			for _, a := range all {
+				items = append(items, ResultCardItem{
+					ID:       mapStr(a, "id"),
+					Title:    mapStr(a, "titleZh"),
+					Subtitle: fmt.Sprintf("班级 %s · 截止 %s", mapStr(a, "classId"), mapStr(a, "dueAt")),
+					Badge:    mapStr(a, "status"),
+					Meta:     map[string]any{"maxScore": a["maxScore"], "assignmentType": a["assignmentType"]},
+				})
+			}
+			titleZh := strArg(args, "titleZh")
+			if len(all) > 0 && mapStr(all[0], "titleZh") != "" {
+				titleZh = mapStr(all[0], "titleZh")
+			}
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    fmt.Sprintf("作业已布置：%s", titleZh),
+				Summary:  fmt.Sprintf("已为 %d 个班级创建作业，截止时间 %s。", len(all), strArg(args, "dueAt")),
+				Metrics: []ResultCardMetric{
+					{Label: "覆盖班级数", Value: len(all), Tone: "success"},
+					{Label: "满分", Value: maxScore},
+					{Label: "状态", Value: status},
+				},
+				Items: items,
+				Data:  map[string]any{"assignments": all},
+			}, nil
+		},
+	}
+}
+
+func gradeAssignmentSubmissionTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "grade_assignment_submission",
+		Description:  "对学生作业提交进行打分批改（grade）或打回订正（return）。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"submissionId"},
+			Properties: map[string]*JSONSchema{
+				"submissionId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业提交记录 ID"},
+				"action":       {Type: "string", Enum: []any{"grade", "return"}, Description: "操作类型：grade（评分）或 return（打回订正），默认 grade"},
+				"score":        {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(1000), Description: "评分分数（action=grade 时必填）"},
+				"feedback":     {Type: "string", MaxLength: IntPtr(2000), Description: "评语或批改反馈"},
+				"reason":       {Type: "string", MaxLength: IntPtr(500), Description: "打回原因（action=return 时使用）"},
+				"rubricScores": {
+					Type:     "array",
+					MaxItems: IntPtr(20),
+					Items: &JSONSchema{
+						Type:                 "object",
+						AdditionalProperties: BoolPtr(false),
+						Required:             []string{"criterion", "maxPoints", "score"},
+						Properties: map[string]*JSONSchema{
+							"criterion": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120)},
+							"maxPoints": {Type: "number", Minimum: Float64Ptr(1), Maximum: Float64Ptr(1000)},
+							"score":     {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(1000)},
+							"comment":   {Type: "string", MaxLength: IntPtr(300)},
+						},
+					},
+				},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			action := strArg(args, "action")
+			if action == "" {
+				action = "grade"
+			}
+			if action == "grade" {
+				if _, ok := floatArg(args, "score"); !ok {
+					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "score is required when action is 'grade'")
+				}
+			} else if action == "return" {
+				if strArg(args, "reason") == "" && strArg(args, "feedback") == "" {
+					return NewGuardError(http.StatusBadRequest, "VALIDATION_ERROR", "reason or feedback is required when action is 'return'")
+				}
+			}
+			if execCtx.Services == nil || execCtx.Services.Pool == nil {
+				return nil
+			}
+			subID := strArg(args, "submissionId")
+			var classID, schoolID string
+			err := execCtx.Services.Pool.QueryRow(ctx, `
+				SELECT a.class_id, gc.school_id
+				FROM submissions s
+				JOIN assignments a ON a.id = s.assignment_id
+				JOIN grades_classes gc ON gc.id = a.class_id
+				WHERE s.id = $1 LIMIT 1`, subID).Scan(&classID, &schoolID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Submission %q was not found`, subID))
+				}
+				return err
+			}
+			if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`submission %q`, subID)); err != nil {
+				return err
+			}
+			return AssertTeacherOwnsClass(ctx, execCtx, classID)
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			action := strArg(args, "action")
+			if action == "" {
+				action = "grade"
+			}
+			subID := strArg(args, "submissionId")
+
+			if action == "return" {
+				reason := strArg(args, "reason")
+				if reason == "" {
+					reason = strArg(args, "feedback")
+				}
+				updated, err := execCtx.Services.AssignmentSvc.ReturnSubmission(ctx, execCtx.User, subID, reason)
+				if err != nil {
+					return ToolHandlerResult{}, err
+				}
+				stuName := mapStr(updated, "studentName")
+				if stuName == "" {
+					stuName = subID
+				}
+				return ToolHandlerResult{
+					CardType: "grading",
+					Title:    fmt.Sprintf("已打回订正：%s", stuName),
+					Summary:  fmt.Sprintf("提交 %s 已标记为待订正，原因：%s。", subID, reason),
+					Metrics: []ResultCardMetric{
+						{Label: "状态", Value: mapStr(updated, "status"), Tone: "warning"},
+						{Label: "订正次数", Value: mapInt(updated, "revisionCount")},
+					},
+					Items: []ResultCardItem{{
+						ID:       subID,
+						Title:    stuName,
+						Subtitle: reason,
+						Badge:    mapStr(updated, "status"),
+					}},
+					Data: updated,
+				}, nil
+			}
+
+			score, _ := floatArg(args, "score")
+			var rubrics []map[string]any
+			if rawRubrics, ok := toAnySlice(args["rubricScores"]); ok {
+				for _, r := range rawRubrics {
+					if m, ok := r.(map[string]any); ok {
+						rubrics = append(rubrics, m)
+					}
+				}
+			}
+			updated, err := execCtx.Services.AssignmentSvc.GradeSubmission(ctx, execCtx.User, subID, service.GradeSubmissionInput{
+				Score:        score,
+				Feedback:     strArg(args, "feedback"),
+				RubricScores: rubrics,
+			})
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			stuName := mapStr(updated, "studentName")
+			if stuName == "" {
+				stuName = subID
+			}
+			fb := mapStr(updated, "feedback")
+			fbText := ""
+			if fb != "" {
+				fbText = "，评语：" + fb
+			}
+			return ToolHandlerResult{
+				CardType: "grading",
+				Title:    fmt.Sprintf("作业批改完成：%s", stuName),
+				Summary:  fmt.Sprintf("已为 %s 的提交评分 %v 分%s。", stuName, score, fbText),
+				Metrics: []ResultCardMetric{
+					{Label: "得分", Value: score, Tone: "success"},
+					{Label: "状态", Value: mapStr(updated, "status")},
+				},
+				Items: []ResultCardItem{{
+					ID:       subID,
+					Title:    stuName,
+					Subtitle: fb,
+					Badge:    fmt.Sprintf("%v 分", score),
+				}},
+				Data: updated,
+			}, nil
+		},
+	}
+}
+
+func remindMissingSubmissionsTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "remind_missing_submissions",
+		Description:  "针对指定作业，向尚未提交的学生和家长发送催交提醒。",
+		Category:     CategoryAssignmentGrading,
+		AllowedRoles: []string{"teacher", "admin"},
+		RiskLevel:    RiskWrite,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: BoolPtr(false),
+			Required:             []string{"assignmentId"},
+			Properties: map[string]*JSONSchema{
+				"assignmentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业 ID"},
+				"studentIds":   {Type: "array", MaxItems: IntPtr(50), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)}, Description: "可选，仅催交指定的学生 ID 列表"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if execCtx.Services == nil || execCtx.Services.Pool == nil {
+				return nil
+			}
+			asgID := strArg(args, "assignmentId")
+			var classID, schoolID string
+			err := execCtx.Services.Pool.QueryRow(ctx, `
+				SELECT a.class_id, gc.school_id
+				FROM assignments a
+				JOIN grades_classes gc ON gc.id = a.class_id
+				WHERE a.id = $1 LIMIT 1`, asgID).Scan(&classID, &schoolID)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Assignment %q was not found`, asgID))
+				}
+				return err
+			}
+			if err := AssertSameSchool(execCtx.User, schoolID, fmt.Sprintf(`assignment %q`, asgID)); err != nil {
+				return err
+			}
+			return AssertTeacherOwnsClass(ctx, execCtx, classID)
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			res, err := execCtx.Services.AssignmentSvc.RemindMissingStudents(ctx, execCtx.User, strArg(args, "assignmentId"), strSliceArg(args, "studentIds"))
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			reminded := mapInt(res, "remindedStudents")
+			parents := mapInt(res, "notifiedParents")
+			skipped := mapInt(res, "alreadyRemindedCount")
+			return ToolHandlerResult{
+				CardType: "assignment",
+				Title:    "未交作业催交完成",
+				Summary:  fmt.Sprintf("已催交 %d 名未交学生，通知 %d 位家长，跳过已提醒 %d 人。", reminded, parents, skipped),
+				Metrics: []ResultCardMetric{
+					{Label: "催交学生数", Value: reminded, Tone: "success"},
+					{Label: "通知家长数", Value: parents},
+					{Label: "已提醒跳过", Value: skipped},
+				},
+				Data: res,
+			}, nil
+		},
+	}
+}

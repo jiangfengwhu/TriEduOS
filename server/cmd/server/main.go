@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
@@ -54,11 +55,15 @@ func main() {
 	sessionStore := auth.NewPostgresSessionStore(pool)
 	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
 
+	var agentRuntime *agent.RuntimeService
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
 		Storage:       localStore,
 		Authenticator: authenticator,
+		OnAgentRuntimeReady: func(rt *agent.RuntimeService) {
+			agentRuntime = rt
+		},
 	})
 
 	srv := &http.Server{
@@ -85,5 +90,10 @@ func main() {
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown failed: %v", err)
+	}
+	if agentRuntime != nil {
+		if err := agentRuntime.Shutdown(shutdownCtx); err != nil {
+			log.Printf("agent runtime graceful shutdown failed: %v", err)
+		}
 	}
 }

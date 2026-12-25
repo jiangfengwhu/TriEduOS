@@ -1,0 +1,228 @@
+package agent
+
+import (
+	"context"
+	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+func TestNewDefaultToolRegistry_HasAll19Tools(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	all := reg.ListAll()
+	expected := []string{
+		"get_timetable",
+		"publish_announcement",
+		"remind_unread_parents",
+		"list_class_assignments",
+		"create_class_assignment",
+		"grade_assignment_submission",
+		"remind_missing_submissions",
+		"record_class_attendance",
+		"review_leave_request",
+		"create_parent_leave_request",
+		"get_student_learning_hub",
+		"list_due_mistakes",
+		"schedule_mistake_review",
+		"get_child_companion_overview",
+		"send_home_school_message",
+		"list_and_ack_notifications",
+		"query_student_knowledge_graph",
+		"search_textbook_curriculum",
+		"search_courseware_documents",
+	}
+
+	if len(all) != 19 {
+		t.Fatalf("expected 19 registered tools, got %d", len(all))
+	}
+	for _, name := range expected {
+		if reg.Get(name) == nil {
+			t.Fatalf("expected tool %q to be registered in default registry", name)
+		}
+	}
+}
+
+func TestValidateJSONSchema(t *testing.T) {
+	schema := JSONSchema{
+		Type:                 "object",
+		AdditionalProperties: BoolPtr(false),
+		Required:             []string{"title", "score", "tags"},
+		Properties: map[string]*JSONSchema{
+			"title": {
+				Type:      "string",
+				MinLength: IntPtr(2),
+				MaxLength: IntPtr(20),
+			},
+			"score": {
+				Type:    "number",
+				Minimum: Float64Ptr(0),
+				Maximum: Float64Ptr(100),
+			},
+			"priority": {
+				Type: "string",
+				Enum: []any{"normal", "urgent"},
+			},
+			"date": {
+				Type:    "string",
+				Pattern: `^\d{4}-\d{2}-\d{2}$`,
+			},
+			"tags": {
+				Type:     "array",
+				MinItems: IntPtr(1),
+				MaxItems: IntPtr(3),
+				Items: &JSONSchema{
+					Type:      "string",
+					MinLength: IntPtr(1),
+				},
+			},
+		},
+	}
+
+	okRes := ValidateJSONSchema(schema, map[string]any{
+		"title":    "期中通知",
+		"score":    95.5,
+		"priority": "urgent",
+		"date":     "2026-04-20",
+		"tags":     []any{"math"},
+	})
+	if !okRes.OK {
+		t.Fatalf("expected valid payload to pass, got errors: %+v", okRes.Errors)
+	}
+
+	badRes := ValidateJSONSchema(schema, map[string]any{
+		"title":    "a",
+		"score":    120,
+		"priority": "invalid",
+		"date":     "2026/04/20",
+		"tags":     []any{},
+		"extraKey": true,
+	})
+	if badRes.OK {
+		t.Fatalf("expected invalid payload to fail schema validation")
+	}
+	if len(badRes.Errors) < 5 {
+		t.Fatalf("expected multiple validation issues, got %d: %+v", len(badRes.Errors), badRes.Errors)
+	}
+}
+
+func TestRBAC_VisibilityAndExecutionGuard(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	student := &auth.AuthUser{ID: "stu-1", Role: "student", SchoolID: "sch-1", DisplayName: "小明"}
+
+	studentTools := reg.ListToolsForUser(student)
+	for _, tool := range studentTools {
+		if tool.Name == "publish_announcement" || tool.Name == "grade_assignment_submission" || tool.Name == "create_class_assignment" {
+			t.Fatalf("student must not see teacher-only tool %q", tool.Name)
+		}
+	}
+
+	res := reg.Execute(context.Background(), "publish_announcement", map[string]any{
+		"titleZh": "越权公告",
+		"bodyZh":  "测试越权调用",
+	}, ToolExecuteOptions{
+		User: student,
+	})
+	if res.OK || res.Status != "error" || res.Audit.ErrorCode != "FORBIDDEN" {
+		t.Fatalf("expected FORBIDDEN for student calling publish_announcement, got: %+v", res)
+	}
+}
+
+func TestHITLPolicy_DynamicRiskAndEditableWhitelist(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+
+	// 1. Read tool auto-executes
+	readPolicy := EvaluateHitlPolicy(reg.Get("get_timetable"), map[string]any{})
+	if readPolicy.RequiresConfirmation || readPolicy.EffectiveRiskLevel != RiskRead {
+		t.Fatalf("expected get_timetable to auto-execute, got %+v", readPolicy)
+	}
+
+	// 2. list_and_ack_notifications split: list -> read, ackNotificationId/markAllRead -> write
+	notifTool := reg.Get("list_and_ack_notifications")
+	listPolicy := EvaluateHitlPolicy(notifTool, map[string]any{"unreadOnly": true})
+	if listPolicy.RequiresConfirmation || listPolicy.EffectiveRiskLevel != RiskRead {
+		t.Fatalf("expected list_and_ack_notifications(list) to be read/auto, got %+v", listPolicy)
+	}
+	ackPolicy := EvaluateHitlPolicy(notifTool, map[string]any{"ackNotificationId": "n-1"})
+	if !ackPolicy.RequiresConfirmation || ackPolicy.EffectiveRiskLevel != RiskWrite {
+		t.Fatalf("expected list_and_ack_notifications(ackNotificationId) to require confirmation, got %+v", ackPolicy)
+	}
+
+	// 3. publish_announcement: with classId -> write, without classId (school-wide) -> high_risk
+	pubTool := reg.Get("publish_announcement")
+	classPolicy := EvaluateHitlPolicy(pubTool, map[string]any{"classId": "c-1", "titleZh": "t", "bodyZh": "c"})
+	if !classPolicy.RequiresConfirmation || classPolicy.EffectiveRiskLevel != RiskWrite {
+		t.Fatalf("expected class announcement to be write+confirm, got %+v", classPolicy)
+	}
+	schoolPolicy := EvaluateHitlPolicy(pubTool, map[string]any{"titleZh": "t", "bodyZh": "c"})
+	if !schoolPolicy.RequiresConfirmation || schoolPolicy.EffectiveRiskLevel != RiskHighRisk {
+		t.Fatalf("expected school announcement to elevate to high_risk, got %+v", schoolPolicy)
+	}
+
+	// 4. Editable field whitelist enforcement
+	editableFields := BuildEditableFields(pubTool)
+	okMerge := ValidateAndMergeEditedParams(
+		map[string]any{"classId": "c-1", "titleZh": "原标题", "bodyZh": "原内容"},
+		map[string]any{"titleZh": "新标题", "priority": "urgent"},
+		editableFields,
+	)
+	if !okMerge.OK {
+		t.Fatalf("expected whitelisted edits to succeed, got: %+v", okMerge)
+	}
+	if okMerge.MergedParams["titleZh"] != "新标题" || okMerge.MergedParams["priority"] != "urgent" {
+		t.Fatalf("unexpected merged params: %+v", okMerge.MergedParams)
+	}
+
+	badMerge := ValidateAndMergeEditedParams(
+		map[string]any{"classId": "c-1", "titleZh": "原标题", "bodyZh": "原内容"},
+		map[string]any{"nonEditableField": "hack"},
+		editableFields,
+	)
+	if badMerge.OK || len(badMerge.DisallowedFields) == 0 {
+		t.Fatalf("expected non-editable field to be rejected, got: %+v", badMerge)
+	}
+}
+
+func TestToolRegistry_ExecuteConfirmationGate(t *testing.T) {
+	executed := false
+	reg := NewToolRegistry()
+	reg.Register(&ToolDefinition{
+		Name:                 "demo_high_risk",
+		Description:          "Demo high risk tool",
+		Category:             CategoryTimetableAnnouncement,
+		AllowedRoles:         []string{"teacher"},
+		RiskLevel:            RiskHighRisk,
+		RequiresConfirmation: true,
+		InputSchema: JSONSchema{
+			Type:     "object",
+			Required: []string{"title"},
+			Properties: map[string]*JSONSchema{
+				"title": {Type: "string", MinLength: IntPtr(1)},
+			},
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			executed = true
+			return ToolHandlerResult{
+				CardType: "announcement",
+				Title:    "已执行",
+				Summary:  "执行成功",
+			}, nil
+		},
+	})
+
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1", DisplayName: "张老师"}
+	pendingRes := reg.Execute(context.Background(), "demo_high_risk", map[string]any{"title": "重要通知"}, ToolExecuteOptions{
+		User:      teacher,
+		Confirmed: false,
+	})
+	if pendingRes.Status != "pending_confirmation" || executed {
+		t.Fatalf("expected pending_confirmation without executing handler, got status=%s executed=%v", pendingRes.Status, executed)
+	}
+
+	okRes := reg.Execute(context.Background(), "demo_high_risk", map[string]any{"title": "重要通知"}, ToolExecuteOptions{
+		User:      teacher,
+		Confirmed: true,
+	})
+	if !okRes.OK || okRes.Status != "ok" || !executed {
+		t.Fatalf("expected confirmed execution to succeed, got %+v executed=%v", okRes, executed)
+	}
+}
