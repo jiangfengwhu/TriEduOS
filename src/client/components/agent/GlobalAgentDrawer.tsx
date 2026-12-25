@@ -95,6 +95,7 @@ export function GlobalAgentDrawer({
     openAISettings,
     confirmAction,
     cancelAction,
+    executeCardAction,
     clearRestoredNotice,
     clearError,
     detachContextKey,
@@ -204,12 +205,17 @@ export function GlobalAgentDrawer({
   // Scroll target HITL action or run into view when deep-linked from notification
   useEffect(() => {
     if (!drawerOpen) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior: ScrollBehavior = prefersReducedMotion ? "auto" : "smooth";
     if (focusedActionId) {
       const target = document.getElementById(`agent-hitl-card-${focusedActionId}`);
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      target?.scrollIntoView({ behavior, block: "center" });
     } else if (focusedRunId) {
       const target = document.getElementById(`agent-run-${focusedRunId}`);
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
+      target?.scrollIntoView({ behavior, block: "center" });
     }
   }, [drawerOpen, focusedActionId, focusedRunId, runs.length, pendingActions.length]);
 
@@ -239,7 +245,11 @@ export function GlobalAgentDrawer({
         : t.ai.chatPlaceholderParent;
 
   const handleSubmit = () => {
-    void sendMessage().then(() => scrollToBottom("smooth"));
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    void sendMessage().then(() => scrollToBottom(prefersReducedMotion ? "auto" : "smooth"));
   };
 
   return (
@@ -612,7 +622,11 @@ export function GlobalAgentDrawer({
 
                             {/* Structured Result Cards */}
                             {run.resultCards && run.resultCards.length > 0 && (
-                              <AgentResultCardView cards={run.resultCards} />
+                              <AgentResultCardView
+                                cards={run.resultCards}
+                                onAction={executeCardAction}
+                                onFollowUp={(prompt) => void sendMessage(prompt)}
+                              />
                             )}
 
                             {/* Final Assistant Output or Live Streaming Draft */}

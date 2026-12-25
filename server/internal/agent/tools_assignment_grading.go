@@ -767,10 +767,31 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 				"<60":   bandLow,
 			}
 
+			uiArtifact := BuildGradebookDistributionPayload(
+				classID,
+				className,
+				totalStudents,
+				len(scores),
+				avgVal,
+				medianVal,
+				passRate,
+				overallCompletion,
+				warningThreshold,
+				band90,
+				band80,
+				band60,
+				bandLow,
+				atRiskData,
+				gb["weakPoints"],
+			)
+
 			return ToolHandlerResult{
-				CardType: "gradebook_analytics",
-				Title:    fmt.Sprintf("%s 成绩分析", className),
-				Summary:  fmt.Sprintf("%s 共 %d 名学生（已评 %d 人）：平均分 %.1f%%，中位数 %.1f%%，及格率 %.1f%%，低于 %.0f 分预警学生 %d 人。", className, totalStudents, len(scores), avgVal, medianVal, passRate, warningThreshold, totalRisk),
+				SchemaVersion: uiArtifact.SchemaVersion,
+				CardType:      "gradebook_analytics",
+				UIComponent:   uiArtifact.UIComponent,
+				UIPayload:     uiArtifact.UIPayload,
+				Title:         fmt.Sprintf("%s 成绩分析", className),
+				Summary:       fmt.Sprintf("%s 共 %d 名学生（已评 %d 人）：平均分 %.1f%%，中位数 %.1f%%，及格率 %.1f%%，低于 %.0f 分预警学生 %d 人。", className, totalStudents, len(scores), avgVal, medianVal, passRate, warningThreshold, totalRisk),
 				Metrics: []ResultCardMetric{
 					{Label: "班级均分", Value: avgVal, Unit: "%"},
 					{Label: "中位数", Value: medianVal, Unit: "%"},
@@ -778,9 +799,11 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 					{Label: "预警学生", Value: totalRisk, Unit: "人", Tone: riskTone},
 					{Label: "作业完成率", Value: overallCompletion, Unit: "%"},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArtifact.Actions,
+				FollowUpChips: uiArtifact.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"classId":          classID,
 					"className":        className,

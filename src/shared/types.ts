@@ -2430,6 +2430,70 @@ export interface AgentSessionItem {
   updatedAt: string;
 }
 
+export interface AgentResultCardMetric {
+  label: string;
+  value: unknown;
+  unit?: string;
+  tone?: "default" | "info" | "success" | "warning" | "danger" | string;
+}
+
+export interface AgentResultCardItem {
+  id?: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  meta?: Record<string, unknown>;
+}
+
+export type AgentResultCardActionKind =
+  | "confirm"
+  | "cancel"
+  | "navigate"
+  | "invoke_tool"
+  | "prompt"
+  | "prefill_form";
+
+export interface AgentResultCardAction {
+  id: string;
+  label: string;
+  kind: AgentResultCardActionKind | string;
+  variant?: "primary" | "secondary" | "danger" | string;
+  disabled?: boolean;
+  payload?: Record<string, unknown>;
+}
+
+export interface AgentResultCardFollowUpChip {
+  id?: string;
+  label: string;
+  prompt: string;
+}
+
+export interface AgentResultCard {
+  cardId?: string;
+  schemaVersion?: string;
+  cardType?: string;
+  type?: string;
+  uiComponent?: string;
+  uiPayload?: Record<string, unknown>;
+  title?: string;
+  name?: string;
+  summary?: string;
+  description?: string;
+  status?: "ok" | "pending_confirmation" | "error" | string;
+  riskLevel?: "read" | "write" | "high_risk" | string;
+  metrics?: AgentResultCardMetric[] | Record<string, unknown>;
+  items?: (AgentResultCardItem | string | Record<string, unknown>)[];
+  actions?: AgentResultCardAction[];
+  followUpChips?: AgentResultCardFollowUpChip[];
+  totalCount?: number;
+  truncated?: boolean;
+  confirmationToken?: string;
+  errorCode?: string;
+  auditId?: string;
+  data?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
 export interface AgentRunItem {
   id: string;
   sessionId: string;
@@ -2443,7 +2507,7 @@ export interface AgentRunItem {
   locale: Locale;
   inputMessage: string;
   finalOutput: string;
-  resultCards: Record<string, unknown>[];
+  resultCards: AgentResultCard[];
   errorCode: string | null;
   errorMessage: string | null;
   lastSeq: number;

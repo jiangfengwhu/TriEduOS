@@ -1066,14 +1066,17 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			editableBytes, _ := json.Marshal(policy.EditableFields)
 
 			confirmCard := ResultCard{
-				CardType:  "confirmation",
-				Title:     preview.Title,
-				Summary:   preview.Summary,
-				Status:    "pending_confirmation",
-				RiskLevel: policy.EffectiveRiskLevel,
-				Metrics:   preview.Metrics,
-				Items:     preview.Items,
-				AuditID:   CreateAuditID(),
+				CardID:        "card_confirm_" + actionID,
+				SchemaVersion: DefaultResultCardSchemaVersion,
+				CardType:      "confirmation",
+				UIComponent:   "confirmation",
+				Title:         preview.Title,
+				Summary:       preview.Summary,
+				Status:        "pending_confirmation",
+				RiskLevel:     policy.EffectiveRiskLevel,
+				Metrics:       preview.Metrics,
+				Items:         preview.Items,
+				AuditID:       CreateAuditID(),
 				Actions: []ResultCardAction{
 					{
 						ID:    "confirm",
