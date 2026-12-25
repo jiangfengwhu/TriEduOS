@@ -65,7 +65,10 @@ import {
   insertTextAtCursor,
   normalizeMathFormulaLocale,
   resolveGradedReadOnlyDisplay,
+  unwrapInlineLatexFormula,
+  wrapInlineLatexFormula,
 } from "../stem/stemWorkbenchUtils";
+import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const LazyStemWorkbenchDrawer = lazy(() => import("../stem/StemWorkbenchDrawer"));
 
@@ -91,15 +94,11 @@ interface StudentAssignmentsPanelProps {
   initialAssignmentId?: string | null;
   onConsumeInitialAssignment?: () => void;
   onRefresh: () => Promise<void>;
-  onStartTutor: (opts: {
-    subject?: string;
-    assignmentId?: string;
-    textbookId?: string;
-    chapterId?: string;
-  }) => void;
+  onStartTutor: (opts: TutorLaunchContext) => void;
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded";
+type AutoSubmitPhase = "idle" | "submitting" | "failed" | "submitted";
 
 function draftStorageKey(userId: string, assignmentId: string): string {
   return `triedu:draft:${userId}:${assignmentId}`;
@@ -133,8 +132,16 @@ export function StudentAssignmentsPanel({
   const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const [startingQuiz, setStartingQuiz] = useState(false);
-  const [autoSubmitFailedId, setAutoSubmitFailedId] = useState<string | null>(null);
-  const autoSubmittedRef = useRef<Record<string, boolean>>({});
+  const [autoSubmitPhaseMap, setAutoSubmitPhaseMap] = useState<Record<string, AutoSubmitPhase>>(
+    {},
+  );
+  const autoSubmitPhaseRef = useRef<Record<string, AutoSubmitPhase>>({});
+  const setAutoSubmitPhase = useCallback((assignmentId: string, phase: AutoSubmitPhase) => {
+    autoSubmitPhaseRef.current[assignmentId] = phase;
+    setAutoSubmitPhaseMap((prev) =>
+      prev[assignmentId] === phase ? prev : { ...prev, [assignmentId]: phase },
+    );
+  }, []);
   const submittingRef = useRef(false);
 
   // Session-level original answer snapshots for returned assignments
@@ -218,7 +225,6 @@ export function StudentAssignmentsPanel({
         start: hydrated.answerText.length,
         end: hydrated.answerText.length,
       };
-      setAutoSubmitFailedId((prev) => (prev === asg.id ? prev : null));
       setNotice(null);
       setError(null);
 
@@ -412,6 +418,7 @@ export function StudentAssignmentsPanel({
   async function selectAssignment(asg: StudentAssignmentDetail) {
     if (asg.id === selectedId) return;
     if (isDirty) {
+      flushLocalDraftNow();
       const ok = await confirm({
         title: t.student.unsavedDraftTitle,
         description: t.student.unsavedDraftDesc,
@@ -424,6 +431,7 @@ export function StudentAssignmentsPanel({
   async function handleFilterChange(nextFilter: StatusFilter) {
     if (nextFilter === filter) return;
     if (isDirty) {
+      flushLocalDraftNow();
       const ok = await confirm({
         title: t.student.unsavedDraftTitle,
         description: t.student.unsavedDraftDesc,
@@ -482,7 +490,7 @@ export function StudentAssignmentsPanel({
   }
 
   async function handleSubmit() {
-    if (!effectiveSelected || submitting || submittingRef.current) return;
+    if (!effectiveSelected || submitting || submittingRef.current || quizLockedBeforeStart) return;
     setNotice(null);
     setError(null);
 
@@ -522,7 +530,7 @@ export function StudentAssignmentsPanel({
 
     const flaggedList = Object.keys(flaggedIds).filter((k) => flaggedIds[k]);
     submittingRef.current = true;
-    autoSubmittedRef.current[effectiveSelected.id] = true;
+    setAutoSubmitPhase(effectiveSelected.id, "submitting");
     setSubmitting(true);
     try {
       await submitStudentAssignment(effectiveSelected.id, {
@@ -535,11 +543,11 @@ export function StudentAssignmentsPanel({
       });
       clearLocalDraft(effectiveSelected.id);
       setAttachmentTouched(false);
-      setAutoSubmitFailedId(null);
+      setAutoSubmitPhase(effectiveSelected.id, "submitted");
       setNotice(t.student.submitSuccess);
       await onRefresh();
     } catch (err) {
-      autoSubmittedRef.current[effectiveSelected.id] = false;
+      setAutoSubmitPhase(effectiveSelected.id, isTimedQuiz && remainingSec === 0 ? "failed" : "idle");
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       submittingRef.current = false;
@@ -593,8 +601,15 @@ export function StudentAssignmentsPanel({
   const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
 
   const executeAutoSubmit = useCallback(
-    async (assignmentId: string) => {
+    async (assignmentId: string, options?: { manualRetry?: boolean }) => {
       if (submittingRef.current) return;
+      const currentPhase = autoSubmitPhaseRef.current[assignmentId] ?? "idle";
+      if (options?.manualRetry) {
+        if (currentPhase !== "failed" && currentPhase !== "idle") return;
+      } else if (currentPhase !== "idle") {
+        return;
+      }
+
       const state = latestSubmissionStateRef.current;
       const target = state.effectiveSelected;
       if (!target || target.id !== assignmentId) return;
@@ -603,11 +618,12 @@ export function StudentAssignmentsPanel({
         target.submissionStatus === "submitted" ||
         target.submissionStatus === "late"
       ) {
+        setAutoSubmitPhase(assignmentId, "submitted");
         return;
       }
 
       submittingRef.current = true;
-      autoSubmittedRef.current[assignmentId] = true;
+      setAutoSubmitPhase(assignmentId, "submitting");
       setSubmitting(true);
       setError(null);
       try {
@@ -623,7 +639,7 @@ export function StudentAssignmentsPanel({
         await submitStudentAssignment(assignmentId, payload);
         clearLocalDraft(assignmentId);
         setAttachmentTouched(false);
-        setAutoSubmitFailedId(null);
+        setAutoSubmitPhase(assignmentId, "submitted");
         setNotice(
           locale === "en"
             ? "Time expired — quiz auto-submitted."
@@ -632,11 +648,11 @@ export function StudentAssignmentsPanel({
         await onRefresh();
       } catch (err) {
         if (isNonRetryableAutoSubmitError(err)) {
-          setAutoSubmitFailedId(null);
+          setAutoSubmitPhase(assignmentId, "submitted");
           await onRefresh();
         } else {
-          autoSubmittedRef.current[assignmentId] = false;
-          setAutoSubmitFailedId(assignmentId);
+          // Stay in explicit "failed" phase so 1s interval NEVER re-triggers automatically
+          setAutoSubmitPhase(assignmentId, "failed");
           setError(
             locale === "en"
               ? `Auto-submit failed (${getLocalizedErrorMessage(err, t)}). Your local draft is preserved — click "Retry Submit" to submit again.`
@@ -648,7 +664,7 @@ export function StudentAssignmentsPanel({
         setSubmitting(false);
       }
     },
-    [clearLocalDraft, locale, onRefresh, t],
+    [clearLocalDraft, locale, onRefresh, setAutoSubmitPhase, t],
   );
 
   const activeAssignmentId = effectiveSelected?.id ?? null;
@@ -667,7 +683,8 @@ export function StudentAssignmentsPanel({
     const tick = () => {
       const rem = computeRemainingSeconds(deadlineMs, clockOffsetMs);
       setRemainingSec(rem);
-      if (rem === 0 && !autoSubmittedRef.current[activeAssignmentId] && !submittingRef.current) {
+      const phase = autoSubmitPhaseRef.current[activeAssignmentId] ?? "idle";
+      if (rem === 0 && phase === "idle" && !submittingRef.current) {
         void executeAutoSubmit(activeAssignmentId);
       }
     };
@@ -749,6 +766,7 @@ export function StudentAssignmentsPanel({
     setError(null);
     try {
       await unsubmitStudentAssignment(effectiveSelected.id);
+      setAutoSubmitPhase(effectiveSelected.id, "idle");
       setNotice(t.loop7.unsubmitSuccess);
       await onRefresh();
     } catch (err) {
@@ -999,9 +1017,9 @@ export function StudentAssignmentsPanel({
                                       <span className="font-semibold text-slate-700">
                                         {locale === "en" ? `Q${qIdx + 1}: ` : `第 ${qIdx + 1} 题：`}
                                       </span>
-                                      <span className="whitespace-pre-wrap text-slate-800">
-                                        {origAns}
-                                      </span>
+                                      <div className="mt-1 text-slate-800">
+                                        <RichContentRenderer content={origAns} compact />
+                                      </div>
                                     </div>
                                   );
                                 })}
@@ -1012,9 +1030,11 @@ export function StudentAssignmentsPanel({
                               <p className="text-[11px] font-semibold text-slate-600">
                                 {locale === "en" ? "Original written response:" : "原书面作答："}
                               </p>
-                              <p className="mt-1 whitespace-pre-wrap rounded-md bg-slate-50 p-2 text-slate-800">
-                                {returnedSnapshots[effectiveSelected.id].content}
-                              </p>
+                              <div className="mt-1 rounded-md bg-slate-50 p-2 text-slate-800">
+                                <RichContentRenderer
+                                  content={returnedSnapshots[effectiveSelected.id].content}
+                                />
+                              </div>
                             </div>
                           )}
                           {returnedSnapshots[effectiveSelected.id].attachmentKey && (
@@ -1338,23 +1358,26 @@ export function StudentAssignmentsPanel({
                           : "开始限时答题"}
                     </button>
                   )}
-                  {!quizLockedBeforeStart && autoSubmitFailedId === effectiveSelected.id && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={() => void executeAutoSubmit(effectiveSelected.id)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      {submitting
-                        ? locale === "en"
-                          ? "Retrying..."
-                          : "正在重试..."
-                        : locale === "en"
-                          ? "Retry Submit"
-                          : "重新交卷"}
-                    </button>
-                  )}
+                  {!quizLockedBeforeStart &&
+                    autoSubmitPhaseMap[effectiveSelected.id] === "failed" && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={() =>
+                          void executeAutoSubmit(effectiveSelected.id, { manualRetry: true })
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {submitting
+                          ? locale === "en"
+                            ? "Retrying..."
+                            : "正在重试..."
+                          : locale === "en"
+                            ? "Retry Submit"
+                            : "重新交卷"}
+                      </button>
+                    )}
                 </div>
               )}
 
@@ -1374,6 +1397,12 @@ export function StudentAssignmentsPanel({
                           effectiveSelected.submissionStatus === "graded"
                             ? effectiveSelected.questionGrades?.find((g) => g.questionId === q.id)
                             : undefined;
+                        const hasSubjScore = Boolean(
+                          qGrade && !qGrade.isObjective && typeof qGrade.earnedPoints === "number",
+                        );
+                        const subjFull =
+                          hasSubjScore && qGrade!.earnedPoints! >= qGrade!.maxPoints;
+                        const subjZero = hasSubjScore && qGrade!.earnedPoints! <= 0;
                         return (
                           <button
                             key={`nav-${q.id}`}
@@ -1389,11 +1418,17 @@ export function StudentAssignmentsPanel({
                                 ? qGrade.isCorrect
                                   ? "border-emerald-400 bg-emerald-100 text-emerald-800"
                                   : "border-rose-400 bg-rose-100 text-rose-800"
-                                : isFlagged
-                                  ? "border-amber-400 bg-amber-100 text-amber-900"
-                                  : ans
+                                : hasSubjScore
+                                  ? subjFull
                                     ? "border-emerald-400 bg-emerald-100 text-emerald-800"
-                                    : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
+                                    : subjZero
+                                      ? "border-rose-400 bg-rose-100 text-rose-800"
+                                      : "border-amber-400 bg-amber-100 text-amber-900"
+                                  : isFlagged
+                                    ? "border-amber-400 bg-amber-100 text-amber-900"
+                                    : ans
+                                      ? "border-emerald-400 bg-emerald-100 text-emerald-800"
+                                      : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
                             }`}
                             title={
                               qGrade?.isObjective
@@ -1404,17 +1439,21 @@ export function StudentAssignmentsPanel({
                                   : locale === "en"
                                     ? "Incorrect"
                                     : "回答错误"
-                                : isFlagged
+                                : hasSubjScore
                                   ? locale === "en"
-                                    ? "Flagged for review"
-                                    : "已标记待复查"
-                                  : ans
+                                    ? `Graded: ${qGrade!.earnedPoints}/${qGrade!.maxPoints}`
+                                    : `已批改：${qGrade!.earnedPoints}/${qGrade!.maxPoints} 分`
+                                  : isFlagged
                                     ? locale === "en"
-                                      ? "Answered"
-                                      : "已作答"
-                                    : locale === "en"
-                                      ? "Unanswered"
-                                      : "未作答"
+                                      ? "Flagged for review"
+                                      : "已标记待复查"
+                                    : ans
+                                      ? locale === "en"
+                                        ? "Answered"
+                                        : "已作答"
+                                      : locale === "en"
+                                        ? "Unanswered"
+                                        : "未作答"
                             }
                           >
                             {idx + 1}
@@ -1441,6 +1480,12 @@ export function StudentAssignmentsPanel({
                       effectiveSelected.submissionStatus === "graded"
                         ? effectiveSelected.questionGrades?.find((g) => g.questionId === q.id)
                         : undefined;
+                    const hasSubjectiveScore = Boolean(
+                      qGrade && !qGrade.isObjective && typeof qGrade.earnedPoints === "number",
+                    );
+                    const subjectiveFull =
+                      hasSubjectiveScore && qGrade!.earnedPoints! >= qGrade!.maxPoints;
+                    const subjectiveZero = hasSubjectiveScore && qGrade!.earnedPoints! <= 0;
                     const referenceAnswer =
                       effectiveSelected.submissionStatus === "graded"
                         ? (q.answerKey || qGrade?.answerKey || "").trim()
@@ -1452,6 +1497,48 @@ export function StudentAssignmentsPanel({
                       .map((s) => s.trim())
                       .filter(Boolean);
 
+                    const launchSingleQuestionTutor = () => {
+                      const promptLines = [
+                        locale === "en"
+                          ? `Please help me understand Question ${idx + 1} from "${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}":`
+                          : `请用苏格拉底启发式方法辅导我理解《${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)}》的第 ${idx + 1} 题：`,
+                        `${locale === "en" ? "Question" : "题干"}：${q.prompt}`,
+                      ];
+                      if (currentAnswer.trim()) {
+                        promptLines.push(
+                          `${locale === "en" ? "My Answer" : "我的作答"}：${currentAnswer.trim()}`,
+                        );
+                      }
+                      if (effectiveSelected.submissionStatus === "graded") {
+                        if (typeof qGrade?.earnedPoints === "number") {
+                          promptLines.push(
+                            `${locale === "en" ? "Score" : "本题得分"}：${qGrade.earnedPoints}/${qGrade.maxPoints}`,
+                          );
+                        }
+                        if (qGrade?.comment) {
+                          promptLines.push(
+                            `${locale === "en" ? "Teacher Comment" : "教师评语"}：${qGrade.comment}`,
+                          );
+                        }
+                        if (referenceAnswer) {
+                          promptLines.push(
+                            `${locale === "en" ? "Reference Answer" : "参考答案"}：${referenceAnswer}`,
+                          );
+                        }
+                      }
+                      onStartTutor({
+                        title:
+                          locale === "en"
+                            ? `${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)} · Q${idx + 1}`
+                            : `${pick(effectiveSelected.titleZh, effectiveSelected.titleEn)} · 第${idx + 1}题`,
+                        subject: pick(effectiveSelected.courseNameZh, effectiveSelected.courseNameEn),
+                        assignmentId: effectiveSelected.id,
+                        textbookId: effectiveSelected.textbookId ?? undefined,
+                        chapterId: effectiveSelected.chapterId ?? undefined,
+                        initialPrompt: promptLines.join("\n"),
+                      });
+                    };
+
                     return (
                       <div
                         id={`student-q-${q.id}`}
@@ -1461,9 +1548,15 @@ export function StudentAssignmentsPanel({
                             ? qGrade.isCorrect
                               ? "border-emerald-200 bg-emerald-50/30"
                               : "border-rose-200 bg-rose-50/30"
-                            : isFlagged
-                              ? "border-amber-300 bg-amber-50/35"
-                              : "border-slate-200 bg-slate-50/60"
+                            : hasSubjectiveScore
+                              ? subjectiveFull
+                                ? "border-emerald-200 bg-emerald-50/30"
+                                : subjectiveZero
+                                  ? "border-rose-200 bg-rose-50/30"
+                                  : "border-amber-200 bg-amber-50/30"
+                              : isFlagged
+                                ? "border-amber-300 bg-amber-50/35"
+                                : "border-slate-200 bg-slate-50/60"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2 text-xs font-semibold text-slate-800">
@@ -1494,6 +1587,36 @@ export function StudentAssignmentsPanel({
                                     : "回答错误"}
                               </span>
                             )}
+                            {hasSubjectiveScore && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                                  subjectiveFull
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : subjectiveZero
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-amber-100 text-amber-900"
+                                }`}
+                              >
+                                {subjectiveFull ? (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                ) : subjectiveZero ? (
+                                  <XCircle className="h-3 w-3" />
+                                ) : (
+                                  <AlertTriangle className="h-3 w-3" />
+                                )}
+                                {subjectiveFull
+                                  ? locale === "en"
+                                    ? "Full Credit"
+                                    : "满分"
+                                  : subjectiveZero
+                                    ? locale === "en"
+                                      ? "0 pts"
+                                      : "待订正"
+                                    : locale === "en"
+                                      ? "Partial Credit"
+                                      : "部分得分"}
+                              </span>
+                            )}
                             {effectiveSelected.submissionStatus !== "graded" && (
                               <button
                                 type="button"
@@ -1517,13 +1640,20 @@ export function StudentAssignmentsPanel({
                               </button>
                             )}
                             <span className="text-emerald-700 tabular-nums">
-                              {qGrade?.isObjective && typeof qGrade.earnedPoints === "number"
+                              {typeof qGrade?.earnedPoints === "number"
                                 ? `${qGrade.earnedPoints}/${qGrade.maxPoints} ${t.teacher.asgPointsUnit}`
                                 : `${q.points} ${t.teacher.asgPointsUnit}`}
                             </span>
+                            <button
+                              type="button"
+                              onClick={launchSingleQuestionTutor}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                            >
+                              <Sparkles className="h-3 w-3" />
+                              <span>{locale === "en" ? "Ask AI" : "问 AI 这道题"}</span>
+                            </button>
                             {effectiveSelected.submissionStatus === "graded" &&
-                              effectiveSelected.submissionId &&
-                              effectiveSelected.questions.length >= 2 && (
+                              effectiveSelected.submissionId && (
                                 <button
                                   type="button"
                                   disabled={importingKey === qImportKey}
@@ -1646,17 +1776,31 @@ export function StudentAssignmentsPanel({
                             </div>
                             {activeFormulaQuestionId === q.id && (
                               <LazyMathFormulaInput
-                                value={currentAnswer}
+                                value={unwrapInlineLatexFormula(currentAnswer)}
                                 locale={normalizedLocale}
                                 onChange={(latex) => {
                                   if (selectedId !== effectiveSelected.id) {
                                     hydrateDraftFromAssignment(effectiveSelected);
                                   }
-                                  setQuizAnswers((prev) => ({ ...prev, [q.id]: latex }));
+                                  setQuizAnswers((prev) => ({
+                                    ...prev,
+                                    [q.id]: wrapInlineLatexFormula(latex),
+                                  }));
                                 }}
                                 compact
                               />
                             )}
+                          </div>
+                        )}
+
+                        {effectiveSelected.submissionStatus === "graded" && qGrade?.comment && (
+                          <div className="mt-2.5 rounded-lg border border-indigo-200/80 bg-indigo-50/50 px-3 py-2 text-xs">
+                            <span className="font-semibold text-indigo-800">
+                              {locale === "en" ? "Teacher Comment: " : "教师逐题评语："}
+                            </span>
+                            <div className="mt-1 text-slate-700">
+                              <RichContentRenderer content={qGrade.comment} compact />
+                            </div>
                           </div>
                         )}
 
@@ -1676,6 +1820,22 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
+              {/* Pre-start Lock Gate for Timed Quizzes */}
+              {quizLockedBeforeStart ? (
+                <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-5 text-center text-xs text-indigo-900">
+                  <p className="font-semibold">
+                    {locale === "en"
+                      ? "Timed quiz is locked until you start the timer."
+                      : "限时测验尚未开考，作答区、附件上传与提交按钮已锁定。"}
+                  </p>
+                  <p className="mt-1 text-[11px] opacity-85">
+                    {locale === "en"
+                      ? 'Click "Start Timed Quiz" above to unlock questions, written response, and submission.'
+                      : "请先点击上方“开始限时答题”按钮启动服务端计时，再开始作答并提交。"}
+                  </p>
+                </div>
+              ) : (
+                <>
               {/* Written Response */}
               <div className="mt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1960,6 +2120,8 @@ export function StudentAssignmentsPanel({
                     </div>
                   </div>
                 )}
+                </>
+              )}
             </div>
           )}
         </div>

@@ -1029,6 +1029,7 @@ export interface QuestionGradeSummary {
   maxPoints: number;
   studentAnswer: string;
   answerKey?: string;
+  comment?: string;
 }
 
 export interface StudentAssignmentDetail extends AssignmentItem {

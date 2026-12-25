@@ -1222,6 +1222,37 @@
   color: var(--ink-muted);
 }
 
+/* STEM Canvases (Mafs & JSXGraph) — Dual-Theme (Day + Dark) Token Overrides */
+:root .MafsView,
+[data-theme="light"] .MafsView {
+  --mafs-bg: var(--surface-card);
+  --mafs-fg: var(--ink-primary);
+  --mafs-origin-color: var(--ink-primary);
+  --mafs-line-color: var(--chart-axis);
+  --grid-line-subdivision-color: var(--chart-grid);
+}
+
+[data-theme="dark"] .MafsView {
+  --mafs-bg: var(--surface-card);
+  --mafs-fg: var(--ink-primary);
+  --mafs-origin-color: var(--ink-primary);
+  --mafs-line-color: var(--chart-axis);
+  --grid-line-subdivision-color: var(--chart-grid);
+}
+
+.jxgbox {
+  background-color: var(--surface-card);
+  color: var(--ink-primary);
+}
+
+[data-theme="dark"] .jxgbox svg text {
+  fill: var(--ink-primary) !important;
+}
+
+[data-theme="dark"] .jxgbox .JXGtext {
+  color: var(--ink-primary) !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

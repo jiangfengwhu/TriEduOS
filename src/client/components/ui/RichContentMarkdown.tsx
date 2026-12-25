@@ -10,6 +10,7 @@ import type { JsxGraphCanvasConfig } from "../stem/JsxGraphGeometryCanvas";
 import { validateAndSanitizeJsxGraphConfig } from "../stem/jsxGraphSanitizer";
 import type { MafsCanvasConfig } from "../stem/MafsFunctionCanvas";
 import type { MatterPhysicsConfig } from "../stem/MatterPhysicsCanvas";
+import { useI18n } from "../../i18n/context";
 
 if (typeof document !== "undefined") {
   void import("katex/contrib/copy-tex");
@@ -32,6 +33,17 @@ function detectStemCanvasLanguage(className?: string): StemCanvasKind | null {
   return null;
 }
 
+function useSafeLocale(): "zh-CN" | "en" {
+  try {
+    return useI18n().locale;
+  } catch {
+    if (typeof document !== "undefined" && document.documentElement.lang === "en") {
+      return "en";
+    }
+    return "zh-CN";
+  }
+}
+
 export const StemCanvasBlock = memo(function StemCanvasBlock({
   kind,
   rawCode,
@@ -39,6 +51,7 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
   kind: StemCanvasKind;
   rawCode: string;
 }) {
+  const isEn = useSafeLocale() === "en";
   const { parsed, jsxValidation } = useMemo(() => {
     let nextParsed: Record<string, unknown> | null = null;
     try {
@@ -60,9 +73,13 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
 
   if (!parsed) {
     return (
-      <div className="my-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
-        <p className="font-semibold">学科画布配置解析失败（已降级展示原始配置）</p>
-        <pre className="mt-1.5 overflow-x-auto rounded bg-white/80 p-2 font-mono text-[11px] text-slate-700">
+      <div className="my-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]">
+        <p className="font-semibold">
+          {isEn
+            ? "Failed to parse STEM canvas config (showing raw config fallback)"
+            : "学科画布配置解析失败（已降级展示原始配置）"}
+        </p>
+        <pre className="mt-1.5 overflow-x-auto rounded bg-[var(--surface-card)] p-2 font-mono text-[11px] text-[var(--ink-primary)]">
           {rawCode}
         </pre>
       </div>
@@ -75,10 +92,14 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
       return (
         <div
           role="alert"
-          className="my-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900"
+          className="my-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3 text-xs text-[var(--tone-warning-ink)]"
         >
-          <p className="font-semibold">几何画布配置未通过安全校验（已安全降级为只读提示）</p>
-          <p className="mt-1 text-[11px] text-amber-800">{jsxValidation?.error}</p>
+          <p className="font-semibold">
+            {isEn
+              ? "Geometry canvas config blocked by security validation (read-only fallback)"
+              : "几何画布配置未通过安全校验（已安全降级为只读提示）"}
+          </p>
+          <p className="mt-1 text-[11px] opacity-90">{jsxValidation?.error}</p>
         </div>
       );
     }
@@ -88,8 +109,8 @@ export const StemCanvasBlock = memo(function StemCanvasBlock({
   return (
     <Suspense
       fallback={
-        <div className="my-3 flex h-44 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-500">
-          正在按需加载交互式学科画布…
+        <div className="my-3 flex h-44 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] text-xs text-[var(--ink-secondary)]">
+          {isEn ? "Loading interactive STEM canvas..." : "正在按需加载交互式学科画布…"}
         </div>
       }
     >
