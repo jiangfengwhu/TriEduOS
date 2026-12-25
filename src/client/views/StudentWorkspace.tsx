@@ -1,5 +1,5 @@
 import { CheckCircle2, Flame, Link2, Sparkles, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentFocusedEntity,
   ClientAISettings,
@@ -8,17 +8,37 @@ import type {
 } from "../../shared/types";
 import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
-import { MistakeNotebookPanel } from "../components/student/MistakeNotebookPanel";
-import {
-  SocraticTutorPanel,
-  type TutorLaunchContext,
-} from "../components/student/SocraticTutorPanel";
-import { StudentAssignmentsPanel } from "../components/student/StudentAssignmentsPanel";
+import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
 import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel";
-import { StudentProgressPanel } from "../components/student/StudentProgressPanel";
-import { TextbookLibraryPanel } from "../components/textbooks/TextbookLibraryPanel";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
+import { CardListSkeleton } from "../components/ui/Skeleton";
+
+const MistakeNotebookPanel = lazy(() =>
+  import("../components/student/MistakeNotebookPanel").then((m) => ({
+    default: m.MistakeNotebookPanel,
+  })),
+);
+const SocraticTutorPanel = lazy(() =>
+  import("../components/student/SocraticTutorPanel").then((m) => ({
+    default: m.SocraticTutorPanel,
+  })),
+);
+const StudentAssignmentsPanel = lazy(() =>
+  import("../components/student/StudentAssignmentsPanel").then((m) => ({
+    default: m.StudentAssignmentsPanel,
+  })),
+);
+const StudentProgressPanel = lazy(() =>
+  import("../components/student/StudentProgressPanel").then((m) => ({
+    default: m.StudentProgressPanel,
+  })),
+);
+const TextbookLibraryPanel = lazy(() =>
+  import("../components/textbooks/TextbookLibraryPanel").then((m) => ({
+    default: m.TextbookLibraryPanel,
+  })),
+);
 import { useI18n } from "../i18n/context";
 import { fetchStudentHub, joinClassByCode } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
@@ -425,74 +445,84 @@ export function StudentWorkspace({
       )}
 
       {activeTab === "textbooks" && (
-        <TextbookLibraryPanel
-          role="student"
-          currentUserId={dashboard.currentUser.id}
-          initialTextbookId={targetTextbookSelection?.textbookId}
-          initialSubjectCode={targetTextbookSelection?.subjectCode}
-          onConsumeInitialSelection={() => setTargetTextbookSelection(null)}
-          onStartTutor={({ textbook, chapter, knowledgePoint }) => {
-            const tbTitle = pick(textbook.titleZh, textbook.titleEn);
-            const chTitle = pick(chapter.titleZh, chapter.titleEn);
-            const chLabel = chapter.code ? `${chapter.code} ${chTitle}` : chTitle;
-            handleStartTutor({
-              subject: pick(textbook.subjectZh, textbook.subjectEn),
-              title: `${tbTitle} · ${chLabel}`,
-              textbookId: textbook.id,
-              chapterId: chapter.id,
-              knowledgePoint: knowledgePoint ?? chapter.keyPoints[0] ?? chTitle,
-              initialPrompt:
-                locale === "en"
-                  ? `I want to study "${chLabel}" from "${tbTitle}". Please guide me through its core concepts using Socratic questions.`
-                  : `我想学习《${textbook.titleZh}》中的「${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}」，请用苏格拉底启发式提问带我理解这一章的核心知识点。`,
-            });
-          }}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <TextbookLibraryPanel
+            role="student"
+            currentUserId={dashboard.currentUser.id}
+            initialTextbookId={targetTextbookSelection?.textbookId}
+            initialSubjectCode={targetTextbookSelection?.subjectCode}
+            onConsumeInitialSelection={() => setTargetTextbookSelection(null)}
+            onStartTutor={({ textbook, chapter, knowledgePoint }) => {
+              const tbTitle = pick(textbook.titleZh, textbook.titleEn);
+              const chTitle = pick(chapter.titleZh, chapter.titleEn);
+              const chLabel = chapter.code ? `${chapter.code} ${chTitle}` : chTitle;
+              handleStartTutor({
+                subject: pick(textbook.subjectZh, textbook.subjectEn),
+                title: `${tbTitle} · ${chLabel}`,
+                textbookId: textbook.id,
+                chapterId: chapter.id,
+                knowledgePoint: knowledgePoint ?? chapter.keyPoints[0] ?? chTitle,
+                initialPrompt:
+                  locale === "en"
+                    ? `I want to study "${chLabel}" from "${tbTitle}". Please guide me through its core concepts using Socratic questions.`
+                    : `我想学习《${textbook.titleZh}》中的「${chapter.code ? `${chapter.code} ` : ""}${chapter.titleZh}」，请用苏格拉底启发式提问带我理解这一章的核心知识点。`,
+              });
+            }}
+          />
+        </Suspense>
       )}
 
       {activeTab === "homework" && (
-        <StudentAssignmentsPanel
-          currentUserId={dashboard.currentUser.id}
-          assignments={assignments}
-          loading={loadingHub}
-          initialAssignmentId={targetAssignmentId}
-          onConsumeInitialAssignment={() => setTargetAssignmentId(null)}
-          onRefresh={handleRefreshAll}
-          onStartTutor={handleStartTutor}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <StudentAssignmentsPanel
+            currentUserId={dashboard.currentUser.id}
+            assignments={assignments}
+            loading={loadingHub}
+            initialAssignmentId={targetAssignmentId}
+            onConsumeInitialAssignment={() => setTargetAssignmentId(null)}
+            onRefresh={handleRefreshAll}
+            onStartTutor={handleStartTutor}
+          />
+        </Suspense>
       )}
 
       {activeTab === "mistakes" && (
-        <MistakeNotebookPanel
-          assignments={assignments}
-          aiSettings={aiSettings}
-          initialViewMode={targetMistakeViewMode}
-          onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
-          onRefresh={handleRefreshAll}
-          onStartTutor={handleStartTutor}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <MistakeNotebookPanel
+            assignments={assignments}
+            aiSettings={aiSettings}
+            initialViewMode={targetMistakeViewMode}
+            onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
+            onRefresh={handleRefreshAll}
+            onStartTutor={handleStartTutor}
+          />
+        </Suspense>
       )}
 
       {activeTab === "ai-tutor" && (
-        <SocraticTutorPanel
-          courses={dashboard.courses}
-          assignments={assignments}
-          aiSettings={aiSettings}
-          launchContext={tutorLaunchContext}
-          onConsumeLaunchContext={() => setTutorLaunchContext(null)}
-          initialSessionId={agent?.sharedTutorSessionId}
-          onSessionChange={agent?.setSharedTutorSessionId}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <SocraticTutorPanel
+            courses={dashboard.courses}
+            assignments={assignments}
+            aiSettings={aiSettings}
+            launchContext={tutorLaunchContext}
+            onConsumeLaunchContext={() => setTutorLaunchContext(null)}
+            initialSessionId={agent?.sharedTutorSessionId}
+            onSessionChange={agent?.setSharedTutorSessionId}
+          />
+        </Suspense>
       )}
 
       {activeTab === "progress" && (
-        <StudentProgressPanel
-          onOpenTextbookChapter={({ textbookId, subjectCode }) => {
-            setTargetTextbookSelection({ textbookId, subjectCode });
-            onChangeTab?.("textbooks");
-          }}
-          onStartTutor={handleStartTutor}
-        />
+        <Suspense fallback={<CardListSkeleton count={3} />}>
+          <StudentProgressPanel
+            onOpenTextbookChapter={({ textbookId, subjectCode }) => {
+              setTargetTextbookSelection({ textbookId, subjectCode });
+              onChangeTab?.("textbooks");
+            }}
+            onStartTutor={handleStartTutor}
+          />
+        </Suspense>
       )}
       </div>
       </ErrorBoundary>

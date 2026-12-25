@@ -1,5 +1,5 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/context";
 import type { MatterPhysicsConfig, StemLocale } from "./stemWorkbenchUtils";
 
@@ -51,7 +51,7 @@ function readCanvasThemePalette(): CanvasThemePalette {
   return { bg, grid, staticFill, staticStroke, stringStroke, anchorFill };
 }
 
-export default function MatterPhysicsCanvas({
+const MatterPhysicsCanvas = memo(function MatterPhysicsCanvas({
   config,
   locale: localeProp,
   onStateChange,
@@ -69,6 +69,13 @@ export default function MatterPhysicsCanvas({
   const runningRef = useRef(running);
   const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
   const onStateChangeRef = useRef(onStateChange);
+  const syncLoopRef = useRef<(() => void) | null>(null);
+  const renderFrameRef = useRef<(() => void) | null>(null);
+  const lastTelemetryRef = useRef<{ speed: number; x: number; y: number }>({
+    speed: 0,
+    x: 0,
+    y: 0,
+  });
 
   useEffect(() => {
     onStateChangeRef.current = onStateChange;
@@ -100,6 +107,7 @@ export default function MatterPhysicsCanvas({
 
   useEffect(() => {
     runningRef.current = running;
+    syncLoopRef.current?.();
   }, [running]);
 
   useEffect(() => {
@@ -107,6 +115,7 @@ export default function MatterPhysicsCanvas({
     if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
     const observer = new MutationObserver(() => {
       paletteRef.current = readCanvasThemePalette();
+      renderFrameRef.current?.();
     });
     observer.observe(document.documentElement, {
       attributes: true,
@@ -123,6 +132,17 @@ export default function MatterPhysicsCanvas({
     let rafId = 0;
     let activeEngine: import("matter-js").Engine | null = null;
     let matterModule: typeof import("matter-js") | null = null;
+    let handleVisibilityChange: (() => void) | null = null;
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const isDocumentVisible = () =>
+      typeof document === "undefined" || !document.hidden;
 
     async function startSimulation() {
       const Matter = await import("matter-js");
@@ -241,106 +261,149 @@ export default function MatterPhysicsCanvas({
         c.restore();
       };
 
-      const step = () => {
-        if (cancelled) return;
-        if (runningRef.current) {
-          Matter.Engine.update(engine, 1000 / 60);
+      const renderFrame = () => {
+        if (!ctx) return;
+        const pal = paletteRef.current;
+        ctx.clearRect(0, 0, width, height);
+        ctx.fillStyle = pal.bg;
+        ctx.fillRect(0, 0, width, height);
+
+        // Subtle grid
+        ctx.strokeStyle = pal.grid;
+        ctx.lineWidth = 1;
+        for (let gx = 40; gx < width; gx += 40) {
+          ctx.beginPath();
+          ctx.moveTo(gx, 0);
+          ctx.lineTo(gx, height);
+          ctx.stroke();
+        }
+        for (let gy = 40; gy < height; gy += 40) {
+          ctx.beginPath();
+          ctx.moveTo(0, gy);
+          ctx.lineTo(width, gy);
+          ctx.stroke();
         }
 
-        if (ctx) {
-          const pal = paletteRef.current;
-          ctx.clearRect(0, 0, width, height);
-          ctx.fillStyle = pal.bg;
-          ctx.fillRect(0, 0, width, height);
-
-          // Subtle grid
-          ctx.strokeStyle = pal.grid;
-          ctx.lineWidth = 1;
-          for (let gx = 40; gx < width; gx += 40) {
-            ctx.beginPath();
-            ctx.moveTo(gx, 0);
-            ctx.lineTo(gx, height);
-            ctx.stroke();
-          }
-          for (let gy = 40; gy < height; gy += 40) {
-            ctx.beginPath();
-            ctx.moveTo(0, gy);
-            ctx.lineTo(width, gy);
-            ctx.stroke();
-          }
-
-          // Draw pendulum string
-          if (pendulumConstraint && pendulumConstraint.pointA && pendulumConstraint.bodyB) {
-            ctx.strokeStyle = pal.stringStroke;
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.moveTo(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y);
-            ctx.lineTo(pendulumConstraint.bodyB.position.x, pendulumConstraint.bodyB.position.y);
-            ctx.stroke();
-            ctx.fillStyle = pal.anchorFill;
-            ctx.beginPath();
-            ctx.arc(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y, 5, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
-          // Draw bodies
-          for (const body of Matter.Composite.allBodies(world)) {
-            ctx.beginPath();
-            const verts = body.vertices;
-            ctx.moveTo(verts[0].x, verts[0].y);
-            for (let i = 1; i < verts.length; i++) {
-              ctx.lineTo(verts[i].x, verts[i].y);
-            }
-            ctx.closePath();
-            ctx.fillStyle = body.isStatic
-              ? pal.staticFill
-              : body.label === "ballB"
-                ? "#0ea5e9"
-                : "#4f46e5";
-            ctx.fill();
-            ctx.strokeStyle = body.isStatic ? pal.staticStroke : "#312e81";
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          }
-
-          // Force vectors overlay for inclined plane block
-          if (preset === "inclined-plane" && trackedBody) {
-            const { x, y } = trackedBody.position;
-            // Gravity mg (downward)
-            drawArrow(ctx, x, y, x, y + 48, "#e11d48", "mg");
-            // Normal force N (perpendicular to ramp)
-            const nx = Math.sin(rad) * 40;
-            const ny = -Math.cos(rad) * 40;
-            drawArrow(ctx, x, y, x + nx, y + ny, "#059669", "N");
-            // Friction force f (up along ramp)
-            if (friction > 0.005) {
-              const fx = -Math.cos(rad) * Math.min(36, 12 + friction * 60);
-              const fy = -Math.sin(rad) * Math.min(36, 12 + friction * 60);
-              drawArrow(ctx, x, y, x + fx, y + fy, "#d97706", "f");
-            }
-          }
+        // Draw pendulum string
+        if (pendulumConstraint && pendulumConstraint.pointA && pendulumConstraint.bodyB) {
+          ctx.strokeStyle = pal.stringStroke;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y);
+          ctx.lineTo(pendulumConstraint.bodyB.position.x, pendulumConstraint.bodyB.position.y);
+          ctx.stroke();
+          ctx.fillStyle = pal.anchorFill;
+          ctx.beginPath();
+          ctx.arc(pendulumConstraint.pointA.x, pendulumConstraint.pointA.y, 5, 0, Math.PI * 2);
+          ctx.fill();
         }
 
-        frameCount += 1;
-        if (trackedBody && frameCount % 10 === 0) {
-          setTelemetry({
-            speed: Number(trackedBody.speed.toFixed(2)),
-            x: Math.round(trackedBody.position.x),
-            y: Math.round(trackedBody.position.y),
-          });
+        // Draw bodies
+        for (const body of Matter.Composite.allBodies(world)) {
+          ctx.beginPath();
+          const verts = body.vertices;
+          ctx.moveTo(verts[0].x, verts[0].y);
+          for (let i = 1; i < verts.length; i++) {
+            ctx.lineTo(verts[i].x, verts[i].y);
+          }
+          ctx.closePath();
+          ctx.fillStyle = body.isStatic
+            ? pal.staticFill
+            : body.label === "ballB"
+              ? "#0ea5e9"
+              : "#4f46e5";
+          ctx.fill();
+          ctx.strokeStyle = body.isStatic ? pal.staticStroke : "#312e81";
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
         }
 
-        rafId = window.requestAnimationFrame(step);
+        // Force vectors overlay for inclined plane block
+        if (preset === "inclined-plane" && trackedBody) {
+          const { x, y } = trackedBody.position;
+          // Gravity mg (downward)
+          drawArrow(ctx, x, y, x, y + 48, "#e11d48", "mg");
+          // Normal force N (perpendicular to ramp)
+          const nx = Math.sin(rad) * 40;
+          const ny = -Math.cos(rad) * 40;
+          drawArrow(ctx, x, y, x + nx, y + ny, "#059669", "N");
+          // Friction force f (up along ramp)
+          if (friction > 0.005) {
+            const fx = -Math.cos(rad) * Math.min(36, 12 + friction * 60);
+            const fy = -Math.sin(rad) * Math.min(36, 12 + friction * 60);
+            drawArrow(ctx, x, y, x + fx, y + fy, "#d97706", "f");
+          }
+        }
       };
 
-      rafId = window.requestAnimationFrame(step);
+      const emitTelemetryIfChanged = () => {
+        if (!trackedBody) return;
+        const next = {
+          speed: Number(trackedBody.speed.toFixed(2)),
+          x: Math.round(trackedBody.position.x),
+          y: Math.round(trackedBody.position.y),
+        };
+        const prev = lastTelemetryRef.current;
+        if (prev.speed === next.speed && prev.x === next.x && prev.y === next.y) {
+          return;
+        }
+        lastTelemetryRef.current = next;
+        setTelemetry(next);
+      };
+
+      const step = () => {
+        rafId = 0;
+        if (cancelled || !runningRef.current || !isDocumentVisible()) {
+          return;
+        }
+
+        Matter.Engine.update(engine, 1000 / 60);
+        renderFrame();
+
+        frameCount += 1;
+        if (frameCount % 10 === 0) {
+          emitTelemetryIfChanged();
+        }
+
+        if (!cancelled && runningRef.current && isDocumentVisible()) {
+          rafId = window.requestAnimationFrame(step);
+        }
+      };
+
+      const syncLoop = () => {
+        if (cancelled) return;
+        if (runningRef.current && isDocumentVisible()) {
+          if (rafId === 0) {
+            rafId = window.requestAnimationFrame(step);
+          }
+        } else {
+          stopLoop();
+        }
+      };
+
+      renderFrameRef.current = renderFrame;
+      syncLoopRef.current = syncLoop;
+      handleVisibilityChange = syncLoop;
+      if (typeof document !== "undefined") {
+        document.addEventListener("visibilitychange", handleVisibilityChange);
+      }
+
+      // Draw initial static frame immediately (even when paused or hidden)
+      renderFrame();
+      emitTelemetryIfChanged();
+      syncLoop();
     }
 
     void startSimulation();
 
     return () => {
       cancelled = true;
-      if (rafId) window.cancelAnimationFrame(rafId);
+      stopLoop();
+      syncLoopRef.current = null;
+      renderFrameRef.current = null;
+      if (handleVisibilityChange && typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       if (activeEngine && matterModule) {
         matterModule.World.clear(activeEngine.world, false);
         matterModule.Engine.clear(activeEngine);
@@ -449,4 +512,6 @@ export default function MatterPhysicsCanvas({
       )}
     </div>
   );
-}
+});
+
+export default MatterPhysicsCanvas;
