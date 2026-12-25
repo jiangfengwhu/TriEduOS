@@ -1,0 +1,302 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  buildScoreTrendLineOption,
+  buildStudentProgressChartPalette,
+  buildSubjectMasteryRadarOption,
+} from "../src/client/components/student/StudentProgressPanel";
+import { I18nProvider } from "../src/client/i18n/context";
+import { createDefaultAISettings } from "../src/client/lib/ai-settings";
+import { ThemeProvider } from "../src/client/theme/context";
+import {
+  readStudentFocusModePreference,
+  STUDENT_FOCUS_MODE_STORAGE_KEY,
+  StudentWorkspace,
+  writeStudentFocusModePreference,
+} from "../src/client/views/StudentWorkspace";
+import type {
+  ScoreTrendPoint,
+  SubjectMasteryItem,
+  WorkspaceDashboardResponse,
+} from "../src/shared/types";
+
+function readSource(relPath: string): string {
+  return fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+}
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
+
+const originalWindow = globalThis.window;
+
+afterEach(() => {
+  if (originalWindow === undefined) {
+    // @ts-expect-error restore undefined window in Node test env
+    delete globalThis.window;
+  } else {
+    globalThis.window = originalWindow;
+  }
+});
+
+const mockDashboard: WorkspaceDashboardResponse = {
+  role: "student",
+  dataSource: "postgres",
+  school: {
+    id: "school-1",
+    name: "实验中学",
+    nameEn: "Experimental School",
+    code: "EXP-01",
+  },
+  currentUser: {
+    id: "student-1",
+    role: "student",
+    displayName: "张宇涵",
+    displayNameEn: "Yuhan Zhang",
+    className: "初二(1)班",
+    classNameEn: "Grade 8 Class 1",
+  },
+  stats: {
+    primaryCount: 6,
+    secondaryCount: 2,
+    tertiaryValue: "88%",
+    quaternaryCount: 1,
+  },
+  classes: [],
+  courses: [],
+  assignments: [],
+  announcements: [],
+  attendance: [],
+  messages: [],
+  materials: [],
+  linkedChildren: [],
+  parentLinkCodes: [],
+};
+
+describe("Wave 13: Student Global Focus Mode, 1280x800 Panel Convergence & Dark Charts", () => {
+  it("persists and clears student focus mode preference in localStorage", () => {
+    const storage = createMemoryStorage();
+    // @ts-expect-error minimal window mock for persistence helpers
+    globalThis.window = { localStorage: storage };
+
+    expect(readStudentFocusModePreference()).toBe(false);
+
+    writeStudentFocusModePreference(true);
+    expect(storage.getItem(STUDENT_FOCUS_MODE_STORAGE_KEY)).toBe("true");
+    expect(readStudentFocusModePreference()).toBe(true);
+
+    writeStudentFocusModePreference(false);
+    expect(storage.getItem(STUDENT_FOCUS_MODE_STORAGE_KEY)).toBeNull();
+    expect(readStudentFocusModePreference()).toBe(false);
+  });
+
+  it("renders focus mode toggle in normal mode and slim focus strip + floating exit when persisted", () => {
+    const storage = createMemoryStorage();
+    // @ts-expect-error minimal window mock for SSR render
+    globalThis.window = { localStorage: storage, navigator: { language: "zh-CN" } };
+
+    const normalHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(StudentWorkspace, {
+            activeTab: "mistakes",
+            dashboard: mockDashboard,
+            aiSettings: createDefaultAISettings(),
+            onRefresh: async () => {},
+          }),
+        ),
+      ),
+    );
+    expect(normalHtml).toContain('data-testid="student-subpage-header"');
+    expect(normalHtml).toContain('data-testid="student-focus-mode-toggle"');
+    expect(normalHtml).not.toContain('data-testid="student-focus-strip"');
+    expect(normalHtml).not.toContain('data-testid="student-focus-floating-exit"');
+
+    writeStudentFocusModePreference(true);
+    const focusHtml = renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        null,
+        createElement(
+          I18nProvider,
+          null,
+          createElement(StudentWorkspace, {
+            activeTab: "mistakes",
+            dashboard: mockDashboard,
+            aiSettings: createDefaultAISettings(),
+            onRefresh: async () => {},
+          }),
+        ),
+      ),
+    );
+    expect(focusHtml).toContain('data-testid="student-focus-strip"');
+    expect(focusHtml).toContain('data-testid="student-focus-exit-btn"');
+    expect(focusHtml).toContain('data-testid="student-focus-floating-exit"');
+    expect(focusHtml).not.toContain('data-testid="student-subpage-header"');
+  });
+
+  it("wires Esc exit with modal/immersive-review guards and cleans up dataset on unmount", () => {
+    const workspaceSrc = readSource("src/client/views/StudentWorkspace.tsx");
+    expect(workspaceSrc).toContain("document.documentElement.dataset.studentFocusMode");
+    expect(workspaceSrc).toContain("delete document.documentElement.dataset.studentFocusMode");
+    expect(workspaceSrc).toContain("[data-immersive-review-active='true']");
+    expect(workspaceSrc).toContain("[role='dialog'][aria-modal='true']");
+    expect(workspaceSrc).toContain("e.isComposing");
+
+    const css = readSource("src/client/index.css");
+    expect(css).toContain('html[data-student-focus-mode="true"] #mobile-nav-drawer:not([role="dialog"])');
+    expect(css).toContain('html[data-student-focus-mode="true"] #main-content');
+    expect(css).toContain('[data-theme="dark"] .text-emerald-950');
+    expect(css).toContain('[data-theme="dark"] .text-teal-800');
+    expect(css).toContain('[data-theme="dark"] .bg-teal-50\\/50');
+  });
+
+  it("converges MistakeNotebookPanel and SocraticTutorPanel for 1280x800 focus layouts", () => {
+    const mistakeSrc = readSource("src/client/components/student/MistakeNotebookPanel.tsx");
+    expect(mistakeSrc).toContain('data-immersive-review-active="true"');
+    expect(mistakeSrc).toContain("{!immersiveMode && (");
+    expect(mistakeSrc).toContain('data-testid="mistake-focus-filter-toggle"');
+    expect(mistakeSrc).toContain("{!immersiveMode && practiceSessions.length > 0 && (");
+
+    const tutorSrc = readSource("src/client/components/student/SocraticTutorPanel.tsx");
+    expect(tutorSrc).toContain('data-testid="socratic-chat-header"');
+    expect(tutorSrc).toContain('data-testid="socratic-toggle-sessions-btn"');
+    expect(tutorSrc).toContain("h-[calc(100vh-11.5rem)]");
+    expect(tutorSrc).toContain("h-[calc(100vh-9.5rem)]");
+    expect(tutorSrc).not.toContain("max-h-[480px]");
+  });
+
+  it("produces high-contrast light and dark ECharts palettes for radar and trend charts", () => {
+    const lightPalette = buildStudentProgressChartPalette("light");
+    const darkPalette = buildStudentProgressChartPalette("dark");
+
+    expect(lightPalette.primaryLine).toBe("#047857");
+    expect(darkPalette.primaryLine).toBe("#34d399");
+    expect(darkPalette.radarSplitArea).not.toEqual(["#f8fafc", "#f1f5f9"]);
+    expect(darkPalette.radarAxisName).toBe("#e4e4e7");
+    expect(darkPalette.tooltipBg).toBe("#18181b");
+    expect(darkPalette.tooltipText).toBe("#f4f4f5");
+
+    const masteryItems: SubjectMasteryItem[] = [
+      {
+        courseId: "c1",
+        subject: "数学",
+        subjectEn: "Math",
+        gradedCount: 4,
+        averageScorePercent: 88,
+        masteryPercent: 86,
+        mistakesMastered: 8,
+        mistakesTotal: 10,
+      },
+      {
+        courseId: "c2",
+        subject: "物理",
+        subjectEn: "Physics",
+        gradedCount: 3,
+        averageScorePercent: 76,
+        masteryPercent: 74,
+        mistakesMastered: 5,
+        mistakesTotal: 8,
+      },
+      {
+        courseId: "c3",
+        subject: "英语",
+        subjectEn: "English",
+        gradedCount: 5,
+        averageScorePercent: 93,
+        masteryPercent: 92,
+        mistakesMastered: 9,
+        mistakesTotal: 10,
+      },
+    ];
+    const darkRadar = buildSubjectMasteryRadarOption(
+      masteryItems,
+      (item) => item.subject,
+      false,
+      "dark",
+    ) as Record<string, unknown>;
+    const radarCfg = darkRadar.radar as {
+      axisName: { color: string };
+      splitArea: { areaStyle: { color: string[] } };
+    };
+    expect(radarCfg.axisName.color).toBe("#e4e4e7");
+    expect(radarCfg.splitArea.areaStyle.color).toEqual(darkPalette.radarSplitArea);
+
+    const trendPoints: ScoreTrendPoint[] = [
+      {
+        assignmentId: "a1",
+        titleZh: "一次函数周测",
+        titleEn: "Linear Functions Quiz",
+        subject: "数学",
+        score: 88,
+        maxScore: 100,
+        percent: 88,
+        gradedAt: "2026-12-20T08:00:00Z",
+      },
+      {
+        assignmentId: "a2",
+        titleZh: "几何证明练习",
+        titleEn: "Geometry Proof Practice",
+        subject: "数学",
+        score: 94,
+        maxScore: 100,
+        percent: 94,
+        gradedAt: "2026-12-24T08:00:00Z",
+      },
+    ];
+    const darkTrend = buildScoreTrendLineOption(
+      trendPoints,
+      (pt) => pt.titleZh,
+      (iso) => iso.slice(0, 10),
+      84,
+      false,
+      "dark",
+    ) as Record<string, unknown>;
+
+    const grid = darkTrend.grid as { containLabel?: boolean };
+    expect(grid.containLabel).toBe(true);
+
+    const seriesList = darkTrend.series as Array<{
+      markLine?: {
+        label?: {
+          position?: string;
+          formatter?: string;
+          color?: string;
+          backgroundColor?: string;
+        };
+      };
+    }>;
+    const medianLabel = seriesList[0]?.markLine?.label;
+    expect(medianLabel?.position).toBe("insideEndTop");
+    expect(medianLabel?.formatter).toBe("班级中位数 84%");
+    expect(medianLabel?.color).toBe(darkPalette.medianLabelColor);
+    expect(medianLabel?.backgroundColor).toBe(darkPalette.medianLabelBg);
+  });
+});

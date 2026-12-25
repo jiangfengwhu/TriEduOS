@@ -1093,17 +1093,25 @@
 }
 
 [data-theme="dark"] .bg-emerald-50,
+[data-theme="dark"] .bg-emerald-50\/30,
+[data-theme="dark"] .bg-emerald-50\/35,
+[data-theme="dark"] .bg-emerald-50\/40,
 [data-theme="dark"] .bg-emerald-50\/45,
 [data-theme="dark"] .bg-emerald-50\/50,
 [data-theme="dark"] .bg-emerald-50\/60,
 [data-theme="dark"] .bg-emerald-50\/70,
 [data-theme="dark"] .bg-emerald-50\/80,
+[data-theme="dark"] .bg-emerald-50\/90,
 [data-theme="dark"] .bg-emerald-100,
 [data-theme="dark"] .bg-teal-50,
+[data-theme="dark"] .bg-teal-50\/50,
+[data-theme="dark"] .bg-teal-50\/60,
 [data-theme="dark"] .bg-teal-50\/70,
 [data-theme="dark"] .bg-teal-100,
 [data-theme="dark"] .hover\:bg-emerald-50:hover,
-[data-theme="dark"] .hover\:bg-emerald-100:hover {
+[data-theme="dark"] .hover\:bg-emerald-100:hover,
+[data-theme="dark"] .hover\:bg-teal-50:hover,
+[data-theme="dark"] .hover\:bg-teal-100:hover {
   background-color: var(--tone-success-bg);
 }
 
@@ -1184,7 +1192,10 @@
 [data-theme="dark"] .border-emerald-200,
 [data-theme="dark"] .border-emerald-200\/70,
 [data-theme="dark"] .border-emerald-200\/80,
-[data-theme="dark"] .border-emerald-100 {
+[data-theme="dark"] .border-emerald-100,
+[data-theme="dark"] .border-teal-100,
+[data-theme="dark"] .border-teal-200,
+[data-theme="dark"] .border-teal-200\/80 {
   border-color: var(--tone-success-border);
 }
 
@@ -1215,10 +1226,15 @@
   color: #7dd3fc;
 }
 
+[data-theme="dark"] .text-emerald-950,
 [data-theme="dark"] .text-emerald-900,
 [data-theme="dark"] .text-emerald-800,
 [data-theme="dark"] .text-emerald-700,
-[data-theme="dark"] .text-emerald-600 {
+[data-theme="dark"] .text-emerald-600,
+[data-theme="dark"] .text-teal-900,
+[data-theme="dark"] .text-teal-800,
+[data-theme="dark"] .text-teal-700,
+[data-theme="dark"] .text-teal-600 {
   color: var(--tone-success-ink);
 }
 
@@ -1426,5 +1442,23 @@
 
 .k12-scroll-area::-webkit-scrollbar-thumb:hover {
   background-color: var(--ink-muted);
+}
+
+/* Student Global Focus Mode — collapses desktop sidebar & maximizes centered study canvas */
+@media (min-width: 1024px) {
+  html[data-student-focus-mode="true"] #mobile-nav-drawer:not([role="dialog"]) {
+    display: none;
+  }
+}
+
+html[data-student-focus-mode="true"] div:has(> #main-content) {
+  padding-top: 0.75rem;
+  padding-bottom: 0.75rem;
+}
+
+html[data-student-focus-mode="true"] #main-content {
+  max-width: 68rem;
+  margin-inline: auto;
+  padding-bottom: 2.5rem;
 }
 

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Trophy,
@@ -97,6 +98,8 @@ interface MistakeNotebookPanelProps {
     chapterId?: string;
     knowledgePoint?: string;
   }) => void;
+  focusMode?: boolean;
+  onSetFocusMode?: (enabled: boolean) => void;
 }
 
 function isOptionChecked(selectedValue: string, optionText: string): boolean {
@@ -824,21 +827,23 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
 
   return (
     <section
-      className="print-hidden mx-auto max-w-3xl space-y-4"
+      data-testid="mistake-immersive-review"
+      data-immersive-review-active="true"
+      className="print-hidden mx-auto max-w-4xl space-y-3"
       aria-label={locale === "en" ? "Immersive Spaced Review Session" : "沉浸式单卡智能复习会话"}
     >
-      {/* Top Progress Bar */}
-      <div className="rounded-2xl border border-indigo-200/80 bg-white p-4 shadow-2xs">
+      {/* Slim Top Progress Bar */}
+      <div className="rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3 py-1 text-xs font-bold text-white tabular-nums">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--role-primary)] px-2.5 py-0.5 text-xs font-bold text-white tabular-nums">
               <Play className="h-3 w-3" />
               {Math.min(currentIndex + 1, Math.max(1, totalCount))} / {Math.max(1, totalCount)}
             </span>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 tabular-nums">
+            <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] tabular-nums">
               {locale === "en" ? "Retention" : "记忆保持率"}: {retentionPct}%
             </span>
-            <span className="hidden items-center gap-1 text-[11px] text-slate-400 sm:inline-flex">
+            <span className="hidden items-center gap-1 text-[11px] text-[var(--ink-muted)] sm:inline-flex">
               <Keyboard className="h-3.5 w-3.5" />
               {locale === "en"
                 ? "Space: Flip · 1-4: Rate · Ctrl+Z: Undo · Esc: Exit"
@@ -848,28 +853,28 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
           <button
             type="button"
             onClick={onExit}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-3.5 w-3.5" />
             {locale === "en" ? "Exit Review" : "退出沉浸复习"}
           </button>
         </div>
-        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
           <div
-            className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+            className="h-full rounded-full bg-[var(--role-primary)] transition-all duration-300"
             style={{ width: `${progressPct}%` }}
           />
         </div>
       </div>
 
       {/* Centered Single Flashcard */}
-      <article className="rounded-2xl border-2 border-indigo-100 bg-white p-5 shadow-sm sm:p-6">
+      <article className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+            <span className="rounded-md bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]">
               {localizeSubjectName(mst.subject, locale)}
             </span>
-            <span className="rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+            <span className="rounded-md bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
               {mst.knowledgePoint}
             </span>
             {textbookLabel && (
@@ -881,31 +886,31 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
           <button
             type="button"
             onClick={() => onEdit(mst)}
-            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
           >
             <Pencil className="h-3.5 w-3.5" />
             {locale === "en" ? "Edit" : "编辑"}
           </button>
         </div>
 
-        <div className="mt-4 text-base font-semibold leading-relaxed text-slate-900">
+        <div className="mt-3 text-base font-semibold leading-relaxed text-[var(--ink-primary)]">
           <RichContentRenderer content={mst.questionText} />
         </div>
 
         {mst.imageKey && (
-          <div className="mt-4 flex justify-center">
+          <div className="mt-3 flex justify-center">
             <img
               src={buildStorageDownloadUrl(mst.imageKey, "inline")}
               alt={mst.knowledgePoint}
-              className="max-h-72 rounded-xl border border-slate-200 bg-slate-50 object-contain"
+              className="max-h-56 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] object-contain"
             />
           </div>
         )}
 
-        <div className="mt-6">
+        <div className="mt-4">
           {!isRevealed ? (
-            <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/40 px-5 py-6 text-center">
-              <p className="text-xs font-medium text-indigo-900/80">
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-[var(--role-border)] bg-[var(--role-soft)] px-5 py-5 text-center">
+              <p className="text-xs font-medium text-[var(--role-soft-ink)]">
                 {hasRecallContent
                   ? labels.flipPromptHint
                   : locale === "en"
@@ -915,7 +920,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
               <button
                 type="button"
                 onClick={onReveal}
-                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+                className="inline-flex min-h-10 items-center gap-2 rounded-xl bg-[var(--role-primary)] px-6 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-[var(--role-primary-hover)]"
               >
                 <Eye className="h-4 w-4" />
                 {hasRecallContent
@@ -928,8 +933,8 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
               </button>
             </div>
           ) : (
-            <div className="space-y-4">
-              <div className="space-y-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/35 p-4 text-sm text-slate-700">
+            <div className="space-y-3.5">
+              <div className="space-y-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] p-4 text-sm text-[var(--ink-primary)]">
                 {hasRecallContent ? (
                   <>
                     {mst.studentAnswer && (
@@ -1182,6 +1187,8 @@ export function MistakeNotebookPanel({
   onConsumeInitialViewMode,
   onRefresh,
   onStartTutor,
+  focusMode = false,
+  onSetFocusMode,
 }: MistakeNotebookPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -1206,6 +1213,8 @@ export function MistakeNotebookPanel({
 
   // Immersive FSRS single-card review queue state
   const [immersiveMode, setImmersiveMode] = useState(false);
+  const [showFocusFilters, setShowFocusFilters] = useState(false);
+  const autoEnteredFocusRef = useRef(false);
   const [immersiveQueue, setImmersiveQueue] = useState<MistakeNotebookItem[]>([]);
   const [immersiveTotal, setImmersiveTotal] = useState(0);
   const [immersiveCompleted, setImmersiveCompleted] = useState(0);
@@ -1426,6 +1435,14 @@ export function MistakeNotebookPanel({
     return 1500;
   }
 
+  const exitImmersiveReview = useCallback(() => {
+    setImmersiveMode(false);
+    if (autoEnteredFocusRef.current) {
+      autoEnteredFocusRef.current = false;
+      onSetFocusMode?.(false);
+    }
+  }, [onSetFocusMode]);
+
   function startImmersiveReview() {
     const queueSource = dueItems.length > 0 ? dueItems : viewMode === "due" ? mistakes : [];
     setViewMode("due");
@@ -1434,6 +1451,10 @@ export function MistakeNotebookPanel({
     setImmersiveCompleted(0);
     setImmersiveRevealed(false);
     setImmersiveMode(true);
+    if (!focusMode && onSetFocusMode) {
+      autoEnteredFocusRef.current = true;
+      onSetFocusMode(true);
+    }
     setError(null);
     setNotice(null);
   }
@@ -1825,7 +1846,8 @@ export function MistakeNotebookPanel({
       if (isEditableFocusTarget(document.activeElement)) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        setImmersiveMode(false);
+        e.stopPropagation();
+        exitImmersiveReview();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
@@ -1852,6 +1874,7 @@ export function MistakeNotebookPanel({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
     editingMistake,
+    exitImmersiveReview,
     handleUndoLastReview,
     immersiveMode,
     immersiveQueue,
@@ -2228,20 +2251,48 @@ export function MistakeNotebookPanel({
     [t.student],
   );
 
+  const showFiltersAndImport = !focusMode || showFocusFilters;
+
   return (
-    <div className="space-y-6">
-      {/* Header & Controls */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className={immersiveMode || focusMode ? "space-y-4" : "space-y-6"}>
+      {/* Header & Controls (collapsed completely during immersive single-card review so 1280x800 fits card + 1-4 rating above the fold) */}
+      {!immersiveMode && (
+      <section
+        data-testid="mistake-toolbar-section"
+        className={`rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs ${
+          focusMode ? "p-3.5" : "p-5"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
-            <BookMarked className="h-5 w-5 text-emerald-600" />
+            <BookMarked className="h-5 w-5 text-[var(--role-primary)]" />
             <div>
-              <h2 className="text-base font-semibold text-slate-900">{t.student.mistakesTitle}</h2>
-              <p className="text-xs text-slate-500">{t.student.mistakesSubtitle}</p>
+              <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.student.mistakesTitle}</h2>
+              {!focusMode && (
+                <p className="text-xs text-[var(--ink-muted)]">{t.student.mistakesSubtitle}</p>
+              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 print-hidden">
-            {mistakes.length > 0 && (
+            {focusMode && (
+              <button
+                type="button"
+                data-testid="mistake-focus-filter-toggle"
+                aria-expanded={showFocusFilters}
+                onClick={() => setShowFocusFilters((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {showFocusFilters
+                  ? locale === "en"
+                    ? "Hide Filters"
+                    : "收起筛选"
+                  : locale === "en"
+                    ? "Filters & Import"
+                    : "筛选与导入"}
+              </button>
+            )}
+            {mistakes.length > 0 && !focusMode && (
               <>
                 <button
                   type="button"
@@ -2275,7 +2326,7 @@ export function MistakeNotebookPanel({
             <button
               type="button"
               onClick={() => setShowCreateForm((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
             >
               <Plus className="h-4 w-4" />
               {t.student.addMistakeBtn}
@@ -2283,8 +2334,9 @@ export function MistakeNotebookPanel({
           </div>
         </div>
 
-        {/* Compact FSRS Review Stats Bar */}
-        <div className="mt-3.5 flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs print-hidden">
+        {/* Compact Review Stats Bar */}
+        {!focusMode && (
+        <div className="mt-3.5 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs print-hidden">
           <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 tabular-nums">
             <CheckCircle2 className="h-3.5 w-3.5" />
             {locale === "en"
@@ -2310,15 +2362,16 @@ export function MistakeNotebookPanel({
             </>
           )}
         </div>
+        )}
 
-        {/* FSRS Due Review Queue Tab + Immersive Review CTA + Multi-Dimensional Filters */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 print-hidden">
+        {/* Due Review Queue Tab + Immersive Review CTA + Multi-Dimensional Filters */}
+        <div className={`${focusMode ? "mt-2.5 pt-2.5" : "mt-3.5 pt-3.5"} flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--surface-border)] print-hidden`}>
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               aria-pressed={viewMode === "all" && !immersiveMode}
               onClick={() => {
-                setImmersiveMode(false);
+                exitImmersiveReview();
                 setViewMode("all");
               }}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
@@ -2333,7 +2386,7 @@ export function MistakeNotebookPanel({
               type="button"
               aria-pressed={viewMode === "due" && !immersiveMode}
               onClick={() => {
-                setImmersiveMode(false);
+                exitImmersiveReview();
                 setViewMode("due");
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
@@ -2353,28 +2406,19 @@ export function MistakeNotebookPanel({
               disabled={dueCount === 0 && !immersiveMode}
               onClick={() => {
                 if (immersiveMode) {
-                  setImmersiveMode(false);
+                  exitImmersiveReview();
                 } else {
                   startImmersiveReview();
                 }
               }}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold shadow-2xs transition disabled:cursor-not-allowed disabled:opacity-50 ${
-                immersiveMode
-                  ? "bg-amber-600 text-white hover:bg-amber-700"
-                  : "bg-indigo-600 text-white hover:bg-indigo-700"
-              }`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Play className="h-3.5 w-3.5" />
-              {immersiveMode
-                ? locale === "en"
-                  ? "Exit Immersive"
-                  : "退出沉浸复习"
-                : locale === "en"
-                  ? "Start Immersive Review"
-                  : "开始沉浸复习"}
+              {locale === "en" ? "Start Immersive Review" : "开始沉浸复习"}
             </button>
           </div>
 
+          {showFiltersAndImport && (
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
               <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -2409,9 +2453,11 @@ export function MistakeNotebookPanel({
               <option value="hard">{t.student.diffHard}</option>
             </select>
           </div>
+          )}
         </div>
 
         {/* Mastery Filters */}
+        {showFiltersAndImport && (
         <div className="mt-3 flex flex-wrap gap-1.5 print-hidden">
           {(
             [
@@ -2427,7 +2473,7 @@ export function MistakeNotebookPanel({
               onClick={() => setMasteryFilter(key)}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 masteryFilter === key
-                  ? "bg-emerald-600 text-white"
+                  ? "bg-[var(--role-primary)] text-white"
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
             >
@@ -2435,9 +2481,10 @@ export function MistakeNotebookPanel({
             </button>
           ))}
         </div>
+        )}
 
         {/* One-Click Import from Graded Submissions */}
-        {gradedAssignments.length > 0 && (
+        {showFiltersAndImport && gradedAssignments.length > 0 && (
           <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5">
             <p className="text-xs font-semibold text-slate-700">
               {t.student.importFromGradedTitle}
@@ -2705,6 +2752,7 @@ export function MistakeNotebookPanel({
           </form>
         )}
       </section>
+      )}
 
       {/* Active AI "举一反三" Practice Session Runner */}
       {activePractice && (
@@ -2825,7 +2873,7 @@ export function MistakeNotebookPanel({
               void handleFsrsReview(currentImmersiveCard.id, rating, { fromImmersive: true })
             }
             onEdit={openEditModal}
-            onExit={() => setImmersiveMode(false)}
+            onExit={exitImmersiveReview}
           />
         ) : (
           <ReviewClearedCelebration
@@ -2833,12 +2881,12 @@ export function MistakeNotebookPanel({
             stats={reviewStats}
             canStartPractice={Boolean(lastReviewedMistake || mistakes[0]) || (dueSummary?.totalCount ?? 0) > 0}
             onBackToAll={() => {
-              setImmersiveMode(false);
+              exitImmersiveReview();
               setViewMode("all");
             }}
             onStartPractice={() => {
               const target = lastReviewedMistake ?? mistakes[0];
-              setImmersiveMode(false);
+              exitImmersiveReview();
               if (target) {
                 void handleGeneratePractice(target);
               } else {
@@ -2903,7 +2951,7 @@ export function MistakeNotebookPanel({
       )}
 
       {/* Recent Practice History */}
-      {practiceSessions.length > 0 && (
+      {!immersiveMode && practiceSessions.length > 0 && (
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
           <h3 className="mb-3 text-sm font-semibold text-slate-800">
             {t.student.practiceHistoryTitle}

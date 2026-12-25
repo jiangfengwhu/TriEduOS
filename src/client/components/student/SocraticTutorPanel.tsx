@@ -8,6 +8,7 @@ import {
   Lightbulb,
   Loader2,
   MessageSquarePlus,
+  PanelLeft,
   RotateCcw,
   Sigma,
   Sparkles,
@@ -170,6 +171,7 @@ interface SocraticTutorPanelProps {
   launchContext?: TutorLaunchContext | null;
   onConsumeLaunchContext?: () => void;
   compact?: boolean;
+  focusMode?: boolean;
   initialSessionId?: string | null;
   onSessionChange?: (sessionId: string | null) => void;
   agentContext?: AgentContextPayload;
@@ -186,6 +188,7 @@ export function SocraticTutorPanel({
   launchContext,
   onConsumeLaunchContext,
   compact = false,
+  focusMode = false,
   initialSessionId,
   onSessionChange,
   agentContext,
@@ -212,6 +215,7 @@ export function SocraticTutorPanel({
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [sessionsReady, setSessionsReady] = useState(false);
+  const [showSessionsInFocus, setShowSessionsInFocus] = useState(false);
 
   // Mastery variant self-check state ("学会了 · 变式自测")
   const [masteryCheck, setMasteryCheck] = useState<TutorMasteryCheckResponse | null>(null);
@@ -760,14 +764,26 @@ export function SocraticTutorPanel({
     }
   }
 
+  const showSidebar = compact || !focusMode || showSessionsInFocus;
+
   return (
-    <div className={compact ? "flex h-full flex-col gap-3" : "grid gap-6 lg:grid-cols-12"}>
-      {/* Left Sidebar: Persistent Tutor Sessions (hidden in compact drawer mode in favor of inline selector) */}
+    <div
+      className={
+        compact
+          ? "flex h-full flex-col gap-3"
+          : focusMode && !showSessionsInFocus
+            ? "grid gap-4 lg:grid-cols-12"
+            : "grid gap-4 lg:grid-cols-12"
+      }
+    >
+      {/* Left Sidebar: Persistent Tutor Sessions (auto-collapsed in focus mode with header toggle) */}
+      {showSidebar && (
       <aside
+        data-testid="socratic-sessions-sidebar"
         className={
           compact
-            ? "rounded-xl border border-[var(--student-soft-border)] bg-white p-2.5 shadow-2xs"
-            : "rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs lg:col-span-4"
+            ? "rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-2.5 shadow-2xs"
+            : "flex max-h-[calc(100vh-11rem)] flex-col overflow-y-auto rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs lg:col-span-4"
         }
       >
         <div className="flex items-center justify-between gap-2 pb-3">
@@ -924,44 +940,64 @@ export function SocraticTutorPanel({
           </div>
         )}
       </aside>
+      )}
 
       {/* Right Main Panel: Socratic Chat */}
       <section
+        data-testid="socratic-chat-section"
         className={
           compact
-            ? "flex min-h-[360px] flex-1 flex-col rounded-xl border border-[var(--student-soft-border)] bg-white shadow-2xs"
-            : "flex min-h-[560px] flex-col rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs lg:col-span-8"
+            ? "flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs"
+            : `flex ${
+                focusMode ? "h-[calc(100vh-9.5rem)]" : "h-[calc(100vh-11.5rem)]"
+              } min-h-[460px] max-h-[780px] flex-col overflow-hidden rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs ${
+                showSidebar ? "lg:col-span-8" : "lg:col-span-12"
+              }`
         }
       >
-        <div className="border-b border-slate-100 p-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="flex items-start gap-2.5">
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-                <Sparkles className="h-5 w-5" />
+        <div
+          data-testid="socratic-chat-header"
+          className="shrink-0 border-b border-[var(--surface-border)] px-3.5 py-2.5"
+        >
+          {/* Compact Row 1: Title + Inline Context Pills + Mode/Hint Badges */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              {focusMode && !compact && (
+                <button
+                  type="button"
+                  data-testid="socratic-toggle-sessions-btn"
+                  aria-pressed={showSessionsInFocus}
+                  onClick={() => setShowSessionsInFocus((v) => !v)}
+                  title={locale === "en" ? "Toggle session list" : "展开/收起会话列表"}
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <PanelLeft className="h-3.5 w-3.5" />
+                </button>
+              )}
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                <Sparkles className="h-4 w-4" />
               </div>
-              <div>
-                <h2 className="text-base font-bold text-slate-900">
-                  {activeDetail?.session.title || t.student.aiTutorTitle}
-                </h2>
-                <p className="text-xs text-slate-500">{t.student.tutorSocraticNotice}</p>
-
-                {/* Context Tags */}
-                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <h2 className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                    {activeDetail?.session.title || t.student.aiTutorTitle}
+                  </h2>
                   {linkedAssignment && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800">
-                      <ClipboardCheck className="h-3 w-3" />
-                      {t.student.tutorContextBadgeAsg}:{" "}
-                      {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
+                    <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                      <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">
+                        {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
+                      </span>
                     </span>
                   )}
                   {linkedMistake && (
-                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                      <BookMarked className="h-3 w-3" />
-                      {t.student.tutorContextBadgeMistake}: {linkedMistake.knowledgePoint}
+                    <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
+                      <BookMarked className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">{linkedMistake.knowledgePoint}</span>
                     </span>
                   )}
                   {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
-                    <span className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
+                    <span className="inline-flex max-w-[180px] items-center truncate rounded-md bg-teal-50 px-1.5 py-0.5 text-[10px] font-medium text-teal-800">
                       {[
                         activeDetail.session.textbookTitle
                           ? pick(
@@ -981,13 +1017,18 @@ export function SocraticTutorPanel({
                     </span>
                   )}
                 </div>
+                {!focusMode && !compact && (
+                  <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                    {t.student.tutorSocraticNotice}
+                  </p>
+                )}
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
                 {compact ? t.student.tutorModeSideBadge : t.student.tutorModeFocusBadge}
               </span>
-              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 tabular-nums">
+              <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums">
                 {t.student.tutorHintCounterLabel
                   .replace("{used}", String(hintsUsed))
                   .replace("{max}", String(maxHintLevel))}
@@ -995,79 +1036,82 @@ export function SocraticTutorPanel({
             </div>
           </div>
 
-          {/* 4-Stage Socratic Scaffolding Stepper */}
-          <div
-            data-testid="socratic-scaffold-stepper"
-            className="mt-3 flex items-center gap-1 overflow-x-auto"
-          >
-            {SCAFFOLD_STAGES.map((stage, idx) => {
-              const isCompleted = idx < currentStageIdx;
-              const isCurrent = idx === currentStageIdx;
-              return (
-                <div key={stage} className="flex items-center gap-1">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
-                      isCurrent
-                        ? "bg-emerald-600 text-white shadow-2xs"
-                        : isCompleted
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-slate-100 text-slate-500"
-                    }`}
-                  >
-                    <span>{idx + 1}.</span>
-                    <span>{stageLabels[stage]}</span>
-                  </span>
-                  {idx < SCAFFOLD_STAGES.length - 1 && (
-                    <span className="text-[10px] text-slate-300" aria-hidden="true">
-                      →
-                    </span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Real-time Synced Workspace Context Strip */}
-          {effectiveAgentContext && (liveEntities.length > 0 || effectiveAgentContext.summary) && (
+          {/* Compact Row 2: 4-Stage Socratic Stepper + Inline Real-Time Workspace Context */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
             <div
-              data-testid="socratic-live-context-strip"
-              className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-100 bg-emerald-50/40 px-2.5 py-1.5 text-[11px]"
+              data-testid="socratic-scaffold-stepper"
+              className="flex items-center gap-1 overflow-x-auto"
             >
-              <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
-                <Layers className="h-3 w-3" />
-                {t.student.tutorLiveContextLabel}:
-              </span>
-              {liveEntities.slice(0, 3).map((entity) => {
-                const key = getEntityKey(entity);
-                const isFocused = effectiveFocusedKey === key;
+              {SCAFFOLD_STAGES.map((stage, idx) => {
+                const isCompleted = idx < currentStageIdx;
+                const isCurrent = idx === currentStageIdx;
                 return (
-                  <span
-                    key={key}
-                    className={`rounded-full px-2 py-0.5 font-medium ${
-                      isFocused
-                        ? "bg-emerald-600 text-white"
-                        : "border border-emerald-200 bg-white text-emerald-800"
-                    }`}
-                  >
-                    {entity.label}
-                  </span>
+                  <div key={stage} className="flex items-center gap-1">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition ${
+                        isCurrent
+                          ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                          : isCompleted
+                            ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                            : "bg-[var(--surface-muted)] text-[var(--ink-muted)]"
+                      }`}
+                    >
+                      <span>{idx + 1}.</span>
+                      <span>{stageLabels[stage]}</span>
+                    </span>
+                    {idx < SCAFFOLD_STAGES.length - 1 && (
+                      <span className="text-[10px] text-[var(--ink-muted)]" aria-hidden="true">
+                        →
+                      </span>
+                    )}
+                  </div>
                 );
               })}
-              {liveEntities.length === 0 && effectiveAgentContext.summary && (
-                <span className="truncate text-emerald-700">{effectiveAgentContext.summary}</span>
-              )}
             </div>
-          )}
+
+            {effectiveAgentContext && (liveEntities.length > 0 || effectiveAgentContext.summary) && (
+              <div
+                data-testid="socratic-live-context-strip"
+                className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px]"
+              >
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--role-soft-ink)]">
+                  <Layers className="h-3 w-3" />
+                  {t.student.tutorLiveContextLabel}:
+                </span>
+                {liveEntities.slice(0, 2).map((entity) => {
+                  const key = getEntityKey(entity);
+                  const isFocused = effectiveFocusedKey === key;
+                  return (
+                    <span
+                      key={key}
+                      className={`max-w-[140px] truncate rounded-full px-2 py-0.5 font-medium ${
+                        isFocused
+                          ? "bg-[var(--role-primary)] text-white"
+                          : "border border-[var(--role-border)] bg-[var(--surface-card)] text-[var(--role-soft-ink)]"
+                      }`}
+                    >
+                      {entity.label}
+                    </span>
+                  );
+                })}
+                {liveEntities.length === 0 && effectiveAgentContext.summary && (
+                  <span className="max-w-[180px] truncate text-[var(--role-soft-ink)]">
+                    {effectiveAgentContext.summary}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Messages Feed */}
         <div
           ref={containerRef}
           onScroll={handleScroll}
-          className="max-h-[480px] flex-1 space-y-4 overflow-y-auto p-4"
+          className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4"
         >
           {!activeDetail || activeDetail.messages.length === 0 ? (
-            <div className="flex h-full min-h-[260px] flex-col items-center justify-center rounded-xl bg-[var(--student-soft-card)] p-6 text-center">
+            <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-xl bg-[var(--student-soft-card)] p-5 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
                 <Sparkles className="h-6 w-6" />
               </div>

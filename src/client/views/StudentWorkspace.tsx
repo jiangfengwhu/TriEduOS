@@ -1,4 +1,4 @@
-import { CheckCircle2, Flame, Link2, Sparkles, X } from "lucide-react";
+import { CheckCircle2, Flame, Focus, Link2, Minimize2, Sparkles, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentFocusedEntity,
@@ -52,6 +52,30 @@ import {
 import { isAbortError } from "../lib/useAsyncResource";
 import { consumeOrFetchStudentHub } from "../lib/workspace-prefetch";
 
+export const STUDENT_FOCUS_MODE_STORAGE_KEY = "trieduos.student.focusMode";
+
+export function readStudentFocusModePreference(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(STUDENT_FOCUS_MODE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function writeStudentFocusModePreference(enabled: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (enabled) {
+      window.localStorage.setItem(STUDENT_FOCUS_MODE_STORAGE_KEY, "true");
+    } else {
+      window.localStorage.removeItem(STUDENT_FOCUS_MODE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
+
 interface StudentWorkspaceProps {
   activeTab: string;
   dashboard: WorkspaceDashboardResponse;
@@ -89,6 +113,45 @@ export function StudentWorkspace({
   const [joiningByLink, setJoiningByLink] = useState(false);
   const [joinLinkNotice, setJoinLinkNotice] = useState<string | null>(null);
   const [joinLinkError, setJoinLinkError] = useState<string | null>(null);
+  const [focusMode, setFocusMode] = useState<boolean>(readStudentFocusModePreference);
+
+  const toggleFocusMode = useCallback(() => {
+    setFocusMode((prev) => !prev);
+  }, []);
+
+  useEffect(() => {
+    writeStudentFocusModePreference(focusMode);
+    if (typeof document === "undefined") return;
+    if (focusMode) {
+      document.documentElement.dataset.studentFocusMode = "true";
+    } else {
+      delete document.documentElement.dataset.studentFocusMode;
+    }
+  }, [focusMode]);
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== "undefined") {
+        delete document.documentElement.dataset.studentFocusMode;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!focusMode) return;
+    function handleFocusEscape(e: KeyboardEvent) {
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
+      // Respect active modals, popovers, global agent drawer, or immersive mistake review
+      const blockingLayer = document.querySelector(
+        "[role='dialog'][aria-modal='true'], [data-testid='notification-popover'], #global-agent-drawer, [data-immersive-review-active='true']",
+      );
+      if (blockingLayer) return;
+      e.preventDefault();
+      setFocusMode(false);
+    }
+    window.addEventListener("keydown", handleFocusEscape);
+    return () => window.removeEventListener("keydown", handleFocusEscape);
+  }, [focusMode]);
 
   useEffect(() => {
     if (pendingJoinCode) {
@@ -254,9 +317,12 @@ export function StudentWorkspace({
     "ai-tutor": t.nav.student.aiTutor,
     progress: t.nav.student.progress,
   };
+  const currentFocusTitle = isOverview
+    ? t.nav.student.overview
+    : subTabTitle[activeTab] ?? t.student.welcomeTitle;
 
   return (
-    <div className="space-y-5">
+    <div className={focusMode ? "space-y-3" : "space-y-5"}>
       {/* URL ?joinCode= Auto-Prefill Banner */}
       {(pendingJoinCode || joinLinkNotice) && (
         <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3.5 shadow-2xs">
@@ -315,8 +381,41 @@ export function StudentWorkspace({
         </section>
       )}
 
-      {/* Compact Motivational Header (Overview only) vs Lightweight Sub-Page Header */}
-      {isOverview ? (
+      {/* Slim Focus Strip (Focus Mode) vs Compact Motivational Header (Overview) vs Lightweight Sub-Page Header */}
+      {focusMode ? (
+        <section
+          data-testid="student-focus-strip"
+          aria-label={locale === "en" ? "Focus Mode Strip" : "专注模式状态栏"}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-4 py-2 shadow-2xs print-hidden"
+        >
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+              <span
+                className="h-2 w-2 rounded-full bg-[var(--role-primary)] motion-safe:animate-pulse"
+                aria-hidden="true"
+              />
+              {locale === "en" ? "Focus Mode" : "专注模式"}
+            </span>
+            <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)]">
+              {currentFocusTitle}
+            </h1>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+              {locale === "en" ? "Press Esc to exit" : "按 Esc 快速退出"}
+            </span>
+            <button
+              type="button"
+              data-testid="student-focus-exit-btn"
+              onClick={() => setFocusMode(false)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              <span>{locale === "en" ? "Exit Focus" : "退出专注模式"}</span>
+            </button>
+          </div>
+        </section>
+      ) : isOverview ? (
         <section
           data-testid="student-overview-header"
           className="flex flex-col justify-between gap-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-4 shadow-2xs sm:px-6 lg:flex-row lg:items-center"
@@ -557,6 +656,18 @@ export function StudentWorkspace({
                 </p>
               </div>
             </div>
+
+            <button
+              type="button"
+              data-testid="student-focus-mode-toggle"
+              aria-pressed={focusMode}
+              onClick={toggleFocusMode}
+              title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <Focus className="h-3.5 w-3.5" />
+              <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
+            </button>
           </div>
         </section>
       ) : (
@@ -579,6 +690,17 @@ export function StudentWorkspace({
             <span className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[var(--role-soft-ink)]">
               {t.student.statAvgScore}: {dashboard.stats.tertiaryValue}
             </span>
+            <button
+              type="button"
+              data-testid="student-focus-mode-toggle"
+              aria-pressed={focusMode}
+              onClick={toggleFocusMode}
+              title={locale === "en" ? "Enter Focus Mode (Esc to exit)" : "开启专注模式（按 Esc 退出）"}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <Focus className="h-3.5 w-3.5" />
+              <span>{locale === "en" ? "Focus Mode" : "专注模式"}</span>
+            </button>
           </div>
         </section>
       )}
@@ -661,6 +783,8 @@ export function StudentWorkspace({
             onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
             onRefresh={handleRefreshAll}
             onStartTutor={handleStartTutor}
+            focusMode={focusMode}
+            onSetFocusMode={setFocusMode}
           />
         </Suspense>
       )}
@@ -674,6 +798,7 @@ export function StudentWorkspace({
             launchContext={tutorLaunchContext}
             onConsumeLaunchContext={() => setTutorLaunchContext(null)}
             onSessionChange={agent?.setSharedTutorSessionId}
+            focusMode={focusMode}
           />
         </Suspense>
       )}
@@ -691,6 +816,23 @@ export function StudentWorkspace({
       )}
       </div>
       </ErrorBoundary>
+
+      {/* Floating Quick-Exit Button when Focus Mode is active */}
+      {focusMode && (
+        <button
+          type="button"
+          data-testid="student-focus-floating-exit"
+          onClick={() => setFocusMode(false)}
+          className="print-hidden fixed right-5 bottom-5 z-40 inline-flex items-center gap-1.5 rounded-full border border-[var(--role-border)] bg-[var(--surface-elevated)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] shadow-lg transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          aria-label={locale === "en" ? "Exit Focus Mode" : "退出专注模式"}
+        >
+          <Minimize2 className="h-3.5 w-3.5" />
+          <span>{locale === "en" ? "Exit Focus" : "退出专注模式"}</span>
+          <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-muted)] sm:inline">
+            Esc
+          </kbd>
+        </button>
+      )}
     </div>
   );
 }
@@ -702,6 +844,7 @@ function SocraticTutorTabBridge({
   launchContext,
   onConsumeLaunchContext,
   onSessionChange,
+  focusMode,
 }: {
   courses: WorkspaceDashboardResponse["courses"];
   assignments: StudentHubResponse["assignments"];
@@ -709,6 +852,7 @@ function SocraticTutorTabBridge({
   launchContext: TutorLaunchContext | null;
   onConsumeLaunchContext: () => void;
   onSessionChange?: (sessionId: string | null) => void;
+  focusMode?: boolean;
 }) {
   const agentShell = useOptionalGlobalAgentShell();
   return (
@@ -720,6 +864,7 @@ function SocraticTutorTabBridge({
       onConsumeLaunchContext={onConsumeLaunchContext}
       initialSessionId={agentShell?.sharedTutorSessionId}
       onSessionChange={onSessionChange}
+      focusMode={focusMode}
     />
   );
 }
