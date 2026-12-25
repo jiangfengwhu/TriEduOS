@@ -61,6 +61,7 @@ import {
   streamAgentRunEventsApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { createKeyedDeltaBatcher, type KeyedDeltaBatcher } from "../lib/rafBatcher";
 import { isAbortError } from "../lib/useAsyncResource";
 
 export type GlobalAgentDrawerMode = "agent" | "socratic";
@@ -312,6 +313,14 @@ export interface GlobalAgentStreamContextValue {
   aiSettings: ClientAISettings;
 }
 
+export interface GlobalAgentBridgeContextValue {
+  agentContext: AgentContextPayload;
+  allContextEntities: AgentFocusedEntity[];
+  detachedContextKeys: ReadonlySet<string>;
+  focusedEntityKey: string | null;
+  tutorSyncVersion: number;
+}
+
 export interface GlobalAgentContextValue
   extends GlobalAgentActionsContextValue,
     GlobalAgentShellContextValue,
@@ -321,6 +330,7 @@ export interface GlobalAgentContextValue
 
 const GlobalAgentActionsContext = createContext<GlobalAgentActionsContextValue | null>(null);
 const GlobalAgentShellContext = createContext<GlobalAgentShellContextValue | null>(null);
+const GlobalAgentBridgeContext = createContext<GlobalAgentBridgeContextValue | null>(null);
 const GlobalAgentStreamContext = createContext<GlobalAgentStreamContextValue | null>(null);
 const GlobalAgentDraftContext = createContext<string | null>(null);
 
@@ -374,6 +384,7 @@ export function GlobalAgentProvider({
   const runAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const pollTimersRef = useRef<Map<string, number>>(new Map());
   const bootstrapAbortRef = useRef<AbortController | null>(null);
+  const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<GlobalAgentDrawerMode>("agent");
@@ -391,6 +402,19 @@ export function GlobalAgentProvider({
   sessionsRef.current = sessions;
   const [stepsByRunId, setStepsByRunId] = useState<Record<string, AgentRunStepItem[]>>({});
   const [streamingDraftByRunId, setStreamingDraftByRunId] = useState<Record<string, string>>({});
+  if (!deltaBatcherRef.current) {
+    deltaBatcherRef.current = createKeyedDeltaBatcher((deltasByRunId) => {
+      const entries = Object.entries(deltasByRunId);
+      if (entries.length === 0) return;
+      setStreamingDraftByRunId((prev) => {
+        const next = { ...prev };
+        for (const [runId, chunk] of entries) {
+          next[runId] = (next[runId] ?? "") + chunk;
+        }
+        return next;
+      });
+    });
+  }
   const [connectionStateByRunId, setConnectionStateByRunId] = useState<
     Record<string, AgentConnectionState>
   >({});
@@ -463,6 +487,7 @@ export function GlobalAgentProvider({
   }, []);
 
   const pauseAllRunStreams = useCallback(() => {
+    deltaBatcherRef.current?.cancel();
     for (const controller of runAbortControllersRef.current.values()) {
       controller.abort();
     }
@@ -527,6 +552,7 @@ export function GlobalAgentProvider({
       return next;
     });
     if (incoming.finalOutput || !isRunActiveStatus(incoming.status)) {
+      deltaBatcherRef.current?.cancel(incoming.id);
       setStreamingDraftByRunId((prev) => {
         if (!(incoming.id in prev)) return prev;
         const next = { ...prev };
@@ -578,7 +604,8 @@ export function GlobalAgentProvider({
       }
       const capturedScope = scopeKeyRef.current;
 
-      // Cancel any existing tracker for this runId before starting a fresh stream
+      // Flush buffered deltas & cancel any existing tracker for this runId before starting a fresh stream
+      deltaBatcherRef.current?.flush(runId);
       const existingCtrl = runAbortControllersRef.current.get(runId);
       if (existingCtrl) {
         existingCtrl.abort();
@@ -624,12 +651,9 @@ export function GlobalAgentProvider({
               setConnState(isRunActiveStatus(snap.run.status) ? "streaming" : "idle");
             },
             onDelta: (ev) => {
-              if (scopeKeyRef.current !== capturedScope) return;
+              if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
               setConnState("streaming");
-              setStreamingDraftByRunId((prev) => ({
-                ...prev,
-                [runId]: (prev[runId] ?? "") + ev.delta,
-              }));
+              deltaBatcherRef.current?.push(runId, ev.delta);
             },
             onStep: (step) => {
               if (scopeKeyRef.current !== capturedScope) return;
@@ -647,6 +671,11 @@ export function GlobalAgentProvider({
             },
             onSync: (sync) => {
               if (scopeKeyRef.current !== capturedScope) return;
+              if (sync.run && (sync.run.finalOutput || !isRunActiveStatus(sync.run.status))) {
+                deltaBatcherRef.current?.cancel(runId);
+              } else {
+                deltaBatcherRef.current?.flush(runId);
+              }
               if (sync.run) {
                 upsertRun(sync.run);
                 if (!isRunActiveStatus(sync.run.status)) {
@@ -657,6 +686,9 @@ export function GlobalAgentProvider({
               updateLastSeq(runId, sync.lastSeq);
             },
             onDone: () => {
+              if (scopeKeyRef.current === capturedScope && !controller.signal.aborted) {
+                deltaBatcherRef.current?.flush(runId);
+              }
               setConnState("idle");
             },
           });
@@ -666,11 +698,14 @@ export function GlobalAgentProvider({
             scopeKeyRef.current !== capturedScope ||
             !shouldStreamBeActive()
           ) {
+            deltaBatcherRef.current?.cancel(runId);
             if (runAbortControllersRef.current.get(runId) === controller) {
               runAbortControllersRef.current.delete(runId);
             }
             return;
           }
+
+          deltaBatcherRef.current?.flush(runId);
 
           const nextSeq = Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0, result.lastSeq ?? cursorSeq);
           updateLastSeq(runId, nextSeq);
@@ -706,11 +741,14 @@ export function GlobalAgentProvider({
             scopeKeyRef.current !== capturedScope ||
             !shouldStreamBeActive()
           ) {
+            deltaBatcherRef.current?.cancel(runId);
             if (runAbortControllersRef.current.get(runId) === controller) {
               runAbortControllersRef.current.delete(runId);
             }
             return;
           }
+          // Flush any buffered tokens before attempting SSE fallback / reconnect
+          deltaBatcherRef.current?.flush(runId);
           // Fallback to incremental GET /api/agent/runs/:runId?afterSeq=... on transient SSE drop
           if (attempt < 15 && shouldStreamBeActive()) {
             setConnState("reconnecting");
@@ -1139,6 +1177,7 @@ export function GlobalAgentProvider({
   );
 
   const startNewSession = useCallback(() => {
+    deltaBatcherRef.current?.cancel();
     activeSessionIdRef.current = null;
     setActiveSessionId(null);
     runsRef.current = [];
@@ -1363,6 +1402,7 @@ export function GlobalAgentProvider({
         clearTimeout(timer);
         pollTimersRef.current.delete(runId);
       }
+      deltaBatcherRef.current?.cancel(runId);
       setConnectionStateByRunId((prev) => ({ ...prev, [runId]: "idle" }));
       setStreamingDraftByRunId((prev) => {
         if (!(runId in prev)) return prev;
@@ -2203,14 +2243,27 @@ export function GlobalAgentProvider({
     ],
   );
 
+  const bridgeValue = useMemo<GlobalAgentBridgeContextValue>(
+    () => ({
+      agentContext,
+      allContextEntities,
+      detachedContextKeys,
+      focusedEntityKey,
+      tutorSyncVersion,
+    }),
+    [agentContext, allContextEntities, detachedContextKeys, focusedEntityKey, tutorSyncVersion],
+  );
+
   return (
     <GlobalAgentActionsContext.Provider value={actionsValue}>
       <GlobalAgentShellContext.Provider value={shellValue}>
-        <GlobalAgentStreamContext.Provider value={streamValue}>
-          <GlobalAgentDraftContext.Provider value={draftInput}>
-            {children}
-          </GlobalAgentDraftContext.Provider>
-        </GlobalAgentStreamContext.Provider>
+        <GlobalAgentBridgeContext.Provider value={bridgeValue}>
+          <GlobalAgentStreamContext.Provider value={streamValue}>
+            <GlobalAgentDraftContext.Provider value={draftInput}>
+              {children}
+            </GlobalAgentDraftContext.Provider>
+          </GlobalAgentStreamContext.Provider>
+        </GlobalAgentBridgeContext.Provider>
       </GlobalAgentShellContext.Provider>
     </GlobalAgentActionsContext.Provider>
   );
@@ -2238,6 +2291,18 @@ export function useGlobalAgentShell(): GlobalAgentShellContextValue {
 
 export function useOptionalGlobalAgentShell(): GlobalAgentShellContextValue | null {
   return useContext(GlobalAgentShellContext);
+}
+
+export function useGlobalAgentBridge(): GlobalAgentBridgeContextValue {
+  const ctx = useContext(GlobalAgentBridgeContext);
+  if (!ctx) {
+    throw new Error("useGlobalAgentBridge must be used inside GlobalAgentProvider");
+  }
+  return ctx;
+}
+
+export function useOptionalGlobalAgentBridge(): GlobalAgentBridgeContextValue | null {
+  return useContext(GlobalAgentBridgeContext);
 }
 
 export function useGlobalAgentStream(): GlobalAgentStreamContextValue {
