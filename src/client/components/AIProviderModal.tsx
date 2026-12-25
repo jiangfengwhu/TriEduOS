@@ -241,22 +241,22 @@ export function AIProviderModal({
       maxWidthClassName="max-w-3xl"
     >
       {/* Header */}
-      <div className="flex items-start justify-between border-b border-slate-100 px-6 py-5">
+      <div className="flex items-start justify-between border-b border-[var(--surface-border)] px-6 py-5">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
             <Sparkles className="h-5 w-5" />
           </div>
           <div>
-            <h2 id={titleId} className="text-lg font-semibold text-slate-900">
+            <h2 id={titleId} className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
               {t.ai.modalTitle}
             </h2>
-            <p className="mt-0.5 text-xs text-slate-500 sm:text-sm">{t.ai.modalSubtitle}</p>
+            <p className="mt-0.5 text-xs text-[var(--ink-muted)] sm:text-sm">{t.ai.modalSubtitle}</p>
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-600"
+          className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           aria-label={t.ai.close}
         >
           <X className="h-5 w-5" />
@@ -266,7 +266,7 @@ export function AIProviderModal({
         {/* Body */}
         <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5">
           <div>
-            <p className="mb-2.5 text-xs font-semibold tracking-wide text-slate-500 uppercase">
+            <p className="mb-2.5 text-xs font-semibold tracking-wide text-[var(--ink-muted)] uppercase">
               {t.ai.providerSelectLabel}
             </p>
             <div className="grid gap-2.5 sm:grid-cols-2">
@@ -290,29 +290,29 @@ export function AIProviderModal({
                       setSavedNotice(false);
                       setBaseUrlError(null);
                     }}
-                    className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
+                    className={`flex items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                       isSelected
-                        ? "border-indigo-500 bg-indigo-50/50 ring-2 ring-indigo-500/20"
-                        : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/70"
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)]/70 ring-1 ring-[var(--role-primary)]/20"
+                        : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)]/60"
                     }`}
                   >
                     <div className="min-w-0 space-y-1.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold text-slate-900">
+                        <span className="text-sm font-semibold text-[var(--ink-primary)]">
                           {provider.name}
                         </span>
                         {isSelected && (
-                          <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                          <span className="rounded-full bg-[var(--role-primary)] px-2 py-0.5 text-[10px] font-semibold text-white">
                             {t.ai.activeBadge}
                           </span>
                         )}
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
                             browserReady
-                              ? "bg-sky-100 text-sky-700"
+                              ? "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
                               : effectiveConfigured
-                                ? "bg-emerald-100 text-emerald-700"
-                                : "bg-amber-100 text-amber-700"
+                                ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                                : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                           }`}
                         >
                           {browserReady
@@ -322,10 +322,10 @@ export function AIProviderModal({
                               : t.ai.unconfiguredBadge}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-slate-500">
+                      <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--ink-muted)]">
                         <span className="inline-flex items-center gap-1 truncate">
                           <Cpu className="h-3 w-3 shrink-0" />
-                          <code className="truncate font-mono text-slate-700">{displayModel}</code>
+                          <code className="truncate font-mono text-[var(--ink-secondary)]">{displayModel}</code>
                         </span>
                         <span className="inline-flex items-center gap-1">
                           <Cloud className="h-3 w-3 shrink-0" />
@@ -333,7 +333,7 @@ export function AIProviderModal({
                         </span>
                       </div>
                     </div>
-                    {isSelected && <CheckCircle2 className="h-4 w-4 shrink-0 text-indigo-600" />}
+                    {isSelected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--role-primary)]" />}
                   </button>
                 );
               })}
@@ -342,12 +342,12 @@ export function AIProviderModal({
 
           {/* Configuration Form for Selected Provider */}
           {selectedId !== "mock" && (
-            <div className="space-y-4 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+            <div className="space-y-4 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/45 p-4">
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label
                     htmlFor={modelInputId}
-                    className="mb-1 block text-xs font-medium text-slate-700"
+                    className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                   >
                     {t.ai.modelInputLabel}
                   </label>
@@ -357,7 +357,7 @@ export function AIProviderModal({
                     value={currentConfig.model}
                     onChange={(e) => updateField("model", e.target.value)}
                     placeholder={DEFAULT_PROVIDER_MODELS[selectedId]}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
 
@@ -365,7 +365,7 @@ export function AIProviderModal({
                   <div>
                     <label
                       htmlFor={apiKeyInputId}
-                      className="mb-1 block text-xs font-medium text-slate-700"
+                      className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                     >
                       {t.ai.apiKeyLabel}
                     </label>
@@ -377,14 +377,14 @@ export function AIProviderModal({
                         value={currentConfig.apiKey}
                         onChange={(e) => updateField("apiKey", e.target.value)}
                         placeholder={t.ai.apiKeyPlaceholder}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                       <button
                         type="button"
                         onClick={() => setShowKey((v) => !v)}
                         title={showKey ? t.ai.hideKey : t.ai.showKey}
                         aria-label={showKey ? t.ai.hideKey : t.ai.showKey}
-                        className="rounded-xl border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700"
+                        className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                       >
                         {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                       </button>
@@ -394,7 +394,7 @@ export function AIProviderModal({
                           onClick={() => updateField("apiKey", "")}
                           title={t.ai.clearKey}
                           aria-label={t.ai.clearKey}
-                          className="rounded-xl border border-slate-200 bg-white p-2 text-rose-500 hover:bg-rose-50"
+                          className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 text-[var(--tone-danger-ink)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -408,10 +408,10 @@ export function AIProviderModal({
                 <div>
                   <label
                     htmlFor={baseUrlInputId}
-                    className="mb-1 block text-xs font-medium text-slate-700"
+                    className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]"
                   >
                     {t.ai.baseUrlLabel}
-                    {selectedId === "custom" && <span className="ml-1 text-rose-600">*</span>}
+                    {selectedId === "custom" && <span className="ml-1 text-[var(--tone-danger-ink)]">*</span>}
                   </label>
                   <input
                     id={baseUrlInputId}
@@ -420,18 +420,18 @@ export function AIProviderModal({
                     value={currentConfig.baseUrl}
                     onChange={(e) => updateField("baseUrl", e.target.value)}
                     placeholder={t.ai.baseUrlPlaceholder}
-                    className={`w-full rounded-xl border bg-white px-3.5 py-2 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
+                    className={`w-full rounded-xl border bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
                       baseUrlError
-                        ? "border-rose-400 focus:border-rose-500"
-                        : "border-slate-200 focus:border-indigo-500"
+                        ? "border-[var(--tone-danger-border)]"
+                        : "border-[var(--surface-border)] focus:border-[var(--role-primary)]"
                     }`}
                   />
                   {baseUrlError ? (
-                    <p role="alert" className="mt-1 text-xs font-medium text-rose-600">
+                    <p role="alert" className="mt-1 text-xs font-medium text-[var(--tone-danger-ink)]">
                       {baseUrlError}
                     </p>
                   ) : (
-                    <p className="mt-1 text-[11px] text-slate-500">{t.ai.baseUrlOptionalHint}</p>
+                    <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{t.ai.baseUrlOptionalHint}</p>
                   )}
                 </div>
               )}
@@ -441,7 +441,7 @@ export function AIProviderModal({
                   type="button"
                   disabled={testing}
                   onClick={() => void handleTestConnection()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-60"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-60"
                 >
                   {testing ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -451,8 +451,8 @@ export function AIProviderModal({
                   <span>{testing ? t.ai.testingConnection : t.ai.testConnection}</span>
                 </button>
 
-                <p className="inline-flex items-center gap-1.5 text-[11px] text-slate-500">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                <p className="inline-flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />
                   <span>{t.ai.securityNote}</span>
                 </p>
               </div>
@@ -461,17 +461,17 @@ export function AIProviderModal({
                 <div
                   className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
                     testResult.ok
-                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                      : "border-rose-200 bg-rose-50 text-rose-700"
+                      ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                      : "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
                   }`}
                 >
                   {testResult.ok ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
                   ) : (
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   )}
                   <div className="min-w-0">
-                    <p className="font-semibold">
+                    <p className="font-semibold tabular-nums">
                       {testResult.ok
                         ? `${t.ai.testSuccess} (${testResult.model} · ${testResult.latencyMs}ms)`
                         : t.ai.testFailed}
@@ -484,7 +484,7 @@ export function AIProviderModal({
           )}
 
           {savedNotice && (
-            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+            <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
               <CheckCircle2 className="h-4 w-4" />
               {t.ai.settingsSaved}
             </p>
@@ -492,11 +492,11 @@ export function AIProviderModal({
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] px-6 py-4">
           <button
             type="button"
             onClick={() => void handleReset()}
-            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-500 transition hover:bg-slate-100 hover:text-slate-800"
+            className="inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>{t.ai.resetDefaults}</span>
@@ -506,14 +506,14 @@ export function AIProviderModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+              className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {t.ai.close}
             </button>
             <button
               type="button"
               onClick={handleSave}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700"
+              className="k12-btn-primary rounded-xl px-4 py-2 text-xs font-semibold text-white transition"
             >
               {t.ai.saveSettings}
             </button>

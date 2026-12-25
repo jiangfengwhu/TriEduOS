@@ -31,6 +31,7 @@ import {
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { EmptyState } from "./ui/EmptyState";
 import { CardListSkeleton } from "./ui/Skeleton";
+import { Switch } from "./ui/Switch";
 
 interface NotificationCenterPopoverProps {
   role: WorkspaceRole;
@@ -287,7 +288,7 @@ export function NotificationCenterPopover({
           role="dialog"
           aria-label={l9.notifTitle}
           data-testid="notification-popover"
-          className="k12-popover-enter fixed top-14 right-3 left-3 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-96"
+          className="k12-popover-enter k12-elevated-surface fixed top-14 right-3 left-3 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-96"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-4 py-3">
@@ -306,7 +307,7 @@ export function NotificationCenterPopover({
                 {viewMode === "list" ? l9.notifTitle : l9.notifPrefsTitle}
               </h3>
               {viewMode === "list" && unreadCount > 0 && (
-                <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-600 tabular-nums">
+                <span className="rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)] tabular-nums">
                   {unreadCount}
                 </span>
               )}
@@ -348,7 +349,7 @@ export function NotificationCenterPopover({
           </div>
 
           {error && (
-            <div className="border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-700">
+            <div className="border-b border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-4 py-2 text-xs text-[var(--tone-danger-ink)]">
               {error}
             </div>
           )}
@@ -434,7 +435,7 @@ export function NotificationCenterPopover({
                               {displayTitle}
                             </span>
                             {matchedChild && (
-                              <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              <span className="shrink-0 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
                                 {locale === "en" && matchedChild.displayNameEn
                                   ? matchedChild.displayNameEn
                                   : matchedChild.displayName}
@@ -483,24 +484,22 @@ export function NotificationCenterPopover({
                         { key: "enableAgentAlerts", label: l9.notifPrefAgent },
                       ] as const
                     ).map(({ key, label }) => (
-                      <label
+                      <div
                         key={key}
-                        className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-2.5"
+                        className="flex items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3 py-2.5"
                       >
                         <span className="text-xs font-medium text-[var(--ink-primary)]">
                           {label}
                         </span>
-                        <input
-                          type="checkbox"
+                        <Switch
+                          size="sm"
+                          aria-label={label}
                           checked={prefs[key]}
-                          onChange={(e) =>
-                            setPrefs((prev) =>
-                              prev ? { ...prev, [key]: e.target.checked } : prev,
-                            )
+                          onCheckedChange={(checked) =>
+                            setPrefs((prev) => (prev ? { ...prev, [key]: checked } : prev))
                           }
-                          className="h-4 w-4 rounded border-slate-300 accent-[var(--role-primary)]"
                         />
-                      </label>
+                      </div>
                     ))}
                   </div>
 
@@ -568,7 +567,7 @@ export function NotificationCenterPopover({
                   </div>
 
                   {prefsSaved && (
-                    <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-700">
+                    <div className="flex items-center gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs font-medium text-[var(--tone-success-ink)]">
                       <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span>{l9.notifPrefSavedSuccess}</span>
                     </div>

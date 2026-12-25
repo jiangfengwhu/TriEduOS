@@ -332,15 +332,15 @@ export function ChangePasswordModal({
             {profileError && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-danger-ink)]"
               >
                 {profileError}
               </div>
             )}
 
             {profileSuccess && (
-              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{l9.profileSavedSuccess}</span>
               </div>
             )}
@@ -371,15 +371,15 @@ export function ChangePasswordModal({
             {sessionsError && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-danger-ink)]"
               >
                 {sessionsError}
               </div>
             )}
 
             {sessionsMessage && (
-              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{sessionsMessage}</span>
               </div>
             )}
@@ -410,7 +410,7 @@ export function ChangePasswordModal({
                           {s.id.slice(0, 12)}…
                         </span>
                         {s.isCurrent && (
-                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-success-ink)]">
                             {l9.sessionCurrentBadge}
                           </span>
                         )}
@@ -438,7 +438,7 @@ export function ChangePasswordModal({
                 type="button"
                 disabled={authUser.isDemo || revoking}
                 onClick={() => void handleRevokeSessions(false)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2 text-xs font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90 disabled:opacity-50"
               >
                 <LogOut className="h-3.5 w-3.5" />
                 <span>{l9.revokeAllSessionsBtn}</span>
@@ -534,15 +534,15 @@ export function ChangePasswordModal({
             {error && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-danger-ink)]"
               >
                 {error}
               </div>
             )}
 
             {success && (
-              <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+              <div className="flex items-center gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]">
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
                 <span>{t.auth.changePasswordSuccess}</span>
               </div>
             )}

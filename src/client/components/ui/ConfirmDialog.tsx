@@ -57,16 +57,16 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           <div className="p-6">
             <div className="flex items-start gap-3.5">
               <div
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
                   isDanger
-                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                    : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                    : "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                 }`}
               >
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <h2 id={titleId} className="text-base font-semibold text-[var(--ink-primary)]">
+                <h2 id={titleId} className="text-base font-semibold tracking-tight text-[var(--ink-primary)]">
                   {options.title}
                 </h2>
                 <p className="mt-1.5 text-sm leading-relaxed text-[var(--ink-secondary)]">
@@ -75,21 +75,21 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-end gap-2.5">
+            <div className="mt-6 flex items-center justify-end gap-2.5 border-t border-[var(--surface-border-subtle)] pt-4">
               <button
                 type="button"
                 onClick={() => handleClose(false)}
-                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-sm font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 {options.cancelLabel ?? t.confirm.cancel}
               </button>
               <button
                 type="button"
                 onClick={() => handleClose(true)}
-                className={`rounded-xl px-4 py-2 text-sm font-semibold text-white transition ${
+                className={`rounded-xl px-4 py-2 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   isDanger
-                    ? "bg-rose-700 hover:bg-rose-800"
-                    : "bg-[var(--role-primary)] hover:bg-[var(--role-primary-hover)]"
+                    ? "border border-[var(--tone-danger-border)] bg-rose-700 text-white hover:bg-rose-800"
+                    : "k12-btn-primary text-white"
                 }`}
               >
                 {options.confirmLabel ?? t.confirm.confirm}
