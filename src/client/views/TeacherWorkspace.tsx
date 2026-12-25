@@ -120,11 +120,9 @@ import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { generateQrSvgData } from "../lib/qrcode";
 import {
   localDatetimeInputToUtcIso,
-  parseCsvRosterText,
-  parseXlsxRosterBuffer,
-  type ParsedRosterResult,
   utcIsoToLocalDatetimeInput,
-} from "../lib/roster-import";
+} from "../lib/invite-codes";
+import type { ParsedRosterResult } from "../lib/roster-import";
 import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
 interface TeacherWorkspaceProps {
@@ -525,6 +523,7 @@ export function TeacherWorkspace({
     const lowerName = file.name.toLowerCase();
     try {
       let parsed: ParsedRosterResult;
+      const { parseCsvRosterText, parseXlsxRosterBuffer } = await import("../lib/roster-import");
       if (lowerName.endsWith(".xlsx")) {
         const buffer = await file.arrayBuffer();
         parsed = parseXlsxRosterBuffer(new Uint8Array(buffer));
@@ -541,7 +540,8 @@ export function TeacherWorkspace({
 
   async function handleRunCsvImport() {
     if (!csvModalClassId) return;
-    const parsed = csvParsedPreview ?? parseCsvRosterText(csvText);
+    const parsed =
+      csvParsedPreview ?? (await import("../lib/roster-import")).parseCsvRosterText(csvText);
     const clientErrors: BatchImportRowError[] = parsed.invalidRows.map((inv) => ({
       row: inv.row,
       email: inv.email,

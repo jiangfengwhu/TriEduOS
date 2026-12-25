@@ -38,12 +38,11 @@ import {
 } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
+import { isEditableShortcutTarget } from "../lib/shortcut-utils";
 import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
-import { CommandCenterDialog } from "./CommandCenterDialog";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
-import { isEditableShortcutTarget, ShortcutHelpModal } from "./ShortcutHelpModal";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
 import { Badge } from "./ui/Badge";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
@@ -52,6 +51,12 @@ import { WorkspaceBreadcrumbs } from "./WorkspaceBreadcrumbs";
 
 const LazyGlobalAgentDrawer = lazy(() =>
   import("./agent/GlobalAgentDrawer").then((m) => ({ default: m.GlobalAgentDrawer })),
+);
+const LazyCommandCenterDialog = lazy(() =>
+  import("./CommandCenterDialog").then((m) => ({ default: m.CommandCenterDialog })),
+);
+const LazyShortcutHelpModal = lazy(() =>
+  import("./ShortcutHelpModal").then((m) => ({ default: m.ShortcutHelpModal })),
 );
 
 export interface NavItem {
@@ -1129,26 +1134,34 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Global ⌘K Command Center Dialog */}
-      <CommandCenterDialog
-        open={commandCenterOpen}
-        onOpenChange={setCommandCenterOpen}
-        role={role}
-        activeTab={activeTab}
-        navItems={navItems}
-        onChangeTab={onChangeTab}
-        onSelectSearchResult={onSelectSearchResult}
-        onOpenAIModal={onOpenAIModal}
-        onOpenChangePassword={onOpenChangePassword}
-        onOpenShortcutHelp={() => setShortcutHelpOpen(true)}
-      />
+      {/* Global ⌘K Command Center Dialog (Lazy-loaded on open) */}
+      {commandCenterOpen && (
+        <Suspense fallback={null}>
+          <LazyCommandCenterDialog
+            open={commandCenterOpen}
+            onOpenChange={setCommandCenterOpen}
+            role={role}
+            activeTab={activeTab}
+            navItems={navItems}
+            onChangeTab={onChangeTab}
+            onSelectSearchResult={onSelectSearchResult}
+            onOpenAIModal={onOpenAIModal}
+            onOpenChangePassword={onOpenChangePassword}
+            onOpenShortcutHelp={() => setShortcutHelpOpen(true)}
+          />
+        </Suspense>
+      )}
 
-      {/* Global ? Keyboard Shortcut Help Modal */}
-      <ShortcutHelpModal
-        open={shortcutHelpOpen}
-        onClose={() => setShortcutHelpOpen(false)}
-        role={role}
-      />
+      {/* Global ? Keyboard Shortcut Help Modal (Lazy-loaded on open) */}
+      {shortcutHelpOpen && (
+        <Suspense fallback={null}>
+          <LazyShortcutHelpModal
+            open={shortcutHelpOpen}
+            onClose={() => setShortcutHelpOpen(false)}
+            role={role}
+          />
+        </Suspense>
+      )}
 
       {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}
       {agentActions && drawerOpen && (
