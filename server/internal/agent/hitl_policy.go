@@ -30,6 +30,7 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"send_home_school_message":    {"body", "subject"},
 	"list_and_ack_notifications":  {"markAllRead"},
 	"schedule_mistake_review":     {"rating", "elapsedMs"},
+	"add_student_mistake":         {"subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason", "difficulty", "notes"},
 }
 
 var fieldLabels = map[string]string{
@@ -68,6 +69,13 @@ var fieldLabels = map[string]string{
 	"markAllRead":              "全部标记已读",
 	"rating":                   "掌握度评分",
 	"elapsedMs":                "复习耗时（毫秒）",
+	"knowledgePoint":           "知识点",
+	"questionText":             "错题题干",
+	"studentAnswer":            "原错误作答",
+	"correctAnswer":            "正确思路 / 答案",
+	"errorReason":              "错因分析",
+	"difficulty":               "难度",
+	"notes":                    "复盘笔记",
 }
 
 func mapSchemaType(s *JSONSchema) string {
@@ -204,6 +212,10 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 		return fmt.Sprintf("%s将提交学生请假申请（%s）并通知班主任审批。", riskTag, rangeStr)
 	case "send_home_school_message":
 		return fmt.Sprintf("%s将向家校沟通会话发送正式消息并推送站内提醒，确认前不会发出。", riskTag)
+	case "add_student_mistake":
+		subj, _ := args["subject"].(string)
+		kp, _ := args["knowledgePoint"].(string)
+		return fmt.Sprintf("%s将把「%s · %s」录入个人错题本并加入 FSRS 复习队列，确认前不会写入数据库。", riskTag, subj, kp)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

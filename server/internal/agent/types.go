@@ -201,6 +201,7 @@ type ServiceBundle struct {
 	TextbookSvc   *service.TextbookService
 	AssignmentSvc *service.AssignmentService
 	MistakeSvc    *service.MistakeService
+	AISvc         *service.AIService
 }
 
 type ToolExecutionContext struct {

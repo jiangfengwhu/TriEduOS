@@ -21,7 +21,9 @@ interface ChatComposerProps {
   accent?: "emerald" | "indigo" | "amber";
   scaffoldChips?: ChatScaffoldChip[];
   onSelectScaffold?: (prompt: string) => void;
+  secondaryToolbar?: ReactNode;
   extraActions?: ReactNode;
+  containerClassName?: string;
 }
 
 export function ChatComposer({
@@ -39,7 +41,9 @@ export function ChatComposer({
   accent = "emerald",
   scaffoldChips,
   onSelectScaffold,
+  secondaryToolbar,
   extraActions,
+  containerClassName,
 }: ChatComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
@@ -90,16 +94,19 @@ export function ChatComposer({
         : "border-indigo-200 bg-indigo-50/60 text-indigo-700 hover:bg-indigo-100/80";
 
   return (
-    <form onSubmit={handleFormSubmit} className="border-t border-slate-100 p-4">
+    <form
+      onSubmit={handleFormSubmit}
+      className={`border-t border-slate-100 p-3 sm:p-4 ${containerClassName ?? ""}`}
+    >
       {scaffoldChips && scaffoldChips.length > 0 && onSelectScaffold && (
-        <div className="mb-2.5 flex flex-wrap gap-1.5">
+        <div className="mb-2 flex flex-wrap gap-1.5">
           {scaffoldChips.map((chip) => (
             <button
               key={chip.label}
               type="button"
               disabled={disabled || sending}
               onClick={() => onSelectScaffold(chip.prompt)}
-              className={`rounded-full border px-3 py-1 text-xs font-medium transition disabled:opacity-50 ${chipClass}`}
+              className={`rounded-full border px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${chipClass}`}
             >
               {chip.label}
             </button>
@@ -107,7 +114,13 @@ export function ChatComposer({
         </div>
       )}
 
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+      {secondaryToolbar && (
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+          {secondaryToolbar}
+        </div>
+      )}
+
+      <div className="flex items-end gap-2">
         <textarea
           ref={textareaRef}
           rows={1}
@@ -122,15 +135,15 @@ export function ChatComposer({
           }}
           placeholder={placeholder}
           disabled={disabled || sending}
-          className={`max-h-36 min-h-[42px] flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:opacity-60 ${focusBorder}`}
+          className={`max-h-36 min-h-[42px] min-w-0 flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:opacity-60 ${focusBorder}`}
         />
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           {extraActions}
           {sending && onStop ? (
             <button
               type="button"
               onClick={onStop}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
               <span>{stopLabel ?? sendingLabel}</span>
@@ -139,7 +152,7 @@ export function ChatComposer({
             <button
               type="submit"
               disabled={disabled || sending || !value.trim()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 ${submitBtnClass}`}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white transition disabled:cursor-not-allowed disabled:opacity-50 sm:px-4 ${submitBtnClass}`}
             >
               <Send className="h-4 w-4" />
               <span>{sending ? sendingLabel : sendLabel}</span>

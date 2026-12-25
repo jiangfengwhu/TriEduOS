@@ -7,7 +7,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
-func TestNewDefaultToolRegistry_HasAll19Tools(t *testing.T) {
+func TestNewDefaultToolRegistry_HasAll22Tools(t *testing.T) {
 	reg := NewDefaultToolRegistry()
 	all := reg.ListAll()
 	expected := []string{
@@ -24,6 +24,9 @@ func TestNewDefaultToolRegistry_HasAll19Tools(t *testing.T) {
 		"get_student_learning_hub",
 		"list_due_mistakes",
 		"schedule_mistake_review",
+		"start_or_resume_socratic_tutor",
+		"generate_weak_point_practice",
+		"add_student_mistake",
 		"get_child_companion_overview",
 		"send_home_school_message",
 		"list_and_ack_notifications",
@@ -32,13 +35,37 @@ func TestNewDefaultToolRegistry_HasAll19Tools(t *testing.T) {
 		"search_courseware_documents",
 	}
 
-	if len(all) != 19 {
-		t.Fatalf("expected 19 registered tools, got %d", len(all))
+	if len(all) != 22 {
+		t.Fatalf("expected 22 registered tools, got %d", len(all))
 	}
 	for _, name := range expected {
 		if reg.Get(name) == nil {
 			t.Fatalf("expected tool %q to be registered in default registry", name)
 		}
+	}
+
+	// Verify student-only tools are NOT visible to teacher or parent, and add_student_mistake requires HITL confirmation.
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1"}
+	parent := &auth.AuthUser{ID: "p-1", Role: "parent", SchoolID: "sch-1"}
+	studentOnly := map[string]bool{
+		"start_or_resume_socratic_tutor": true,
+		"generate_weak_point_practice":   true,
+		"add_student_mistake":            true,
+	}
+	for _, u := range []*auth.AuthUser{teacher, parent} {
+		for _, vt := range reg.ListToolsForUser(u) {
+			if studentOnly[vt.Name] {
+				t.Fatalf("role %s must not see student-only tool %q", u.Role, vt.Name)
+			}
+		}
+	}
+	addPolicy := EvaluateHitlPolicy(reg.Get("add_student_mistake"), map[string]any{
+		"subject":        "数学",
+		"knowledgePoint": "二次函数",
+		"questionText":   "求顶点坐标",
+	})
+	if !addPolicy.RequiresConfirmation || addPolicy.EffectiveRiskLevel != RiskWrite {
+		t.Fatalf("expected add_student_mistake to require write confirmation, got %+v", addPolicy)
 	}
 }
 

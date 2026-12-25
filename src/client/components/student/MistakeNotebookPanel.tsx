@@ -31,6 +31,7 @@ import type {
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -579,6 +580,51 @@ export function MistakeNotebookPanel({
 
   // Edit mistake modal
   const [editingMistake, setEditingMistake] = useState<MistakeNotebookItem | null>(null);
+
+  const mistakeBridgeLayer = useMemo(() => {
+    const entities: Array<{
+      type: "mistake";
+      id: string;
+      label: string;
+      sublabel?: string;
+    }> = [];
+
+    if (editingMistake) {
+      entities.push({
+        type: "mistake",
+        id: editingMistake.id,
+        label: editingMistake.knowledgePoint || editingMistake.questionText.slice(0, 28),
+        sublabel: editingMistake.subject,
+      });
+    } else {
+      const revealedList = mistakes.filter((m) => revealedIds[m.id]);
+      const sourceList = revealedList.length > 0 ? revealedList : mistakes;
+      for (const m of sourceList.slice(0, 3)) {
+        entities.push({
+          type: "mistake",
+          id: m.id,
+          label: m.knowledgePoint || m.questionText.slice(0, 28),
+          sublabel: m.subject,
+        });
+      }
+    }
+
+    const dueCount = dueSummary?.dueCount ?? 0;
+    const filterDesc = [
+      viewMode === "due" ? "仅看到期复习" : "全部错题",
+      subjectFilter !== "all" ? `学科:${subjectFilter}` : "",
+      masteryFilter !== "all" ? `掌握状态:${masteryFilter}` : "",
+    ]
+      .filter(Boolean)
+      .join(" / ");
+
+    return {
+      entities,
+      summary: `错题本共 ${mistakes.length} 题（到期复习 ${dueCount} 题，视图：${filterDesc}）`,
+    };
+  }, [dueSummary?.dueCount, editingMistake, masteryFilter, mistakes, revealedIds, subjectFilter, viewMode]);
+
+  useAgentContextBridge("mistake-notebook", mistakeBridgeLayer);
   const [editForm, setEditForm] = useState({
     subject: "",
     knowledgePoint: "",

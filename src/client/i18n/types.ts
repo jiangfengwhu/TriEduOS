@@ -679,6 +679,24 @@ export interface TranslationDictionary {
     tutorInputPlaceholder: string;
     tutorNeedHintBtn: string;
     tutorHintLevelBadge: string;
+    tutorHintCounterLabel: string;
+    tutorHintCapReached: string;
+    tutorStageUnderstand: string;
+    tutorStagePlan: string;
+    tutorStageDerive: string;
+    tutorStageVerify: string;
+    tutorMasteredBtn: string;
+    tutorMasteryCheckTitle: string;
+    tutorMasteryCheckLoading: string;
+    tutorMasteryCheckPlaceholder: string;
+    tutorMasteryCheckSubmitBtn: string;
+    tutorMasteryCheckPassed: string;
+    tutorMasteryCheckRetry: string;
+    tutorMasteryCheckRefAnswer: string;
+    tutorBktUpdatedNotice: string;
+    tutorLiveContextLabel: string;
+    tutorModeFocusBadge: string;
+    tutorModeSideBadge: string;
     tutorEmptySession: string;
     tutorDeleteSessionBtn: string;
     // Progress Dashboard

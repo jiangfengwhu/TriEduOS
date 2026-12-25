@@ -107,7 +107,9 @@ export type AgentEntityType =
   | "attendance"
   | "announcement"
   | "message_thread"
-  | "lesson_plan";
+  | "lesson_plan"
+  | "knowledge_node"
+  | "document";
 
 export interface AgentFocusedEntity {
   type: AgentEntityType;
@@ -1201,9 +1203,22 @@ export interface TutorMessageItem {
   createdAt: string;
 }
 
+export type TutorScaffoldStage = "understand" | "plan" | "derive" | "verify";
+
+export interface BKTUpdateResult {
+  nodeId: string;
+  nodeTitle: string;
+  previousMastery: number;
+  newMastery: number;
+  masteryDelta: number;
+}
+
 export interface TutorSessionDetail {
   session: TutorSessionItem;
   messages: TutorMessageItem[];
+  scaffoldStage?: TutorScaffoldStage;
+  hintsUsed?: number;
+  maxHintLevel?: number;
 }
 
 export interface CreateTutorSessionRequest {
@@ -1222,6 +1237,7 @@ export interface SendTutorMessageRequest extends AIRequestProviderConfig {
   content: string;
   requestHint?: boolean;
   stream?: boolean;
+  agentContext?: AgentContextPayload;
 }
 
 export interface SendTutorMessageResponse {
@@ -1231,6 +1247,28 @@ export interface SendTutorMessageResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  scaffoldStage?: TutorScaffoldStage;
+  hintsUsed?: number;
+  maxHintLevel?: number;
+}
+
+export interface TutorMasteryCheckResponse {
+  practiceSession: StudentPracticeSession;
+  question: PracticeQuestionItem;
+  knowledgePoint: string;
+  provider: AIProviderId;
+  model: string;
+  usedFallback: boolean;
+}
+
+export interface SubmitTutorMasteryCheckResponse {
+  practiceSession: StudentPracticeSession;
+  isCorrect: boolean;
+  score: number;
+  feedback: string;
+  referenceAnswer: string;
+  explanation: string;
+  bktUpdate?: BKTUpdateResult;
 }
 
 export interface StudentHubResponse {

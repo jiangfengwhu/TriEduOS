@@ -21,6 +21,7 @@ import type {
   TextbookAnnotationItem,
   TextbookDocumentDetailResponse,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import {
   buildStorageDownloadUrl,
   createDocumentAnnotationApi,
@@ -133,6 +134,30 @@ export default function PdfAnnotatorViewer({
       null
     );
   }, [detail, pageNumber]);
+
+  const pdfBridgeLayer = useMemo(() => {
+    if (!detail) return null;
+    const docTitle = detail.document.filename;
+    const excerpt = currentChunk?.content ? currentChunk.content.trim().slice(0, 160) : "";
+    return {
+      entities: [
+        {
+          type: "document" as const,
+          id: detail.document.id,
+          label: docTitle,
+          sublabel: isEn ? `Page ${pageNumber}/${numPages}` : `第 ${pageNumber}/${numPages} 页`,
+          metadata: {
+            pageNumber,
+            numPages,
+            annotationCount: pageAnnotations.length,
+          },
+        },
+      ],
+      summary: `PDF 课件阅读：《${docTitle}》第 ${pageNumber}/${numPages} 页（本页批注 ${pageAnnotations.length} 条）${excerpt ? `｜页内摘录：${excerpt}` : ""}`,
+    };
+  }, [currentChunk?.content, detail, isEn, numPages, pageAnnotations.length, pageNumber]);
+
+  useAgentContextBridge("pdf-annotator", pdfBridgeLayer);
 
   async function handleAddAnnotation(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
