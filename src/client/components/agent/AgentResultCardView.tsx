@@ -125,8 +125,9 @@ function GenericResultCardFallback({
   const metrics = normalizeResultMetrics(card.metrics);
 
   return (
-    <div
+    <article
       data-testid="agent-result-card-generic"
+      aria-label={title}
       className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs"
     >
       <div className="flex items-start justify-between gap-2">
@@ -190,18 +191,41 @@ function GenericResultCardFallback({
         </ul>
       )}
       <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />
-    </div>
+    </article>
   );
 }
 
 export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResultCardViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   if (!cards || cards.length === 0) return null;
 
+  const latestCard = cards[cards.length - 1];
+  const latestTitle =
+    (typeof latestCard?.title === "string" && latestCard.title.trim()) ||
+    (typeof latestCard?.name === "string" && latestCard.name.trim()) ||
+    t.agent.resultCardsTitle;
+  const announcement =
+    locale === "en"
+      ? `${cards.length} structured result card${cards.length > 1 ? "s" : ""} available. Latest: ${latestTitle}`
+      : `已生成 ${cards.length} 张结构化结果卡片，最新：${latestTitle}`;
+
   return (
-    <div data-testid="agent-result-cards" className="space-y-2">
+    <section
+      role="region"
+      aria-label={t.agent.resultCardsTitle}
+      data-testid="agent-result-cards"
+      className="space-y-2"
+    >
+      <span
+        className="sr-only"
+        aria-live="polite"
+        aria-atomic="false"
+        data-testid="agent-result-cards-live-status"
+      >
+        {announcement}
+      </span>
       <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-muted)]">
-        <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
+        <Sparkles className="h-3 w-3 text-[var(--role-primary)]" aria-hidden="true" />
         <span>{t.agent.resultCardsTitle}</span>
       </p>
       {cards.map((card, idx) => {
@@ -209,6 +233,10 @@ export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResult
           (typeof card.cardId === "string" && card.cardId) ||
           (typeof card.auditId === "string" && card.auditId) ||
           `${String(card.title ?? card.cardType ?? "card")}-${idx}`;
+        const cardLabel =
+          (typeof card.title === "string" && card.title.trim()) ||
+          (typeof card.name === "string" && card.name.trim()) ||
+          `${t.agent.resultCardsTitle} #${idx + 1}`;
         const fallbackNode = (
           <GenericResultCardFallback
             card={card}
@@ -224,13 +252,15 @@ export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResult
         }
         const RegisteredComponent = registered.component;
         return (
-          <AgentCardErrorBoundary key={cardKey} fallback={fallbackNode}>
-            <Suspense fallback={fallbackNode}>
-              <RegisteredComponent card={card} onAction={onAction} onFollowUp={onFollowUp} />
-            </Suspense>
-          </AgentCardErrorBoundary>
+          <article key={cardKey} aria-label={cardLabel}>
+            <AgentCardErrorBoundary fallback={fallbackNode}>
+              <Suspense fallback={fallbackNode}>
+                <RegisteredComponent card={card} onAction={onAction} onFollowUp={onFollowUp} />
+              </Suspense>
+            </AgentCardErrorBoundary>
+          </article>
         );
       })}
-    </div>
+    </section>
   );
 }

@@ -1,4 +1,20 @@
-import type { AgentContextPayload, Locale, WorkspaceRole } from "../../shared/types";
+import type {
+  AgentContextPayload,
+  AgentFocusedEntity,
+  AgentResultCard,
+  Locale,
+  WorkspaceRole,
+} from "../../shared/types";
+import { getEntityKey, type AgentWorkspaceAction } from "./agent-store";
+
+export interface AgentContextActionChip {
+  id: string;
+  label: string;
+  description?: string;
+  kind: "prompt" | "navigate" | "focus_entity" | "prefill_form";
+  priority: number;
+  action: AgentWorkspaceAction;
+}
 
 export function buildTeacherQuickPrompts(
   context: AgentContextPayload,
@@ -134,4 +150,464 @@ export function buildDynamicQuickPrompts(
     return buildParentQuickPrompts(context, locale);
   }
   return studentFallbacks;
+}
+
+function findFocusedEntity(
+  context: AgentContextPayload,
+  focusedEntityKey?: string | null,
+): AgentFocusedEntity | undefined {
+  const entities = context.entities ?? [];
+  if (entities.length === 0) return undefined;
+  if (focusedEntityKey) {
+    const matched = entities.find((ent) => getEntityKey(ent) === focusedEntityKey);
+    if (matched) return matched;
+  }
+  return entities[0];
+}
+
+function buildChipsFromLatestCards(
+  role: WorkspaceRole,
+  latestCards: readonly AgentResultCard[],
+  locale: Locale,
+): AgentContextActionChip[] {
+  const isEn = locale === "en";
+  const chips: AgentContextActionChip[] = [];
+
+  for (let i = latestCards.length - 1; i >= 0 && chips.length < 4; i--) {
+    const card = latestCards[i];
+    const cardType = String(card.cardType ?? card.type ?? "").toLowerCase();
+    const cardTitle = String(card.title ?? card.name ?? "").trim();
+
+    // 1. Explicit followUpChips on the card
+    if (Array.isArray(card.followUpChips)) {
+      for (let j = 0; j < card.followUpChips.length && chips.length < 4; j++) {
+        const follow = card.followUpChips[j];
+        if (!follow?.label?.trim() || !follow?.prompt?.trim()) continue;
+        chips.push({
+          id: `card-followup-${i}-${follow.id || j}`,
+          label: follow.label.trim(),
+          kind: "prompt",
+          priority: 95 - j,
+          action: {
+            type: "runPrompt",
+            prompt: follow.prompt.trim(),
+            label: follow.label.trim(),
+          },
+        });
+      }
+    }
+
+    // 2. Semantic workspace bridge chips inferred from cardType + role
+    if (role === "teacher") {
+      if (cardType.includes("lesson_plan") || cardType.includes("courseware")) {
+        chips.push({
+          id: `card-prefill-lesson-${i}`,
+          label: isEn ? "Prefill Lesson Prep Form" : "填入备课表单",
+          kind: "prefill_form",
+          priority: 100,
+          action: {
+            type: "prefillForm",
+            targetTab: "lesson-prep",
+            targetFormKey: "lesson_plan",
+            draftValues: {
+              ...(card.data ?? {}),
+              ...(cardTitle ? { topic: cardTitle } : {}),
+            },
+            label: isEn ? "Prefill Lesson Prep Form" : "填入备课表单",
+          },
+        });
+      } else if (
+        cardType.includes("assignment") ||
+        cardType.includes("submission") ||
+        cardType.includes("grading")
+      ) {
+        chips.push({
+          id: `card-nav-grading-${i}`,
+          label: isEn ? "Open Grading Panel" : "定位到作业批改",
+          kind: "navigate",
+          priority: 96,
+          action: {
+            type: "navigate",
+            targetTab: "grading",
+            label: isEn ? "Open Grading Panel" : "定位到作业批改",
+          },
+        });
+      } else if (cardType.includes("home_school") || cardType.includes("announcement")) {
+        chips.push({
+          id: `card-prefill-msg-${i}`,
+          label: isEn ? "Prefill Home-School Draft" : "填入家校消息草稿",
+          kind: "prefill_form",
+          priority: 96,
+          action: {
+            type: "prefillForm",
+            targetTab: "messages",
+            targetFormKey: "home_school_message",
+            draftValues: {
+              ...(card.data ?? {}),
+              ...(card.summary ? { body: String(card.summary) } : {}),
+            },
+            label: isEn ? "Prefill Home-School Draft" : "填入家校消息草稿",
+          },
+        });
+      } else if (cardType.includes("attendance") || cardType.includes("leave")) {
+        chips.push({
+          id: `card-nav-admin-${i}`,
+          label: isEn ? "Open Attendance & Leave" : "前往考勤与请假",
+          kind: "navigate",
+          priority: 94,
+          action: {
+            type: "navigate",
+            targetTab: "admin",
+            label: isEn ? "Open Attendance & Leave" : "前往考勤与请假",
+          },
+        });
+      }
+    } else if (role === "student") {
+      if (cardType.includes("mistake") || cardType.includes("knowledge")) {
+        chips.push({
+          id: `card-practice-variant-${i}`,
+          label: isEn ? "3 Variant Practice Questions" : "出 3 道巩固变式题",
+          kind: "prompt",
+          priority: 98,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Generate 3 targeted practice variants based on "${cardTitle || "this topic"}" with step-by-step hints`
+              : `基于「${cardTitle || "当前诊断知识点"}」帮我出 3 道难度递进的巩固变式题（先给引导提示，不直接给答案）`,
+            label: isEn ? "3 Variant Practice Questions" : "出 3 道巩固变式题",
+          },
+        });
+        chips.push({
+          id: `card-nav-mistakes-${i}`,
+          label: isEn ? "Locate in Mistake Notebook" : "在错题本中定位",
+          kind: "navigate",
+          priority: 94,
+          action: {
+            type: "navigate",
+            targetTab: "mistakes",
+            label: isEn ? "Locate in Mistake Notebook" : "在错题本中定位",
+          },
+        });
+      } else if (cardType.includes("socratic")) {
+        chips.push({
+          id: `card-nav-tutor-${i}`,
+          label: isEn ? "Open Socratic Focus Mode" : "切换苏格拉底辅导",
+          kind: "navigate",
+          priority: 96,
+          action: {
+            type: "navigate",
+            targetTab: "ai-tutor",
+            label: isEn ? "Open Socratic Focus Mode" : "切换苏格拉底辅导",
+          },
+        });
+      }
+    } else if (role === "parent") {
+      if (cardType.includes("companion") || cardType.includes("weekly") || cardType.includes("learning")) {
+        chips.push({
+          id: `card-nav-weekly-${i}`,
+          label: isEn ? "View Growth Weekly Report" : "查看成长周报",
+          kind: "navigate",
+          priority: 96,
+          action: {
+            type: "navigate",
+            targetTab: "weekly-reports",
+            label: isEn ? "View Growth Weekly Report" : "查看成长周报",
+          },
+        });
+      }
+      if (cardType.includes("assignment") || cardType.includes("homework")) {
+        chips.push({
+          id: `card-nav-parent-hw-${i}`,
+          label: isEn ? "Check Homework View" : "前往作业视图",
+          kind: "navigate",
+          priority: 94,
+          action: {
+            type: "navigate",
+            targetTab: "homework",
+            label: isEn ? "Check Homework View" : "前往作业视图",
+          },
+        });
+      }
+    }
+  }
+
+  return chips;
+}
+
+function buildChipsFromFocusedEntity(
+  role: WorkspaceRole,
+  entity: AgentFocusedEntity,
+  context: AgentContextPayload,
+  locale: Locale,
+): AgentContextActionChip[] {
+  const isEn = locale === "en";
+  const label = entity.label.trim();
+  const shortLabel = label.length > 14 ? `${label.slice(0, 13)}…` : label;
+  const entityKey = getEntityKey(entity);
+  const child = context.studentName?.trim() || (isEn ? "my child" : "孩子");
+
+  if (role === "student") {
+    if (entity.type === "mistake" || entity.type === "knowledge_node") {
+      return [
+        {
+          id: `entity-practice-${entityKey}`,
+          label: isEn ? `3 Practice Qs: ${shortLabel}` : `针对「${shortLabel}」出 3 道巩固题`,
+          kind: "prompt",
+          priority: 92,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Create 3 step-by-step practice questions for "${label}" with gentle Socratic hints`
+              : `针对「${label}」帮我生成 3 道巩固练习题，并按步骤给出引导提示`,
+            label: isEn ? `3 Practice Qs: ${shortLabel}` : `针对「${shortLabel}」出 3 道巩固题`,
+          },
+        },
+        {
+          id: `entity-focus-${entityKey}`,
+          label: isEn ? `Locate "${shortLabel}"` : `定位到「${shortLabel}」`,
+          kind: "focus_entity",
+          priority: 88,
+          action: {
+            type: "focusEntity",
+            targetTab: entity.type === "mistake" ? "mistakes" : "progress",
+            entity,
+            entityKey,
+            label: isEn ? `Locate "${shortLabel}"` : `定位到「${shortLabel}」`,
+          },
+        },
+      ];
+    }
+    if (entity.type === "assignment" || entity.type === "chapter" || entity.type === "document") {
+      return [
+        {
+          id: `entity-explain-${entityKey}`,
+          label: isEn ? `Key Points: ${shortLabel}` : `梳理「${shortLabel}」要点`,
+          kind: "prompt",
+          priority: 90,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Break down the key concepts and common pitfalls of "${label}" for me`
+              : `帮我梳理「${label}」的核心知识点与易错点`,
+            label: isEn ? `Key Points: ${shortLabel}` : `梳理「${shortLabel}」要点`,
+          },
+        },
+      ];
+    }
+  }
+
+  if (role === "teacher") {
+    if (entity.type === "assignment") {
+      return [
+        {
+          id: `entity-teacher-asg-${entityKey}`,
+          label: isEn ? `Missing List: ${shortLabel}` : `查看「${shortLabel}」未交名单`,
+          kind: "prompt",
+          priority: 92,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Check missing and ungraded submissions for "${label}" and draft a gentle reminder`
+              : `查询作业「${label}」的未提交与待批改学生名单，并起草温和的催交提醒`,
+            label: isEn ? `Missing List: ${shortLabel}` : `查看「${shortLabel}」未交名单`,
+          },
+        },
+        {
+          id: `entity-teacher-focus-asg-${entityKey}`,
+          label: isEn ? "Locate in Grading" : "在批改页定位该作业",
+          kind: "focus_entity",
+          priority: 86,
+          action: {
+            type: "focusEntity",
+            targetTab: "grading",
+            entity,
+            entityKey,
+            label: isEn ? "Locate in Grading" : "在批改页定位该作业",
+          },
+        },
+      ];
+    }
+    if (entity.type === "lesson_plan" || entity.type === "chapter") {
+      return [
+        {
+          id: `entity-teacher-lp-${entityKey}`,
+          label: isEn ? `Differentiated Plan: ${shortLabel}` : `围绕「${shortLabel}」生成分层教案`,
+          kind: "prompt",
+          priority: 92,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Design a 45-minute differentiated lesson plan for "${label}" and prepare it for my review`
+              : `围绕「${label}」设计一份 45 分钟分层教案，确认后保存到备课室`,
+            label: isEn ? `Differentiated Plan: ${shortLabel}` : `围绕「${shortLabel}」生成分层教案`,
+          },
+        },
+      ];
+    }
+  }
+
+  if (role === "parent") {
+    if (entity.type === "mistake" || entity.type === "knowledge_node") {
+      return [
+        {
+          id: `entity-parent-calm-${entityKey}`,
+          label: isEn ? `10-Min Plan: ${shortLabel}` : `「${shortLabel}」10分钟伴学计划`,
+          kind: "prompt",
+          priority: 92,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Design a warm, low-stress 10-minute home practice routine for ${child} on "${label}" with encouraging questions`
+              : `围绕「${label}」为${child}设计一份 10 分钟温暖低焦虑的亲子伴学节奏与鼓励话术`,
+            label: isEn ? `10-Min Plan: ${shortLabel}` : `「${shortLabel}」10分钟伴学计划`,
+          },
+        },
+      ];
+    }
+    if (entity.type === "assignment") {
+      return [
+        {
+          id: `entity-parent-hw-${entityKey}`,
+          label: isEn ? `Guide: ${shortLabel}` : `温和引导「${shortLabel}」`,
+          kind: "prompt",
+          priority: 90,
+          action: {
+            type: "runPrompt",
+            prompt: isEn
+              ? `Give me 2 warm opening sentences to guide ${child} through "${label}" calmly tonight`
+              : `给我 2 句温和鼓励的开场白，陪伴${child}分步完成「${label}」`,
+            label: isEn ? `Guide: ${shortLabel}` : `温和引导「${shortLabel}」`,
+          },
+        },
+      ];
+    }
+  }
+
+  return [];
+}
+
+/**
+ * Structured context-aware Action Chips engine.
+ * Works in both empty sessions and active multi-turn sessions with result cards,
+ * returning at most 4 deduplicated, high-priority executable action chips.
+ */
+export function buildContextActionChips(params: {
+  role: WorkspaceRole;
+  context: AgentContextPayload;
+  locale: Locale;
+  focusedEntityKey?: string | null;
+  latestCards?: readonly AgentResultCard[];
+  hasRuns?: boolean;
+  studentFallbacks?: readonly string[];
+}): AgentContextActionChip[] {
+  const {
+    role,
+    context,
+    locale,
+    focusedEntityKey,
+    latestCards = [],
+    studentFallbacks = [],
+  } = params;
+  const isEn = locale === "en";
+
+  const candidates: AgentContextActionChip[] = [];
+
+  // 1. Highest priority: actions derived from latest result cards
+  if (latestCards.length > 0) {
+    candidates.push(...buildChipsFromLatestCards(role, latestCards, locale));
+  }
+
+  // 2. Focused entity actions
+  const focused = findFocusedEntity(context, focusedEntityKey);
+  if (focused) {
+    candidates.push(...buildChipsFromFocusedEntity(role, focused, context, locale));
+  }
+
+  // 3. Role + activeTab contextual quick prompts & workspace navigation
+  const fallbackPrompts = buildDynamicQuickPrompts(
+    role,
+    context,
+    locale,
+    studentFallbacks.length > 0
+      ? [...studentFallbacks]
+      : isEn
+        ? [
+            "Review my due mistakes and plan a 15-minute practice",
+            "Explain the key concepts in my current chapter step by step",
+          ]
+        : [
+            "整理我今天到期的错题，安排 15 分钟复习节奏",
+            "结合当前章节帮我梳理核心知识点与解题思路",
+          ],
+  );
+
+  for (let i = 0; i < fallbackPrompts.length; i++) {
+    const prompt = fallbackPrompts[i];
+    const compactLabel = prompt.length > 22 ? `${prompt.slice(0, 21)}…` : prompt;
+    candidates.push({
+      id: `prompt-${role}-${context.activeTab}-${i}`,
+      label: compactLabel,
+      description: prompt,
+      kind: "prompt",
+      priority: 60 - i * 5,
+      action: {
+        type: "runPrompt",
+        prompt,
+        label: compactLabel,
+      },
+    });
+  }
+
+  // Add one contextual workspace navigation chip if space remains
+  if (role === "teacher" && context.activeTab !== "lesson-prep") {
+    candidates.push({
+      id: "nav-teacher-lesson-prep",
+      label: isEn ? "Open Lesson Prep" : "前往备课室",
+      kind: "navigate",
+      priority: 45,
+      action: {
+        type: "navigate",
+        targetTab: "lesson-prep",
+        label: isEn ? "Open Lesson Prep" : "前往备课室",
+      },
+    });
+  } else if (role === "student" && context.activeTab !== "mistakes") {
+    candidates.push({
+      id: "nav-student-mistakes",
+      label: isEn ? "Open Mistake Notebook" : "打开错题本",
+      kind: "navigate",
+      priority: 45,
+      action: {
+        type: "navigate",
+        targetTab: "mistakes",
+        label: isEn ? "Open Mistake Notebook" : "打开错题本",
+      },
+    });
+  } else if (role === "parent" && context.activeTab !== "weekly-reports") {
+    candidates.push({
+      id: "nav-parent-weekly",
+      label: isEn ? "View Weekly Report" : "查看成长周报",
+      kind: "navigate",
+      priority: 45,
+      action: {
+        type: "navigate",
+        targetTab: "weekly-reports",
+        label: isEn ? "View Weekly Report" : "查看成长周报",
+      },
+    });
+  }
+
+  // Deduplicate by normalized label & sort by descending priority, cap at 4
+  candidates.sort((a, b) => b.priority - a.priority);
+  const seenLabels = new Set<string>();
+  const result: AgentContextActionChip[] = [];
+  for (const chip of candidates) {
+    const key = chip.label.trim().toLowerCase();
+    if (!key || seenLabels.has(key)) continue;
+    seenLabels.add(key);
+    result.push(chip);
+    if (result.length >= 4) break;
+  }
+
+  return result;
 }

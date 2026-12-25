@@ -16,6 +16,7 @@ type HitlPolicyDecision struct {
 	TTLSeconds           int
 	EditableFields       []EditableField
 	ImpactSummary        string
+	WorkspaceTarget      *WorkspacePrefillTarget
 }
 
 var toolEditableFieldWhitelist = map[string][]string{
@@ -86,6 +87,288 @@ var fieldLabels = map[string]string{
 	"difficultPoints":          "教学难点",
 }
 
+type fieldUIMetadata struct {
+	LabelEn         string
+	Widget          string
+	Group           string
+	Placeholder     string
+	PlaceholderEn   string
+	ItemPlaceholder string
+	Step            *float64
+}
+
+var fieldUIMetaMap = map[string]fieldUIMetadata{
+	"titleZh": {
+		LabelEn: "Title (Chinese)", Widget: "text", Group: "basic",
+		Placeholder: "请输入中文标题", PlaceholderEn: "Enter Chinese title",
+	},
+	"titleEn": {
+		LabelEn: "Title (English)", Widget: "text", Group: "basic",
+		Placeholder: "可选，输入英文标题", PlaceholderEn: "Optional English title",
+	},
+	"bodyZh": {
+		LabelEn: "Body (Chinese)", Widget: "textarea", Group: "content",
+		Placeholder: "请输入中文正文内容", PlaceholderEn: "Enter Chinese body content",
+	},
+	"bodyEn": {
+		LabelEn: "Body (English)", Widget: "textarea", Group: "content",
+		Placeholder: "可选，输入英文正文", PlaceholderEn: "Optional English body content",
+	},
+	"descriptionZh": {
+		LabelEn: "Instructions (Chinese)", Widget: "textarea", Group: "content",
+		Placeholder: "请输入作业要求或说明", PlaceholderEn: "Enter assignment instructions",
+	},
+	"descriptionEn": {
+		LabelEn: "Instructions (English)", Widget: "textarea", Group: "content",
+		Placeholder: "可选，输入英文说明", PlaceholderEn: "Optional English instructions",
+	},
+	"body": {
+		LabelEn: "Message Body", Widget: "textarea", Group: "content",
+		Placeholder: "请输入家校沟通正文", PlaceholderEn: "Enter message body",
+	},
+	"audience": {
+		LabelEn: "Audience", Widget: "segmented", Group: "recipients",
+	},
+	"priority": {
+		LabelEn: "Priority", Widget: "segmented", Group: "basic",
+	},
+	"classId": {
+		LabelEn: "Target Class", Widget: "text", Group: "recipients",
+		Placeholder: "留空表示全校范围", PlaceholderEn: "Leave empty for school-wide",
+	},
+	"targetClassIds": {
+		LabelEn: "Additional Target Classes", Widget: "tag_list", Group: "recipients",
+		Placeholder: "输入班级 ID 后按回车添加", PlaceholderEn: "Enter class ID and press Enter",
+		ItemPlaceholder: "输入班级 ID（如 cls_mid_8b）",
+	},
+	"parentIds": {
+		LabelEn: "Parents to Remind", Widget: "tag_list", Group: "recipients",
+		Placeholder: "输入家长 ID 后按回车添加", PlaceholderEn: "Enter parent ID and press Enter",
+		ItemPlaceholder: "输入家长 ID",
+	},
+	"subject": {
+		LabelEn: "Subject / Topic", Widget: "text", Group: "basic",
+		Placeholder: "请输入学科或主题", PlaceholderEn: "Enter subject or topic",
+	},
+	"dueAt": {
+		LabelEn: "Due Date & Time", Widget: "datetime", Group: "schedule",
+	},
+	"publishAt": {
+		LabelEn: "Scheduled Publish Time", Widget: "datetime", Group: "schedule",
+	},
+	"assignmentType": {
+		LabelEn: "Assignment Type", Widget: "segmented", Group: "basic",
+	},
+	"status": {
+		LabelEn: "Publish Status", Widget: "segmented", Group: "basic",
+	},
+	"maxScore": {
+		LabelEn: "Max Score", Widget: "number", Group: "details", Step: Float64Ptr(1),
+	},
+	"score": {
+		LabelEn: "Score", Widget: "number", Group: "basic", Step: Float64Ptr(0.5),
+	},
+	"feedback": {
+		LabelEn: "Grading Feedback", Widget: "textarea", Group: "content",
+		Placeholder: "请输入鼓励性评语或订正建议", PlaceholderEn: "Enter grading feedback",
+	},
+	"message": {
+		LabelEn: "Reminder Message", Widget: "textarea", Group: "content",
+		Placeholder: "请输入温和的催交提醒内容", PlaceholderEn: "Enter reminder message",
+	},
+	"recordDate": {
+		LabelEn: "Attendance Date", Widget: "date", Group: "schedule",
+	},
+	"attendanceDate": {
+		LabelEn: "Attendance Date", Widget: "date", Group: "schedule",
+	},
+	"records": {
+		LabelEn: "Attendance Records", Widget: "attendance_records", Group: "content",
+		ItemPlaceholder: "输入学生 ID",
+	},
+	"notifyGuardiansOnAnomaly": {
+		LabelEn: "Notify Guardians on Anomaly", Widget: "boolean", Group: "recipients",
+	},
+	"decision": {
+		LabelEn: "Approval Decision", Widget: "segmented", Group: "basic",
+	},
+	"reviewerNote": {
+		LabelEn: "Reviewer Note", Widget: "textarea", Group: "content",
+		Placeholder: "可选，填写审批意见或备注", PlaceholderEn: "Optional approval note",
+	},
+	"reviewNote": {
+		LabelEn: "Reviewer Note", Widget: "textarea", Group: "content",
+		Placeholder: "可选，填写审批意见或备注", PlaceholderEn: "Optional approval note",
+	},
+	"leaveType": {
+		LabelEn: "Leave Type", Widget: "segmented", Group: "basic",
+	},
+	"startDate": {
+		LabelEn: "Start Date", Widget: "date", Group: "schedule",
+	},
+	"endDate": {
+		LabelEn: "End Date", Widget: "date", Group: "schedule",
+	},
+	"reason": {
+		LabelEn: "Leave Reason", Widget: "textarea", Group: "content",
+		Placeholder: "请简述请假原因", PlaceholderEn: "Describe the reason for leave",
+	},
+	"markAllRead": {
+		LabelEn: "Mark All as Read", Widget: "boolean", Group: "basic",
+	},
+	"rating": {
+		LabelEn: "Mastery Rating", Widget: "segmented", Group: "basic",
+	},
+	"elapsedMs": {
+		LabelEn: "Review Duration (ms)", Widget: "number", Group: "details", Step: Float64Ptr(1000),
+	},
+	"knowledgePoint": {
+		LabelEn: "Knowledge Point", Widget: "text", Group: "basic",
+		Placeholder: "请输入关联知识点", PlaceholderEn: "Enter knowledge point",
+	},
+	"questionText": {
+		LabelEn: "Question Text", Widget: "textarea", Group: "content",
+		Placeholder: "请输入错题题干", PlaceholderEn: "Enter question stem",
+	},
+	"studentAnswer": {
+		LabelEn: "Original Answer", Widget: "textarea", Group: "content",
+		Placeholder: "可选，记录原错误作答", PlaceholderEn: "Optional original answer",
+	},
+	"correctAnswer": {
+		LabelEn: "Correct Solution / Answer", Widget: "textarea", Group: "content",
+		Placeholder: "可选，记录正确思路或答案", PlaceholderEn: "Optional correct solution",
+	},
+	"errorReason": {
+		LabelEn: "Error Analysis", Widget: "textarea", Group: "details",
+		Placeholder: "可选，归类错因与反思", PlaceholderEn: "Optional error analysis",
+	},
+	"difficulty": {
+		LabelEn: "Difficulty", Widget: "segmented", Group: "details",
+	},
+	"notes": {
+		LabelEn: "Notes", Widget: "textarea", Group: "details",
+		Placeholder: "可选，补充备注与反思", PlaceholderEn: "Optional notes",
+	},
+	"topic": {
+		LabelEn: "Lesson Topic", Widget: "text", Group: "basic",
+		Placeholder: "请输入教案课题名称", PlaceholderEn: "Enter lesson topic",
+	},
+	"stage": {
+		LabelEn: "Education Stage", Widget: "segmented", Group: "basic",
+	},
+	"gradeLevel": {
+		LabelEn: "Grade Level", Widget: "number", Group: "basic", Step: Float64Ptr(1),
+	},
+	"durationMinutes": {
+		LabelEn: "Duration (Minutes)", Widget: "number", Group: "schedule", Step: Float64Ptr(5),
+	},
+	"objectives": {
+		LabelEn: "Learning Objectives", Widget: "tag_list", Group: "content",
+		ItemPlaceholder: "添加一条教学目标（如：掌握一次函数图像性质）",
+	},
+	"keyPoints": {
+		LabelEn: "Key Points", Widget: "tag_list", Group: "content",
+		ItemPlaceholder: "添加一条教学重点",
+	},
+	"difficultPoints": {
+		LabelEn: "Difficult Points", Widget: "tag_list", Group: "content",
+		ItemPlaceholder: "添加一条教学难点",
+	},
+}
+
+var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
+	"audience": {
+		"all":      {Zh: "全员", En: "All"},
+		"teachers": {Zh: "教师", En: "Teachers"},
+		"students": {Zh: "学生", En: "Students"},
+		"parents":  {Zh: "家长", En: "Parents"},
+	},
+	"priority": {
+		"normal":    {Zh: "普通", En: "Normal"},
+		"important": {Zh: "重要", En: "Important"},
+		"urgent":    {Zh: "紧急", En: "Urgent"},
+	},
+	"assignmentType": {
+		"homework": {Zh: "课后作业", En: "Homework"},
+		"quiz":     {Zh: "随堂测验", En: "Quiz"},
+	},
+	"status": {
+		"draft":     {Zh: "草稿", En: "Draft"},
+		"published": {Zh: "立即发布", En: "Published"},
+		"closed":    {Zh: "已截止", En: "Closed"},
+	},
+	"decision": {
+		"approved": {Zh: "批准", En: "Approve"},
+		"rejected": {Zh: "驳回", En: "Reject"},
+	},
+	"leaveType": {
+		"sick":     {Zh: "病假", En: "Sick Leave"},
+		"personal": {Zh: "事假", En: "Personal Leave"},
+	},
+	"rating": {
+		"1": {Zh: "重来", En: "Again"},
+		"2": {Zh: "困难", En: "Hard"},
+		"3": {Zh: "良好", En: "Good"},
+		"4": {Zh: "简单", En: "Easy"},
+	},
+	"difficulty": {
+		"easy":   {Zh: "基础", En: "Easy"},
+		"medium": {Zh: "中等", En: "Medium"},
+		"hard":   {Zh: "拔高", En: "Hard"},
+	},
+	"stage": {
+		"elementary": {Zh: "小学", En: "Elementary"},
+		"middle":     {Zh: "初中", En: "Middle School"},
+		"high":       {Zh: "高中", En: "High School"},
+	},
+}
+
+var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
+	"create_and_save_lesson_plan": {
+		Tab: "lesson-prep", FormKey: "lesson_plan",
+		LabelZh: "备课室教案表单", LabelEn: "Lesson Prep Form", SupportsDraft: true,
+	},
+	"create_class_assignment": {
+		Tab: "grading", FormKey: "assignment",
+		LabelZh: "作业发布表单", LabelEn: "Assignment Form", SupportsDraft: true,
+	},
+	"publish_announcement": {
+		Tab: "admin", FormKey: "announcement",
+		LabelZh: "公告发布表单", LabelEn: "Announcement Form", SupportsDraft: true,
+	},
+	"record_class_attendance": {
+		Tab: "admin", FormKey: "attendance",
+		LabelZh: "班级考勤录入", LabelEn: "Class Attendance Form", SupportsDraft: true,
+	},
+	"create_parent_leave_request": {
+		Tab: "attendance", FormKey: "leave_request",
+		LabelZh: "请假申请表单", LabelEn: "Leave Request Form", SupportsDraft: true,
+	},
+	"review_leave_request": {
+		Tab: "admin", FormKey: "leave_review",
+		LabelZh: "请假审批工作区", LabelEn: "Leave Review Panel", SupportsDraft: true,
+	},
+	"send_home_school_message": {
+		Tab: "messages", FormKey: "home_school_message",
+		LabelZh: "家校消息草稿", LabelEn: "Home-School Message", SupportsDraft: true,
+	},
+	"add_student_mistake": {
+		Tab: "mistakes", FormKey: "student_mistake",
+		LabelZh: "错题本录入", LabelEn: "Mistake Notebook Form", SupportsDraft: true,
+	},
+}
+
+// BuildWorkspacePrefillTarget returns optional main-workspace prefill target metadata
+// for write tools that can be handed off to a full workspace form as a draft.
+func BuildWorkspacePrefillTarget(toolName string) *WorkspacePrefillTarget {
+	target, ok := toolWorkspacePrefillTargets[toolName]
+	if !ok {
+		return nil
+	}
+	copied := target
+	return &copied
+}
+
 func mapSchemaType(s *JSONSchema) string {
 	if s == nil {
 		return "string"
@@ -141,6 +424,59 @@ func BuildEditableFields(tool *ToolDefinition) []EditableField {
 				ef.Enum = prop.Enum
 			}
 			ef.Description = prop.Description
+			if prop.Minimum != nil {
+				ef.Min = prop.Minimum
+			}
+			if prop.Maximum != nil {
+				ef.Max = prop.Maximum
+			}
+		}
+		if meta, ok := fieldUIMetaMap[name]; ok {
+			ef.LabelEn = meta.LabelEn
+			ef.Widget = meta.Widget
+			ef.Group = meta.Group
+			ef.Placeholder = meta.Placeholder
+			ef.PlaceholderEn = meta.PlaceholderEn
+			ef.ItemPlaceholder = meta.ItemPlaceholder
+			if meta.Step != nil {
+				ef.Step = meta.Step
+			}
+		}
+		if ef.Widget == "" {
+			switch ef.Type {
+			case "boolean":
+				ef.Widget = "boolean"
+			case "number", "integer":
+				ef.Widget = "number"
+			case "array":
+				if prop != nil && prop.Items != nil && prop.Items.Type == "string" {
+					ef.Widget = "tag_list"
+				}
+			default:
+				if len(ef.Enum) > 0 {
+					if len(ef.Enum) <= 4 {
+						ef.Widget = "segmented"
+					} else {
+						ef.Widget = "select"
+					}
+				} else {
+					ef.Widget = "text"
+				}
+			}
+		}
+		if len(ef.Enum) > 0 {
+			if labels, ok := fieldEnumLabelsMap[name]; ok {
+				cloned := make(map[string]LocalizedOptionLabel, len(ef.Enum))
+				for _, opt := range ef.Enum {
+					key := fmt.Sprintf("%v", opt)
+					if lbl, exists := labels[key]; exists {
+						cloned[key] = lbl
+					}
+				}
+				if len(cloned) > 0 {
+					ef.EnumLabels = cloned
+				}
+			}
 		}
 		fields = append(fields, ef)
 	}
@@ -282,9 +618,11 @@ func EvaluateHitlPolicy(tool *ToolDefinition, args map[string]any) HitlPolicyDec
 
 	var editable []EditableField
 	var impact string
+	var wsTarget *WorkspacePrefillTarget
 	if requiresConf {
 		editable = BuildEditableFields(tool)
 		impact = BuildImpactSummary(tool, args, effectiveRisk)
+		wsTarget = BuildWorkspacePrefillTarget(tool.Name)
 	}
 
 	return HitlPolicyDecision{
@@ -293,6 +631,7 @@ func EvaluateHitlPolicy(tool *ToolDefinition, args map[string]any) HitlPolicyDec
 		TTLSeconds:           ttl,
 		EditableFields:       editable,
 		ImpactSummary:        impact,
+		WorkspaceTarget:      wsTarget,
 	}
 }
 
