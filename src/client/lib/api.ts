@@ -90,6 +90,7 @@ import type {
   SendHomeSchoolThreadMessageRequest,
   SendTutorMessageRequest,
   SendTutorMessageResponse,
+  SubmitTutorMasteryCheckResponse,
   StartAssignmentResponse,
   StorageObjectSummary,
   StudentChapterProgressItem,
@@ -113,6 +114,7 @@ import type {
   TimetableBulkSaveRequest,
   TimetableBulkSaveResponse,
   TimetableSlot,
+  TutorMasteryCheckResponse,
   TutorSessionDetail,
   TutorSessionItem,
   UpdateAnnouncementRequest,
@@ -1195,6 +1197,33 @@ export function deleteTutorSession(sessionId: string): Promise<{ deleted: boolea
   return requestJson<{ deleted: boolean }>(
     `/student/tutor/sessions/${encodeURIComponent(sessionId)}`,
     { method: "DELETE" },
+  );
+}
+
+export function createTutorMasteryCheck(
+  sessionId: string,
+  payload: AIRequestProviderConfig = {},
+): Promise<TutorMasteryCheckResponse> {
+  return requestJson<TutorMasteryCheckResponse>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/mastery-check`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function submitTutorMasteryCheck(
+  sessionId: string,
+  practiceId: string,
+  payload: AIRequestProviderConfig & { answer: string },
+): Promise<SubmitTutorMasteryCheckResponse> {
+  return requestJson<SubmitTutorMasteryCheckResponse>(
+    `/student/tutor/sessions/${encodeURIComponent(sessionId)}/mastery-check/${encodeURIComponent(practiceId)}/submit`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
   );
 }
 

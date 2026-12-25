@@ -22,6 +22,7 @@ import type {
   OerQuestionItem,
   OerSourceItem,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import {
   fetchOerQuestions,
   fetchOerSources,
@@ -127,6 +128,56 @@ export default function KnowledgeGraphPanel({ locale }: KnowledgeGraphPanelProps
   const weakPrereqSet = useMemo(() => {
     return new Set(weakPrerequisites.map((item) => item.nodeId));
   }, [weakPrerequisites]);
+
+  const knowledgeGraphBridgeLayer = useMemo(() => {
+    if (!graph) return null;
+    const selectedNode = selectedNodeId
+      ? graph.nodes.find((n) => n.id === selectedNodeId) ?? null
+      : null;
+    const entities: Array<{
+      type: "knowledge_node";
+      id: string;
+      label: string;
+      sublabel?: string;
+    }> = [];
+    if (selectedNode) {
+      entities.push({
+        type: "knowledge_node",
+        id: selectedNode.id,
+        label: isZh ? selectedNode.nameZh : selectedNode.nameEn,
+        sublabel: `${Math.round(selectedNode.pKnow * 100)}%`,
+      });
+    }
+    for (const wp of weakPrerequisites.slice(0, 3)) {
+      if (selectedNode && wp.nodeId === selectedNode.id) continue;
+      entities.push({
+        type: "knowledge_node",
+        id: wp.nodeId,
+        label: isZh ? wp.nameZh : wp.nameEn,
+        sublabel: `${isZh ? "薄弱先修" : "Weak prereq"} ${Math.round(wp.pKnow * 100)}%`,
+      });
+    }
+    const summaryParts: string[] = [];
+    if (selectedNode) {
+      summaryParts.push(
+        `当前选中知识点：${selectedNode.nameZh}（掌握度 ${Math.round(selectedNode.pKnow * 100)}%）`,
+      );
+    }
+    if (weakPrerequisites.length > 0) {
+      summaryParts.push(
+        `薄弱前置节点：${weakPrerequisites
+          .slice(0, 3)
+          .map((w) => `${w.nameZh}(${Math.round(w.pKnow * 100)}%)`)
+          .join("、")}`,
+      );
+    }
+    return {
+      entities,
+      summary: summaryParts.join("｜") || `知识图谱共 ${graph.nodes.length} 个节点`,
+    };
+  }, [graph, isZh, selectedNodeId, weakPrerequisites]);
+
+  useAgentContextBridge("knowledge-graph", knowledgeGraphBridgeLayer);
 
   const { nodes, edges } = useMemo(() => {
     if (!graph) return { nodes: [] as Node[], edges: [] as Edge[] };

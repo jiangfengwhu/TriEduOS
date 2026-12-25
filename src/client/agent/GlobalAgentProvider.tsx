@@ -109,6 +109,7 @@ export interface GlobalAgentContextValue {
   focusedEntityKey: string | null;
   sharedTutorSessionId: string | null;
   socraticLaunchContext: TutorLaunchContext | null;
+  tutorSyncVersion: number;
   aiSettings: ClientAISettings;
 
   setDraftInput: (value: string) => void;
@@ -136,6 +137,7 @@ export interface GlobalAgentContextValue {
   setFocusedEntityKey: (key: string | null) => void;
 
   setSharedTutorSessionId: (sessionId: string | null) => void;
+  notifyTutorSessionsUpdated: () => void;
   consumeSocraticLaunchContext: () => void;
   expandToFocusMode: () => void;
 }
@@ -202,6 +204,10 @@ export function GlobalAgentProvider({
   const [socraticLaunchContext, setSocraticLaunchContext] = useState<TutorLaunchContext | null>(
     null,
   );
+  const [tutorSyncVersion, setTutorSyncVersion] = useState(0);
+  const notifyTutorSessionsUpdated = useCallback(() => {
+    setTutorSyncVersion((v) => v + 1);
+  }, []);
 
   // Declarative context bridge registry
   const [contextLayers, setContextLayers] = useState<Record<string, AgentContextLayer>>({});
@@ -855,6 +861,7 @@ export function GlobalAgentProvider({
       focusedEntityKey,
       sharedTutorSessionId,
       socraticLaunchContext,
+      tutorSyncVersion,
       aiSettings,
       setDraftInput,
       setDrawerMode,
@@ -876,6 +883,7 @@ export function GlobalAgentProvider({
       restoreAllContext,
       setFocusedEntityKey,
       setSharedTutorSessionId,
+      notifyTutorSessionsUpdated,
       consumeSocraticLaunchContext: () => setSocraticLaunchContext(null),
       expandToFocusMode,
     }),
@@ -905,6 +913,7 @@ export function GlobalAgentProvider({
       focusedEntityKey,
       sharedTutorSessionId,
       socraticLaunchContext,
+      tutorSyncVersion,
       aiSettings,
       openDrawer,
       closeDrawer,
@@ -920,6 +929,7 @@ export function GlobalAgentProvider({
       unregisterContextLayer,
       detachContextKey,
       restoreAllContext,
+      notifyTutorSessionsUpdated,
       expandToFocusMode,
     ],
   );

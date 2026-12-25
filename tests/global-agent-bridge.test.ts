@@ -241,4 +241,42 @@ describe("Wave 3: Global Agent Store, Context Bridge & Isolation Logic", () => {
     });
     expect(missingRequired.ok).toBe(false);
   });
+
+  it("bridges student textbook, PDF document, knowledge_node, and mistake layers for Socratic Tutor", () => {
+    const { payload, allEntities, attachedEntities } = buildAgentContextPayload({
+      role: "student",
+      activeTab: "textbooks",
+      tabLabel: "电子教材",
+      layers: {
+        "textbook-library": {
+          entities: [
+            { type: "textbook", id: "tb_math_8", label: "八年级数学上册" },
+            { type: "chapter", id: "ch_quad", label: "第3章 二次函数" },
+          ],
+          summary: "电子教材：八年级数学上册｜当前章节：第3章 二次函数",
+        },
+        "pdf-annotator": {
+          entities: [{ type: "document", id: "doc_1", label: "二次函数讲义.pdf", sublabel: "第 4/12 页" }],
+          summary: "PDF 课件阅读：《二次函数讲义.pdf》第 4/12 页",
+        },
+        "knowledge-graph": {
+          entities: [{ type: "knowledge_node", id: "kn_vertex", label: "二次函数顶点式", sublabel: "35%" }],
+        },
+        "mistake-notebook": {
+          entities: [{ type: "mistake", id: "mst_1", label: "配方法求最值", sublabel: "数学" }],
+        },
+      },
+      detachedKeys: new Set(["textbook:tb_math_8"]),
+      focusedEntityKey: "knowledge_node:kn_vertex",
+    });
+
+    expect(allEntities).toHaveLength(5);
+    expect(attachedEntities).toHaveLength(4);
+    // Focused entity should be prioritized first in outgoing payload
+    expect(payload.entities?.[0]?.type).toBe("knowledge_node");
+    expect(payload.entities?.[0]?.id).toBe("kn_vertex");
+    expect(payload.entities?.some((e) => e.type === "document" && e.id === "doc_1")).toBe(true);
+    expect(payload.entities?.some((e) => e.id === "tb_math_8")).toBe(false);
+    expect(payload.summary).toContain("二次函数讲义.pdf");
+  });
 });

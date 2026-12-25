@@ -2,8 +2,11 @@ import {
   AlertCircle,
   BookMarked,
   Bot,
+  CheckCircle2,
   ClipboardCheck,
+  Layers,
   Lightbulb,
+  Loader2,
   MessageSquarePlus,
   RotateCcw,
   Sigma,
@@ -11,26 +14,35 @@ import {
   Trash2,
   Undo2,
   User,
+  X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
+  AgentContextPayload,
   ClientAISettings,
   CourseItem,
   MistakeNotebookItem,
   StudentAssignmentDetail,
+  SubmitTutorMasteryCheckResponse,
+  TutorMasteryCheckResponse,
   TutorMessageItem,
+  TutorScaffoldStage,
   TutorSessionDetail,
   TutorSessionItem,
 } from "../../../shared/types";
+import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
+import { getEntityKey } from "../../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
+  createTutorMasteryCheck,
   createTutorSession,
   deleteTutorSession,
   fetchTutorSessionDetail,
   listStudentMistakes,
   listTutorSessions,
   streamTutorMessage,
+  submitTutorMasteryCheck,
 } from "../../lib/api";
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
@@ -160,7 +172,12 @@ interface SocraticTutorPanelProps {
   compact?: boolean;
   initialSessionId?: string | null;
   onSessionChange?: (sessionId: string | null) => void;
+  agentContext?: AgentContextPayload;
+  focusedEntityKey?: string | null;
+  detachedContextKeys?: ReadonlySet<string>;
 }
+
+const SCAFFOLD_STAGES: TutorScaffoldStage[] = ["understand", "plan", "derive", "verify"];
 
 export function SocraticTutorPanel({
   courses,
@@ -171,17 +188,37 @@ export function SocraticTutorPanel({
   compact = false,
   initialSessionId,
   onSessionChange,
+  agentContext,
+  focusedEntityKey,
+  detachedContextKeys,
 }: SocraticTutorPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
+  const globalAgent = useOptionalGlobalAgent();
+  const effectiveAgentContext = agentContext ?? globalAgent?.agentContext;
+  const effectiveFocusedKey = focusedEntityKey ?? globalAgent?.focusedEntityKey ?? null;
+  const effectiveDetachedKeys = detachedContextKeys ?? globalAgent?.detachedContextKeys;
+  const tutorSyncVersion = globalAgent?.tutorSyncVersion ?? 0;
+  const notifyTutorSessionsUpdated = globalAgent?.notifyTutorSessionsUpdated;
+
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
   const [activeDetail, setActiveDetail] = useState<{
     session: TutorSessionItem;
     messages: DisplayTutorMessage[];
+    scaffoldStage?: TutorScaffoldStage;
+    hintsUsed?: number;
+    maxHintLevel?: number;
   } | null>(null);
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [sessionsReady, setSessionsReady] = useState(false);
+
+  // Mastery variant self-check state ("学会了 · 变式自测")
+  const [masteryCheck, setMasteryCheck] = useState<TutorMasteryCheckResponse | null>(null);
+  const [masteryAnswer, setMasteryAnswer] = useState("");
+  const [masteryLoading, setMasteryLoading] = useState(false);
+  const [masterySubmitting, setMasterySubmitting] = useState(false);
+  const [masteryResult, setMasteryResult] = useState<SubmitTutorMasteryCheckResponse | null>(null);
 
   // New session form
   const [showNewForm, setShowNewForm] = useState(false);
@@ -289,12 +326,19 @@ export function SocraticTutorPanel({
 
   useEffect(() => {
     void loadSessions(initialSessionId ?? undefined);
-  }, [loadSessions, initialSessionId]);
+  }, [loadSessions, initialSessionId, tutorSyncVersion]);
 
   const activeSessionIdVal = activeDetail?.session.id ?? null;
   useEffect(() => {
     onSessionChange?.(activeSessionIdVal);
   }, [activeSessionIdVal, onSessionChange]);
+
+  // Clear mastery self-check card when switching sessions
+  useEffect(() => {
+    setMasteryCheck(null);
+    setMasteryAnswer("");
+    setMasteryResult(null);
+  }, [activeSessionIdVal]);
 
   // Auto-reuse existing session or auto-create and activate new session on deep-link launchContext
   useEffect(() => {
@@ -334,6 +378,7 @@ export function SocraticTutorPanel({
           });
           const listRes = await listTutorSessions();
           setSessions(listRes.sessions);
+          notifyTutorSessionsUpdated?.();
         }
 
         if (detail) {
@@ -356,6 +401,7 @@ export function SocraticTutorPanel({
     t,
     onConsumeLaunchContext,
     loadSessionDetailGuarded,
+    notifyTutorSessionsUpdated,
   ]);
 
   async function handleSelectSession(id: string) {
@@ -401,6 +447,7 @@ export function SocraticTutorPanel({
       setKnowledgePoint("");
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
+      notifyTutorSessionsUpdated?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -419,6 +466,7 @@ export function SocraticTutorPanel({
     try {
       await deleteTutorSession(id);
       await loadSessions();
+      notifyTutorSessionsUpdated?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     }
@@ -545,6 +593,7 @@ export function SocraticTutorPanel({
           locale,
           content: text,
           requestHint,
+          agentContext: effectiveAgentContext,
         },
         {
           signal: controller.signal,
@@ -559,6 +608,9 @@ export function SocraticTutorPanel({
         if (prev && prev.session.id !== targetSessionId) return prev;
         return {
           session: res.session,
+          scaffoldStage: res.scaffoldStage ?? prev?.scaffoldStage,
+          hintsUsed: res.hintsUsed ?? prev?.hintsUsed,
+          maxHintLevel: res.maxHintLevel ?? prev?.maxHintLevel,
           messages: [
             ...(prev?.messages ?? []).filter(
               (m) => m.id !== optimisticId && m.id !== streamingAssistantId && !m.failed,
@@ -570,6 +622,7 @@ export function SocraticTutorPanel({
       });
       const listRes = await listTutorSessions();
       setSessions(listRes.sessions);
+      notifyTutorSessionsUpdated?.();
     } catch (err) {
       if (isAbortError(err) || controller.signal.aborted) {
         deltaBatcherRef.current?.flush();
@@ -634,6 +687,78 @@ export function SocraticTutorPanel({
   const linkedMistake = activeDetail?.session.mistakeId
     ? mistakes.find((m) => m.id === activeDetail.session.mistakeId)
     : undefined;
+
+  const maxHintLevel = activeDetail?.maxHintLevel ?? 4;
+  const hintsUsed = useMemo(() => {
+    if (typeof activeDetail?.hintsUsed === "number") {
+      return Math.min(maxHintLevel, activeDetail.hintsUsed);
+    }
+    const counted = (activeDetail?.messages ?? []).filter(
+      (m) => m.role === "assistant" && m.hintLevel > 0,
+    ).length;
+    return Math.min(maxHintLevel, counted);
+  }, [activeDetail?.hintsUsed, activeDetail?.messages, maxHintLevel]);
+
+  const currentStage: TutorScaffoldStage = activeDetail?.scaffoldStage ?? "understand";
+  const currentStageIdx = Math.max(0, SCAFFOLD_STAGES.indexOf(currentStage));
+
+  const stageLabels: Record<TutorScaffoldStage, string> = {
+    understand: t.student.tutorStageUnderstand,
+    plan: t.student.tutorStagePlan,
+    derive: t.student.tutorStageDerive,
+    verify: t.student.tutorStageVerify,
+  };
+
+  const liveEntities = useMemo(() => {
+    const entities = effectiveAgentContext?.entities ?? [];
+    if (!effectiveDetachedKeys || effectiveDetachedKeys.size === 0) return entities;
+    return entities.filter((e) => !effectiveDetachedKeys.has(getEntityKey(e)));
+  }, [effectiveAgentContext?.entities, effectiveDetachedKeys]);
+
+  async function handleStartMasteryCheck() {
+    if (!activeDetail?.session.id || masteryLoading || sending) return;
+    setMasteryLoading(true);
+    setMasteryResult(null);
+    setMasteryAnswer("");
+    setError(null);
+    try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const res = await createTutorMasteryCheck(activeDetail.session.id, {
+        ...providerCfg,
+        locale,
+      });
+      setMasteryCheck(res);
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+    } finally {
+      setMasteryLoading(false);
+    }
+  }
+
+  async function handleSubmitMasteryCheck() {
+    if (!activeDetail?.session.id || !masteryCheck || !masteryAnswer.trim() || masterySubmitting) {
+      return;
+    }
+    setMasterySubmitting(true);
+    setError(null);
+    try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const res = await submitTutorMasteryCheck(
+        activeDetail.session.id,
+        masteryCheck.practiceSession.id,
+        {
+          ...providerCfg,
+          locale,
+          answer: masteryAnswer.trim(),
+        },
+      );
+      setMasteryResult(res);
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
+    } finally {
+      setMasterySubmitting(false);
+    }
+  }
 
   return (
     <div className={compact ? "flex h-full flex-col gap-3" : "grid gap-6 lg:grid-cols-12"}>
@@ -858,10 +983,81 @@ export function SocraticTutorPanel({
                 </div>
               </div>
             </div>
-            <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
-              {t.student.tutorSocraticBadge}
-            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                {compact ? t.student.tutorModeSideBadge : t.student.tutorModeFocusBadge}
+              </span>
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 tabular-nums">
+                {t.student.tutorHintCounterLabel
+                  .replace("{used}", String(hintsUsed))
+                  .replace("{max}", String(maxHintLevel))}
+              </span>
+            </div>
           </div>
+
+          {/* 4-Stage Socratic Scaffolding Stepper */}
+          <div
+            data-testid="socratic-scaffold-stepper"
+            className="mt-3 flex items-center gap-1 overflow-x-auto"
+          >
+            {SCAFFOLD_STAGES.map((stage, idx) => {
+              const isCompleted = idx < currentStageIdx;
+              const isCurrent = idx === currentStageIdx;
+              return (
+                <div key={stage} className="flex items-center gap-1">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                      isCurrent
+                        ? "bg-emerald-600 text-white shadow-2xs"
+                        : isCompleted
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    <span>{idx + 1}.</span>
+                    <span>{stageLabels[stage]}</span>
+                  </span>
+                  {idx < SCAFFOLD_STAGES.length - 1 && (
+                    <span className="text-[10px] text-slate-300" aria-hidden="true">
+                      →
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Real-time Synced Workspace Context Strip */}
+          {effectiveAgentContext && (liveEntities.length > 0 || effectiveAgentContext.summary) && (
+            <div
+              data-testid="socratic-live-context-strip"
+              className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-100 bg-emerald-50/40 px-2.5 py-1.5 text-[11px]"
+            >
+              <span className="inline-flex items-center gap-1 font-semibold text-emerald-800">
+                <Layers className="h-3 w-3" />
+                {t.student.tutorLiveContextLabel}:
+              </span>
+              {liveEntities.slice(0, 3).map((entity) => {
+                const key = getEntityKey(entity);
+                const isFocused = effectiveFocusedKey === key;
+                return (
+                  <span
+                    key={key}
+                    className={`rounded-full px-2 py-0.5 font-medium ${
+                      isFocused
+                        ? "bg-emerald-600 text-white"
+                        : "border border-emerald-200 bg-white text-emerald-800"
+                    }`}
+                  >
+                    {entity.label}
+                  </span>
+                );
+              })}
+              {liveEntities.length === 0 && effectiveAgentContext.summary && (
+                <span className="truncate text-emerald-700">{effectiveAgentContext.summary}</span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Messages Feed */}
@@ -922,6 +1118,129 @@ export function SocraticTutorPanel({
           </p>
         )}
 
+        {/* Inline 1-Question Variant Mastery Self-Check Card */}
+        {(masteryLoading || masteryCheck) && (
+          <div
+            data-testid="socratic-mastery-check-card"
+            className="mx-3 mb-2 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs sm:mx-4"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-bold text-emerald-900">
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <span>{t.student.tutorMasteryCheckTitle}</span>
+                {masteryCheck?.knowledgePoint && (
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                    {masteryCheck.knowledgePoint}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMasteryCheck(null);
+                  setMasteryResult(null);
+                  setMasteryAnswer("");
+                }}
+                className="rounded p-0.5 text-emerald-700 hover:bg-emerald-100"
+                aria-label={t.common.dismiss}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {masteryLoading ? (
+              <div className="mt-2 flex items-center gap-2 text-emerald-700">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>{t.student.tutorMasteryCheckLoading}</span>
+              </div>
+            ) : masteryCheck ? (
+              <div className="mt-2 space-y-2">
+                <div className="rounded-lg bg-white p-2.5 text-slate-800">
+                  <RichContentRenderer content={masteryCheck.question.prompt} />
+                </div>
+
+                {!masteryResult ? (
+                  <>
+                    {masteryCheck.question.options && masteryCheck.question.options.length > 0 ? (
+                      <div className="grid gap-1.5 sm:grid-cols-2">
+                        {masteryCheck.question.options.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setMasteryAnswer(opt)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-left transition ${
+                              masteryAnswer === opt
+                                ? "border-emerald-500 bg-emerald-100 font-semibold text-emerald-900"
+                                : "border-slate-200 bg-white text-slate-700 hover:border-emerald-300"
+                            }`}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <input
+                        type="text"
+                        value={masteryAnswer}
+                        onChange={(e) => setMasteryAnswer(e.target.value)}
+                        placeholder={t.student.tutorMasteryCheckPlaceholder}
+                        className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      />
+                    )}
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={!masteryAnswer.trim() || masterySubmitting}
+                        onClick={() => void handleSubmitMasteryCheck()}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {masterySubmitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        <span>{t.student.tutorMasteryCheckSubmitBtn}</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <div className="space-y-1.5 rounded-lg border border-emerald-200 bg-white p-2.5">
+                    <p
+                      className={`font-semibold ${
+                        masteryResult.isCorrect ? "text-emerald-700" : "text-amber-700"
+                      }`}
+                    >
+                      {masteryResult.isCorrect
+                        ? t.student.tutorMasteryCheckPassed
+                        : t.student.tutorMasteryCheckRetry}
+                    </p>
+                    <p className="text-slate-700">{masteryResult.feedback}</p>
+                    {masteryResult.explanation && (
+                      <p className="text-[11px] text-slate-500">
+                        <span className="font-semibold text-slate-700">
+                          {t.student.tutorMasteryCheckRefAnswer}:{" "}
+                        </span>
+                        {masteryResult.referenceAnswer} · {masteryResult.explanation}
+                      </p>
+                    )}
+                    {masteryResult.bktUpdate && (
+                      <p className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800">
+                        <Sparkles className="h-3 w-3" />
+                        {t.student.tutorBktUpdatedNotice
+                          .replace("{node}", masteryResult.bktUpdate.nodeTitle)
+                          .replace(
+                            "{prev}",
+                            String(Math.round(masteryResult.bktUpdate.previousMastery * 100)),
+                          )
+                          .replace(
+                            "{next}",
+                            String(Math.round(masteryResult.bktUpdate.newMastery * 100)),
+                          )}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
+
         {showFormulaBar && (
           <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-2.5">
             <LazyMathFormulaInput
@@ -936,7 +1255,7 @@ export function SocraticTutorPanel({
           </div>
         )}
 
-        {/* Shared Multi-Line Composer with Scaffold Prompt Chips */}
+        {/* Shared Multi-Line Composer with Secondary Action Toolbar */}
         <ChatComposer
           value={input}
           onChange={setInput}
@@ -946,34 +1265,51 @@ export function SocraticTutorPanel({
           sendLabel={t.ai.send}
           sendingLabel={t.ai.sending}
           stopLabel={t.ai.stopGenerating}
-          hintText={t.ai.composerHint}
+          hintText={hintsUsed >= maxHintLevel ? t.student.tutorHintCapReached : t.ai.composerHint}
           sending={sending}
           accent="emerald"
+          containerClassName={compact ? undefined : "pb-20 sm:pb-4"}
           scaffoldChips={scaffoldChips}
           onSelectScaffold={(prompt) => void handleSend({ overrideText: prompt })}
-          extraActions={
-            <div className="flex items-center gap-1.5">
+          secondaryToolbar={
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowFormulaBar((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-xl border px-3 py-2.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                   showFormulaBar
                     ? "border-indigo-300 bg-indigo-50 text-indigo-700"
                     : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/50 hover:text-indigo-700"
                 }`}
               >
-                <Sigma className="h-4 w-4" />
+                <Sigma className="h-3.5 w-3.5" />
                 <span>{locale === "en" ? "Formula" : "公式"}</span>
               </button>
               <button
                 type="button"
                 disabled={sending}
                 onClick={() => void handleSend({ requestHint: true })}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                title={hintsUsed >= maxHintLevel ? t.student.tutorHintCapReached : undefined}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
               >
-                <Lightbulb className="h-4 w-4" />
+                <Lightbulb className="h-3.5 w-3.5" />
                 <span>{t.student.tutorNeedHintBtn}</span>
+                <span className="rounded-full bg-amber-100 px-1.5 py-0.2 text-[10px] tabular-nums">
+                  {hintsUsed}/{maxHintLevel}
+                </span>
               </button>
+              {activeDetail && (
+                <button
+                  type="button"
+                  data-testid="socratic-mastered-check-btn"
+                  disabled={sending || masteryLoading}
+                  onClick={() => void handleStartMasteryCheck()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span>{t.student.tutorMasteredBtn}</span>
+                </button>
+              )}
             </div>
           }
         />

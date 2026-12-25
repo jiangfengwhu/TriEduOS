@@ -39,6 +39,7 @@ import type {
   TextbookSummary,
   WorkspaceRole,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   deleteDocumentApi,
@@ -201,6 +202,53 @@ export function TextbookLibraryPanel({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  const textbookBridgeLayer = useMemo(() => {
+    if (!detail?.textbook) return null;
+    const tb = detail.textbook;
+    const tbTitle = locale === "en" ? tb.titleEn : tb.titleZh;
+    const tbSubject = locale === "en" ? tb.subjectEn : tb.subjectZh;
+    const entities: Array<{
+      type: "textbook" | "chapter" | "document";
+      id: string;
+      label: string;
+      sublabel?: string;
+    }> = [
+      {
+        type: "textbook",
+        id: tb.id,
+        label: tbTitle,
+        sublabel: `${tbSubject} · ${tb.editionName}`,
+      },
+    ];
+    const firstExpandedUnit =
+      detail.chapters.find((u) => expandedUnitIds[u.id]) ?? detail.chapters[0];
+    const focusChapter = firstExpandedUnit?.children?.[0] ?? firstExpandedUnit;
+    if (focusChapter) {
+      entities.push({
+        type: "chapter",
+        id: focusChapter.id,
+        label: locale === "en" ? focusChapter.titleEn : focusChapter.titleZh,
+        sublabel: focusChapter.keyPoints?.slice(0, 2).join(" / ") || undefined,
+      });
+    }
+    if (activeReaderDocId) {
+      const doc = tbDocs.find((d) => d.id === activeReaderDocId);
+      if (doc) {
+        entities.push({
+          type: "document",
+          id: doc.id,
+          label: doc.filename,
+        });
+      }
+    }
+    return {
+      entities,
+      summary: `电子教材：${tbTitle}（${tbSubject}）${focusChapter ? `｜当前章节：${focusChapter.titleZh}` : ""}`,
+    };
+  }, [activeReaderDocId, detail, expandedUnitIds, locale, tbDocs]);
+
+  useAgentContextBridge("textbook-library", textbookBridgeLayer);
 
   const surfaceClass = role === "parent" ? "parent-editorial-card" : "k12-card-surface";
 

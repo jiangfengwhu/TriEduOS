@@ -874,7 +874,7 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 		Model:         in.Model,
 		APIKey:        in.APIKey,
 		BaseURL:       in.BaseURL,
-		Role:          "student",
+		Role:          "teacher",
 		Locale:        locale,
 		AllowFallback: BoolPtr(true),
 		Messages: []Message{
@@ -968,7 +968,9 @@ type SocraticTutorInput struct {
 	History        []Message
 	StudentMessage string
 	HintLevel      int
+	MaxHintLevel   int
 	RequestHint    bool
+	ScaffoldStage  string // "understand" | "plan" | "derive" | "verify"
 }
 
 type SocraticTutorResult struct {
@@ -976,6 +978,31 @@ type SocraticTutorResult struct {
 	Provider     ProviderID
 	Model        string
 	UsedFallback bool
+}
+
+func socraticStageLabel(stage, locale string) (string, string) {
+	if locale == "en" {
+		switch stage {
+		case "plan":
+			return "Stage 2/4 · Strategy", "Connect known conditions to the key theorem, formula, or method."
+		case "derive":
+			return "Stage 3/4 · Derivation", "Carry out the intermediate calculation or logical step carefully."
+		case "verify":
+			return "Stage 4/4 · Verification", "Substitute back, check edge cases/units, and confirm full mastery."
+		default:
+			return "Stage 1/4 · Understand", "Identify the known quantities, constraints, and target goal."
+		}
+	}
+	switch stage {
+	case "plan":
+		return "第 2/4 阶段 · 思路", "将已知条件与核心定义、性质或公式建立联系，确定解题方向。"
+	case "derive":
+		return "第 3/4 阶段 · 推演", "分步列出关键式子或推理过程，避免跳步与符号失误。"
+	case "verify":
+		return "第 4/4 阶段 · 验证", "将结论代回原题检验边界条件、单位与合理性，确认真正掌握。"
+	default:
+		return "第 1/4 阶段 · 审题", "先圈出已知条件、隐含限制以及题目最终要求解的目标。"
+	}
 }
 
 func buildFallbackSocraticReply(in SocraticTutorInput, locale string) string {
@@ -987,74 +1014,111 @@ func buildFallbackSocraticReply(in SocraticTutorInput, locale string) string {
 			topic = "当前知识点"
 		}
 	}
+	maxHint := in.MaxHintLevel
+	if maxHint <= 0 {
+		maxHint = 4
+	}
+	hintLvl := in.HintLevel
+	if hintLvl < 1 {
+		hintLvl = 1
+	}
+	if hintLvl > maxHint {
+		hintLvl = maxHint
+	}
+	stageTitle, stageDesc := socraticStageLabel(in.ScaffoldStage, locale)
+
 	curriculumLine := ""
+	weakPrereqLine := ""
 	for _, line := range strings.Split(in.ContextSummary, "\n") {
-		if strings.HasPrefix(line, "Regional Textbook:") || strings.HasPrefix(line, "Textbook Chapter:") {
+		if curriculumLine == "" && (strings.HasPrefix(line, "Regional Textbook:") || strings.HasPrefix(line, "Textbook Chapter:") || strings.HasPrefix(line, "校本讲义片段:")) {
 			curriculumLine = line
-			break
+		}
+		if weakPrereqLine == "" && (strings.HasPrefix(line, "BKT Weak Prerequisites:") || strings.HasPrefix(line, "BKT 薄弱前置点:")) {
+			weakPrereqLine = line
 		}
 	}
 
 	if locale == "en" {
-		stepText := fmt.Sprintf("Great question! Let's work through %s together step by step instead of jumping straight to the final answer:", topic)
+		stepText := fmt.Sprintf("Great thinking! Let's work through **%s** together (%s) without jumping straight to the final answer:", topic, stageTitle)
 		if in.RequestHint {
-			stepText = fmt.Sprintf("Here is a Level-%d Socratic hint to nudge you forward without giving away the final answer:", maxInt(1, in.HintLevel))
+			stepText = fmt.Sprintf("Here is **Level %d/%d Socratic Hint** (%s) to nudge you forward while keeping the final step for you:", hintLvl, maxHint, stageTitle)
 		}
 		lines := []string{stepText}
 		if curriculumLine != "" {
 			lines = append(lines, "> "+curriculumLine)
 		}
+		if weakPrereqLine != "" {
+			lines = append(lines, "> "+weakPrereqLine)
+		}
 		lines = append(lines,
 			"",
-			fmt.Sprintf(`1. **Spot the Knowns**: From your message ("%s"), what key condition or quantity is already given?`, truncateRunes(in.StudentMessage, 70)),
-			fmt.Sprintf("2. **Connect the Rule**: Which core definition or formula in %s links the knowns to what you need to find?", topic),
-			"3. **Your Turn**: Try writing just the first intermediate step, and I'll check your reasoning with you!",
+			fmt.Sprintf("1. **Current Focus (%s)**: %s", stageTitle, stageDesc),
+			fmt.Sprintf(`2. **Spot the Clue**: From your message ("%s"), which known condition or formula in %s connects directly to the next step?`, truncateRunes(in.StudentMessage, 70), topic),
+			"3. **Your Turn**: Try writing just the next intermediate step, and I'll check your reasoning with you!",
 		)
 		return strings.Join(lines, "\n")
 	}
 
-	stepText := fmt.Sprintf("很棒的思考！我们不急着直接看最终答案，一起用苏格拉底式提问把「%s」拆成小步骤：", topic)
+	stepText := fmt.Sprintf("很棒的思考！我们当前处于【%s】，不直接剧透最终答案，一起把「%s」拆成小步骤：", stageTitle, topic)
 	if in.RequestHint {
-		stepText = fmt.Sprintf("我先给你一个 **第 %d 级启发提示**（不直接剧透最终答案，帮你自己推出来）：", maxInt(1, in.HintLevel))
+		stepText = fmt.Sprintf("我为你提供 **第 %d/%d 级启发提示**（%s，不直接给最终答案，把最后一步留给你验证）：", hintLvl, maxHint, stageTitle)
 	}
 	lines := []string{stepText}
 	if curriculumLine != "" {
-		lines = append(lines, "> 已对齐教材上下文："+curriculumLine)
+		lines = append(lines, "> 已对齐教材/讲义："+curriculumLine)
+	}
+	if weakPrereqLine != "" {
+		lines = append(lines, "> 优先巩固前置点："+weakPrereqLine)
 	}
 	lines = append(lines,
 		"",
-		fmt.Sprintf("1. **圈出已知条件**：结合你刚才提到的「%s」，题目里最关键的已知条件或限制是什么？", truncateRunes(in.StudentMessage, 48)),
-		fmt.Sprintf("2. **联想核心规律**：在「%s」中，哪一条定义、性质或公式正好把已知条件和目标联系起来？", topic),
-		"3. **试着迈出第一步**：你可以先告诉我第一步你想怎么列式或判断，我们一起往下推进！",
+		fmt.Sprintf("1. **当前脚手架重点（%s）**：%s", stageTitle, stageDesc),
+		fmt.Sprintf("2. **定位关键桥梁**：结合你提到的「%s」，在「%s」中哪一条定义、性质或公式能把已知条件连到下一步？", truncateRunes(in.StudentMessage, 48), topic),
+		"3. **轮到你迈出下一步**：先试着写出这一步的列式或判断，我来帮你一起检验！",
 	)
 	return strings.Join(lines, "\n")
 }
 
 func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message {
+	maxHint := in.MaxHintLevel
+	if maxHint <= 0 {
+		maxHint = 4
+	}
+	hintLvl := in.HintLevel
+	if hintLvl < 1 {
+		hintLvl = 1
+	}
+	if hintLvl > maxHint {
+		hintLvl = maxHint
+	}
+	stageTitle, stageDesc := socraticStageLabel(in.ScaffoldStage, locale)
+
 	var sysParts []string
 	if locale == "en" {
 		sysParts = append(sysParts,
 			"You are TriEduOS Socratic AI Tutor for K12 students.",
-			"STRICT PEDAGOGICAL RULE: Never give away the direct final answer immediately. Instead, guide the student step-by-step using Socratic questions, scaffolding, and small hints.",
-			"Acknowledge what the student got right, gently probe any misconception, and end with 1 clear guiding question for the student's next step.",
+			"STRICT PEDAGOGICAL RULE: Never give away the direct final answer immediately. Guide the student through the 4-stage scaffold: Understand -> Strategy -> Derivation -> Verification.",
+			fmt.Sprintf("Current Scaffold Stage: %s (%s).", stageTitle, stageDesc),
+			"Acknowledge what the student got right, address any weak prerequisite concept gently, and end with 1 clear guiding question for the student's next step.",
 		)
 		if in.ContextSummary != "" {
 			sysParts = append(sysParts, "Learning Context:\n"+in.ContextSummary)
 		}
 		if in.RequestHint {
-			sysParts = append(sysParts, fmt.Sprintf("The student explicitly asked for Hint Level %d. Give a slightly more concrete scaffolded hint while still letting the student complete the final step.", maxInt(1, in.HintLevel)))
+			sysParts = append(sysParts, fmt.Sprintf("The student explicitly asked for Hint Level %d of %d. Provide a targeted scaffolded hint at this level (Level 1=direction nudge, Level 2=key formula/rule, Level 3=partial setup, Level 4=near-final key step) while still leaving the final calculation/verification to the student.", hintLvl, maxHint))
 		}
 	} else {
 		sysParts = append(sysParts,
 			"你是 TriEduOS 的 K12 AI 苏格拉底启发式学伴。",
-			"核心教学原则：绝不直接抛出最终标准答案，而是通过苏格拉底式提问、分步脚手架和启发提示，引导学生自己一步步思考并得出结论。",
-			"先肯定学生已有的合理思路，再针对卡点给出 1-2 个循序渐进的引导问题，最后请学生尝试回答下一步。",
+			"核心教学原则：绝不直接抛出最终标准答案，严格遵循「审题 → 思路 → 推演 → 验证」四阶段脚手架，通过启发式追问引导学生自主完成解题。",
+			fmt.Sprintf("当前脚手架阶段：%s（%s）。", stageTitle, stageDesc),
+			"先肯定学生已有的合理思路，如上下文包含 BKT 薄弱前置点或校本讲义片段请优先结合它们进行针对性点拨，最后提出 1 个清晰的下一步引导问题。",
 		)
 		if in.ContextSummary != "" {
 			sysParts = append(sysParts, "学习上下文：\n"+in.ContextSummary)
 		}
 		if in.RequestHint {
-			sysParts = append(sysParts, fmt.Sprintf("学生主动请求了第 %d 级启发提示：请给出更聚焦一点的思路支架，但仍保留最后一步留给学生独立完成。", maxInt(1, in.HintLevel)))
+			sysParts = append(sysParts, fmt.Sprintf("学生主动请求了第 %d/%d 级启发提示（1级=方向提示，2级=核心公式/性质，3级=关键列式框架，4级=临门一脚支架）：请给出对应粒度的提示，但仍保留最后一步计算或验证留给学生独立完成。", hintLvl, maxHint))
 		}
 	}
 

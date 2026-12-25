@@ -551,9 +551,11 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 		if in.AgentContext.Summary != "" {
 			ctxLines = append(ctxLines, "页面摘要: "+truncateRunes(in.AgentContext.Summary, 400))
 		}
+		ctxContent := "[TriEduOS 实时工作台上下文]\n" + strings.Join(ctxLines, "\n")
+		ctxContent = truncateRunes(ctxContent, 1200)
 		historyMessages = append(historyMessages, ai.Message{
 			Role:    "system",
-			Content: "[TriEduOS 实时工作台上下文]\n" + strings.Join(ctxLines, "\n"),
+			Content: ctxContent,
 		})
 	}
 
