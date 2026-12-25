@@ -42,7 +42,15 @@ interface AgentHitlActionCardProps {
     action: AgentPendingActionItem;
     target: HitlWorkspacePrefillTarget;
     draftValues: Record<string, unknown>;
-  }) => Promise<boolean | void> | boolean | void;
+  }) =>
+    | Promise<
+        | boolean
+        | { ok: boolean; deliveryStatus?: "delivered" | "queued" | "undelivered"; message?: string }
+        | void
+      >
+    | boolean
+    | { ok: boolean; deliveryStatus?: "delivered" | "queued" | "undelivered"; message?: string }
+    | void;
 }
 
 export function formatHitlCountdown(remainingMs: number): string {
@@ -288,16 +296,49 @@ export function AgentHitlActionCard({
         ...action.paramsSnapshot,
         ...parsed.editedParams,
       };
-      await onOpenInWorkspace({
+      const result = await onOpenInWorkspace({
         action,
         target: workspaceTarget,
         draftValues: mergedDraft,
       });
-      setPrefillNotice(
-        isEn
-          ? `Draft prefilled in ${workspaceTarget.labelEn}. This pending action has not been executed.`
-          : `已将草稿预填至${workspaceTarget.labelZh}，原待确认操作尚未执行落库。`,
-      );
+      if (result && typeof result === "object") {
+        if (!result.ok || result.deliveryStatus === "undelivered") {
+          setValidationError(
+            result.message ||
+              (isEn
+                ? `Could not deliver draft to ${workspaceTarget.labelEn}.`
+                : `未能将草稿送达${workspaceTarget.labelZh}，请手动切换后重试。`),
+          );
+          setPrefillNotice(null);
+        } else if (result.deliveryStatus === "queued") {
+          setPrefillNotice(
+            result.message ||
+              (isEn
+                ? `Switching to ${workspaceTarget.labelEn} and applying draft… (pending action not executed)`
+                : `正在切换至${workspaceTarget.labelZh}并填入草稿…（原待确认操作尚未执行落库）`),
+          );
+        } else {
+          setPrefillNotice(
+            result.message ||
+              (isEn
+                ? `Draft prefilled in ${workspaceTarget.labelEn}. This pending action has not been executed.`
+                : `草稿已预填至${workspaceTarget.labelZh}，原待确认操作尚未执行落库。`),
+          );
+        }
+      } else if (result === false) {
+        setValidationError(
+          isEn
+            ? `Could not deliver draft to ${workspaceTarget.labelEn}.`
+            : `未能将草稿送达${workspaceTarget.labelZh}，请手动切换后重试。`,
+        );
+        setPrefillNotice(null);
+      } else {
+        setPrefillNotice(
+          isEn
+            ? `Draft prefilled in ${workspaceTarget.labelEn}. This pending action has not been executed.`
+            : `草稿已预填至${workspaceTarget.labelZh}，原待确认操作尚未执行落库。`,
+        );
+      }
     } finally {
       setSubmitting(null);
     }
@@ -1005,7 +1046,7 @@ export function AgentHitlActionCard({
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
             >
               {submitting === "workspace" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
               )}
@@ -1024,7 +1065,7 @@ export function AgentHitlActionCard({
               className="inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
             >
               {submitting === "cancel" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
               )}
@@ -1044,7 +1085,7 @@ export function AgentHitlActionCard({
               }`}
             >
               {submitting === "confirm" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
               )}
@@ -1069,7 +1110,7 @@ export function AgentHitlActionCard({
               className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
             >
               {submitting === "reinitiate" ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               )}

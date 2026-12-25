@@ -43,7 +43,8 @@ import type {
   TimetableConflict,
   TimetableSlot,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
   allocateTeacherQuotas,
@@ -149,7 +150,7 @@ export function AttendanceTimetablePanel({
       summary: mode === "attendance" ? recordDate : undefined,
     };
   }, [mode, selectedClassId, activeClass, recordDate, pick]);
-  useAgentContextBridge("teacher-attendance-timetable", attendanceAgentContext);
+  // Context bridge registered via attDraftConsumer below once attendance/leave state is declared.
   const [historyFromDate, setHistoryFromDate] = useState<string>("");
   const [historyToDate, setHistoryToDate] = useState<string>("");
   const [expandedHistoryDates, setExpandedHistoryDates] = useState<Record<string, boolean>>({});
@@ -183,6 +184,86 @@ export function AttendanceTimetablePanel({
     onConsumeFocusLeaveRequest?.();
   }, [mode, focusLeaveRequestId, leaveRequests, onConsumeFocusLeaveRequest]);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+
+  const attDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-attendance-timetable",
+    contextLayer: attendanceAgentContext,
+    targetTab: "classes",
+    formKeys: ["attendance", "leave_review"],
+    captureSnapshot: () => ({
+      recordDate,
+      notifyGuardiansOnAnomaly,
+      draftStatuses,
+      reviewNotes,
+      highlightedLeaveId,
+    }),
+    restoreSnapshot: (snap) => {
+      setRecordDate(snap.recordDate);
+      setNotifyGuardiansOnAnomaly(snap.notifyGuardiansOnAnomaly);
+      setDraftStatuses(snap.draftStatuses);
+      setReviewNotes(snap.reviewNotes);
+      setHighlightedLeaveId(snap.highlightedLeaveId);
+    },
+    onApplyDraft: (values, meta) => {
+      if (typeof values.classId === "string" && values.classId.trim()) {
+        setSelectedClassId(values.classId.trim());
+      }
+      if (meta.formKey === "leave_review") {
+        const reqId = typeof values.requestId === "string" ? values.requestId.trim() : "";
+        const note =
+          (typeof values.reviewerNote === "string" && values.reviewerNote) ||
+          (typeof values.reviewNote === "string" && values.reviewNote) ||
+          "";
+        if (reqId) {
+          setHighlightedLeaveId(reqId);
+          if (note) {
+            setReviewNotes((prev) => ({ ...prev, [reqId]: note }));
+          }
+          window.setTimeout(() => {
+            safeScrollIntoView(document.getElementById(`teacher-leave-${reqId}`), {
+              behavior: "smooth",
+              block: "center",
+            });
+          }, 100);
+        }
+        return true;
+      }
+      if (typeof values.recordDate === "string" && values.recordDate.trim()) {
+        setRecordDate(values.recordDate.trim().slice(0, 10));
+      } else if (typeof values.attendanceDate === "string" && values.attendanceDate.trim()) {
+        setRecordDate(values.attendanceDate.trim().slice(0, 10));
+      }
+      if (typeof values.notifyGuardiansOnAnomaly === "boolean") {
+        setNotifyGuardiansOnAnomaly(values.notifyGuardiansOnAnomaly);
+      }
+      if (Array.isArray(values.records)) {
+        setDraftStatuses((prev) => {
+          const next = { ...prev };
+          for (const raw of values.records as Array<Record<string, unknown>>) {
+            const sid =
+              (typeof raw.studentUserId === "string" && raw.studentUserId.trim()) ||
+              (typeof raw.studentId === "string" && raw.studentId.trim()) ||
+              "";
+            if (!sid) continue;
+            const st =
+              raw.status === "present" ||
+              raw.status === "late" ||
+              raw.status === "absent" ||
+              raw.status === "excused"
+                ? raw.status
+                : "present";
+            const note =
+              (typeof raw.noteZh === "string" && raw.noteZh) ||
+              (typeof raw.note === "string" && raw.note) ||
+              "";
+            next[sid] = { status: st, note };
+          }
+          return next;
+        });
+      }
+      return true;
+    },
+  });
   const [reviewingLeaveId, setReviewingLeaveId] = useState<string | null>(null);
   const [leaveFeedback, setLeaveFeedback] = useState<string | null>(null);
   const [leaveError, setLeaveError] = useState<string | null>(null);
@@ -1028,6 +1109,12 @@ export function AttendanceTimetablePanel({
       {/* Attendance Mode */}
       {mode === "attendance" && (
         <div className="space-y-3.5">
+          <AiPrefillBanner
+            appliedDraft={attDraftConsumer.appliedDraft}
+            canUndo={attDraftConsumer.canUndo}
+            onUndo={attDraftConsumer.undoDraft}
+            onDismiss={attDraftConsumer.dismissBanner}
+          />
           {/* Teacher Pending Leave Requests Queue (Compact single-line when empty) */}
           <section
             data-testid="teacher-leave-queue"

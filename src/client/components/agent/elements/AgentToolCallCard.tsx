@@ -47,7 +47,12 @@ export function AgentToolCallCard({
     toolCall.status === "running"
       ? {
           label: t.agent.toolRunning,
-          icon: <Loader2 className="h-3 w-3 animate-spin text-[var(--role-primary)]" />,
+          icon: (
+            <Loader2
+              className="h-3 w-3 animate-spin text-[var(--role-primary)] motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ),
           badgeClass:
             "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
         }

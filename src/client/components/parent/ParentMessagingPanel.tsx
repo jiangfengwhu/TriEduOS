@@ -1,7 +1,9 @@
 import { ArrowLeft, MessageSquareHeart, RefreshCw, UserRound } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ClientAISettings, HomeSchoolContactTeacher } from "../../../shared/types";
-import { useHomeSchoolMessaging } from "../../hooks/useHomeSchoolMessaging";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import { applyHomeSchoolDraftFields, useHomeSchoolMessaging } from "../../hooks/useHomeSchoolMessaging";
 import { useI18n } from "../../i18n/context";
 import {
   fetchParentThreadMessages,
@@ -244,6 +246,35 @@ export function ParentMessagingPanel({
 
   useVisibilityPolling(syncSilent, 15_000, Boolean(studentId));
 
+  const parentMsgDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "parent-messaging",
+    contextLayer: null,
+    targetTab: "communication",
+    formKeys: ["home_school_message"],
+    captureSnapshot: () => ({
+      selectedTeacherId,
+      subject: messaging.subject,
+      body: messaging.body,
+    }),
+    restoreSnapshot: (snap) => {
+      setSelectedTeacherId(snap.selectedTeacherId);
+      setSubject(snap.subject);
+      setBody(snap.body);
+    },
+    onApplyDraft: (values) => {
+      const targetTeacherId =
+        typeof values.teacherId === "string" ? values.teacherId.trim() : "";
+      if (targetTeacherId && teachersRef.current.some((tItem) => tItem.teacherId === targetTeacherId)) {
+        setSelectedTeacherId(targetTeacherId);
+        setMobileThreadOpen(true);
+      } else if (teachersRef.current[0]) {
+        setMobileThreadOpen(true);
+      }
+      applyHomeSchoolDraftFields(values, setSubject, setBody);
+      return true;
+    },
+  });
+
   if (!studentId) {
     return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
@@ -254,7 +285,14 @@ export function ParentMessagingPanel({
       : teacher.subjects;
 
   return (
-    <div className="grid gap-6 lg:grid-cols-12">
+    <div className="space-y-4">
+      <AiPrefillBanner
+        appliedDraft={parentMsgDraftConsumer.appliedDraft}
+        canUndo={parentMsgDraftConsumer.canUndo}
+        onUndo={parentMsgDraftConsumer.undoDraft}
+        onDismiss={parentMsgDraftConsumer.dismissBanner}
+      />
+      <div className="grid gap-6 lg:grid-cols-12">
       {/* Left: Eligible Teachers List */}
       <aside
         className={`parent-editorial-card min-w-0 rounded-2xl p-4 lg:col-span-4 ${
@@ -429,6 +467,7 @@ export function ParentMessagingPanel({
           </>
         )}
       </section>
+      </div>
     </div>
   );
 }

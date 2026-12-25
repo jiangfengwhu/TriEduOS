@@ -24,19 +24,14 @@ export function AgentQuickLaunchCard({
   const agent = useOptionalGlobalAgentActions();
 
   const isParent = role === "parent";
-  const isStudent = role === "student";
 
-  const iconBg = isStudent
-    ? "bg-emerald-50 text-emerald-600"
-    : isParent
-      ? "bg-[var(--parent-soft-pill)] text-[var(--role-primary)]"
-      : "bg-indigo-50 text-indigo-600";
+  const iconBg = isParent
+    ? "bg-[var(--parent-soft-pill)] text-[var(--role-primary)]"
+    : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]";
 
-  const chipClass = isStudent
-    ? "border-emerald-200 bg-emerald-50/60 text-emerald-800 hover:bg-emerald-100"
-    : isParent
-      ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
-      : "border-indigo-200 bg-indigo-50/60 text-indigo-800 hover:bg-indigo-100";
+  const chipClass = isParent
+    ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-hover)]"
+    : "border-[var(--role-border)] bg-[var(--role-soft)]/70 text-[var(--role-soft-ink)] hover:bg-[var(--surface-hover)]";
 
   return (
     <section
@@ -46,7 +41,7 @@ export function AgentQuickLaunchCard({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${iconBg}`}>
-            <Sparkles className="h-5 w-5" />
+            <Sparkles className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -62,11 +57,11 @@ export function AgentQuickLaunchCard({
         <button
           type="button"
           onClick={() => agent?.openDrawer({ transientEntity })}
-          className="k12-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition"
+          className="k12-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[var(--ink-inverse)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
         >
-          <Sparkles className="h-3.5 w-3.5" />
+          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t.agent.quickLaunchCta}</span>
-          <ArrowUpRight className="h-3.5 w-3.5" />
+          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
       </div>
 
@@ -83,7 +78,7 @@ export function AgentQuickLaunchCard({
                   transientEntity,
                 })
               }
-              className={`rounded-full border px-3.5 py-1.5 text-left text-xs font-medium transition ${chipClass}`}
+              className={`rounded-full border px-3.5 py-1.5 text-left text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${chipClass}`}
             >
               {prompt}
             </button>

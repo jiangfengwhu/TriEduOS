@@ -111,6 +111,7 @@ function createEmptyScopeSnapshot(): ScopeSnapshot {
 export interface CardActionExecutionResult {
   ok: boolean;
   message?: string;
+  deliveryStatus?: "delivered" | "queued" | "undelivered";
 }
 
 /**
@@ -403,6 +404,9 @@ export function GlobalAgentProvider({
   const [workspaceActionNotice, setWorkspaceActionNotice] = useState<string | null>(null);
   const [pendingWorkspaceDraft, setPendingWorkspaceDraft] =
     useState<PendingWorkspaceDraft | null>(null);
+  const pendingWorkspaceDraftRef = useRef<PendingWorkspaceDraft | null>(null);
+  const consumedDraftIdsRef = useRef<Set<string>>(new Set());
+  const draftExpiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [focusedRunId, setFocusedRunId] = useState<string | null>(null);
   const [focusedActionId, setFocusedActionId] = useState<string | null>(null);
 
@@ -911,6 +915,12 @@ export function GlobalAgentProvider({
     // before switching so cross-user, cross-role, or cross-child leakage is impossible.
     abortAllActiveConnections();
     workspaceActionBusRef.current?.clearScope();
+    if (draftExpiryTimerRef.current !== null) {
+      clearTimeout(draftExpiryTimerRef.current);
+      draftExpiryTimerRef.current = null;
+    }
+    pendingWorkspaceDraftRef.current = null;
+    consumedDraftIdsRef.current.clear();
     setPendingWorkspaceDraft(null);
     setWorkspaceActionNotice(null);
 
@@ -1473,15 +1483,35 @@ export function GlobalAgentProvider({
   }, []);
 
   const consumeWorkspaceDraft = useCallback((formKey?: string): PendingWorkspaceDraft | null => {
-    let consumed: PendingWorkspaceDraft | null = null;
-    setPendingWorkspaceDraft((prev) => {
-      if (!prev) return null;
-      if (prev.scopeKey !== scopeKeyRef.current) return null;
-      if (formKey && prev.formKey !== formKey) return prev;
-      consumed = prev;
+    const current = pendingWorkspaceDraftRef.current;
+    if (!current) return null;
+    if (current.scopeKey !== scopeKeyRef.current) {
+      pendingWorkspaceDraftRef.current = null;
+      setPendingWorkspaceDraft(null);
       return null;
-    });
-    return consumed;
+    }
+    if (formKey && current.formKey !== formKey) {
+      return null;
+    }
+    if (consumedDraftIdsRef.current.has(current.id)) {
+      pendingWorkspaceDraftRef.current = null;
+      setPendingWorkspaceDraft(null);
+      return null;
+    }
+    consumedDraftIdsRef.current.add(current.id);
+    pendingWorkspaceDraftRef.current = null;
+    setPendingWorkspaceDraft(null);
+    if (draftExpiryTimerRef.current !== null) {
+      clearTimeout(draftExpiryTimerRef.current);
+      draftExpiryTimerRef.current = null;
+    }
+    workspaceActionBusRef.current?.markDelivered(current.scopeKey, current.id);
+    const isEn = localeRef.current === "en";
+    const confirmedMsg = isEn
+      ? `Draft prefilled in ${current.label || current.tab} (pending action not executed)`
+      : `草稿已预填至${current.label || "主工作区"}，原待确认操作尚未执行落库`;
+    setWorkspaceActionNotice(confirmedMsg);
+    return current;
   }, []);
 
   const dispatchWorkspaceAction = useCallback(
@@ -1572,14 +1602,19 @@ export function GlobalAgentProvider({
           if (action.targetTab) {
             onChangeTabRef.current(action.targetTab);
           }
-          workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const busRes = workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const delivered = Boolean(busRes?.delivered || action.targetTab);
           const msg =
             action.label ||
             (isEn
               ? `Switched to ${action.targetTab ?? "workspace"}`
               : `已切换至 ${action.targetTab ?? "目标工作区"}`);
           setWorkspaceActionNotice(msg);
-          return { ok: true, message: msg };
+          return {
+            ok: delivered,
+            deliveryStatus: delivered ? "delivered" : "queued",
+            message: msg,
+          };
         }
         case "focusEntity": {
           if (action.targetTab) {
@@ -1591,12 +1626,33 @@ export function GlobalAgentProvider({
           } else if (action.entityKey) {
             setFocusedEntityKey(action.entityKey);
           }
-          workspaceActionBusRef.current?.dispatch(activeScope, action);
-          const msg =
+          const confirmedMsg =
             action.label ||
             (isEn ? "Located entity in workspace" : "已在工作区定位对应实体");
-          setWorkspaceActionNotice(msg);
-          return { ok: true, message: msg };
+          const pendingMsg = isEn
+            ? `Switching to ${action.targetTab ?? "workspace"} to locate target…`
+            : `正在切换至目标工作区并定位实体…`;
+          const failedMsg = isEn
+            ? "Target panel did not mount in time; unable to locate entity."
+            : "目标面板未在时限内挂载，未能定位对应实体。";
+          const busRes = workspaceActionBusRef.current?.dispatch(activeScope, action, {
+            onDelivered: () => {
+              if (scopeKeyRef.current === activeScope) {
+                setWorkspaceActionNotice(confirmedMsg);
+              }
+            },
+            onExpired: () => {
+              if (scopeKeyRef.current === activeScope) {
+                setWorkspaceActionNotice(failedMsg);
+              }
+            },
+          });
+          if (busRes?.delivered) {
+            setWorkspaceActionNotice(confirmedMsg);
+            return { ok: true, deliveryStatus: "delivered", message: confirmedMsg };
+          }
+          setWorkspaceActionNotice(pendingMsg);
+          return { ok: true, deliveryStatus: "queued", message: pendingMsg };
         }
         case "prefillForm": {
           if (
@@ -1610,8 +1666,9 @@ export function GlobalAgentProvider({
           if (action.targetTab) {
             onChangeTabRef.current(action.targetTab);
           }
+          const draftId = action.id?.trim() || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const draft: PendingWorkspaceDraft = {
-            id: action.id?.trim() || `draft_${Date.now()}`,
+            id: draftId,
             scopeKey: activeScope,
             tab: targetTab,
             formKey: action.targetFormKey?.trim() || "generic",
@@ -1622,13 +1679,70 @@ export function GlobalAgentProvider({
             createdAt: Date.now(),
           };
           // Strictly draft-only handoff: never executes confirmAgentActionApi automatically
+          pendingWorkspaceDraftRef.current = draft;
           setPendingWorkspaceDraft(draft);
-          workspaceActionBusRef.current?.dispatch(activeScope, action);
-          const msg = isEn
-            ? `Prefilled draft in ${action.label || targetTab} (pending action not executed)`
-            : `已将草稿预填至${action.label || "主工作区"}（原待确认动作尚未执行）`;
-          setWorkspaceActionNotice(msg);
-          return { ok: true, message: msg };
+          if (draftExpiryTimerRef.current !== null) {
+            clearTimeout(draftExpiryTimerRef.current);
+            draftExpiryTimerRef.current = null;
+          }
+
+          const confirmedMsg = isEn
+            ? `Draft prefilled in ${action.label || targetTab} (pending action not executed)`
+            : `草稿已预填至${action.label || "主工作区"}，原待确认操作尚未执行落库`;
+          const pendingMsg = isEn
+            ? `Switching to ${action.label || targetTab} and applying draft…`
+            : `正在切换至${action.label || "目标表单"}并填入草稿…`;
+          const expiredMsg = isEn
+            ? `Draft could not be delivered to ${action.label || targetTab} (target form not mounted).`
+            : `未能将草稿送达${action.label || "目标表单"}（目标表单未挂载或超时未消费）。`;
+
+          const actionWithId: AgentWorkspaceAction = { ...action, id: draftId };
+          const busRes = workspaceActionBusRef.current?.dispatch(activeScope, actionWithId, {
+            onDelivered: () => {
+              if (draftExpiryTimerRef.current !== null) {
+                clearTimeout(draftExpiryTimerRef.current);
+                draftExpiryTimerRef.current = null;
+              }
+              if (pendingWorkspaceDraftRef.current?.id === draftId) {
+                consumedDraftIdsRef.current.add(draftId);
+                pendingWorkspaceDraftRef.current = null;
+                setPendingWorkspaceDraft(null);
+              }
+              if (scopeKeyRef.current === activeScope) {
+                setWorkspaceActionNotice(confirmedMsg);
+              }
+            },
+            onExpired: () => {
+              if (pendingWorkspaceDraftRef.current?.id === draftId) {
+                pendingWorkspaceDraftRef.current = null;
+                setPendingWorkspaceDraft(null);
+              }
+              if (scopeKeyRef.current === activeScope) {
+                setWorkspaceActionNotice(expiredMsg);
+              }
+            },
+          });
+
+          if (busRes?.delivered) {
+            setWorkspaceActionNotice(confirmedMsg);
+            return { ok: true, deliveryStatus: "delivered", message: confirmedMsg };
+          }
+
+          // Schedule TTL expiration prune so caller & notice reflect undelivered timeout
+          draftExpiryTimerRef.current = setTimeout(() => {
+            draftExpiryTimerRef.current = null;
+            workspaceActionBusRef.current?.pruneExpiredNow(Date.now());
+            if (pendingWorkspaceDraftRef.current?.id === draftId) {
+              pendingWorkspaceDraftRef.current = null;
+              setPendingWorkspaceDraft(null);
+              if (scopeKeyRef.current === activeScope) {
+                setWorkspaceActionNotice(expiredMsg);
+              }
+            }
+          }, 30_050);
+
+          setWorkspaceActionNotice(pendingMsg);
+          return { ok: true, deliveryStatus: "queued", message: pendingMsg };
         }
         default:
           return { ok: false, message: tRef.current.common.actionFailed };

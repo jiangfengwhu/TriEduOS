@@ -258,7 +258,10 @@ export default function PracticeAndMistakeCard({
                       className="inline-flex items-center gap-1 rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)] transition hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {addBusy ? (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        <Loader2
+                          className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                          aria-hidden="true"
+                        />
                       ) : (
                         <PlusCircle className="h-3 w-3" aria-hidden="true" />
                       )}

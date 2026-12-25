@@ -26,7 +26,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type SubmitEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   AuthUser,
@@ -248,7 +248,96 @@ export function TeacherWorkspace({
     remediationContext?.topic,
   ]);
 
-  useAgentContextBridge("teacher-workspace", teacherAgentContext);
+  const handleTeacherWorkspaceAction = useCallback(
+    (action: import("../lib/agent-store").AgentWorkspaceAction): boolean | void => {
+      const formKey = action.targetFormKey?.trim();
+      const targetTab = action.targetTab?.trim();
+      const draftClassId =
+        typeof action.draftValues?.classId === "string" ? action.draftValues.classId.trim() : "";
+      if (draftClassId && dashboard.classes.some((c) => c.id === draftClassId)) {
+        setSelectedClassId(draftClassId);
+      }
+
+      if (action.type === "prefillForm") {
+        if (formKey === "attendance" || formKey === "leave_review") {
+          onChangeTab?.("classes");
+          setClassesSubtab("attendance");
+        } else if (formKey === "assignment") {
+          onChangeTab?.("grading");
+          setGradingSubtab("assignments");
+        } else if (formKey === "announcement") {
+          onChangeTab?.("admin");
+          setAdminSubtab("announcements");
+        } else if (formKey === "lesson_plan") {
+          onChangeTab?.("lesson-prep");
+        } else if (formKey === "home_school_message") {
+          onChangeTab?.("messages");
+        } else if (targetTab) {
+          onChangeTab?.(targetTab);
+        }
+        // Return false so the target form panel receives and confirms delivery of the draft
+        return false;
+      }
+
+      if (action.type === "focusEntity") {
+        if (action.entity?.type === "student" && action.entity.id) {
+          const cid = draftClassId || selectedClassId || dashboard.classes[0]?.id || "";
+          if (cid) {
+            setRosterProfile360Target({ classId: cid, studentId: action.entity.id });
+            return true;
+          }
+        }
+        if (action.entity?.type === "assignment" && action.entity.id) {
+          setGradingTarget({ assignmentId: action.entity.id });
+          onChangeTab?.("grading");
+          setGradingSubtab("assignments");
+          return true;
+        }
+        if (targetTab === "gradebook") {
+          onChangeTab?.("grading");
+          setGradingSubtab("gradebook");
+          return false;
+        }
+        return false;
+      }
+
+      if (action.type === "navigate") {
+        if (targetTab === "gradebook") {
+          onChangeTab?.("grading");
+          setGradingSubtab("gradebook");
+          return true;
+        }
+        if (
+          targetTab === "classes" &&
+          (formKey === "attendance" || formKey === "leave_review")
+        ) {
+          onChangeTab?.("classes");
+          setClassesSubtab("attendance");
+          return true;
+        }
+        if (targetTab === "grading") {
+          onChangeTab?.("grading");
+          setGradingSubtab("assignments");
+          return true;
+        }
+        if (targetTab === "admin") {
+          onChangeTab?.("admin");
+          setAdminSubtab("announcements");
+          return true;
+        }
+        if (targetTab) {
+          onChangeTab?.(targetTab);
+          return true;
+        }
+      }
+      return false;
+    },
+    [dashboard.classes, onChangeTab, selectedClassId],
+  );
+
+  useAgentContextBridge("teacher-workspace", teacherAgentContext, {
+    onWorkspaceAction: handleTeacherWorkspaceAction,
+  });
 
   // Create Class & Invite Code State
   const [newClassName, setNewClassName] = useState("");

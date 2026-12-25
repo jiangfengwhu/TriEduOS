@@ -350,7 +350,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 	return finalize("ok", card, tool.Category, tool.RiskLevel, "", res.LLMSummary, res.Data)
 }
 
-// NewDefaultToolRegistry creates a ToolRegistry pre-loaded with all 19 core education Agent tools.
+// NewDefaultToolRegistry creates a ToolRegistry pre-loaded with all core education Agent tools.
 func NewDefaultToolRegistry() *ToolRegistry {
 	reg := NewToolRegistry()
 	reg.RegisterMany(AssignmentGradingTools())
@@ -359,6 +359,7 @@ func NewDefaultToolRegistry() *ToolRegistry {
 	reg.RegisterMany(KnowledgeCoursewareTools())
 	reg.RegisterMany(StudentLearningTools())
 	reg.RegisterMany(TimetableAnnouncementTools())
+	reg.RegisterMany(TeacherWorkflowTools())
 	return reg
 }
 

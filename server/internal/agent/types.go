@@ -234,9 +234,10 @@ type ServiceBundle struct {
 	TimetableSvc  *service.TimetableService
 	CommSvc       *service.CommunicationService
 	TextbookSvc   *service.TextbookService
-	AssignmentSvc *service.AssignmentService
-	MistakeSvc    *service.MistakeService
-	AISvc         *service.AIService
+	AssignmentSvc      *service.AssignmentService
+	MistakeSvc         *service.MistakeService
+	AISvc              *service.AIService
+	TeacherWorkflowSvc *service.TeacherWorkflowService
 }
 
 type ToolExecutionContext struct {

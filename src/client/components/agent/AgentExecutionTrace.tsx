@@ -8,7 +8,7 @@ import {
   ShieldAlert,
   Wrench,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { AgentRunStatus, AgentRunStepItem } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 
@@ -34,6 +34,7 @@ export function AgentExecutionTrace({
   defaultExpanded = false,
 }: AgentExecutionTraceProps) {
   const { t } = useI18n();
+  const stepsListId = useId();
   const [expanded, setExpanded] = useState(
     defaultExpanded || status === "running" || status === "awaiting_confirmation",
   );
@@ -61,7 +62,12 @@ export function AgentExecutionTrace({
       case "running":
         return {
           label: t.agent.traceStatusRunning,
-          icon: <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />,
+          icon: (
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)] motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ),
           pillClass:
             "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] border-[var(--tone-info-border)]",
         };
@@ -117,8 +123,10 @@ export function AgentExecutionTrace({
     >
       <button
         type="button"
+        aria-expanded={expanded}
+        aria-controls={stepsListId}
         onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition hover:bg-[var(--surface-hover)]/60"
+        className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-[var(--surface-hover)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--role-primary)]"
       >
         <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[var(--ink-secondary)]">
           {expanded ? (
@@ -140,7 +148,10 @@ export function AgentExecutionTrace({
       </button>
 
       {expanded && visibleSteps.length > 0 && (
-        <ol className="space-y-1.5 border-t border-[var(--surface-border)] px-3 py-2.5">
+        <ol
+          id={stepsListId}
+          className="space-y-1.5 border-t border-[var(--surface-border)] px-3 py-2.5"
+        >
           {visibleSteps.map((step) => {
             const isTool = step.stepType === "tool_call" || step.stepType === "tool_result";
             const isError = step.stepType === "error";

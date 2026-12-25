@@ -19,7 +19,8 @@ import type {
   AnnouncementReceiptsResponse,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
   buildStorageDownloadUrl,
@@ -113,7 +114,59 @@ export function AnnouncementsPanel({
       entities,
     };
   }, [classes, receiptModalAnn, editingAnn, composeClassId, filterClassId, pick]);
-  useAgentContextBridge("teacher-announcements", announcementAgentContext);
+  const annDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-announcements",
+    contextLayer: announcementAgentContext,
+    targetTab: "admin",
+    formKeys: ["announcement"],
+    captureSnapshot: () => ({
+      composeClassId,
+      annTitle,
+      annBody,
+      annAudience,
+      annPriority,
+    }),
+    restoreSnapshot: (snap) => {
+      setComposeClassId(snap.composeClassId);
+      setAnnTitle(snap.annTitle);
+      setAnnBody(snap.annBody);
+      setAnnAudience(snap.annAudience);
+      setAnnPriority(snap.annPriority);
+    },
+    onApplyDraft: (values) => {
+      if (typeof values.classId === "string") {
+        setComposeClassId(values.classId.trim());
+      }
+      const nextTitle =
+        (typeof values.titleZh === "string" && values.titleZh.trim()) ||
+        (typeof values.titleEn === "string" && values.titleEn.trim()) ||
+        (typeof values.title === "string" && values.title.trim()) ||
+        "";
+      if (nextTitle) setAnnTitle(nextTitle);
+      const nextBody =
+        (typeof values.bodyZh === "string" && values.bodyZh.trim()) ||
+        (typeof values.bodyEn === "string" && values.bodyEn.trim()) ||
+        (typeof values.body === "string" && values.body.trim()) ||
+        "";
+      if (nextBody) setAnnBody(nextBody);
+      if (
+        values.audience === "all" ||
+        values.audience === "teachers" ||
+        values.audience === "students" ||
+        values.audience === "parents"
+      ) {
+        setAnnAudience(values.audience);
+      }
+      if (
+        values.priority === "normal" ||
+        values.priority === "important" ||
+        values.priority === "urgent"
+      ) {
+        setAnnPriority(values.priority);
+      }
+      return true;
+    },
+  });
   const [editTitle, setEditTitle] = useState("");
   const [editBody, setEditBody] = useState("");
   const [editAudience, setEditAudience] = useState<"all" | "teachers" | "students" | "parents">(
@@ -315,6 +368,14 @@ export function AnnouncementsPanel({
             {t.teacher.newAnnouncementTitle}
           </h2>
         </div>
+
+        <AiPrefillBanner
+          appliedDraft={annDraftConsumer.appliedDraft}
+          canUndo={annDraftConsumer.canUndo}
+          onUndo={annDraftConsumer.undoDraft}
+          onDismiss={annDraftConsumer.dismissBanner}
+          className="mb-3.5"
+        />
 
         <form onSubmit={handlePublish} className="space-y-3.5">
           <div>

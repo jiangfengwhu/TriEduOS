@@ -165,6 +165,14 @@ function findFocusedEntity(
   return entities[0];
 }
 
+function extractCardUIPayload(card: AgentResultCard): Record<string, unknown> {
+  const raw = card.uiPayload;
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return {};
+}
+
 function buildChipsFromLatestCards(
   role: WorkspaceRole,
   latestCards: readonly AgentResultCard[],
@@ -198,6 +206,7 @@ function buildChipsFromLatestCards(
     }
 
     // 2. Semantic workspace bridge chips inferred from cardType + role
+    const uiPayload = extractCardUIPayload(card);
     if (role === "teacher") {
       if (cardType.includes("lesson_plan") || cardType.includes("courseware")) {
         chips.push({
@@ -210,8 +219,12 @@ function buildChipsFromLatestCards(
             targetTab: "lesson-prep",
             targetFormKey: "lesson_plan",
             draftValues: {
-              ...(card.data ?? {}),
-              ...(cardTitle ? { topic: cardTitle } : {}),
+              ...uiPayload,
+              ...(typeof uiPayload.topic === "string" && uiPayload.topic.trim()
+                ? {}
+                : cardTitle
+                  ? { topic: cardTitle }
+                  : {}),
             },
             label: isEn ? "Prefill Lesson Prep Form" : "填入备课表单",
           },
@@ -219,7 +232,8 @@ function buildChipsFromLatestCards(
       } else if (
         cardType.includes("assignment") ||
         cardType.includes("submission") ||
-        cardType.includes("grading")
+        cardType.includes("grading") ||
+        cardType.includes("question_analytics")
       ) {
         chips.push({
           id: `card-nav-grading-${i}`,
@@ -233,20 +247,42 @@ function buildChipsFromLatestCards(
           },
         });
       } else if (cardType.includes("home_school") || cardType.includes("announcement")) {
+        const isAnnouncement = cardType.includes("announcement");
         chips.push({
           id: `card-prefill-msg-${i}`,
-          label: isEn ? "Prefill Home-School Draft" : "填入家校消息草稿",
+          label: isAnnouncement
+            ? isEn
+              ? "Prefill Announcement Draft"
+              : "填入公告草稿"
+            : isEn
+              ? "Prefill Home-School Draft"
+              : "填入家校消息草稿",
           kind: "prefill_form",
           priority: 96,
           action: {
             type: "prefillForm",
-            targetTab: "messages",
-            targetFormKey: "home_school_message",
+            targetTab: isAnnouncement ? "admin" : "messages",
+            targetFormKey: isAnnouncement ? "announcement" : "home_school_message",
             draftValues: {
-              ...(card.data ?? {}),
-              ...(card.summary ? { body: String(card.summary) } : {}),
+              ...uiPayload,
+              ...(typeof uiPayload.body === "string" && uiPayload.body.trim()
+                ? {}
+                : card.summary
+                  ? { body: String(card.summary), bodyZh: String(card.summary) }
+                  : {}),
+              ...(typeof uiPayload.titleZh === "string" && uiPayload.titleZh.trim()
+                ? {}
+                : cardTitle
+                  ? { titleZh: cardTitle, subject: cardTitle }
+                  : {}),
             },
-            label: isEn ? "Prefill Home-School Draft" : "填入家校消息草稿",
+            label: isAnnouncement
+              ? isEn
+                ? "Prefill Announcement Draft"
+                : "填入公告草稿"
+              : isEn
+                ? "Prefill Home-School Draft"
+                : "填入家校消息草稿",
           },
         });
       } else if (cardType.includes("attendance") || cardType.includes("leave")) {
@@ -257,7 +293,8 @@ function buildChipsFromLatestCards(
           priority: 94,
           action: {
             type: "navigate",
-            targetTab: "admin",
+            targetTab: "classes",
+            targetFormKey: cardType.includes("leave") ? "leave_review" : "attendance",
             label: isEn ? "Open Attendance & Leave" : "前往考勤与请假",
           },
         });
@@ -506,6 +543,7 @@ export function buildContextActionChips(params: {
     locale,
     focusedEntityKey,
     latestCards = [],
+    hasRuns = false,
     studentFallbacks = [],
   } = params;
   const isEn = locale === "en";
@@ -521,6 +559,12 @@ export function buildContextActionChips(params: {
   const focused = findFocusedEntity(context, focusedEntityKey);
   if (focused) {
     candidates.push(...buildChipsFromFocusedEntity(role, focused, context, locale));
+  }
+
+  // Avoid duplicating empty-state quickPrompts in the bottom chip bar when there
+  // are no runs, no result cards, and no focused entity.
+  if (!hasRuns && latestCards.length === 0 && !focused) {
+    return [];
   }
 
   // 3. Role + activeTab contextual quick prompts & workspace navigation

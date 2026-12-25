@@ -18,7 +18,7 @@ export function GlobalAgentFloatingTrigger({
 
   const accentClass = isOnAiTutorPage
     ? "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:bg-[var(--surface-hover)]"
-    : "bg-[var(--role-primary)] text-white hover:bg-[var(--role-primary-hover)] shadow-2xs";
+    : "bg-[var(--role-primary)] text-[var(--ink-inverse)] hover:bg-[var(--role-primary-hover)] shadow-2xs";
 
   const tooltipText = isOnAiTutorPage
     ? locale === "en"
@@ -42,9 +42,12 @@ export function GlobalAgentFloatingTrigger({
       className={`print-hidden relative inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold whitespace-nowrap transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 sm:h-auto sm:px-3 sm:py-1.5 ${accentClass}`}
     >
       {runningCount > 0 ? (
-        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+        <Loader2
+          className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+          aria-hidden="true"
+        />
       ) : (
-        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+        <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       )}
       <span className="hidden sm:inline">{t.agent.floatingBtnLabel}</span>
 
@@ -52,7 +55,7 @@ export function GlobalAgentFloatingTrigger({
         className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium md:inline-block ${
           isOnAiTutorPage
             ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
-            : "border border-white/20 bg-black/20 text-white/90"
+            : "border border-[var(--ink-inverse)]/20 bg-black/20 text-[var(--ink-inverse)]/90"
         }`}
       >
         ⌘J
@@ -61,7 +64,11 @@ export function GlobalAgentFloatingTrigger({
       {runningCount > 0 && (
         <span
           data-testid="global-agent-running-badge"
-          className="hidden items-center gap-1 rounded-full bg-white/20 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums sm:inline-flex"
+          className={`hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums sm:inline-flex ${
+            isOnAiTutorPage
+              ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+              : "bg-[var(--ink-inverse)]/20 text-[var(--ink-inverse)]"
+          }`}
         >
           {t.agent.runningBadge} {runningCount}
         </span>

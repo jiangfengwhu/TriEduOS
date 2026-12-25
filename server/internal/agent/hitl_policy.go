@@ -32,8 +32,11 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"send_home_school_message":    {"body", "subject"},
 	"list_and_ack_notifications":  {"markAllRead"},
 	"schedule_mistake_review":     {"rating", "elapsedMs"},
-	"add_student_mistake":         {"subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason", "difficulty", "notes"},
-	"create_and_save_lesson_plan": {"classId", "stage", "gradeLevel", "subject", "topic", "durationMinutes", "objectives", "keyPoints", "difficultPoints", "notes"},
+	"add_student_mistake":             {"subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason", "difficulty", "notes"},
+	"create_and_save_lesson_plan":     {"classId", "stage", "gradeLevel", "subject", "topic", "durationMinutes", "objectives", "keyPoints", "difficultPoints", "notes"},
+	"collect_questions_to_bank":       {"subjectCode", "difficulty", "gradeLevel", "knowledgePoints"},
+	"create_teacher_comment_template": {"category", "content", "isPinned"},
+	"update_class_gradebook_weights":  {"weights", "missingCategoryPolicy"},
 }
 
 var fieldLabels = map[string]string{
@@ -85,8 +88,15 @@ var fieldLabels = map[string]string{
 	"gradeLevel":               "年级",
 	"durationMinutes":          "课时时长（分钟）",
 	"objectives":               "教学目标",
-	"keyPoints":                "教学重点",
-	"difficultPoints":          "教学难点",
+	"keyPoints":             "教学重点",
+	"difficultPoints":       "教学难点",
+	"subjectCode":           "学科代码",
+	"knowledgePoints":       "关联知识点",
+	"category":              "评语分类",
+	"content":               "评语内容",
+	"isPinned":              "是否置顶",
+	"weights":               "权重配置",
+	"missingCategoryPolicy": "缺失类别策略",
 }
 
 type fieldUIMetadata struct {
@@ -281,6 +291,31 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Difficult Points", Widget: "tag_list", Group: "content",
 		ItemPlaceholder: "添加一条教学难点",
 	},
+	"subjectCode": {
+		LabelEn: "Subject Code", Widget: "text", Group: "basic",
+		Placeholder: "例如 math、english", PlaceholderEn: "e.g. math, english",
+	},
+	"knowledgePoints": {
+		LabelEn: "Knowledge Points", Widget: "tag_list", Group: "content",
+		ItemPlaceholder: "添加关联知识点",
+	},
+	"category": {
+		LabelEn: "Template Category", Widget: "text", Group: "basic",
+		Placeholder: "如 praise、correction、general", PlaceholderEn: "e.g. praise, correction, general",
+	},
+	"content": {
+		LabelEn: "Comment Content", Widget: "textarea", Group: "content",
+		Placeholder: "请输入高频评语内容", PlaceholderEn: "Enter comment template content",
+	},
+	"isPinned": {
+		LabelEn: "Pin Template", Widget: "boolean", Group: "basic",
+	},
+	"weights": {
+		LabelEn: "Category Weights", Widget: "text", Group: "content",
+	},
+	"missingCategoryPolicy": {
+		LabelEn: "Missing Category Policy", Widget: "segmented", Group: "details",
+	},
 }
 
 var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
@@ -328,6 +363,10 @@ var fieldEnumLabelsMap = map[string]map[string]LocalizedOptionLabel{
 		"middle":     {Zh: "初中", En: "Middle School"},
 		"high":       {Zh: "高中", En: "High School"},
 	},
+	"missingCategoryPolicy": {
+		"normalize": {Zh: "按已有类别归一化", En: "Normalize Remaining"},
+		"zero":      {Zh: "缺失按 0 分计入", En: "Count Missing as Zero"},
+	},
 }
 
 var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
@@ -344,7 +383,7 @@ var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
 		LabelZh: "公告发布表单", LabelEn: "Announcement Form", SupportsDraft: true,
 	},
 	"record_class_attendance": {
-		Tab: "admin", FormKey: "attendance",
+		Tab: "classes", FormKey: "attendance",
 		LabelZh: "班级考勤录入", LabelEn: "Class Attendance Form", SupportsDraft: true,
 	},
 	"create_parent_leave_request": {
@@ -352,7 +391,7 @@ var toolWorkspacePrefillTargets = map[string]WorkspacePrefillTarget{
 		LabelZh: "请假申请表单", LabelEn: "Leave Request Form", SupportsDraft: true,
 	},
 	"review_leave_request": {
-		Tab: "admin", FormKey: "leave_review",
+		Tab: "classes", FormKey: "leave_review",
 		LabelZh: "请假审批工作区", LabelEn: "Leave Review Panel", SupportsDraft: true,
 	},
 	"send_home_school_message": {
@@ -580,6 +619,18 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 			topic = "未命名课题"
 		}
 		return fmt.Sprintf("%s将保存 %s 教案《%s》到备课室，确认前不会写入数据库。", riskTag, subj, topic)
+	case "collect_questions_to_bank":
+		aid, _ := args["assignmentId"].(string)
+		return fmt.Sprintf("%s将把作业 %s 中的题目批量沉淀至本校校本题库，确认前不会写入数据库。", riskTag, aid)
+	case "create_teacher_comment_template":
+		cat, _ := args["category"].(string)
+		if strings.TrimSpace(cat) == "" {
+			cat = "general"
+		}
+		return fmt.Sprintf("%s将在个人评语库中新增一条「%s」分类评语模板，确认前不会落库。", riskTag, cat)
+	case "update_class_gradebook_weights":
+		cid, _ := args["classId"].(string)
+		return fmt.Sprintf("%s将更新班级 %s 的成绩册加权配置并影响加权总分计算，确认前不会修改配置。", riskTag, cid)
 	default:
 		return fmt.Sprintf("%s将执行工具 %s 并修改业务数据，请核对参数后确认执行。", riskTag, tool.Name)
 	}

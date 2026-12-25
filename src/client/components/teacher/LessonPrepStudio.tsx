@@ -37,7 +37,8 @@ import type {
   StorageObjectSummary,
   TextbookDocumentItem,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
 import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
@@ -150,12 +151,77 @@ export function LessonPrepStudio({
       summary: topic.trim() ? `${subject} · ${topic.trim()}` : undefined,
     };
   }, [classes, classId, editingId, topic, subject, textbookId, chapterId, pick]);
-  useAgentContextBridge("teacher-lesson-prep", lessonPrepAgentContext);
   const [durationMinutes, setDurationMinutes] = useState<number>(45);
   const [notes, setNotes] = useState<string>("");
   const [objectivesText, setObjectivesText] = useState<string>("");
   const [keyPointsText, setKeyPointsText] = useState<string>("");
   const [difficultPointsText, setDifficultPointsText] = useState<string>("");
+
+  const lessonDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-lesson-prep",
+    contextLayer: lessonPrepAgentContext,
+    targetTab: "lesson-prep",
+    formKeys: ["lesson_plan"],
+    captureSnapshot: () => ({
+      classId,
+      gradeLevel,
+      subject,
+      topic,
+      durationMinutes,
+      notes,
+      objectivesText,
+      keyPointsText,
+      difficultPointsText,
+    }),
+    restoreSnapshot: (snap) => {
+      setClassId(snap.classId);
+      setGradeLevel(snap.gradeLevel);
+      setSubject(snap.subject);
+      setTopic(snap.topic);
+      setDurationMinutes(snap.durationMinutes);
+      setNotes(snap.notes);
+      setObjectivesText(snap.objectivesText);
+      setKeyPointsText(snap.keyPointsText);
+      setDifficultPointsText(snap.difficultPointsText);
+    },
+    onApplyDraft: (values) => {
+      if (typeof values.classId === "string" && values.classId.trim()) {
+        setClassId(values.classId.trim());
+        onSelectClassId?.(values.classId.trim());
+      }
+      if (typeof values.gradeLevel === "number" && Number.isFinite(values.gradeLevel)) {
+        setGradeLevel(values.gradeLevel);
+      }
+      if (typeof values.subject === "string" && values.subject.trim()) {
+        setSubject(values.subject.trim());
+      }
+      if (typeof values.topic === "string" && values.topic.trim()) {
+        setTopic(values.topic.trim());
+      }
+      if (typeof values.durationMinutes === "number" && Number.isFinite(values.durationMinutes)) {
+        setDurationMinutes(values.durationMinutes);
+      }
+      if (typeof values.notes === "string") {
+        setNotes(values.notes);
+      }
+      if (Array.isArray(values.objectives)) {
+        setObjectivesText(values.objectives.map(String).join("\n"));
+      } else if (typeof values.objectives === "string") {
+        setObjectivesText(values.objectives);
+      }
+      if (Array.isArray(values.keyPoints)) {
+        setKeyPointsText(values.keyPoints.map(String).join("\n"));
+      } else if (typeof values.keyPoints === "string") {
+        setKeyPointsText(values.keyPoints);
+      }
+      if (Array.isArray(values.difficultPoints)) {
+        setDifficultPointsText(values.difficultPoints.map(String).join("\n"));
+      } else if (typeof values.difficultPoints === "string") {
+        setDifficultPointsText(values.difficultPoints);
+      }
+      return true;
+    },
+  });
   const [teachingFlow, setTeachingFlow] = useState<LessonPlanFlowStep[]>([]);
   const [exercises, setExercises] = useState<LessonPlanExercise[]>([]);
   const [layeredPlan, setLayeredPlan] = useState<LessonPlanLayeredData | null>(null);
@@ -888,6 +954,12 @@ export function LessonPrepStudio({
 
   return (
     <div className="space-y-4">
+      <AiPrefillBanner
+        appliedDraft={lessonDraftConsumer.appliedDraft}
+        canUndo={lessonDraftConsumer.canUndo}
+        onUndo={lessonDraftConsumer.undoDraft}
+        onDismiss={lessonDraftConsumer.dismissBanner}
+      />
       <div className="print-hidden grid gap-5 xl:grid-cols-12">
         {/* Left: Structured AI Lesson Plan Builder */}
         <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs xl:col-span-7">

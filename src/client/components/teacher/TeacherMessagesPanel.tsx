@@ -19,8 +19,12 @@ import type {
   HomeSchoolContactParent,
   SchoolClassSummary,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
-import { useHomeSchoolMessaging } from "../../hooks/useHomeSchoolMessaging";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
+import {
+  applyHomeSchoolDraftFields,
+  useHomeSchoolMessaging,
+} from "../../hooks/useHomeSchoolMessaging";
 import { useI18n } from "../../i18n/context";
 import {
   fetchTeacherMessageThreads,
@@ -147,7 +151,7 @@ export function TeacherMessagesPanel({
       entities,
     };
   }, [classes, contacts, selectedKey, selectedClassId, pick]);
-  useAgentContextBridge("teacher-messages", messagesAgentContext);
+  // Context bridge registered via msgDraftConsumer below once messaging state is initialized.
 
   const loadContacts = useCallback(
     async (classId?: string, options?: { silent?: boolean }) => {
@@ -239,6 +243,41 @@ export function TeacherMessagesPanel({
   const { loadMessages, setSubject, setBody, setError, refreshing, handleManualRefresh } =
     messaging;
   setMessagingErrorRef.current = setError;
+
+  const msgDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-messages",
+    contextLayer: messagesAgentContext,
+    targetTab: "messages",
+    formKeys: ["home_school_message"],
+    captureSnapshot: () => ({
+      subject: messaging.subject,
+      body: messaging.body,
+      selectedKey,
+    }),
+    restoreSnapshot: (snap) => {
+      setSubject(snap.subject);
+      setBody(snap.body);
+      if (snap.selectedKey) setSelectedKey(snap.selectedKey);
+    },
+    onApplyDraft: (values) => {
+      const targetStudentId =
+        typeof values.studentId === "string" ? values.studentId.trim() : "";
+      const targetParentId =
+        typeof values.parentId === "string" ? values.parentId.trim() : "";
+      if (targetStudentId || targetParentId) {
+        const matched = contactsRef.current.find(
+          (c) =>
+            (!targetStudentId || c.studentId === targetStudentId) &&
+            (!targetParentId || c.parentId === targetParentId),
+        );
+        if (matched) {
+          setSelectedKey(contactKey(matched));
+        }
+      }
+      applyHomeSchoolDraftFields(values, setSubject, setBody);
+      return true;
+    },
+  });
 
   const unreadThreadCount = useMemo(
     () => contacts.filter((c) => (c.unreadCount ?? 0) > 0).length,
@@ -491,6 +530,13 @@ export function TeacherMessagesPanel({
           </button>
         </div>
       </section>
+
+      <AiPrefillBanner
+        appliedDraft={msgDraftConsumer.appliedDraft}
+        canUndo={msgDraftConsumer.canUndo}
+        onUndo={msgDraftConsumer.undoDraft}
+        onDismiss={msgDraftConsumer.dismissBanner}
+      />
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left: Bound Parents of Enrolled Students */}

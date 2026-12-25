@@ -47,7 +47,12 @@ function getActionButtonClasses(action: AgentResultCardAction): string {
 
 function renderActionIcon(kind: string, loading: boolean) {
   if (loading) {
-    return <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />;
+    return (
+      <Loader2
+        className="h-3 w-3 shrink-0 animate-spin motion-reduce:animate-none"
+        aria-hidden="true"
+      />
+    );
   }
   switch (kind) {
     case "confirm":
@@ -192,7 +197,10 @@ export function AgentCardActionBar({
                 className="inline-flex max-w-full items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {isLoading ? (
-                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                  <Loader2
+                    className="h-2.5 w-2.5 shrink-0 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
                 ) : (
                   <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                 )}
