@@ -13,14 +13,23 @@ import {
   HeartHandshake,
   KeyRound,
   Lightbulb,
+  Lock,
+  Mail,
   Moon,
   School,
+  Sparkles,
   Sun,
+  User,
   UserPlus,
 } from "lucide-react";
 import { useEffect, useId, useState, type SubmitEvent } from "react";
 import type { AuthUser, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
+import {
+  classifyForgotPasswordError,
+  extractResetTokenFromLocation,
+  stripResetTokenFromURL,
+} from "../lib/account-recovery";
 import {
   getAuthRecoveryStatus,
   loginAccount,
@@ -29,13 +38,18 @@ import {
   requestPasswordResetApi,
   resetPasswordApi,
 } from "../lib/api";
-import {
-  classifyForgotPasswordError,
-  extractResetTokenFromLocation,
-  stripResetTokenFromURL,
-} from "../lib/account-recovery";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { cn } from "../lib/utils";
 import { useTheme, type AppearanceTheme } from "../theme/context";
+import { AnimatedGridPattern } from "./magicui/AnimatedGridPattern";
+import { BlurFade } from "./magicui/BlurFade";
+import { BorderBeam } from "./magicui/BorderBeam";
+import { DotPattern } from "./magicui/DotPattern";
+import { Badge } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Input } from "./ui/Input";
+import { Label } from "./ui/Label";
+import { SegmentedControl } from "./ui/Tabs";
 
 interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
@@ -91,7 +105,7 @@ export function AuthScreen({
   const newPasswordId = useId();
   const confirmPasswordId = useId();
 
-  const activeVisualRole: WorkspaceRole = previewRole ?? (mode === "register" ? role : "teacher");
+  const activeVisualRole: WorkspaceRole = previewRole ?? role;
 
   useEffect(() => {
     if (typeof document !== "undefined") {
@@ -238,15 +252,6 @@ export function AuthScreen({
     }
   }
 
-  const registerRoleActiveStyle: Record<WorkspaceRole, string> = {
-    teacher:
-      "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] ring-2 ring-[var(--focus-ring)]",
-    student:
-      "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] ring-2 ring-[var(--focus-ring)]",
-    parent:
-      "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] ring-2 ring-[var(--focus-ring)]",
-  };
-
   const themeOptions: Array<{
     id: AppearanceTheme;
     title: string;
@@ -258,419 +263,449 @@ export function AuthScreen({
     { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-[var(--tone-info-ink)]" },
   ];
 
-  const semanticInputClass =
-    "h-11 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-[var(--focus-ring)] focus-visible:outline-none";
+  const roleSegmentOptions: Array<{
+    value: WorkspaceRole;
+    label: string;
+    icon: React.ReactNode;
+  }> = [
+    { value: "teacher", label: t.roles.teacher, icon: <School className="h-3.5 w-3.5 shrink-0" /> },
+    { value: "student", label: t.roles.student, icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" /> },
+    { value: "parent", label: t.roles.parent, icon: <HeartHandshake className="h-3.5 w-3.5 shrink-0" /> },
+  ];
+
+  const demoEntries: Array<{
+    role: WorkspaceRole;
+    label: string;
+    icon: typeof School;
+    badgeTone: string;
+  }> = [
+    {
+      role: "teacher",
+      label: t.auth.demoTeacherBtn,
+      icon: School,
+      badgeTone: "bg-indigo-600 text-white",
+    },
+    {
+      role: "student",
+      label: t.auth.demoStudentBtn,
+      icon: GraduationCap,
+      badgeTone: "bg-emerald-700 text-white",
+    },
+    {
+      role: "parent",
+      label: t.auth.demoParentBtn,
+      icon: HeartHandshake,
+      badgeTone: "bg-amber-800 text-white",
+    },
+  ];
+
+  const renderUtilityControls = (compact = false) => (
+    <div className="flex shrink-0 items-center gap-2">
+      {/* 3-State Appearance Toggle */}
+      <div
+        role="group"
+        aria-label={t.theme.label}
+        className={cn(
+          "inline-flex shrink-0 items-center rounded-full border p-0.5",
+          compact
+            ? "auth-obsidian-badge"
+            : "border-[var(--surface-border)] bg-[var(--surface-muted)]",
+        )}
+      >
+        {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
+          const active = theme === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTheme(id)}
+              title={title}
+              aria-label={title}
+              aria-pressed={active}
+              className={cn(
+                "flex h-7 w-7 items-center justify-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                active
+                  ? compact
+                    ? "bg-indigo-600 text-white shadow-xs"
+                    : cn("bg-[var(--surface-card)] shadow-xs", activeClass)
+                  : compact
+                    ? "text-[var(--auth-obsidian-secondary)] hover:text-white"
+                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Bilingual Language Switcher */}
+      <div
+        className={cn(
+          "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap",
+          compact
+            ? "auth-obsidian-badge"
+            : "border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs",
+        )}
+        aria-label={t.locale.label}
+      >
+        <Globe
+          className={cn(
+            "hidden h-3.5 w-3.5 sm:block",
+            compact ? "text-[var(--auth-obsidian-secondary)]" : "text-[var(--ink-secondary)]",
+          )}
+        />
+        <button
+          type="button"
+          onClick={() => setLocale("zh-CN")}
+          className={cn(
+            "rounded px-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+            locale === "zh-CN"
+              ? compact
+                ? "font-semibold text-white"
+                : "font-semibold text-[var(--ink-primary)]"
+              : compact
+                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-white"
+                : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+          )}
+        >
+          {t.locale.zhCN}
+        </button>
+        <span
+          className={compact ? "text-[var(--auth-obsidian-muted)]" : "text-[var(--surface-border)]"}
+          aria-hidden="true"
+        >
+          |
+        </span>
+        <button
+          type="button"
+          onClick={() => setLocale("en")}
+          className={cn(
+            "rounded px-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+            locale === "en"
+              ? compact
+                ? "font-semibold text-white"
+                : "font-semibold text-[var(--ink-primary)]"
+              : compact
+                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-white"
+                : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+          )}
+        >
+          {t.locale.en}
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div className="k12-auth-canvas flex min-h-screen flex-col text-[var(--ink-primary)]">
-      {/* Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-[var(--surface-border)] bg-[var(--surface-card)]/85 backdrop-blur-md">
-        <div className="mx-auto flex h-[68px] max-w-[1280px] items-center justify-between gap-2 px-4 sm:px-6 lg:px-10">
-          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white shadow-sm transition-colors sm:h-10 sm:w-10">
+    <div className="grid min-h-screen w-full grid-cols-1 overflow-x-clip bg-[var(--surface-canvas)] text-[var(--ink-primary)] lg:grid-cols-12">
+      {/* =====================================================================
+       * Mobile Compact Obsidian Brand Header (< lg)
+       * Keeps login form immediately visible above the fold on 390x844
+       * =================================================================== */}
+      <header
+        data-active-role={activeVisualRole}
+        className="auth-obsidian-stage sticky top-0 z-30 border-b border-[var(--surface-hairline)] lg:hidden"
+      >
+        <div className="auth-obsidian-aurora" aria-hidden="true" />
+        <div className="relative z-10 flex h-16 items-center justify-between gap-2 px-4">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="auth-indigo-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white">
               <GraduationCap className="h-5 w-5" />
             </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="truncate text-base font-bold tracking-tight text-[var(--ink-primary)] sm:text-[17px]">
+              <div className="flex items-center gap-1.5">
+                <span className="truncate text-[15px] font-bold tracking-tight text-white">
                   {t.brand.name}
                 </span>
-                <span className="hidden shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] sm:inline-flex">
+                <Badge variant="obsidian" className="hidden px-2 py-0 text-[10px] sm:inline-flex">
                   {t.brand.k12Badge}
-                </span>
+                </Badge>
               </div>
-              <p className="hidden truncate text-xs text-[var(--ink-secondary)] md:block">
+              <p className="truncate text-[11px] text-[var(--auth-obsidian-secondary)]">
                 {t.brand.subtitle}
               </p>
             </div>
           </div>
-
-          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
-            {/* Smart Teaching Engine Status Pill (no raw provider enum, no config modal) */}
-            <div className="hidden items-center gap-2 rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--tone-success-ink)] shadow-2xs sm:inline-flex">
-              <span className="relative flex h-2 w-2">
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-600" />
-              </span>
-              <span>{t.brand.engineReadyPill}</span>
-            </div>
-
-            {/* 3-State Appearance Toggle */}
-            <div
-              role="group"
-              aria-label={t.theme.label}
-              className="inline-flex shrink-0 items-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 sm:p-1"
-            >
-              {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
-                const active = theme === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setTheme(id)}
-                    title={title}
-                    aria-label={title}
-                    aria-pressed={active}
-                    className={`flex h-7 w-7 items-center justify-center rounded-full transition ${
-                      active
-                        ? `bg-[var(--surface-card)] shadow-xs ${activeClass}`
-                        : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Language Switcher */}
-            <div
-              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs whitespace-nowrap shadow-2xs"
-              aria-label={t.locale.label}
-            >
-              <Globe className="hidden h-3.5 w-3.5 text-[var(--ink-secondary)] sm:block" />
-              <button
-                type="button"
-                onClick={() => setLocale("zh-CN")}
-                className={`px-1 transition ${
-                  locale === "zh-CN"
-                    ? "font-semibold text-[var(--ink-primary)]"
-                    : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                {t.locale.zhCN}
-              </button>
-              <span className="text-[var(--surface-border)]" aria-hidden="true">
-                |
-              </span>
-              <button
-                type="button"
-                onClick={() => setLocale("en")}
-                className={`px-1 transition ${
-                  locale === "en"
-                    ? "font-semibold text-[var(--ink-primary)]"
-                    : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                }`}
-              >
-                {t.locale.en}
-              </button>
-            </div>
-          </div>
+          {renderUtilityControls(true)}
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-[1280px] flex-1 items-center justify-center px-4 py-8 sm:px-6 lg:px-10 lg:py-12">
-        <div className="grid w-full grid-cols-1 items-center gap-8 lg:grid-cols-12 lg:gap-12">
-          {/* Left: Brand Narrative, Tri-Role Visual Anchor & Quick Experience */}
-          <section className="flex flex-col justify-center lg:col-span-6">
-            <h1 className="text-3xl leading-[1.22] font-bold tracking-tight text-[var(--ink-primary)] sm:text-[38px]">
+      {/* =====================================================================
+       * Desktop Left Panel: Deep Obsidian (#07090F) Brand & 3 Floating Cards
+       * =================================================================== */}
+      <aside
+        data-active-role={activeVisualRole}
+        className="auth-obsidian-stage relative hidden flex-col justify-between p-10 lg:col-span-6 lg:flex xl:col-span-7 xl:p-12"
+      >
+        {/* Subtle Aurora + Animated Micro-Grid + Dot Texture */}
+        <div className="auth-obsidian-aurora" aria-hidden="true" />
+        <AnimatedGridPattern
+          width={44}
+          height={44}
+          maxOpacity={0.18}
+          className="text-[var(--auth-obsidian-grid)] [mask-image:radial-gradient(620px_circle_at_40%_45%,white,transparent)]"
+        />
+        <DotPattern
+          width={22}
+          height={22}
+          cr={0.9}
+          className="text-[var(--auth-obsidian-dots)] opacity-55 [mask-image:radial-gradient(560px_circle_at_30%_25%,white,transparent)]"
+        />
+
+        {/* Brand Bar */}
+        <div className="relative z-10 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="auth-indigo-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white">
+              <GraduationCap className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-[17px] font-bold tracking-tight text-white">
+                  {t.brand.name}
+                </span>
+                <Badge variant="obsidian">{t.brand.k12Badge}</Badge>
+              </div>
+              <p className="text-xs text-[var(--auth-obsidian-secondary)]">{t.brand.subtitle}</p>
+            </div>
+          </div>
+
+          <Badge variant="obsidian" className="gap-2 px-3 py-1">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
+            <span>{t.brand.engineReadyPill}</span>
+          </Badge>
+        </div>
+
+        {/* Hero Headline & 3 Floating Product Preview Cards */}
+        <div className="relative z-10 my-8 flex flex-col gap-6">
+          <BlurFade delay={0.04} yOffset={6}>
+            <h1 className="max-w-xl text-3xl leading-[1.18] font-bold tracking-tight text-white xl:text-[38px]">
               {t.auth.welcomeTitle}
               <br />
-              <span className="text-[var(--ink-secondary)]">{t.auth.welcomeTitleLine2}</span>
+              <span className="text-[var(--auth-obsidian-secondary)]">
+                {t.auth.welcomeTitleLine2}
+              </span>
             </h1>
-            <p className="mt-3.5 text-[15px] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="mt-3 max-w-lg text-sm leading-relaxed text-[var(--auth-obsidian-secondary)]">
               {t.auth.welcomeSubtitle}
             </p>
+          </BlurFade>
 
-            {/* Three Value Proposition Highlights */}
-            <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-medium text-[var(--ink-secondary)]">
-              <div className="inline-flex items-center gap-1.5">
-                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]">
-                  <BookOpen className="h-3.5 w-3.5" />
-                </span>
-                <span>{t.brand.highlightTeacher}</span>
-              </div>
-              <div className="inline-flex items-center gap-1.5">
-                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]">
-                  <Lightbulb className="h-3.5 w-3.5" />
-                </span>
-                <span>{t.brand.highlightStudent}</span>
-              </div>
-              <div className="inline-flex items-center gap-1.5">
-                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]">
-                  <BarChart3 className="h-3.5 w-3.5" />
-                </span>
-                <span>{t.brand.highlightParent}</span>
-              </div>
-            </div>
-
-            {/* Lightweight Inline SVG Tri-Role Synergy Visual Anchor (hidden on very compact mobile to keep form immediate) */}
-            <div
-              data-testid="auth-trirole-anchor"
-              data-active-role={activeVisualRole}
-              className="k12-card-surface mt-5 hidden rounded-2xl p-4 sm:block"
-            >
-              <svg
-                viewBox="0 0 500 104"
-                fill="none"
-                role="img"
-                aria-label={`${t.roles.teacher} · ${t.roles.student} · ${t.roles.parent}`}
-                className="h-auto w-full"
+          {/* 3 Staggered Floating Glassmorphic Preview Cards */}
+          <div
+            data-testid="auth-trirole-anchor"
+            data-active-role={activeVisualRole}
+            className="mt-1 flex max-w-[580px] flex-col gap-3.5"
+          >
+            {/* Card 1: Teacher AI Lesson Prep */}
+            <BlurFade delay={0.1} yOffset={10}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setRole("teacher")}
+                onMouseEnter={() => setPreviewRole("teacher")}
+                onMouseLeave={() => setPreviewRole(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setRole("teacher");
+                  }
+                }}
+                className={cn(
+                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
+                  activeVisualRole === "teacher" && "auth-obsidian-card-active",
+                )}
               >
-                {/* Connecting synergy arcs */}
-                <path
-                  d="M96 52 C152 20, 198 20, 250 52"
-                  stroke="var(--surface-border)"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 4"
-                />
-                <path
-                  d="M250 52 C302 84, 348 84, 404 52"
-                  stroke="var(--surface-border)"
-                  strokeWidth="1.5"
-                  strokeDasharray="4 4"
-                />
-                <path
-                  d="M96 52 C176 90, 324 90, 404 52"
-                  stroke="var(--role-border)"
-                  strokeWidth="1.25"
-                  opacity="0.7"
-                />
-
-                {/* Teacher Node */}
-                <g opacity={activeVisualRole === "teacher" ? 1 : 0.72}>
-                  <rect
-                    x="8"
-                    y="24"
-                    width="148"
-                    height="56"
-                    rx="14"
-                    fill={activeVisualRole === "teacher" ? "var(--role-soft)" : "var(--surface-muted)"}
-                    stroke={
-                      activeVisualRole === "teacher" ? "var(--role-primary)" : "var(--surface-border)"
-                    }
-                    strokeWidth={activeVisualRole === "teacher" ? "1.75" : "1"}
-                  />
-                  <circle
-                    cx="30"
-                    cy="52"
-                    r="11"
-                    fill={activeVisualRole === "teacher" ? "var(--role-primary)" : "var(--surface-card)"}
-                    stroke="var(--role-border)"
-                  />
-                  <circle
-                    cx="30"
-                    cy="52"
-                    r="4"
-                    fill={activeVisualRole === "teacher" ? "#ffffff" : "var(--ink-muted)"}
-                  />
-                  <text
-                    x="49"
-                    y="48"
-                    fontSize="12"
-                    fontWeight="700"
-                    fill="var(--ink-primary)"
-                  >
-                    {t.roles.teacher}
-                  </text>
-                  <text x="49" y="65" fontSize="10" fill="var(--ink-secondary)">
-                    {t.brand.highlightTeacher}
-                  </text>
-                </g>
-
-                {/* Student Node */}
-                <g opacity={activeVisualRole === "student" ? 1 : 0.72}>
-                  <rect
-                    x="176"
-                    y="24"
-                    width="148"
-                    height="56"
-                    rx="14"
-                    fill={activeVisualRole === "student" ? "var(--role-soft)" : "var(--surface-muted)"}
-                    stroke={
-                      activeVisualRole === "student" ? "var(--role-primary)" : "var(--surface-border)"
-                    }
-                    strokeWidth={activeVisualRole === "student" ? "1.75" : "1"}
-                  />
-                  <circle
-                    cx="198"
-                    cy="52"
-                    r="11"
-                    fill={activeVisualRole === "student" ? "var(--role-primary)" : "var(--surface-card)"}
-                    stroke="var(--role-border)"
-                  />
-                  <circle
-                    cx="198"
-                    cy="52"
-                    r="4"
-                    fill={activeVisualRole === "student" ? "#ffffff" : "var(--ink-muted)"}
-                  />
-                  <text
-                    x="217"
-                    y="48"
-                    fontSize="12"
-                    fontWeight="700"
-                    fill="var(--ink-primary)"
-                  >
-                    {t.roles.student}
-                  </text>
-                  <text x="217" y="65" fontSize="10" fill="var(--ink-secondary)">
-                    {t.brand.highlightStudent}
-                  </text>
-                </g>
-
-                {/* Parent Node */}
-                <g opacity={activeVisualRole === "parent" ? 1 : 0.72}>
-                  <rect
-                    x="344"
-                    y="24"
-                    width="148"
-                    height="56"
-                    rx="14"
-                    fill={activeVisualRole === "parent" ? "var(--role-soft)" : "var(--surface-muted)"}
-                    stroke={
-                      activeVisualRole === "parent" ? "var(--role-primary)" : "var(--surface-border)"
-                    }
-                    strokeWidth={activeVisualRole === "parent" ? "1.75" : "1"}
-                  />
-                  <circle
-                    cx="366"
-                    cy="52"
-                    r="11"
-                    fill={activeVisualRole === "parent" ? "var(--role-primary)" : "var(--surface-card)"}
-                    stroke="var(--role-border)"
-                  />
-                  <circle
-                    cx="366"
-                    cy="52"
-                    r="4"
-                    fill={activeVisualRole === "parent" ? "#ffffff" : "var(--ink-muted)"}
-                  />
-                  <text
-                    x="385"
-                    y="48"
-                    fontSize="12"
-                    fontWeight="700"
-                    fill="var(--ink-primary)"
-                  >
-                    {t.roles.parent}
-                  </text>
-                  <text x="385" y="65" fontSize="10" fill="var(--ink-secondary)">
-                    {t.brand.highlightParent}
-                  </text>
-                </g>
-              </svg>
-            </div>
-
-            {/* Quick Experience Mode Card (hidden when server disables demo login in production) */}
-            {demoLoginEnabled && (
-            <div className="k12-card-surface mt-5 rounded-2xl p-5 sm:p-6">
-              <div className="mb-4">
-                <h2 className="text-[15px] font-bold text-[var(--ink-primary)]">
-                  {t.auth.demoSectionTitle}
-                </h2>
-                <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                  {t.auth.demoSectionSubtitle}
-                </p>
+                {activeVisualRole === "teacher" && <BorderBeam tone="indigo" duration={7.5} />}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/30">
+                      <Sparkles className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-white">
+                          {t.auth.previewTeacherTitle}
+                        </span>
+                        <span className="auth-obsidian-pill-indigo rounded-full border px-2 py-0.5 text-[10px] font-medium">
+                          {t.auth.previewTeacherTag}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
+                        {t.auth.previewTeacherDetail}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-semibold text-indigo-300 tabular-nums">
+                    98%
+                  </span>
+                </div>
+                <div className="mt-3 flex items-center gap-3">
+                  <div className="auth-obsidian-progress-track h-1.5 flex-1 overflow-hidden rounded-full">
+                    <div className="h-full w-4/5 rounded-full bg-gradient-to-r from-indigo-400 to-sky-400" />
+                  </div>
+                  <span className="text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
+                    {t.auth.previewTeacherMetric}
+                  </span>
+                </div>
               </div>
+            </BlurFade>
 
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={demoLoading !== null}
-                  onMouseEnter={() => setPreviewRole("teacher")}
-                  onMouseLeave={() => setPreviewRole(null)}
-                  onFocus={() => setPreviewRole("teacher")}
-                  onBlur={() => setPreviewRole(null)}
-                  onClick={() => void handleDemoLogin("teacher")}
-                  className="group flex w-full items-center justify-between rounded-xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-[var(--role-primary)] disabled:opacity-60"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white shadow-sm">
-                      <School className="h-5 w-5" />
+            {/* Card 2: Student Knowledge Star Map */}
+            <BlurFade delay={0.18} yOffset={10}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setRole("student")}
+                onMouseEnter={() => setPreviewRole("student")}
+                onMouseLeave={() => setPreviewRole(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setRole("student");
+                  }
+                }}
+                className={cn(
+                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 xl:ml-6",
+                  activeVisualRole === "student" && "auth-obsidian-card-active",
+                )}
+              >
+                {activeVisualRole === "student" && <BorderBeam tone="emerald" duration={7.5} />}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30">
+                      <Lightbulb className="h-4 w-4" />
                     </div>
-                    <div>
-                      <p className="text-sm font-bold text-[var(--ink-primary)]">
-                        {t.auth.demoTeacherBtn}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-white">
+                          {t.auth.previewStudentTitle}
+                        </span>
+                        <span className="auth-obsidian-pill-emerald rounded-full border px-2 py-0.5 text-[10px] font-medium">
+                          {t.auth.previewStudentTag}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
+                        {t.auth.previewStudentDetail}
                       </p>
-                      <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-                        {t.roles.teacherDesc}
+                      <p className="mt-1.5 text-[11px] font-medium text-emerald-300">
+                        {t.auth.previewStudentMetric}
                       </p>
                     </div>
                   </div>
-                  {demoLoading === "teacher" ? (
-                    <span className="text-xs font-medium text-[var(--tone-info-ink)]">
-                      {t.auth.signingIn}
-                    </span>
-                  ) : (
-                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-info-ink)] transition group-hover:translate-x-0.5" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={demoLoading !== null}
-                  onMouseEnter={() => setPreviewRole("student")}
-                  onMouseLeave={() => setPreviewRole(null)}
-                  onFocus={() => setPreviewRole("student")}
-                  onBlur={() => setPreviewRole(null)}
-                  onClick={() => void handleDemoLogin("student")}
-                  className="group flex w-full items-center justify-between rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-[var(--role-primary)] disabled:opacity-60"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-700 text-white shadow-sm">
-                      <GraduationCap className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-[var(--ink-primary)]">
-                        {t.auth.demoStudentBtn}
-                      </p>
-                      <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-                        {t.roles.studentDesc}
-                      </p>
-                    </div>
-                  </div>
-                  {demoLoading === "student" ? (
-                    <span className="text-xs font-medium text-[var(--tone-success-ink)]">
-                      {t.auth.signingIn}
-                    </span>
-                  ) : (
-                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-success-ink)] transition group-hover:translate-x-0.5" />
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={demoLoading !== null}
-                  onMouseEnter={() => setPreviewRole("parent")}
-                  onMouseLeave={() => setPreviewRole(null)}
-                  onFocus={() => setPreviewRole("parent")}
-                  onBlur={() => setPreviewRole(null)}
-                  onClick={() => void handleDemoLogin("parent")}
-                  className="group flex w-full items-center justify-between rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] p-3.5 text-left transition duration-200 hover:-translate-y-0.5 hover:border-[var(--role-primary)] disabled:opacity-60"
-                >
-                  <div className="flex items-center gap-3.5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-800 text-white shadow-sm">
-                      <HeartHandshake className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-sm font-bold text-[var(--ink-primary)]">
-                        {t.auth.demoParentBtn}
-                      </p>
-                      <p className="mt-0.5 text-xs text-[var(--ink-secondary)]">
-                        {t.roles.parentDesc}
-                      </p>
-                    </div>
-                  </div>
-                  {demoLoading === "parent" ? (
-                    <span className="text-xs font-medium text-[var(--tone-warning-ink)]">
-                      {t.auth.signingIn}
-                    </span>
-                  ) : (
-                    <ChevronRight className="h-4 w-4 shrink-0 text-[var(--tone-warning-ink)] transition group-hover:translate-x-0.5" />
-                  )}
-                </button>
+                  {/* Mini Knowledge Star Map Constellation SVG */}
+                  <svg
+                    viewBox="0 0 88 52"
+                    fill="none"
+                    aria-hidden="true"
+                    className="h-12 w-20 shrink-0 text-emerald-300"
+                  >
+                    <path
+                      d="M12 36 L34 18 L56 26 L76 12 M34 18 L48 42 L76 34"
+                      stroke="currentColor"
+                      strokeOpacity="0.45"
+                      strokeWidth="1.25"
+                    />
+                    <circle cx="12" cy="36" r="3" fill="currentColor" fillOpacity="0.85" />
+                    <circle cx="34" cy="18" r="4" fill="currentColor" />
+                    <circle cx="56" cy="26" r="3.5" fill="currentColor" fillOpacity="0.9" />
+                    <circle cx="76" cy="12" r="3" fill="currentColor" fillOpacity="0.85" />
+                    <circle cx="48" cy="42" r="2.5" fill="currentColor" fillOpacity="0.55" />
+                    <circle cx="76" cy="34" r="2.5" fill="currentColor" fillOpacity="0.55" />
+                  </svg>
+                </div>
               </div>
-            </div>
-            )}
-          </section>
+            </BlurFade>
 
-          {/* Right: Login / Register / Forgot / Reset Glass Hairline Form Card */}
-          <section className="flex justify-center lg:col-span-6 lg:justify-end">
-            <div className="k12-auth-glass-card w-full max-w-[460px] rounded-2xl p-6 sm:p-8">
+            {/* Card 3: Parent Growth Weekly Report */}
+            <BlurFade delay={0.26} yOffset={10}>
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setRole("parent")}
+                onMouseEnter={() => setPreviewRole("parent")}
+                onMouseLeave={() => setPreviewRole(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setRole("parent");
+                  }
+                }}
+                className={cn(
+                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 xl:ml-2",
+                  activeVisualRole === "parent" && "auth-obsidian-card-active",
+                )}
+              >
+                {activeVisualRole === "parent" && <BorderBeam tone="amber" duration={7.5} />}
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
+                      <BarChart3 className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-white">
+                          {t.auth.previewParentTitle}
+                        </span>
+                        <span className="auth-obsidian-pill-amber rounded-full border px-2 py-0.5 text-[10px] font-medium">
+                          {t.auth.previewParentTag}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
+                        {t.auth.previewParentDetail}
+                      </p>
+                      <p className="mt-1.5 text-[11px] font-medium text-amber-300">
+                        {t.auth.previewParentMetric}
+                      </p>
+                    </div>
+                  </div>
+                  {/* Gentle Weekly Focus Sparkline Bars */}
+                  <div className="flex h-11 shrink-0 items-end gap-1.5" aria-hidden="true">
+                    <span className="h-4 w-2 rounded-full bg-amber-400/35" />
+                    <span className="h-6 w-2 rounded-full bg-amber-400/50" />
+                    <span className="h-5 w-2 rounded-full bg-amber-400/60" />
+                    <span className="h-8 w-2 rounded-full bg-amber-400/80" />
+                    <span className="h-10 w-2 rounded-full bg-amber-300" />
+                  </div>
+                </div>
+              </div>
+            </BlurFade>
+          </div>
+        </div>
+
+        {/* Bottom Value Pillars */}
+        <div className="relative z-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[var(--auth-obsidian-secondary)]">
+          <div className="inline-flex items-center gap-1.5">
+            <BookOpen className="h-3.5 w-3.5 text-indigo-300" />
+            <span>{t.brand.highlightTeacher}</span>
+          </div>
+          <div className="inline-flex items-center gap-1.5">
+            <Lightbulb className="h-3.5 w-3.5 text-emerald-300" />
+            <span>{t.brand.highlightStudent}</span>
+          </div>
+          <div className="inline-flex items-center gap-1.5">
+            <BarChart3 className="h-3.5 w-3.5 text-amber-300" />
+            <span>{t.brand.highlightParent}</span>
+          </div>
+        </div>
+      </aside>
+
+      {/* =====================================================================
+       * Right Panel: High-Craft Floating Login Card
+       * =================================================================== */}
+      <main className="k12-auth-canvas flex flex-1 flex-col justify-between px-4 py-5 sm:px-6 lg:col-span-6 lg:px-10 lg:py-8 xl:col-span-5">
+        {/* Desktop Top Utility Controls */}
+        <div className="hidden items-center justify-end lg:flex">
+          {renderUtilityControls(false)}
+        </div>
+
+        <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center py-2 sm:py-4">
+          <BlurFade delay={0.05} yOffset={8}>
+            <div className="auth-floating-card rounded-2xl p-5 sm:p-7">
               {sessionExpired && (
                 <div
                   role="alert"
-                  className="mb-5 flex items-start justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-warning-ink)]"
+                  className="mb-4 flex items-start justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--tone-warning-ink)]"
                 >
                   <div className="flex items-start gap-2">
                     <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -680,7 +715,7 @@ export function AuthScreen({
                     <button
                       type="button"
                       onClick={onDismissSessionExpired}
-                      className="shrink-0 font-semibold hover:underline"
+                      className="shrink-0 rounded font-semibold hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {t.common.dismiss}
                     </button>
@@ -690,31 +725,65 @@ export function AuthScreen({
 
               {(mode === "login" || mode === "register") && (
                 <>
+                  {/* Card Heading */}
+                  <div className="mb-5">
+                    <h2 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
+                      {mode === "login" ? t.auth.signInTab : t.auth.registerTab}
+                    </h2>
+                    <p className="mt-1 text-xs text-[var(--ink-secondary)]">
+                      {t.brand.subtitle}
+                    </p>
+                  </div>
+
+                  {/* Tri-Role Segmented Switcher (Teacher / Student / Parent) */}
+                  <div className="mb-4">
+                    <span className="mb-1.5 block text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
+                      {mode === "register"
+                        ? t.auth.selectRoleLabel
+                        : t.auth.rolePerspectiveLabel}
+                    </span>
+                    <SegmentedControl
+                      value={role}
+                      onValueChange={setRole}
+                      options={roleSegmentOptions}
+                      ariaLabel={
+                        mode === "register"
+                          ? t.auth.selectRoleLabel
+                          : t.auth.rolePerspectiveLabel
+                      }
+                      size="sm"
+                    />
+                  </div>
+
+                  {/* Sign In / Register Tab Switcher */}
                   <div
                     role="tablist"
-                    className="relative mb-6 grid grid-cols-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-sm font-medium"
+                    className="relative mb-5 grid grid-cols-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-sm font-medium"
                   >
                     <span
                       aria-hidden="true"
-                      className={`pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs transition-transform duration-200 ease-out ${
-                        mode === "register" ? "translate-x-full" : "translate-x-0"
-                      }`}
+                      className={cn(
+                        "pointer-events-none absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-xs transition-transform duration-200 ease-out",
+                        mode === "register" ? "translate-x-full" : "translate-x-0",
+                      )}
                     />
                     <button
                       type="button"
                       role="tab"
                       aria-selected={mode === "login"}
                       onClick={() => switchMode("login")}
-                      className={`relative z-10 inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2.5 text-[13.5px] transition-colors ${
+                      className={cn(
+                        "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
                         mode === "login"
                           ? "font-semibold text-[var(--ink-primary)]"
-                          : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                          : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                      )}
                     >
                       <KeyRound
-                        className={`h-4 w-4 shrink-0 ${
-                          mode === "login" ? "text-[var(--role-primary)]" : ""
-                        }`}
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0",
+                          mode === "login" ? "text-[var(--role-primary)]" : "",
+                        )}
                       />
                       <span>{t.auth.signInTab}</span>
                     </button>
@@ -723,81 +792,48 @@ export function AuthScreen({
                       role="tab"
                       aria-selected={mode === "register"}
                       onClick={() => switchMode("register")}
-                      className={`relative z-10 inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 py-2.5 text-[13.5px] transition-colors ${
+                      className={cn(
+                        "relative z-10 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-2 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
                         mode === "register"
                           ? "font-semibold text-[var(--ink-primary)]"
-                          : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                      }`}
+                          : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                      )}
                     >
                       <UserPlus
-                        className={`h-4 w-4 shrink-0 ${
-                          mode === "register" ? "text-[var(--role-primary)]" : ""
-                        }`}
+                        className={cn(
+                          "h-3.5 w-3.5 shrink-0",
+                          mode === "register" ? "text-[var(--role-primary)]" : "",
+                        )}
                       />
                       <span>{t.auth.registerTab}</span>
                     </button>
                   </div>
 
-                  <form onSubmit={handleSubmit} className="space-y-4">
+                  {/* Login / Register Form */}
+                  <form onSubmit={handleSubmit} className="space-y-3.5">
                     {mode === "register" && (
-                      <>
-                        <div>
-                          <span className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]">
-                            {t.auth.selectRoleLabel}
-                          </span>
-                          <div
-                            role="radiogroup"
-                            aria-label={t.auth.selectRoleLabel}
-                            className="grid grid-cols-3 gap-2"
-                          >
-                            {(["teacher", "student", "parent"] as const).map((r) => (
-                              <button
-                                key={r}
-                                type="button"
-                                role="radio"
-                                aria-checked={role === r}
-                                onClick={() => setRole(r)}
-                                className={`rounded-xl border px-3 py-2 text-xs font-semibold transition ${
-                                  role === r
-                                    ? registerRoleActiveStyle[r]
-                                    : "border-[var(--surface-border)] bg-[var(--surface-input)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                                }`}
-                              >
-                                {t.roles[r]}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor={displayNameId}
-                            className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                          >
-                            {t.auth.displayNameLabel}
-                          </label>
-                          <input
-                            id={displayNameId}
-                            type="text"
-                            required
-                            autoComplete="name"
-                            value={displayName}
-                            onChange={(e) => setDisplayName(e.target.value)}
-                            placeholder={t.auth.displayNamePlaceholder}
-                            className={semanticInputClass}
-                          />
-                        </div>
-                      </>
+                      <div>
+                        <Label htmlFor={displayNameId} className="mb-1.5">
+                          {t.auth.displayNameLabel}
+                        </Label>
+                        <Input
+                          id={displayNameId}
+                          type="text"
+                          required
+                          autoComplete="name"
+                          value={displayName}
+                          onChange={(e) => setDisplayName(e.target.value)}
+                          placeholder={t.auth.displayNamePlaceholder}
+                          leadingIcon={<User className="h-4 w-4" />}
+                        />
+                      </div>
                     )}
 
                     <div>
-                      <label
-                        htmlFor={emailId}
-                        className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                      >
+                      <Label htmlFor={emailId} className="mb-1.5">
                         {t.auth.emailLabel}
-                      </label>
-                      <input
+                      </Label>
+                      <Input
                         id={emailId}
                         type="email"
                         required
@@ -805,49 +841,48 @@ export function AuthScreen({
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder={t.auth.emailPlaceholder}
-                        className={semanticInputClass}
+                        leadingIcon={<Mail className="h-4 w-4" />}
                       />
                     </div>
 
                     <div>
                       <div className="mb-1.5 flex items-center justify-between">
-                        <label
-                          htmlFor={passwordId}
-                          className="block text-xs font-semibold text-[var(--ink-secondary)]"
-                        >
-                          {t.auth.passwordLabel}
-                        </label>
+                        <Label htmlFor={passwordId}>{t.auth.passwordLabel}</Label>
                         {mode === "login" && (
                           <button
                             type="button"
                             onClick={() => switchMode("forgot")}
-                            className="text-xs font-medium text-[var(--role-soft-ink)] transition hover:underline"
+                            className="rounded text-xs font-medium text-[var(--role-soft-ink)] transition hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
                             {t.auth.forgotPasswordLink}
                           </button>
                         )}
                       </div>
-                      <div className="relative">
-                        <input
-                          id={passwordId}
-                          type={showPassword ? "text" : "password"}
-                          required
-                          minLength={8}
-                          autoComplete={mode === "login" ? "current-password" : "new-password"}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          placeholder={t.auth.passwordPlaceholder}
-                          className={`${semanticInputClass} pr-11`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((v) => !v)}
-                          aria-label={showPassword ? t.auth.hidePassword : t.auth.showPassword}
-                          className="absolute inset-y-0 right-0 flex items-center px-3.5 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
-                        >
-                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
+                      <Input
+                        id={passwordId}
+                        type={showPassword ? "text" : "password"}
+                        required
+                        minLength={8}
+                        autoComplete={mode === "login" ? "current-password" : "new-password"}
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder={t.auth.passwordPlaceholder}
+                        leadingIcon={<Lock className="h-4 w-4" />}
+                        trailingSlot={
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword((v) => !v)}
+                            aria-label={showPassword ? t.auth.hidePassword : t.auth.showPassword}
+                            className="flex h-full items-center rounded-r-xl px-3 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {showPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        }
+                      />
                       {mode === "register" && (
                         <p className="mt-1.5 text-[11px] text-[var(--ink-muted)]">
                           {t.auth.passwordMinLengthHint}
@@ -857,13 +892,10 @@ export function AuthScreen({
 
                     {mode === "register" && (
                       <div>
-                        <label
-                          htmlFor={registerConfirmPasswordId}
-                          className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                        >
+                        <Label htmlFor={registerConfirmPasswordId} className="mb-1.5">
                           {t.auth.confirmPasswordLabel}
-                        </label>
-                        <input
+                        </Label>
+                        <Input
                           id={registerConfirmPasswordId}
                           type={showPassword ? "text" : "password"}
                           required
@@ -872,7 +904,7 @@ export function AuthScreen({
                           value={registerConfirmPassword}
                           onChange={(e) => setRegisterConfirmPassword(e.target.value)}
                           placeholder={t.auth.confirmPasswordPlaceholder}
-                          className={semanticInputClass}
+                          leadingIcon={<Lock className="h-4 w-4" />}
                         />
                       </div>
                     )}
@@ -894,10 +926,12 @@ export function AuthScreen({
                     )}
 
                     <div className="pt-1">
-                      <button
+                      <Button
                         type="submit"
-                        disabled={submitting}
-                        className="k12-btn-primary h-11 w-full rounded-xl text-sm font-semibold tracking-wide text-white transition active:scale-[0.99] disabled:opacity-60"
+                        variant="indigo"
+                        size="lg"
+                        loading={submitting}
+                        className="w-full"
                       >
                         {mode === "login"
                           ? submitting
@@ -906,9 +940,62 @@ export function AuthScreen({
                           : submitting
                             ? t.auth.registering
                             : t.auth.registerButton}
-                      </button>
+                      </Button>
                     </div>
                   </form>
+
+                  {/* Quick Demo Mode Access (preserved when demoLoginEnabled is true) */}
+                  {demoLoginEnabled && (
+                    <div className="mt-5 border-t border-[var(--surface-border)] pt-4">
+                      <div className="mb-2.5 flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                          {t.auth.quickDemoCompactTitle}
+                        </span>
+                        <Badge variant="neutral" className="text-[10px]">
+                          {t.auth.demoBadge}
+                        </Badge>
+                      </div>
+                      <div className="space-y-2">
+                        {demoEntries.map(({ role: targetRole, label, icon: Icon, badgeTone }) => {
+                          const isThisLoading = demoLoading === targetRole;
+                          return (
+                            <button
+                              key={targetRole}
+                              type="button"
+                              disabled={demoLoading !== null}
+                              onMouseEnter={() => setPreviewRole(targetRole)}
+                              onMouseLeave={() => setPreviewRole(null)}
+                              onFocus={() => setPreviewRole(targetRole)}
+                              onBlur={() => setPreviewRole(null)}
+                              onClick={() => void handleDemoLogin(targetRole)}
+                              className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-left transition duration-150 hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <span
+                                  className={cn(
+                                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-2xs",
+                                    badgeTone,
+                                  )}
+                                >
+                                  <Icon className="h-3.5 w-3.5" />
+                                </span>
+                                <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                                  {label}
+                                </span>
+                              </div>
+                              {isThisLoading ? (
+                                <span className="shrink-0 text-[11px] font-medium text-[var(--role-soft-ink)]">
+                                  {t.auth.signingIn}
+                                </span>
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] transition group-hover:translate-x-0.5 group-hover:text-[var(--ink-primary)]" />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
@@ -917,7 +1004,7 @@ export function AuthScreen({
                   <button
                     type="button"
                     onClick={() => switchMode("login")}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     <span>{t.auth.backToSignIn}</span>
@@ -944,26 +1031,25 @@ export function AuthScreen({
                           <p>{warningNotice ?? t.auth.forgotPasswordDegradedHint}</p>
                         </div>
                       </div>
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="sm"
                         onClick={() => switchMode("reset")}
-                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-3 py-2 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:bg-[var(--surface-hover)]"
+                        className="w-full border-[var(--tone-warning-border)] text-[var(--tone-warning-ink)]"
                       >
                         <KeyRound className="h-3.5 w-3.5" />
                         <span>{t.auth.forgotPasswordUseTokenCta}</span>
-                      </button>
+                      </Button>
                     </div>
                   )}
 
                   <form onSubmit={handleForgotSubmit} className="space-y-4">
                     <div>
-                      <label
-                        htmlFor={forgotEmailId}
-                        className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                      >
+                      <Label htmlFor={forgotEmailId} className="mb-1.5">
                         {t.auth.emailLabel}
-                      </label>
-                      <input
+                      </Label>
+                      <Input
                         id={forgotEmailId}
                         type="email"
                         required
@@ -971,7 +1057,7 @@ export function AuthScreen({
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder={t.auth.emailPlaceholder}
-                        className={semanticInputClass}
+                        leadingIcon={<Mail className="h-4 w-4" />}
                       />
                     </div>
 
@@ -991,20 +1077,22 @@ export function AuthScreen({
                       </div>
                     )}
 
-                    <button
+                    <Button
                       type="submit"
-                      disabled={submitting}
-                      className="k12-btn-primary h-11 w-full rounded-xl text-sm font-semibold text-white transition disabled:opacity-60"
+                      variant="indigo"
+                      size="lg"
+                      loading={submitting}
+                      className="w-full"
                     >
                       {submitting ? t.auth.forgotPasswordSending : t.auth.forgotPasswordSubmit}
-                    </button>
+                    </Button>
                   </form>
 
                   <div className="border-t border-[var(--surface-border)] pt-3 text-center">
                     <button
                       type="button"
                       onClick={() => switchMode("reset")}
-                      className="text-xs font-medium text-[var(--role-soft-ink)] hover:underline"
+                      className="rounded text-xs font-medium text-[var(--role-soft-ink)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     >
                       {t.auth.hasResetTokenLink}
                     </button>
@@ -1017,7 +1105,7 @@ export function AuthScreen({
                   <button
                     type="button"
                     onClick={() => switchMode("login")}
-                    className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-[var(--ink-secondary)] transition hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     <span>{t.auth.backToSignIn}</span>
@@ -1032,61 +1120,57 @@ export function AuthScreen({
                   </div>
                   <form onSubmit={handleResetSubmit} className="space-y-4">
                     <div>
-                      <label
-                        htmlFor={resetTokenId}
-                        className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                      >
+                      <Label htmlFor={resetTokenId} className="mb-1.5">
                         {t.auth.resetTokenLabel}
-                      </label>
-                      <input
+                      </Label>
+                      <Input
                         id={resetTokenId}
                         type="text"
                         required
                         value={resetToken}
                         onChange={(e) => setResetToken(e.target.value)}
                         placeholder={t.auth.resetTokenPlaceholder}
-                        className={`${semanticInputClass} font-mono text-xs placeholder:font-sans`}
+                        leadingIcon={<KeyRound className="h-4 w-4" />}
+                        className="font-mono text-xs placeholder:font-sans"
                       />
                     </div>
 
                     <div>
-                      <label
-                        htmlFor={newPasswordId}
-                        className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                      >
+                      <Label htmlFor={newPasswordId} className="mb-1.5">
                         {t.auth.newPasswordLabel}
-                      </label>
-                      <div className="relative">
-                        <input
-                          id={newPasswordId}
-                          type={showNewPassword ? "text" : "password"}
-                          required
-                          minLength={8}
-                          autoComplete="new-password"
-                          value={newPassword}
-                          onChange={(e) => setNewPassword(e.target.value)}
-                          placeholder={t.auth.newPasswordPlaceholder}
-                          className={`${semanticInputClass} pr-11`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowNewPassword((v) => !v)}
-                          aria-label={showNewPassword ? t.auth.hidePassword : t.auth.showPassword}
-                          className="absolute inset-y-0 right-0 flex items-center px-3.5 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
-                        >
-                          {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
+                      </Label>
+                      <Input
+                        id={newPasswordId}
+                        type={showNewPassword ? "text" : "password"}
+                        required
+                        minLength={8}
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        placeholder={t.auth.newPasswordPlaceholder}
+                        leadingIcon={<Lock className="h-4 w-4" />}
+                        trailingSlot={
+                          <button
+                            type="button"
+                            onClick={() => setShowNewPassword((v) => !v)}
+                            aria-label={showNewPassword ? t.auth.hidePassword : t.auth.showPassword}
+                            className="flex h-full items-center rounded-r-xl px-3 text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {showNewPassword ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        }
+                      />
                     </div>
 
                     <div>
-                      <label
-                        htmlFor={confirmPasswordId}
-                        className="mb-1.5 block text-xs font-semibold text-[var(--ink-secondary)]"
-                      >
+                      <Label htmlFor={confirmPasswordId} className="mb-1.5">
                         {t.auth.confirmPasswordLabel}
-                      </label>
-                      <input
+                      </Label>
+                      <Input
                         id={confirmPasswordId}
                         type={showNewPassword ? "text" : "password"}
                         required
@@ -1095,7 +1179,7 @@ export function AuthScreen({
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder={t.auth.confirmPasswordPlaceholder}
-                        className={semanticInputClass}
+                        leadingIcon={<Lock className="h-4 w-4" />}
                       />
                     </div>
 
@@ -1108,19 +1192,24 @@ export function AuthScreen({
                       </div>
                     )}
 
-                    <button
+                    <Button
                       type="submit"
-                      disabled={submitting}
-                      className="k12-btn-primary h-11 w-full rounded-xl text-sm font-semibold text-white transition disabled:opacity-60"
+                      variant="indigo"
+                      size="lg"
+                      loading={submitting}
+                      className="w-full"
                     >
                       {submitting ? t.auth.resetPasswordSubmitting : t.auth.resetPasswordSubmit}
-                    </button>
+                    </Button>
                   </form>
                 </div>
               )}
             </div>
-          </section>
+          </BlurFade>
         </div>
+
+        {/* Subtle Spacer for Visual Balance on Desktop */}
+        <div className="hidden h-4 lg:block" aria-hidden="true" />
       </main>
     </div>
   );

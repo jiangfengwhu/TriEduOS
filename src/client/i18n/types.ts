@@ -188,6 +188,20 @@ export interface TranslationDictionary {
     reauthDemoBtn: string;
     reauthSwitchAccount: string;
     reauthSwitchHint: string;
+    rolePerspectiveLabel: string;
+    quickDemoCompactTitle: string;
+    previewTeacherTitle: string;
+    previewTeacherTag: string;
+    previewTeacherMetric: string;
+    previewTeacherDetail: string;
+    previewStudentTitle: string;
+    previewStudentTag: string;
+    previewStudentMetric: string;
+    previewStudentDetail: string;
+    previewParentTitle: string;
+    previewParentTag: string;
+    previewParentMetric: string;
+    previewParentDetail: string;
   };
   confirm: {
     cancel: string;

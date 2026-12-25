@@ -1,4 +1,5 @@
 import { CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
+import { MotionConfig } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
   AIProvidersResponse,
@@ -14,6 +15,7 @@ import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
 import { WorkspaceSkeleton } from "./components/ui/Skeleton";
+import { SonnerToaster } from "./components/ui/SonnerToaster";
 import { useNetworkStatus } from "./hooks/useNetworkStatus";
 import { I18nProvider, useI18n } from "./i18n/context";
 import {
@@ -788,13 +790,16 @@ function TriEduOSAppInner() {
 
 export function App() {
   return (
-    <ThemeProvider>
-      <I18nProvider>
-        <ConfirmProvider>
-          <TriEduOSAppInner />
-        </ConfirmProvider>
-      </I18nProvider>
-    </ThemeProvider>
+    <MotionConfig reducedMotion="user">
+      <ThemeProvider>
+        <I18nProvider>
+          <ConfirmProvider>
+            <TriEduOSAppInner />
+            <SonnerToaster />
+          </ConfirmProvider>
+        </I18nProvider>
+      </ThemeProvider>
+    </MotionConfig>
   );
 }
 
