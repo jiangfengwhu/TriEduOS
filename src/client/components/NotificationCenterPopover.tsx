@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  LinkedChildSummary,
   NotificationCategory,
   NotificationItem,
   NotificationPreferences,
@@ -32,6 +33,7 @@ import { getLocalizedErrorMessage } from "../lib/errors";
 interface NotificationCenterPopoverProps {
   role: WorkspaceRole;
   unreadCount: number;
+  linkedChildren?: LinkedChildSummary[];
   onUnreadCountChange: (count: number) => void;
   onNavigate?: (
     targetView: string | null,
@@ -94,6 +96,7 @@ function getCategoryIcon(category: NotificationCategory) {
 export function NotificationCenterPopover({
   role,
   unreadCount,
+  linkedChildren,
   onUnreadCountChange,
   onNavigate,
 }: NotificationCenterPopoverProps) {
@@ -400,7 +403,16 @@ export function NotificationCenterPopover({
                     </p>
                   </div>
                 ) : (
-                  items.map((item) => (
+                  items.map((item) => {
+                    const matchedChild =
+                      item.childStudentId && linkedChildren
+                        ? linkedChildren.find((c) => c.studentId === item.childStudentId)
+                        : undefined;
+                    const displayTitle =
+                      locale === "en" && item.titleEn?.trim() ? item.titleEn : item.title;
+                    const displayBody =
+                      locale === "en" && item.bodyEn?.trim() ? item.bodyEn : item.body;
+                    return (
                     <button
                       key={item.id}
                       type="button"
@@ -414,22 +426,37 @@ export function NotificationCenterPopover({
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
-                            {item.title}
-                          </span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold text-[var(--ink-primary)]">
+                              {displayTitle}
+                            </span>
+                            {matchedChild && (
+                              <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                {locale === "en" && matchedChild.displayNameEn
+                                  ? matchedChild.displayNameEn
+                                  : matchedChild.displayName}
+                              </span>
+                            )}
+                            {item.isSilent && (
+                              <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                                {l9.notifSilentBadge}
+                              </span>
+                            )}
+                          </div>
                           <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
                             {formatRelativeTime(item.createdAt, locale)}
                           </span>
                         </div>
                         <p className="mt-0.5 line-clamp-2 text-xs text-[var(--ink-secondary)]">
-                          {item.body}
+                          {displayBody}
                         </p>
                       </div>
-                      {!item.isRead && (
+                      {!item.isRead && !item.isSilent && (
                         <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-rose-500" />
                       )}
                     </button>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </>

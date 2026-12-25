@@ -29,7 +29,49 @@ var (
 		"rejected":  {},
 		"cancelled": {},
 	}
+
+	validLeaveDurationSlots = map[string]struct{}{
+		"full_day":  {},
+		"morning":   {},
+		"afternoon": {},
+	}
 )
+
+// NormalizeLeaveDurationSlot returns a validated duration slot, defaulting empty to "full_day".
+func NormalizeLeaveDurationSlot(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "full_day", true
+	}
+	_, ok := validLeaveDurationSlots[trimmed]
+	return trimmed, ok
+}
+
+// LeaveRequestsOverlap reports whether two leave requests (YYYY-MM-DD ranges + duration slots)
+// conflict with each other.
+// - Disjoint date ranges never overlap.
+// - Overlapping date ranges always conflict if either is "full_day" or spans multiple days,
+//   or if both single-day requests share the same half-day slot ("morning" vs "morning").
+// - Opposite half-day slots on the same day ("morning" vs "afternoon") do NOT overlap.
+func LeaveRequestsOverlap(startA, endA, slotA, startB, endB, slotB string) bool {
+	if startA > endB || startB > endA {
+		return false
+	}
+	if slotA == "" {
+		slotA = "full_day"
+	}
+	if slotB == "" {
+		slotB = "full_day"
+	}
+	if slotA == "full_day" || slotB == "full_day" {
+		return true
+	}
+	// If either spans multiple days, conservatively treat as overlapping on shared dates
+	if startA != endA || startB != endB {
+		return true
+	}
+	return slotA == slotB
+}
 
 // AttendanceService handles class attendance queries/bulk upserts, teacher leave reviews
 // (with automatic attendance excused sync), and parent leave requests.
@@ -90,6 +132,7 @@ type ReviewLeaveRequestResponse struct {
 type CreateLeaveRequestInput struct {
 	ClassID        string  `json:"classId"`
 	LeaveType      string  `json:"leaveType"`
+	DurationSlot   string  `json:"durationSlot"`
 	StartDate      string  `json:"startDate"`
 	EndDate        string  `json:"endDate"`
 	Reason         string  `json:"reason"`
@@ -303,6 +346,20 @@ func (s *AttendanceService) BulkUpsertAttendance(
 		if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
 			notePart = "：" + trimmed
 		}
+		notePartEn := ""
+		if trimmed := strings.TrimSpace(entry.NoteEn); trimmed != "" {
+			notePartEn = ": " + trimmed
+		} else if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
+			notePartEn = ": " + trimmed
+		}
+		labelEn := "Late"
+		if entry.Status == "absent" {
+			labelEn = "Absent"
+		}
+		stuNameEn := stu.DisplayNameEn
+		if strings.TrimSpace(stuNameEn) == "" {
+			stuNameEn = stu.DisplayName
+		}
 		sid := entry.StudentUserID
 		for _, pid := range parentIDs {
 			notifs = append(notifs, repository.NotificationInput{
@@ -312,7 +369,9 @@ func (s *AttendanceService) BulkUpsertAttendance(
 				Category:       "attendance",
 				Severity:       parentSev,
 				Title:          fmt.Sprintf("孩子考勤异常：%s（%s）", stu.DisplayName, label),
+				TitleEn:        fmt.Sprintf("Attendance Alert: %s (%s)", stuNameEn, labelEn),
 				Body:           fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, label, notePart),
+				BodyEn:         fmt.Sprintf("Attendance on %s marked as %s%s.", recordDate, labelEn, notePartEn),
 				TargetView:     "attendance",
 				TargetEntityID: &cid,
 				ChildStudentID: &sid,
@@ -397,14 +456,22 @@ func (s *AttendanceService) ReviewClassLeaveRequest(
 
 	// Non-blocking notification to parent
 	statusZh := "已驳回"
+	statusEn := "Rejected"
 	sev := "warning"
 	if updated.Status == "approved" {
 		statusZh = "已批准"
+		statusEn = "Approved"
 		sev = "info"
 	}
 	noteSuffix := ""
+	noteSuffixEn := ""
 	if updated.ReviewNote != "" {
 		noteSuffix = fmt.Sprintf("（%s）", updated.ReviewNote)
+		noteSuffixEn = fmt.Sprintf(" (%s)", updated.ReviewNote)
+	}
+	stuNameEn := updated.StudentNameEn
+	if strings.TrimSpace(stuNameEn) == "" {
+		stuNameEn = updated.StudentName
 	}
 	lrID := updated.ID
 	sid := updated.StudentID
@@ -416,7 +483,9 @@ func (s *AttendanceService) ReviewClassLeaveRequest(
 			Category:       "attendance",
 			Severity:       sev,
 			Title:          fmt.Sprintf("请假审批结果：%s %s", updated.StudentName, statusZh),
+			TitleEn:        fmt.Sprintf("Leave Request %s: %s", statusEn, stuNameEn),
 			Body:           fmt.Sprintf("%s 至 %s 请假申请%s%s。", updated.StartDate, updated.EndDate, statusZh, noteSuffix),
+			BodyEn:         fmt.Sprintf("Leave request (%s to %s) was %s%s.", updated.StartDate, updated.EndDate, strings.ToLower(statusEn), noteSuffixEn),
 			TargetView:     "attendance",
 			TargetEntityID: &lrID,
 			ChildStudentID: &sid,
@@ -453,6 +522,10 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 	if input.LeaveType != "sick" && input.LeaveType != "personal" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "leaveType must be 'sick' or 'personal'")
 	}
+	durationSlot, okSlot := NormalizeLeaveDurationSlot(input.DurationSlot)
+	if !okSlot {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "durationSlot must be 'full_day', 'morning', or 'afternoon'")
+	}
 	if !isoDateRegex.MatchString(input.StartDate) || !isoDateRegex.MatchString(input.EndDate) {
 		return nil, apierror.BadRequest("INVALID_DATE", "startDate and endDate must be YYYY-MM-DD")
 	}
@@ -461,9 +534,26 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 	if err1 != nil || err2 != nil || startTime.After(endTime) {
 		return nil, apierror.BadRequest("INVALID_DATE_RANGE", "startDate must be on or before endDate")
 	}
+	if durationSlot != "full_day" && input.StartDate != input.EndDate {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Half-day leave requests (morning/afternoon) must be for a single day")
+	}
 	daySpan := int(endTime.Sub(startTime).Hours()/24) + 1
 	if daySpan > 30 {
 		return nil, apierror.BadRequest("INVALID_DATE_RANGE", "A single leave request cannot exceed 30 days")
+	}
+
+	// Check for overlapping pending/approved leave requests for the same student
+	existingActive, err := s.attRepo.ListActiveStudentLeaveRequests(ctx, studentID)
+	if err != nil {
+		return nil, err
+	}
+	for _, w := range existingActive {
+		if LeaveRequestsOverlap(input.StartDate, input.EndDate, durationSlot, w.StartDate, w.EndDate, w.DurationSlot) {
+			return nil, apierror.Conflict(
+				"LEAVE_OVERLAP",
+				fmt.Sprintf("Leave request overlaps with an existing %s leave (%s to %s)", w.Status, w.StartDate, w.EndDate),
+			)
+		}
 	}
 
 	reason := strings.TrimSpace(input.Reason)
@@ -528,6 +618,7 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 		studentID,
 		parent.ID,
 		input.LeaveType,
+		durationSlot,
 		input.StartDate,
 		input.EndDate,
 		reason,

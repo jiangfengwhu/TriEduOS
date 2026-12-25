@@ -18,11 +18,13 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
+  ClientAISettings,
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
   SchoolClassSummary,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
   fetchTeacherMessageThreads,
@@ -33,6 +35,12 @@ import {
   uploadStorageFile,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  isPlaceholderSubject,
+  MESSAGE_ATTACHMENT_ACCEPT,
+  resolveDefaultTranslationTargetLocale,
+  validateAttachmentFile,
+} from "../../lib/messaging-utils";
 import { runInFlightDedup } from "../../lib/polling";
 import {
   buildTeacherReplyTemplate,
@@ -49,6 +57,7 @@ import { useSelectedClassId } from "./useSelectedClassId";
 interface TeacherMessagesPanelProps {
   classes: SchoolClassSummary[];
   currentUserId: string;
+  aiSettings: ClientAISettings;
   selectedClassId?: string;
   onSelectClassId?: (classId: string) => void;
   onUnreadChange?: (count: number) => void;
@@ -57,6 +66,7 @@ interface TeacherMessagesPanelProps {
 export function TeacherMessagesPanel({
   classes,
   currentUserId,
+  aiSettings,
   selectedClassId: controlledClassId,
   onSelectClassId,
   onUnreadChange,
@@ -325,6 +335,11 @@ export function TeacherMessagesPanel({
   }
 
   async function handleAttachFile(file: File) {
+    const validation = validateAttachmentFile(file, "message");
+    if (!validation.valid) {
+      setError(l9.msgAttachmentUnsupported);
+      return;
+    }
     setUploadingFile(true);
     setError(null);
     try {
@@ -381,8 +396,11 @@ export function TeacherMessagesPanel({
     }
   }
 
-  async function handleTranslate(msg: HomeSchoolThreadMessage) {
-    if (visibleTranslations[msg.id]) {
+  async function handleTranslate(
+    msg: HomeSchoolThreadMessage,
+    overrideTargetLocale?: "zh-CN" | "en",
+  ) {
+    if (!overrideTargetLocale && visibleTranslations[msg.id]) {
       setVisibleTranslations((prev) => {
         const next = { ...prev };
         delete next[msg.id];
@@ -390,7 +408,8 @@ export function TeacherMessagesPanel({
       });
       return;
     }
-    const targetLocale: "zh-CN" | "en" = locale === "zh-CN" ? "en" : "zh-CN";
+    const targetLocale: "zh-CN" | "en" =
+      overrideTargetLocale ?? resolveDefaultTranslationTargetLocale(msg.body, locale);
     const cached = msg.translations?.[targetLocale];
     if (cached) {
       setVisibleTranslations((prev) => ({
@@ -402,7 +421,10 @@ export function TeacherMessagesPanel({
     setTranslatingId(msg.id);
     setError(null);
     try {
-      const res = await translateMessageApi(msg.id, { targetLocale });
+      const res = await translateMessageApi(msg.id, {
+        targetLocale,
+        ...getActiveProviderRequestConfig(aiSettings),
+      });
       setVisibleTranslations((prev) => ({
         ...prev,
         [msg.id]: { text: res.translatedText, locale: targetLocale },
@@ -672,6 +694,10 @@ export function TeacherMessagesPanel({
                 ) : (
                   messages.map((msg) => {
                     const isMine = msg.senderId === currentUserId;
+                    const cleanSubject =
+                      msg.subject && !isPlaceholderSubject(msg.subject)
+                        ? msg.subject.trim()
+                        : "";
                     const withinRecallWindow =
                       isMine &&
                       !msg.isRecalled &&
@@ -697,13 +723,13 @@ export function TeacherMessagesPanel({
                                 : "border border-slate-200 bg-white text-slate-800"
                             }`}
                           >
-                            {msg.subject && (
+                            {cleanSubject && (
                               <p
                                 className={`mb-1 text-xs font-semibold ${
                                   isMine ? "text-indigo-100" : "text-slate-900"
                                 }`}
                               >
-                                {msg.subject}
+                                {cleanSubject}
                               </p>
                             )}
                             {msg.body && (
@@ -757,9 +783,26 @@ export function TeacherMessagesPanel({
                                     : "border-indigo-200 bg-indigo-50/70 text-slate-700"
                                 }`}
                               >
-                                <p className="mb-0.5 text-[10px] font-semibold opacity-80">
-                                  {l9.msgTranslationLabel}
-                                </p>
+                                <div className="mb-0.5 flex items-center justify-between gap-2">
+                                  <p className="text-[10px] font-semibold opacity-80">
+                                    {l9.msgTranslationLabel}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    disabled={translatingId === msg.id}
+                                    onClick={() =>
+                                      void handleTranslate(
+                                        msg,
+                                        shownTranslation.locale === "zh-CN" ? "en" : "zh-CN",
+                                      )
+                                    }
+                                    className="text-[10px] font-semibold underline opacity-85 hover:opacity-100 disabled:opacity-50"
+                                  >
+                                    {shownTranslation.locale === "zh-CN"
+                                      ? l9.msgTranslateSwitchToEn
+                                      : l9.msgTranslateSwitchToZh}
+                                  </button>
+                                </div>
                                 <p className="whitespace-pre-wrap leading-relaxed">
                                   {shownTranslation.text}
                                 </p>
@@ -868,7 +911,7 @@ export function TeacherMessagesPanel({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+                    accept={MESSAGE_ATTACHMENT_ACCEPT}
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];

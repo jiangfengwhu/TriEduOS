@@ -519,7 +519,8 @@ func (s *AssignmentService) notifyClassNewAssignment(ctx context.Context, teache
 			notifs = append(notifs, repository.NotificationInput{
 				SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
 				Category: "assignment", Severity: "info",
-				Title: "新作业发布：" + titleZh, Body: "请及时查看并按时提交作业。",
+				Title: "新作业发布：" + titleZh, TitleEn: "New Assignment: " + titleZh,
+				Body: "请及时查看并按时提交作业。", BodyEn: "Please review and submit your assignment on time.",
 				TargetView: "assignments", TargetEntityID: &aid,
 			})
 		}
@@ -743,7 +744,9 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 			SchoolID: user.SchoolID, UserID: sid, Role: "student",
 			Category: "assignment", Severity: "warning",
 			Title:      "作业催交提醒：" + rec.TitleZh,
+			TitleEn:    "Assignment Reminder: " + rec.TitleZh,
 			Body:       "老师提醒您尽快完成并提交作业《" + rec.TitleZh + "》。",
+			BodyEn:     "Your teacher reminds you to complete and submit \"" + rec.TitleZh + "\".",
 			TargetView: "assignments", TargetEntityID: &aid,
 		})
 	}
@@ -1197,8 +1200,9 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	notifs := []repository.NotificationInput{{
 		SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
 		Category: "grade", Severity: "info",
-		Title: fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
-		Body:  fbText, TargetView: "assignments", TargetEntityID: &subID,
+		Title:   fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
+		TitleEn: fmt.Sprintf("Assignment Graded: %s (%.0f/%d)", titleZh, finalScore, maxScore),
+		Body:    fbText, BodyEn: fbText, TargetView: "assignments", TargetEntityID: &subID,
 	}}
 	pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
 	if err == nil {
@@ -1208,8 +1212,9 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				notifs = append(notifs, repository.NotificationInput{
 					SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
 					Category: "grade", Severity: "info",
-					Title: fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
-					Body:  fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+					Title:   fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
+					TitleEn: fmt.Sprintf("Grade Update: %s (%.0f/%d)", titleZh, finalScore, maxScore),
+					Body:    fbText, BodyEn: fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
 				})
 			}
 		}
@@ -1270,8 +1275,9 @@ func (s *AssignmentService) ReturnSubmission(ctx context.Context, teacher *auth.
 	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
 		SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
 		Category: "assignment", Severity: "warning",
-		Title: "作业退回订正：" + titleZh,
-		Body:  strings.TrimSpace(reason), TargetView: "assignments", TargetEntityID: &subID,
+		Title:   "作业退回订正：" + titleZh,
+		TitleEn: "Assignment Returned for Revision: " + titleZh,
+		Body:    strings.TrimSpace(reason), BodyEn: strings.TrimSpace(reason), TargetView: "assignments", TargetEntityID: &subID,
 	}})
 
 	return map[string]any{

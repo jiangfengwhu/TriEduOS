@@ -55,6 +55,7 @@ type LeaveRequest struct {
 	ParentName     string  `json:"parentName"`
 	ParentNameEn   string  `json:"parentNameEn"`
 	LeaveType      string  `json:"leaveType"`
+	DurationSlot   string  `json:"durationSlot"`
 	StartDate      string  `json:"startDate"`
 	EndDate        string  `json:"endDate"`
 	Reason         string  `json:"reason"`
@@ -235,7 +236,7 @@ SELECT lr.id, lr.school_id, lr.class_id,
        gc.class_name, gc.class_name_en,
        lr.student_id, s.display_name, s.display_name_en,
        lr.parent_id, p.display_name, p.display_name_en,
-       lr.leave_type, lr.start_date, lr.end_date, lr.reason,
+       lr.leave_type, COALESCE(lr.duration_slot, 'full_day'), lr.start_date, lr.end_date, lr.reason,
        lr.attachment_key, lr.attachment_name, lr.status,
        lr.reviewer_id, rv.display_name, rv.display_name_en,
        lr.review_note, lr.reviewed_at, lr.created_at, lr.updated_at
@@ -257,7 +258,7 @@ func scanLeaveRequest(row pgx.Row) (*LeaveRequest, error) {
 		&lr.ClassName, &lr.ClassNameEn,
 		&lr.StudentID, &lr.StudentName, &lr.StudentNameEn,
 		&lr.ParentID, &lr.ParentName, &lr.ParentNameEn,
-		&lr.LeaveType, &lr.StartDate, &lr.EndDate, &lr.Reason,
+		&lr.LeaveType, &lr.DurationSlot, &lr.StartDate, &lr.EndDate, &lr.Reason,
 		&lr.AttachmentKey, &lr.AttachmentName, &lr.Status,
 		&lr.ReviewerID, &lr.ReviewerName, &lr.ReviewerNameEn,
 		&lr.ReviewNote, &reviewedAt, &createdAt, &updatedAt,
@@ -511,23 +512,62 @@ func (r *AttendanceRepository) FindStudentFallbackClass(ctx context.Context, stu
 	return &c, nil
 }
 
+type ActiveLeaveWindow struct {
+	ID           string
+	StartDate    string
+	EndDate      string
+	DurationSlot string
+	Status       string
+}
+
+func (r *AttendanceRepository) ListActiveStudentLeaveRequests(ctx context.Context, studentID string) ([]ActiveLeaveWindow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, start_date, end_date, COALESCE(duration_slot, 'full_day'), status
+		 FROM leave_requests
+		 WHERE student_id = $1 AND status IN ('pending', 'approved')
+		 ORDER BY start_date ASC`,
+		studentID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	list := make([]ActiveLeaveWindow, 0)
+	for rows.Next() {
+		var w ActiveLeaveWindow
+		if err := rows.Scan(&w.ID, &w.StartDate, &w.EndDate, &w.DurationSlot, &w.Status); err != nil {
+			return nil, err
+		}
+		list = append(list, w)
+	}
+	return list, rows.Err()
+}
+
 func (r *AttendanceRepository) CreateLeaveRequest(
 	ctx context.Context,
-	id, schoolID, classID, studentID, parentID, leaveType, startDate, endDate, reason string,
+	id, schoolID, classID, studentID, parentID, leaveType, durationSlot, startDate, endDate, reason string,
 	attachmentKey, attachmentName *string,
 	now time.Time,
 ) (*LeaveRequest, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	if durationSlot == "" {
+		durationSlot = "full_day"
+	}
 	_, err := r.pool.Exec(
 		ctx,
 		`INSERT INTO leave_requests (
-			id, school_id, class_id, student_id, parent_id, leave_type,
+			id, school_id, class_id, student_id, parent_id, leave_type, duration_slot,
 			start_date, end_date, reason, attachment_key, attachment_name,
 			status, reviewer_id, review_note, reviewed_at, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', NULL, '', NULL, $12, $13)`,
-		id, schoolID, classID, studentID, parentID, leaveType,
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', NULL, '', NULL, $13, $14)`,
+		id, schoolID, classID, studentID, parentID, leaveType, durationSlot,
 		startDate, endDate, reason, attachmentKey, attachmentName,
 		now.UTC(), now.UTC(),
 	)

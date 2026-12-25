@@ -61,6 +61,7 @@ interface AppShellProps {
   onOpenAIModal: () => void;
   onOpenChangePassword?: () => void;
   unreadMessageCount?: number;
+  unreadAttendanceCount?: number;
   unreadNotificationCount?: number;
   onUnreadNotificationCountChange?: (count: number) => void;
   onNavigateNotification?: (
@@ -95,6 +96,7 @@ export function AppShell({
   onOpenAIModal,
   onOpenChangePassword,
   unreadMessageCount = 0,
+  unreadAttendanceCount = 0,
   unreadNotificationCount = 0,
   onUnreadNotificationCountChange,
   onNavigateNotification,
@@ -274,7 +276,12 @@ export function AppShell({
             { id: "overview", label: t.nav.parent.overview, icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
             { id: "textbooks", label: t.nav.parent.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
             { id: "weekly-reports", label: t.nav.parent.weeklyReports, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
-            { id: "attendance", label: t.nav.parent.attendanceNotices, icon: <Calendar className="h-4 w-4 shrink-0" /> },
+            {
+              id: "attendance",
+              label: t.nav.parent.attendanceNotices,
+              icon: <Calendar className="h-4 w-4 shrink-0" />,
+              badgeCount: unreadAttendanceCount > 0 ? unreadAttendanceCount : undefined,
+            },
             {
               id: "communication",
               label: t.nav.parent.communication,
@@ -680,6 +687,7 @@ export function AppShell({
             <NotificationCenterPopover
               role={role}
               unreadCount={unreadNotificationCount}
+              linkedChildren={dashboard?.linkedChildren}
               onUnreadCountChange={(count) => onUnreadNotificationCountChange?.(count)}
               onNavigate={handleNotificationNavigate}
             />

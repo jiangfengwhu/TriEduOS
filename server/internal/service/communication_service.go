@@ -227,6 +227,16 @@ func (s *CommunicationService) dispatchAnnouncementNotifications(
 	if runes := []rune(snippet); len(runes) > 140 {
 		snippet = string(runes[:140])
 	}
+	snippetEn := ann.BodyEn
+	if strings.TrimSpace(snippetEn) == "" {
+		snippetEn = snippet
+	} else if runes := []rune(snippetEn); len(runes) > 140 {
+		snippetEn = string(runes[:140])
+	}
+	titleEn := ann.TitleEn
+	if strings.TrimSpace(titleEn) == "" {
+		titleEn = ann.TitleZh
+	}
 	notifs := make([]repository.NotificationInput, 0)
 	annID := ann.ID
 
@@ -249,7 +259,8 @@ func (s *CommunicationService) dispatchAnnouncementNotifications(
 				notifs = append(notifs, repository.NotificationInput{
 					SchoolID: author.SchoolID, UserID: sid, Role: "student",
 					Category: "announcement", Severity: severity,
-					Title: "新公告：" + ann.TitleZh, Body: snippet,
+					Title: "新公告：" + ann.TitleZh, TitleEn: "New Announcement: " + titleEn,
+					Body: snippet, BodyEn: snippetEn,
 					TargetView: "overview", TargetEntityID: &annID,
 				})
 			}
@@ -273,7 +284,7 @@ func (s *CommunicationService) dispatchAnnouncementNotifications(
 				}
 				pRows.Close()
 				notifs = append(notifs, BuildClassAnnouncementParentNotifications(
-					author.SchoolID, annID, ann.TitleZh, snippet, severity, pairs,
+					author.SchoolID, annID, ann.TitleZh, titleEn, snippet, snippetEn, severity, pairs,
 				)...)
 			}
 		}
@@ -304,7 +315,8 @@ func (s *CommunicationService) dispatchAnnouncementNotifications(
 					notifs = append(notifs, repository.NotificationInput{
 						SchoolID: author.SchoolID, UserID: uid, Role: role,
 						Category: "announcement", Severity: severity,
-						Title: "学校公告：" + ann.TitleZh, Body: snippet,
+						Title: "学校公告：" + ann.TitleZh, TitleEn: "School Announcement: " + titleEn,
+						Body: snippet, BodyEn: snippetEn,
 						TargetView: tv, TargetEntityID: &annID,
 					})
 				}
@@ -455,13 +467,52 @@ func (s *CommunicationService) GetAnnouncementReceipts(ctx context.Context, user
 	return s.repo.GetAnnouncementReceipts(ctx, rec)
 }
 
-func (s *CommunicationService) RemindUnreadParents(ctx context.Context, user *auth.AuthUser, annID string, parentIDs []string) (map[string]any, error) {
+// ResolveRemindTargets determines the target parent IDs and whether this is a bulk-all remind.
+// When explicitTargets is true, it NEVER falls back to bulk-all even if parentIDs is empty or
+// contains only invalid/already-read parent IDs.
+func ResolveRemindTargets(
+	unacknowledged []repository.AnnouncementReceiptItem,
+	parentIDs []string,
+	explicitTargets bool,
+) (targetIDs []string, isBulkAll bool) {
+	unreadMap := make(map[string]struct{}, len(unacknowledged))
+	for _, u := range unacknowledged {
+		unreadMap[u.ParentID] = struct{}{}
+	}
+
+	if explicitTargets {
+		seen := make(map[string]struct{}, len(parentIDs))
+		targetIDs = make([]string, 0, len(parentIDs))
+		for _, raw := range parentIDs {
+			pid := strings.TrimSpace(raw)
+			if pid == "" {
+				continue
+			}
+			if _, dup := seen[pid]; dup {
+				continue
+			}
+			if _, ok := unreadMap[pid]; ok {
+				seen[pid] = struct{}{}
+				targetIDs = append(targetIDs, pid)
+			}
+		}
+		return targetIDs, false
+	}
+
+	targetIDs = make([]string, 0, len(unacknowledged))
+	for _, u := range unacknowledged {
+		targetIDs = append(targetIDs, u.ParentID)
+	}
+	return targetIDs, true
+}
+
+func (s *CommunicationService) RemindUnreadParents(ctx context.Context, user *auth.AuthUser, annID string, parentIDs []string, explicitTargets bool) (map[string]any, error) {
 	rec, err := s.ensureCanManageAnnouncement(ctx, user, annID)
 	if err != nil {
 		return nil, err
 	}
 	const cooldown = 5 * time.Minute
-	isBulkAll := len(parentIDs) == 0
+	isBulkAll := !explicitTargets
 	if isBulkAll && rec.LastRemindedAt != nil {
 		elapsed := time.Since(*rec.LastRemindedAt)
 		if elapsed >= 0 && elapsed < cooldown {
@@ -479,23 +530,8 @@ func (s *CommunicationService) RemindUnreadParents(ctx context.Context, user *au
 	if err != nil {
 		return nil, err
 	}
-	unreadMap := make(map[string]repository.AnnouncementReceiptItem, len(receipts.Unacknowledged))
-	for _, u := range receipts.Unacknowledged {
-		unreadMap[u.ParentID] = u
-	}
 
-	targetIDs := make([]string, 0)
-	if len(parentIDs) > 0 {
-		for _, pid := range parentIDs {
-			if _, ok := unreadMap[pid]; ok {
-				targetIDs = append(targetIDs, pid)
-			}
-		}
-	} else {
-		for _, u := range receipts.Unacknowledged {
-			targetIDs = append(targetIDs, u.ParentID)
-		}
-	}
+	targetIDs, isBulkAll := ResolveRemindTargets(receipts.Unacknowledged, parentIDs, explicitTargets)
 
 	if len(targetIDs) == 0 {
 		lastStr := repository.FormatISO(time.Now().UTC())
@@ -516,13 +552,37 @@ func (s *CommunicationService) RemindUnreadParents(ctx context.Context, user *au
 		snippet = string(runes[:80])
 		ellipsis = "..."
 	}
+	titleEn := rec.TitleEn
+	if strings.TrimSpace(titleEn) == "" {
+		titleEn = rec.TitleZh
+	}
 	subject := fmt.Sprintf("[公告催读] %s", rec.TitleZh)
-	body := fmt.Sprintf("您好，请查收并确认已读班级/校园公告《%s》：%s%s / Reminder to read announcement: \"%s\".", rec.TitleZh, snippet, ellipsis, rec.TitleEn)
+	body := fmt.Sprintf("您好，请查收并确认已读班级/校园公告《%s》：%s%s / Reminder to read announcement: \"%s\".", rec.TitleZh, snippet, ellipsis, titleEn)
 
 	remindedAt, err := s.repo.InsertRemindMessages(ctx, user.SchoolID, rec.ClassID, user.ID, annID, targetIDs, subject, body, isBulkAll)
 	if err != nil {
 		return nil, err
 	}
+
+	notifs := make([]repository.NotificationInput, 0, len(targetIDs))
+	annIDCopy := annID
+	for _, pid := range targetIDs {
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       user.SchoolID,
+			UserID:         pid,
+			Role:           "parent",
+			Category:       "announcement",
+			Severity:       "info",
+			Title:          "公告催读提醒：" + rec.TitleZh,
+			TitleEn:        "Announcement Reminder: " + titleEn,
+			Body:           fmt.Sprintf("请查收并确认已读公告《%s》：%s%s", rec.TitleZh, snippet, ellipsis),
+			BodyEn:         fmt.Sprintf("Please review and acknowledge the announcement \"%s\".", titleEn),
+			TargetView:     "attendance",
+			TargetEntityID: &annIDCopy,
+		})
+	}
+	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+
 	return map[string]any{
 		"announcementId":    annID,
 		"remindedCount":     len(targetIDs),
@@ -633,9 +693,6 @@ func (s *CommunicationService) SendParentThreadMessage(
 		return repository.HomeSchoolThreadMessage{}, apierror.BadRequest("VALIDATION_ERROR", "Message body or attachment is required")
 	}
 	subject := strings.TrimSpace(in.Subject)
-	if subject == "" {
-		subject = "家校沟通"
-	}
 	cid := matchedClassID
 	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
 		cid = strings.TrimSpace(*in.ClassID)
@@ -647,14 +704,21 @@ func (s *CommunicationService) SendParentThreadMessage(
 	}
 
 	notifBody := body
+	notifBodyEn := body
 	if notifBody == "" && in.AttachmentName != nil {
 		notifBody = "[附件] " + *in.AttachmentName
+		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	}
+	senderNameEn := parent.DisplayNameEn
+	if strings.TrimSpace(senderNameEn) == "" {
+		senderNameEn = parent.DisplayName
 	}
 	msgID := msg.ID
 	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
 		SchoolID: parent.SchoolID, UserID: teacherID, Role: "teacher",
 		Category: "message", Severity: "info",
-		Title: "新家校私信：" + parent.DisplayName, Body: notifBody,
+		Title: "新家校私信：" + parent.DisplayName, TitleEn: "New Parent Message: " + senderNameEn,
+		Body: notifBody, BodyEn: notifBodyEn,
 		TargetView: "messages", TargetEntityID: &msgID,
 	}})
 	return msg, nil
@@ -714,9 +778,6 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 		return repository.HomeSchoolThreadMessage{}, apierror.BadRequest("VALIDATION_ERROR", "Message body or attachment is required")
 	}
 	subject := strings.TrimSpace(in.Subject)
-	if subject == "" {
-		subject = "家校沟通"
-	}
 	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
 		cid = strings.TrimSpace(*in.ClassID)
 	}
@@ -731,14 +792,21 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 	}
 
 	notifBody := body
+	notifBodyEn := body
 	if notifBody == "" && in.AttachmentName != nil {
 		notifBody = "[附件] " + *in.AttachmentName
+		notifBodyEn = "[Attachment] " + *in.AttachmentName
+	}
+	teacherNameEn := teacher.DisplayNameEn
+	if strings.TrimSpace(teacherNameEn) == "" {
+		teacherNameEn = teacher.DisplayName
 	}
 	msgID := msg.ID
 	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
 		SchoolID: teacher.SchoolID, UserID: parentID, Role: "parent",
 		Category: "message", Severity: "info",
-		Title: "教师私信：" + teacher.DisplayName, Body: notifBody,
+		Title: "教师私信：" + teacher.DisplayName, TitleEn: "Teacher Message: " + teacherNameEn,
+		Body: notifBody, BodyEn: notifBodyEn,
 		TargetView: "communication", TargetEntityID: &msgID, ChildStudentID: &sid,
 	}})
 	return msg, nil
@@ -1021,6 +1089,37 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		}
 		mRows.Close()
 	}
+	// Populate up to 10 recent unmastered/reviewing weak items per subject
+	const maxWeakItemsPerSubject = 10
+	wRows, err := pool.Query(
+		ctx,
+		`SELECT id, subject, knowledge_point, mastery_status, error_reason
+		 FROM student_mistakes
+		 WHERE student_user_id = $1 AND mastery_status IN ('unmastered', 'reviewing')
+		 ORDER BY updated_at DESC, created_at DESC`,
+		studentID,
+	)
+	if err == nil {
+		for wRows.Next() {
+			var wid, wsubj, wkp, wstatus, wreason string
+			if wRows.Scan(&wid, &wsubj, &wkp, &wstatus, &wreason) == nil {
+				sb, ok := subjMap[wsubj]
+				if !ok {
+					sb = &subjBreakdown{Subject: wsubj, WeakItems: make([]map[string]any, 0)}
+					subjMap[wsubj] = sb
+				}
+				if len(sb.WeakItems) < maxWeakItemsPerSubject {
+					sb.WeakItems = append(sb.WeakItems, map[string]any{
+						"id":             wid,
+						"knowledgePoint": wkp,
+						"masteryStatus":  wstatus,
+						"errorReason":    wreason,
+					})
+				}
+			}
+		}
+		wRows.Close()
+	}
 	bySubject := make([]*subjBreakdown, 0, len(subjMap))
 	for _, sb := range subjMap {
 		bySubject = append(bySubject, sb)
@@ -1032,8 +1131,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		masteryRate = (mastered * 100) / mistakesTotal
 	}
 
-	// Announcements
-	announcements, _ := s.repo.ListAnnouncements(ctx, parent, "")
+	// Announcements filtered strictly by current child's enrolled classIDs + school-wide (class_id IS NULL)
+	announcements, _ := s.repo.ListAnnouncementsForClasses(ctx, parent, classIDs)
 	if announcements == nil {
 		announcements = make([]repository.AnnouncementItem, 0)
 	}

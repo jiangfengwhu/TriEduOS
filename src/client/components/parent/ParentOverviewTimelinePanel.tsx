@@ -185,7 +185,7 @@ export function ParentOverviewTimelinePanel({
     const body =
       locale === "en"
         ? `Hello teacher, I noticed an update for ${childName}: ${title} (${detail}). Could you please share how we can best support at home?`
-        : `老师您好，我关注到${childName}的动态「${title}」（${detail}），想了解一下孩子在学校的具体情况以及我们在家需要如何配合督促。`;
+        : `老师您好，我关注到${childName}的动态「${title}」（${detail}），想了解一下孩子在学校的适应与状态，看看我们在家可以如何温和陪伴和配合支持。`;
     onContactTeacher({
       classId: event.classId,
       subject,

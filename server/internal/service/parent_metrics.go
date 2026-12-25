@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
@@ -96,9 +97,15 @@ type ParentStudentPair struct {
 // BuildClassAnnouncementParentNotifications creates deduplicated parent notifications for a class
 // announcement, always targeting the valid "attendance" view with an explicit ChildStudentID.
 func BuildClassAnnouncementParentNotifications(
-	schoolID, annID, titleZh, snippet, severity string,
+	schoolID, annID, titleZh, titleEn, snippetZh, snippetEn, severity string,
 	pairs []ParentStudentPair,
 ) []repository.NotificationInput {
+	if strings.TrimSpace(titleEn) == "" {
+		titleEn = titleZh
+	}
+	if strings.TrimSpace(snippetEn) == "" {
+		snippetEn = snippetZh
+	}
 	notifs := make([]repository.NotificationInput, 0, len(pairs))
 	seen := make(map[string]struct{}, len(pairs))
 	for _, p := range pairs {
@@ -118,7 +125,9 @@ func BuildClassAnnouncementParentNotifications(
 			Category:       "announcement",
 			Severity:       severity,
 			Title:          "班级公告：" + titleZh,
-			Body:           snippet,
+			TitleEn:        "Class Announcement: " + titleEn,
+			Body:           snippetZh,
+			BodyEn:         snippetEn,
 			TargetView:     "attendance",
 			TargetEntityID: &annCopy,
 			ChildStudentID: &sidCopy,
@@ -138,8 +147,24 @@ func BuildParentLeaveTeacherNotifications(
 		return nil
 	}
 	typeLabel := "事假"
+	typeLabelEn := "Personal Leave"
 	if lr.LeaveType == "sick" {
 		typeLabel = "病假"
+		typeLabelEn = "Sick Leave"
+	}
+	slotLabel := ""
+	slotLabelEn := ""
+	switch lr.DurationSlot {
+	case "morning":
+		slotLabel = "·上午"
+		slotLabelEn = " (Morning)"
+	case "afternoon":
+		slotLabel = "·下午"
+		slotLabelEn = " (Afternoon)"
+	}
+	studentNameEn := lr.StudentNameEn
+	if strings.TrimSpace(studentNameEn) == "" {
+		studentNameEn = lr.StudentName
 	}
 	reasonPreview := lr.Reason
 	if runes := []rune(reasonPreview); len(runes) > 100 {
@@ -163,8 +188,10 @@ func BuildParentLeaveTeacherNotifications(
 			Category:       "attendance",
 			Severity:       "info",
 			Title:          fmt.Sprintf("新请假申请：%s", lr.StudentName),
-			Body:           fmt.Sprintf("%s 至 %s（%s）：%s", lr.StartDate, lr.EndDate, typeLabel, reasonPreview),
-			TargetView:     "attendance",
+			TitleEn:        fmt.Sprintf("New Leave Request: %s", studentNameEn),
+			Body:           fmt.Sprintf("%s 至 %s（%s%s）：%s", lr.StartDate, lr.EndDate, typeLabel, slotLabel, reasonPreview),
+			BodyEn:         fmt.Sprintf("%s to %s (%s%s): %s", lr.StartDate, lr.EndDate, typeLabelEn, slotLabelEn, reasonPreview),
+			TargetView:     "classes:attendance",
 			TargetEntityID: &lrID,
 		})
 	}

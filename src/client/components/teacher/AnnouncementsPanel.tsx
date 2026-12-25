@@ -677,7 +677,7 @@ export function AnnouncementsPanel({
               <div className="p-5">
                 <CardListSkeleton count={3} />
               </div>
-            ) : !receiptsData || receiptsData.targetParentCount === 0 ? (
+            ) : !receiptsData || (receiptsData.targetParentCount ?? receiptsData.totalParents ?? 0) === 0 ? (
               <p className="py-12 text-center text-sm text-slate-500">
                 {t.teacher.annReceiptsNoTargetParents}
               </p>

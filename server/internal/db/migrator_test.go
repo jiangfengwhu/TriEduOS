@@ -26,7 +26,7 @@ var forbiddenSQLitePatterns = []struct {
 }
 
 // TestMigrationsStaticValidation runs without PostgreSQL and verifies:
-// 1. All 27 migrations (0001..0027) exist in both server/migrations/ and embed.FS in exact sequential order.
+// 1. All 28 migrations (0001..0028) exist in both server/migrations/ and embed.FS in exact sequential order.
 // 2. No SQLite-specific dialect syntax remains in any PostgreSQL 16 migration file.
 func TestMigrationsStaticValidation(t *testing.T) {
 	diskDir := filepath.Join("..", "..", "migrations")
@@ -40,8 +40,8 @@ func TestMigrationsStaticValidation(t *testing.T) {
 		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	if len(diskFiles) != 27 {
-		t.Fatalf("expected exactly 27 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
+	if len(diskFiles) != 28 {
+		t.Fatalf("expected exactly 28 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
 	if len(embedFiles) != len(diskFiles) {
 		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
