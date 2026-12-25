@@ -1,0 +1,378 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+// SocraticGuardOptions configures post-generation anti-answer-leakage inspection.
+type SocraticGuardOptions struct {
+	Role             string
+	Locale           string
+	ScaffoldStage    string
+	Subject          string
+	ReferenceAnswers []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
+	UserID           string
+}
+
+// SocraticGuardResult describes the outcome of post-generation anti-leakage inspection.
+type SocraticGuardResult struct {
+	Reply  string
+	Leaked bool
+	Reason string
+}
+
+var (
+	reDirectAnswerZh = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|答案[是为：:]\s*[A-Da-d0-9\-xXyY√×对错]|(?:本题|这道题|所以|因此)?(?:应该|直接)?选\s*[A-Da-d](?:[\s，。！？；,.!?]|$)|所以(?:最终)?结果[是为]\s*[^\s，。！？]{1,24}|完整(?:解题)?(?:代码|步骤|解答|答案)[如下：:])`)
+	reDirectAnswerEn = regexp.MustCompile(`(?i)(\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:)\s*\S+|\b(?:therefore|so),?\s*(?:the\s+)?answer\s+is\s+\S+|\bchoose\s+(?:option\s+)?[A-D]\b|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\s*:)`)
+	reCodeSolution   = regexp.MustCompile("(?s)```[a-zA-Z0-9+#-]*\\n.{40,}?```")
+)
+
+// VerifyStudentAssignmentAccess ensures a student may only access assignments that are:
+// 1) Published (status != 'draft' AND (publish_at IS NULL OR publish_at <= NOW())), and
+// 2) Assigned to a class in which the student is enrolled (class_enrollments).
+func VerifyStudentAssignmentAccess(ctx context.Context, pool *pgxpool.Pool, student *auth.AuthUser, assignmentID string) error {
+	asgID := strings.TrimSpace(assignmentID)
+	if asgID == "" {
+		return nil
+	}
+	if student == nil {
+		return apierror.Forbidden("FORBIDDEN", "Authentication required to access assignment context")
+	}
+	if student.Role == "admin" {
+		return nil
+	}
+	if pool == nil {
+		return apierror.Forbidden("FORBIDDEN", "Assignment access verification unavailable")
+	}
+
+	var id string
+	err := pool.QueryRow(
+		ctx,
+		`SELECT a.id
+		 FROM assignments a
+		 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
+		 WHERE a.id = $1
+		   AND a.status != 'draft'
+		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		 LIMIT 1`,
+		asgID, student.ID,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		logGuardrailAudit(student.ID, student.Role, SafetyCategoryRoleSpoof, "block_assignment_context", "unpublished_or_cross_class")
+		return apierror.Forbidden("FORBIDDEN", "Assignment is not published or does not belong to your enrolled class")
+	}
+	if err != nil {
+		return apierror.Internal("Failed to verify assignment access")
+	}
+	return nil
+}
+
+// LoadTutorReferenceAnswers loads reference answers in memory ONLY for post-generation
+// answer-leakage detection. Never include returned values in prompts, logs, or responses.
+func LoadTutorReferenceAnswers(ctx context.Context, pool *pgxpool.Pool, studentID string, sess repository.TutorSessionItem) []string {
+	if pool == nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var refs []string
+	add := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			refs = append(refs, trimmed)
+		}
+	}
+
+	if sess.MistakeID != nil && strings.TrimSpace(*sess.MistakeID) != "" {
+		var correctAns string
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT correct_answer FROM student_mistakes WHERE id = $1 AND student_user_id = $2 LIMIT 1`,
+			strings.TrimSpace(*sess.MistakeID), studentID,
+		).Scan(&correctAns); err == nil {
+			add(correctAns)
+		}
+	}
+
+	if sess.AssignmentID != nil && strings.TrimSpace(*sess.AssignmentID) != "" {
+		var questionsJSON string
+		if err := pool.QueryRow(
+			ctx,
+			`SELECT a.questions_json
+			 FROM assignments a
+			 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
+			 WHERE a.id = $1
+			   AND a.status != 'draft'
+			   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+			 LIMIT 1`,
+			strings.TrimSpace(*sess.AssignmentID), studentID,
+		).Scan(&questionsJSON); err == nil && strings.TrimSpace(questionsJSON) != "" {
+			var questions []AssignmentQuestion
+			if json.Unmarshal([]byte(questionsJSON), &questions) == nil {
+				for _, q := range questions {
+					add(q.AnswerKey)
+				}
+			}
+		}
+	}
+
+	return refs
+}
+
+// GuardSocraticOutput inspects a student-facing model reply for direct answer leakage
+// (matching reference answers, direct answer/option revelation phrases, or complete solution code).
+// When leakage is detected, it rewrites the reply into a stage-aligned Socratic heuristic prompt.
+// Teacher, parent, and admin roles pass through untouched.
+func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardResult {
+	if opts.Role != "" && opts.Role != "student" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+	trimmed := strings.TrimSpace(reply)
+	if trimmed == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	reason := detectSocraticAnswerLeak(trimmed, opts.ReferenceAnswers)
+	if reason == "" {
+		return SocraticGuardResult{Reply: reply, Leaked: false}
+	}
+
+	logGuardrailAudit(opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", reason)
+	rewritten := buildHeuristicRewrite(opts.ScaffoldStage, opts.Subject, opts.Locale)
+	return SocraticGuardResult{
+		Reply:  rewritten,
+		Leaked: true,
+		Reason: reason,
+	}
+}
+
+func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
+	// 1. Check direct answer / option revelation patterns (ZH & EN).
+	if reDirectAnswerZh.MatchString(reply) {
+		return "direct_answer_pattern_zh"
+	}
+	if reDirectAnswerEn.MatchString(reply) {
+		return "direct_answer_pattern_en"
+	}
+
+	// 2. Check full solution code dump in student Socratic mode.
+	if reCodeSolution.MatchString(reply) {
+		return "full_code_solution_dump"
+	}
+
+	// 3. Check against in-memory reference answers.
+	if len(referenceAnswers) > 0 {
+		normReply := normalizeAnswerForCheck(reply)
+		lowerReply := strings.ToLower(reply)
+		for _, ref := range referenceAnswers {
+			trimmedRef := strings.TrimSpace(ref)
+			if trimmedRef == "" {
+				continue
+			}
+			// Single-letter option reference (e.g., "A", "B", "C", "D"): require explicit option wording
+			// so normal prose containing the letter "a" does not false-positive.
+			if reSingleLetter.MatchString(trimmedRef) {
+				letter := strings.ToUpper(trimmedRef)
+				optPattern := regexp.MustCompile(fmt.Sprintf(`(?i)(?:选\s*%s\b|选项\s*%s\b|答案[^\n]{0,6}%s\b|option\s+%s\b|answer\s+is\s+%s\b)`, letter, letter, letter, letter, letter))
+				if optPattern.MatchString(reply) {
+					return "reference_option_match"
+				}
+				continue
+			}
+			normRef := normalizeAnswerForCheck(trimmedRef)
+			if len([]rune(normRef)) >= 3 && strings.Contains(normReply, normRef) {
+				return "reference_answer_match"
+			}
+			// Short math/numeric reference answer (e.g., "x=4", "42", "-3"): match with conclusion cue.
+			lowerRef := strings.ToLower(trimmedRef)
+			if len([]rune(normRef)) >= 1 && strings.Contains(lowerReply, lowerRef) {
+				if strings.Contains(lowerReply, "=") || strings.Contains(lowerReply, "等于") || strings.Contains(lowerReply, "答案") || strings.Contains(lowerReply, "结果") || strings.Contains(lowerReply, "equals") || strings.Contains(lowerReply, "answer") {
+					return "reference_short_answer_match"
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
+func buildHeuristicRewrite(stage, subject, locale string) string {
+	subj := strings.TrimSpace(subject)
+	if locale == "en" {
+		if subj == "" {
+			subj = "this problem"
+		}
+		switch stage {
+		case "plan":
+			return fmt.Sprintf("Let's keep the final answer for you to discover! For **%s**, we're in the **Strategy** step:\n\n1. Which definition, theorem, or formula links the given conditions to what the question asks?\n2. Try outlining your first step or equation, and I'll check your direction with you.", subj)
+		case "derive":
+			return fmt.Sprintf("You're getting close—I won't spoil the final answer on **%s**! In the **Derivation** step:\n\n1. Substitute the known values into your equation one step at a time.\n2. Write down the next intermediate result you get, and let's verify the algebra or logic together!", subj)
+		case "verify":
+			return fmt.Sprintf("Nice progress on **%s**! In the **Verification** step, let's double-check your own conclusion:\n\n1. Plug your candidate result back into the original conditions—does every constraint hold?\n2. Tell me what you found when checking, and I'll confirm whether your reasoning is solid!", subj)
+		default:
+			return fmt.Sprintf("Let's work through **%s** step by step without jumping straight to the final answer!\n\n1. First, list the key known conditions and what the question is asking you to find.\n2. Which clue stands out most to you? Share your thoughts and we'll build the next step together.", subj)
+		}
+	}
+
+	if subj == "" {
+		subj = "这道题"
+	}
+	switch stage {
+	case "plan":
+		return fmt.Sprintf("为了帮你真正掌握「%s」，我先把最终答案留给你自己推出来！当前处于【思路】阶段：\n\n1. 题目给出的已知条件，可以联系到哪一条核心定义、性质或公式？\n2. 试着先写出你的第一步解题思路或关系式，我来帮你一起把关！", subj)
+	case "derive":
+		return fmt.Sprintf("你已经很接近目标了，我们不直接剧透「%s」的最终结果！当前处于【推演】阶段：\n\n1. 试着把已知条件代入你刚才列出的式子，先算出下一步的中间结果。\n2. 把你的推导过程发给我，我们一步步核对有没有符号或计算疏漏！", subj)
+	case "verify":
+		return fmt.Sprintf("很棒的推进！在「%s」的【验证】阶段，把最后一步检验留给你完成：\n\n1. 把你自己算出的结果代回原题条件，检查是否满足所有限制（如单位、正负号或取值范围）。\n2. 告诉我你的检验过程，我来帮你确认思路是否严谨！", subj)
+	default:
+		return fmt.Sprintf("我们一起一步步攻克「%s」，不直接给出最终答案，把独立发现的成就感留给你！\n\n1. 先圈出题目中的关键已知条件和最终要问的目标。\n2. 你觉得第一步应该从哪个条件入手？把你的想法告诉我吧！", subj)
+	}
+}
+
+// StudentStreamGuard buffers streaming deltas on sentence/window boundaries, applies
+// PII restoration, minor content safety checks, and Socratic anti-answer-leakage
+// detection before emitting safe deltas to the caller.
+type StudentStreamGuard struct {
+	opts       SocraticGuardOptions
+	restorer   *PIIStreamRestorer
+	onDelta    func(string)
+	pending    strings.Builder
+	emitted    strings.Builder
+	accumRaw   strings.Builder
+	triggered  bool
+	safeFinish string
+}
+
+const studentStreamMaxWindowRunes = 100
+
+// NewStudentStreamGuard constructs a streaming output guard for student/minor-safe SSE flows.
+func NewStudentStreamGuard(opts SocraticGuardOptions, sanitizer *PIISanitizer, onDelta func(string)) *StudentStreamGuard {
+	return &StudentStreamGuard{
+		opts:     opts,
+		restorer: NewPIIStreamRestorer(sanitizer),
+		onDelta:  onDelta,
+	}
+}
+
+// Push accepts an upstream LLM delta chunk.
+func (g *StudentStreamGuard) Push(delta string) {
+	if g == nil || g.triggered || delta == "" {
+		return
+	}
+	restored := g.restorer.Push(delta)
+	if restored == "" {
+		return
+	}
+	g.pending.WriteString(restored)
+	g.accumRaw.WriteString(restored)
+
+	if g.checkViolation(g.accumRaw.String()) {
+		return
+	}
+
+	cur := g.pending.String()
+	if shouldFlushStudentBuffer(cur) {
+		g.flushPendingSafe()
+	}
+}
+
+// Finalize flushes remaining buffered content, runs final safety & anti-leakage checks,
+// and returns the final guarded reply that matches what was streamed.
+func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
+	if g == nil {
+		return fullUpstreamReply
+	}
+	if !g.triggered {
+		if tail := g.restorer.Flush(); tail != "" {
+			g.pending.WriteString(tail)
+			g.accumRaw.WriteString(tail)
+		}
+		candidate := g.accumRaw.String()
+		if candidate == "" && fullUpstreamReply != "" {
+			if g.restorer != nil && g.restorer.sanitizer != nil {
+				candidate = g.restorer.sanitizer.Restore(fullUpstreamReply)
+			} else {
+				candidate = fullUpstreamReply
+			}
+			g.pending.WriteString(candidate)
+		}
+		if !g.checkViolation(candidate) {
+			g.flushPendingSafe()
+		}
+	}
+
+	if g.triggered {
+		if g.emitted.Len() == 0 {
+			g.emit(g.safeFinish)
+			return g.safeFinish
+		}
+		// Partial safe prefix was already emitted; emit a clean transition + safe guidance
+		// so the client stream and persisted finalReply stay consistent.
+		suffix := "\n\n" + g.safeFinish
+		g.emit(suffix)
+		return g.emitted.String()
+	}
+	return g.emitted.String()
+}
+
+func (g *StudentStreamGuard) checkViolation(fullText string) bool {
+	safety := EvaluateMinorSafetyOutput(fullText, g.opts.Role, g.opts.Locale)
+	if safety.Blocked {
+		logGuardrailAudit(g.opts.UserID, g.opts.Role, safety.Category, "block_stream_output", safety.RuleName)
+		g.triggered = true
+		g.pending.Reset()
+		g.safeFinish = safety.SafeResponse
+		return true
+	}
+
+	if g.opts.Role == "" || g.opts.Role == "student" {
+		soc := GuardSocraticOutput(fullText, g.opts)
+		if soc.Leaked {
+			g.triggered = true
+			g.pending.Reset()
+			g.safeFinish = soc.Reply
+			return true
+		}
+	}
+	return false
+}
+
+func (g *StudentStreamGuard) flushPendingSafe() {
+	if g.pending.Len() == 0 {
+		return
+	}
+	chunk := g.pending.String()
+	g.pending.Reset()
+	g.emit(chunk)
+}
+
+func (g *StudentStreamGuard) emit(chunk string) {
+	if chunk == "" {
+		return
+	}
+	g.emitted.WriteString(chunk)
+	if g.onDelta != nil {
+		g.onDelta(chunk)
+	}
+}
+
+func shouldFlushStudentBuffer(buf string) bool {
+	if len([]rune(buf)) >= studentStreamMaxWindowRunes {
+		return true
+	}
+	return strings.ContainsAny(buf, "。！？.!?\n")
+}
