@@ -173,6 +173,7 @@ type ChatRequest struct {
 	Messages       []Message            `json:"messages"`
 	Tools          []ToolDefinition     `json:"tools,omitempty"`
 	ToolChoice     any                  `json:"toolChoice,omitempty"` // "auto" | "none" | "required" | map{"type":"function","name":"..."}
+	MaxTokens      int                  `json:"maxTokens,omitempty"`
 	MaxSteps       int                  `json:"maxSteps,omitempty"`
 	ToolLoopConfig *MultiStepConfig     `json:"toolLoopConfig,omitempty"`
 }
@@ -388,6 +389,27 @@ func buildProviderStatus(adapter ProviderAdapter, isDefault bool, configuredMsg,
 		Capabilities: adapter.Capabilities(),
 		Reason:       reason,
 	}
+}
+
+func applyCircuitStatus(status ProviderStatus, snap CircuitSnapshot) ProviderStatus {
+	if !status.Configured || status.ID == ProviderMock {
+		return status
+	}
+	switch snap.State {
+	case CircuitOpen:
+		status.Healthy = false
+		secs := int(math.Ceil(snap.RetryAfter.Seconds()))
+		if secs < 1 {
+			secs = 1
+		}
+		status.Reason = fmt.Sprintf("Circuit breaker open (%d consecutive failures; retry in %ds)", snap.ConsecutiveFailures, secs)
+	case CircuitHalfOpen:
+		status.Healthy = false
+		status.Reason = "Circuit breaker half-open (awaiting recovery probe)"
+	default:
+		status.Healthy = true
+	}
+	return status
 }
 
 // EmitTextInChunks splits text into rune-safe chunks and emits each via onDelta.

@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-var unsupportedStatusPattern = regexp.MustCompile(`\((400|404|422|501)\)`)
+var (
+	unsupportedStatusPattern    = regexp.MustCompile(`\((400|404|422|501)\)`)
+	nonProtocolStatusPattern    = regexp.MustCompile(`\((401|403|429|500|502|503|504)\)`)
+)
 
 // ReactParseResult is the normalized output parsed from a ReAct JSON model response.
 type ReactParseResult struct {
@@ -23,13 +26,18 @@ func IsToolProtocolUnsupportedError(err error) bool {
 		return false
 	}
 	lower := strings.ToLower(err.Error())
+	if nonProtocolStatusPattern.MatchString(lower) {
+		return false
+	}
 
 	hasUnsupportedStatus := unsupportedStatusPattern.MatchString(lower)
 	mentionsToolProtocol := strings.Contains(lower, "tool_choice") ||
 		strings.Contains(lower, "tools") ||
 		strings.Contains(lower, "function calling") ||
 		strings.Contains(lower, "tool calling") ||
-		strings.Contains(lower, "functions")
+		strings.Contains(lower, "functions") ||
+		strings.Contains(lower, "functiondeclarations") ||
+		strings.Contains(lower, "toolconfig")
 	mentionsRejection := strings.Contains(lower, "not support") ||
 		strings.Contains(lower, "unsupported") ||
 		strings.Contains(lower, "unknown field") ||

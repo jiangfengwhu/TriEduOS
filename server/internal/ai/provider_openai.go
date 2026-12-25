@@ -144,6 +144,8 @@ type openAICompatParams struct {
 	Messages          []Message
 	Tools             []ToolDefinition
 	ToolChoice        any
+	MaxTokens         int
+	Retry             *RetryPolicy
 	ErrorLabel        string
 	EmptyReplyMessage string
 }
@@ -158,6 +160,9 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		"model":       p.Model,
 		"messages":    serializeOpenAIMessages(p.Messages),
 		"temperature": 0.4,
+	}
+	if p.MaxTokens > 0 {
+		bodyMap["max_tokens"] = p.MaxTokens
 	}
 	if len(p.Tools) > 0 {
 		bodyMap["tools"] = serializeOpenAITools(p.Tools)
@@ -200,6 +205,7 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		Secret:       p.APIKey,
 		ExtraSecrets: p.ExtraSecrets,
 		ErrorLabel:   p.ErrorLabel,
+		Retry:        p.Retry,
 	}, &parsed); err != nil {
 		return InvocationResult{}, err
 	}
@@ -258,6 +264,9 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		"temperature": 0.4,
 		"stream":      true,
 	}
+	if p.MaxTokens > 0 {
+		bodyMap["max_tokens"] = p.MaxTokens
+	}
 	var headers map[string]string
 	if p.APIKey != "" {
 		headers = map[string]string{"Authorization": "Bearer " + p.APIKey}
@@ -271,6 +280,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		Secret:       p.APIKey,
 		ExtraSecrets: p.ExtraSecrets,
 		ErrorLabel:   p.ErrorLabel,
+		Retry:        p.Retry,
 	})
 	if err != nil {
 		return InvocationResult{}, err
@@ -308,10 +318,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
+	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(data string) {
 		var chunk struct {
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
 					Content string `json:"content"`
 				} `json:"delta"`
 			} `json:"choices"`
@@ -329,11 +341,16 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			completionTokens = chunk.Usage.CompletionTokens
 			totalTokens = chunk.Usage.TotalTokens
 		}
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			delta := chunk.Choices[0].Delta.Content
-			sb.WriteString(delta)
-			if onDelta != nil {
-				onDelta(delta)
+		if len(chunk.Choices) > 0 {
+			if chunk.Choices[0].FinishReason != "" {
+				finishReason = mapOpenAIFinishReason(chunk.Choices[0].FinishReason, false)
+			}
+			if chunk.Choices[0].Delta.Content != "" {
+				delta := chunk.Choices[0].Delta.Content
+				sb.WriteString(delta)
+				if onDelta != nil {
+					onDelta(delta)
+				}
 			}
 		}
 	})
@@ -345,7 +362,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	if reply == "" {
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
-	return buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, nil, "stop"), nil
+	return buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, nil, finishReason), nil
 }
 
 // OpenAIProvider implements ProviderAdapter for OpenAI's Chat Completions API.
@@ -354,6 +371,7 @@ type OpenAIProvider struct {
 	baseURL      string
 	defaultModel string
 	client       *http.Client
+	retryPolicy  *RetryPolicy
 }
 
 func NewOpenAIProvider(cfg config.AIConfig, client *http.Client) *OpenAIProvider {
@@ -433,6 +451,8 @@ func (p *OpenAIProvider) resolveParams(req ChatRequest) (openAICompatParams, err
 		Messages:          req.Messages,
 		Tools:             req.Tools,
 		ToolChoice:        req.ToolChoice,
+		MaxTokens:         req.MaxTokens,
+		Retry:             p.retryPolicy,
 		ErrorLabel:        "OpenAI API error",
 		EmptyReplyMessage: "OpenAI returned an empty completion",
 	}, nil
@@ -460,6 +480,7 @@ type CustomOpenAIProvider struct {
 	baseURL      string
 	defaultModel string
 	client       *http.Client
+	retryPolicy  *RetryPolicy
 }
 
 func NewCustomOpenAIProvider(cfg config.AIConfig, client *http.Client) *CustomOpenAIProvider {
@@ -538,6 +559,8 @@ func (p *CustomOpenAIProvider) resolveParams(req ChatRequest) (openAICompatParam
 		Messages:          req.Messages,
 		Tools:             req.Tools,
 		ToolChoice:        req.ToolChoice,
+		MaxTokens:         req.MaxTokens,
+		Retry:             p.retryPolicy,
 		ErrorLabel:        "Custom LLM API error",
 		EmptyReplyMessage: "Custom LLM returned an empty completion",
 	}, nil
