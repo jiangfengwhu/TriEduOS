@@ -191,6 +191,8 @@ func (s *CommunicationService) CreateAnnouncement(ctx context.Context, user *aut
 			return repository.AnnouncementItem{}, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 		}
 		classID = &cid
+	} else if user.Role != "admin" {
+		return repository.AnnouncementItem{}, apierror.Forbidden("FORBIDDEN", "Only school admins can publish school-wide announcements")
 	}
 
 	created, err := s.repo.CreateAnnouncement(
@@ -820,21 +822,171 @@ type DirectMessageInput struct {
 }
 
 func (s *CommunicationService) SendDirectMessage(ctx context.Context, sender *auth.AuthUser, in DirectMessageInput) (repository.HomeSchoolThreadMessage, error) {
+	if sender == nil {
+		return repository.HomeSchoolThreadMessage{}, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
 	subject := strings.TrimSpace(in.Subject)
 	body := strings.TrimSpace(in.Body)
 	if subject == "" || body == "" {
 		return repository.HomeSchoolThreadMessage{}, apierror.BadRequest("VALIDATION_ERROR", "Subject and body are required")
 	}
-	if sender.Role == "parent" && in.StudentID != nil && *in.StudentID != "" {
-		if err := s.ensureParentLinked(ctx, sender, *in.StudentID); err != nil {
-			return repository.HomeSchoolThreadMessage{}, err
-		}
-	}
 	recipientID := strings.TrimSpace(in.RecipientID)
 	if recipientID == "" {
 		return repository.HomeSchoolThreadMessage{}, apierror.BadRequest("VALIDATION_ERROR", "recipientId is required")
 	}
-	return s.repo.InsertMessage(ctx, sender, nil, in.StudentID, recipientID, subject, body, nil, nil, nil, nil)
+	var studentIDPtr *string
+	if in.StudentID != nil && strings.TrimSpace(*in.StudentID) != "" {
+		sid := strings.TrimSpace(*in.StudentID)
+		studentIDPtr = &sid
+	}
+	if sender.Role == "parent" && studentIDPtr != nil {
+		if err := s.ensureParentLinked(ctx, sender, *studentIDPtr); err != nil {
+			return repository.HomeSchoolThreadMessage{}, err
+		}
+	}
+
+	recipient, err := s.authRepo.FindActiveUserByID(ctx, recipientID)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, apierror.Internal("Failed to verify message recipient")
+	}
+	if recipient == nil || recipient.SchoolID != sender.SchoolID {
+		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "Not authorized to message this user")
+	}
+
+	allowed, err := s.canSendDirectMessage(ctx, sender, recipient, studentIDPtr)
+	if err != nil {
+		return repository.HomeSchoolThreadMessage{}, err
+	}
+	if !allowed {
+		return repository.HomeSchoolThreadMessage{}, apierror.Forbidden("FORBIDDEN", "Not authorized to message this user")
+	}
+
+	return s.repo.InsertMessage(ctx, sender, nil, studentIDPtr, recipientID, subject, body, nil, nil, nil, nil)
+}
+
+func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, schoolID, teacherID, studentID string) (bool, error) {
+	pool := s.repo.Pool()
+	if err := repository.RequirePool(pool); err != nil {
+		return false, err
+	}
+	var found int
+	err := pool.QueryRow(
+		ctx,
+		`SELECT 1
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
+		 WHERE ce.student_user_id = $1
+		   AND gc.school_id = $3
+		   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
+		 LIMIT 1`,
+		studentID, teacherID, schoolID,
+	).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, apierror.Internal("Failed to verify teaching relationship")
+	}
+	return true, nil
+}
+
+func (s *CommunicationService) isTeacherOfParentInSchool(ctx context.Context, schoolID, teacherID, parentID string, studentID *string) (bool, error) {
+	pool := s.repo.Pool()
+	if err := repository.RequirePool(pool); err != nil {
+		return false, err
+	}
+	var (
+		found int
+		err   error
+	)
+	if studentID != nil && *studentID != "" {
+		err = pool.QueryRow(
+			ctx,
+			`SELECT 1
+			 FROM parent_student_links psl
+			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
+			 WHERE psl.parent_user_id = $1
+			   AND psl.student_user_id = $4
+			   AND gc.school_id = $3
+			   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
+			 LIMIT 1`,
+			parentID, teacherID, schoolID, *studentID,
+		).Scan(&found)
+	} else {
+		err = pool.QueryRow(
+			ctx,
+			`SELECT 1
+			 FROM parent_student_links psl
+			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
+			 WHERE psl.parent_user_id = $1
+			   AND gc.school_id = $3
+			   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
+			 LIMIT 1`,
+			parentID, teacherID, schoolID,
+		).Scan(&found)
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, apierror.Internal("Failed to verify home-school relationship")
+	}
+	return true, nil
+}
+
+func (s *CommunicationService) canSendDirectMessage(
+	ctx context.Context,
+	sender *auth.AuthUser,
+	recipient *auth.AuthUser,
+	studentID *string,
+) (bool, error) {
+	if sender == nil || recipient == nil || sender.SchoolID == "" || sender.SchoolID != recipient.SchoolID {
+		return false, nil
+	}
+	// Same-school admin can message any same-school user, and any same-school user can message a same-school admin.
+	if sender.Role == "admin" || recipient.Role == "admin" {
+		return true, nil
+	}
+
+	switch sender.Role {
+	case "teacher":
+		switch recipient.Role {
+		case "teacher":
+			return true, nil
+		case "student":
+			if studentID != nil && *studentID != recipient.ID {
+				return false, nil
+			}
+			return s.isTeacherOfStudentInSchool(ctx, sender.SchoolID, sender.ID, recipient.ID)
+		case "parent":
+			return s.isTeacherOfParentInSchool(ctx, sender.SchoolID, sender.ID, recipient.ID, studentID)
+		default:
+			return false, nil
+		}
+
+	case "student":
+		if recipient.Role != "teacher" {
+			return false, nil
+		}
+		if studentID != nil && *studentID != sender.ID {
+			return false, nil
+		}
+		return s.isTeacherOfStudentInSchool(ctx, sender.SchoolID, recipient.ID, sender.ID)
+
+	case "parent":
+		if recipient.Role != "teacher" {
+			return false, nil
+		}
+		return s.isTeacherOfParentInSchool(ctx, sender.SchoolID, recipient.ID, sender.ID, studentID)
+
+	default:
+		return false, nil
+	}
 }
 
 func (s *CommunicationService) RecallMessage(ctx context.Context, user *auth.AuthUser, messageID string) (map[string]any, error) {

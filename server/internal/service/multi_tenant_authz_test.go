@@ -1,0 +1,575 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+func assertAPIErrorStatus(t *testing.T, err error, wantStatus int, label string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: expected error with status %d, got nil", label, wantStatus)
+	}
+	var apiErr *apierror.AppError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("%s: expected *apierror.AppError with status %d, got %T (%v)", label, wantStatus, err, err)
+	}
+	if apiErr.Status != wantStatus {
+		t.Fatalf("%s: expected HTTP status %d, got %d (code=%s, msg=%s)", label, wantStatus, apiErr.Status, apiErr.Code, apiErr.Message)
+	}
+}
+
+func TestValidateDocumentR2Key(t *testing.T) {
+	cases := []struct {
+		name     string
+		schoolID string
+		key      string
+		want     bool
+	}{
+		{"valid 4-segment textbook-docs", "sch_a", "schools/sch_a/textbook-docs/unit1.pdf", true},
+		{"valid 5-segment textbook-docs", "sch_a", "schools/sch_a/textbook-docs/usr_1/unit1.pdf", true},
+		{"valid 5-segment lesson-materials", "sch_a", "schools/sch_a/lesson-materials/cls_1/slides.pdf", true},
+		{"cross-school rejected", "sch_a", "schools/sch_b/textbook-docs/unit1.pdf", false},
+		{"path traversal rejected", "sch_a", "schools/sch_a/textbook-docs/../sch_b/unit1.pdf", false},
+		{"dot segment rejected", "sch_a", "schools/sch_a/textbook-docs/./unit1.pdf", false},
+		{"backslash rejected", "sch_a", `schools/sch_a/textbook-docs\unit1.pdf`, false},
+		{"leading slash rejected", "sch_a", "/schools/sch_a/textbook-docs/unit1.pdf", false},
+		{"empty segment rejected", "sch_a", "schools/sch_a/textbook-docs//unit1.pdf", false},
+		{"colon rejected", "sch_a", "schools/sch_a/textbook-docs/c:unit1.pdf", false},
+		{"disallowed category messages", "sch_a", "schools/sch_a/messages/usr_1/att.pdf", false},
+		{"disallowed category homework", "sch_a", "schools/sch_a/homework/usr_1/sub.pdf", false},
+		{"legacy unprefixed key rejected", "sch_a", "textbook-docs/unit1.pdf", false},
+		{"empty schoolID rejected", "", "schools/sch_a/textbook-docs/unit1.pdf", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validateDocumentR2Key(tc.schoolID, tc.key); got != tc.want {
+				t.Fatalf("validateDocumentR2Key(%q, %q) = %v, want %v", tc.schoolID, tc.key, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMultiTenantAndRoleAuthzGuards(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL 16 multi-tenant authz integration tests")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, testDSN)
+	if err != nil {
+		t.Fatalf("connect test db: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	// Unique suffix per run to keep test isolated and repeatable
+	sfx := auth.NewID("mt", 6)
+	schoolA := "sch_a_" + sfx
+	schoolB := "sch_b_" + sfx
+	classA1 := "cls_a1_" + sfx
+	classA2 := "cls_a2_" + sfx
+	classB1 := "cls_b1_" + sfx
+	courseB1 := "crs_b1_" + sfx
+	asgB1 := "asg_b1_" + sfx
+	subB1 := "sub_b1_" + sfx
+	msgB1 := "msg_b1_" + sfx
+	slotB1 := "tt_b1_" + sfx
+
+	adminA := &auth.AuthUser{ID: "usr_adma_" + sfx, SchoolID: schoolA, Role: "admin", DisplayName: "Admin A", DisplayNameEn: "Admin A", Email: "adma_" + sfx + "@test.edu"}
+	adminB := &auth.AuthUser{ID: "usr_admb_" + sfx, SchoolID: schoolB, Role: "admin", DisplayName: "Admin B", DisplayNameEn: "Admin B", Email: "admb_" + sfx + "@test.edu"}
+	teacherA1 := &auth.AuthUser{ID: "usr_ta1_" + sfx, SchoolID: schoolA, Role: "teacher", DisplayName: "Teacher A1", DisplayNameEn: "Teacher A1", Email: "ta1_" + sfx + "@test.edu"}
+	teacherA2 := &auth.AuthUser{ID: "usr_ta2_" + sfx, SchoolID: schoolA, Role: "teacher", DisplayName: "Teacher A2", DisplayNameEn: "Teacher A2", Email: "ta2_" + sfx + "@test.edu"}
+	teacherB1 := &auth.AuthUser{ID: "usr_tb1_" + sfx, SchoolID: schoolB, Role: "teacher", DisplayName: "Teacher B1", DisplayNameEn: "Teacher B1", Email: "tb1_" + sfx + "@test.edu"}
+	studentA1 := &auth.AuthUser{ID: "usr_sa1_" + sfx, SchoolID: schoolA, Role: "student", DisplayName: "Student A1", DisplayNameEn: "Student A1", Email: "sa1_" + sfx + "@test.edu"}
+	studentA2 := &auth.AuthUser{ID: "usr_sa2_" + sfx, SchoolID: schoolA, Role: "student", DisplayName: "Student A2", DisplayNameEn: "Student A2", Email: "sa2_" + sfx + "@test.edu"}
+	studentB1 := &auth.AuthUser{ID: "usr_sb1_" + sfx, SchoolID: schoolB, Role: "student", DisplayName: "Student B1", DisplayNameEn: "Student B1", Email: "sb1_" + sfx + "@test.edu"}
+	parentA1 := &auth.AuthUser{ID: "usr_pa1_" + sfx, SchoolID: schoolA, Role: "parent", DisplayName: "Parent A1", DisplayNameEn: "Parent A1", Email: "pa1_" + sfx + "@test.edu"}
+	parentUnbound := &auth.AuthUser{ID: "usr_pub_" + sfx, SchoolID: schoolA, Role: "parent", DisplayName: "Parent Unbound", DisplayNameEn: "Parent Unbound", Email: "pub_" + sfx + "@test.edu"}
+	parentB1 := &auth.AuthUser{ID: "usr_pb1_" + sfx, SchoolID: schoolB, Role: "parent", DisplayName: "Parent B1", DisplayNameEn: "Parent B1", Email: "pb1_" + sfx + "@test.edu"}
+	orphanUser := &auth.AuthUser{ID: "usr_orph_" + sfx, SchoolID: "sch_missing_" + sfx, Role: "student", DisplayName: "Orphan Student", DisplayNameEn: "Orphan Student", Email: "orph_" + sfx + "@test.edu"}
+
+	// Seed two schools, users, classes, enrollments, parent links, timetable slot, submission, message, textbook bindings
+	mustExec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("exec %q: %v", sql, err)
+		}
+	}
+
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, '学校A', 'School A', $2), ($3, '学校B', 'School B', $4)`,
+		schoolA, "SCH-A-"+sfx, schoolB, "SCH-B-"+sfx)
+
+	for _, u := range []*auth.AuthUser{adminA, adminB, teacherA1, teacherA2, teacherB1, studentA1, studentA2, studentB1, parentA1, parentUnbound, parentB1} {
+		mustExec(`INSERT INTO users (id, school_id, email, display_name, display_name_en, role, status) VALUES ($1, $2, $3, $4, $5, $6, 'active')`,
+			u.ID, u.SchoolID, u.Email, u.DisplayName, u.DisplayNameEn, u.Role)
+	}
+
+	mustExec(`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id)
+		VALUES ($1, $2, 'middle', 8, 'A校八(1)班', 'School A 8(1)', 'math', '2025-2026', $3),
+		       ($4, $2, 'middle', 8, 'A校八(2)班', 'School A 8(2)', 'math', '2025-2026', $5),
+		       ($6, $7, 'middle', 8, 'B校八(1)班', 'School B 8(1)', 'math', '2025-2026', $8)`,
+		classA1, schoolA, teacherA1.ID, classA2, teacherA2.ID, classB1, schoolB, teacherB1.ID)
+
+	mustExec(`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $9)`,
+		"enr_a1_"+sfx, classA1, studentA1.ID,
+		"enr_a2_"+sfx, classA2, studentA2.ID,
+		"enr_b1_"+sfx, classB1, studentB1.ID)
+
+	mustExec(`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship) VALUES ($1, $2, $3, 'mother'), ($4, $5, $6, 'father')`,
+		"psl_a1_"+sfx, parentA1.ID, studentA1.ID,
+		"psl_b1_"+sfx, parentB1.ID, studentB1.ID)
+
+	// School B timetable slot
+	mustExec(`INSERT INTO class_timetable_slots (id, school_id, class_id, teacher_user_id, day_of_week, period_label, start_time, end_time, subject, room, note)
+		VALUES ($1, $2, $3, $4, 'Mon', '第1节', '08:00', '08:45', '数学', 'B101', '')`,
+		slotB1, schoolB, classB1, teacherB1.ID)
+
+	// School B course, assignment, submission
+	mustExec(`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage)
+		VALUES ($1, $2, $3, $4, $5, '数学', 'Math', 'middle')`,
+		courseB1, schoolB, classB1, teacherB1.ID, "MATH-B-"+sfx)
+	mustExec(`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en, assignment_type, due_at, max_score, status)
+		VALUES ($1, $2, $3, $4, 'B校作业', 'School B HW', '描述', 'Desc', 'homework', NOW() + INTERVAL '1 day', 100, 'published')`,
+		asgB1, courseB1, classB1, teacherB1.ID)
+	mustExec(`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, submitted_at)
+		VALUES ($1, $2, $3, 'x = 2', 'submitted', NOW())`,
+		subB1, asgB1, studentB1.ID)
+
+	// School B home-school message
+	mustExec(`INSERT INTO home_school_messages (id, school_id, class_id, student_user_id, sender_user_id, recipient_user_id, subject, body)
+		VALUES ($1, $2, $3, $4, $5, $6, 'B校私信', 'Hello from School B')`,
+		msgB1, schoolB, classB1, studentB1.ID, parentB1.ID, teacherB1.ID)
+
+	// Pick an existing seeded textbook ID for binding tests
+	var textbookID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM textbooks LIMIT 1`).Scan(&textbookID); err != nil {
+		t.Fatalf("select seeded textbook: %v", err)
+	}
+	mustExec(`INSERT INTO class_textbooks (id, school_id, class_id, subject_code, subject_zh, textbook_id, bound_by_user_id, note)
+		VALUES ($1, $2, $3, 'math', '数学', $4, $5, 'A1绑定'),
+		       ($6, $2, $7, 'math', '数学', $4, $8, 'A2绑定'),
+		       ($9, $10, $11, 'math', '数学', $4, $12, 'B1绑定')`,
+		"ctb_a1_"+sfx, schoolA, classA1, textbookID, teacherA1.ID,
+		"ctb_a2_"+sfx, classA2, teacherA2.ID,
+		"ctb_b1_"+sfx, schoolB, classB1, teacherB1.ID)
+
+	// Build repositories & services
+	classRepo := repository.NewClassRepository(pool)
+	ttRepo := repository.NewTimetableRepository(pool)
+	storageAuthRepo := repository.NewStorageAuthRepository(pool)
+	aiRepo := repository.NewAIRepository(pool)
+	asgRepo := repository.NewAssignmentRepository(pool)
+	commRepo := repository.NewCommunicationRepository(pool)
+	authRepo := repository.NewAuthRepository(pool)
+	tbRepo := repository.NewTextbookRepository(pool)
+
+	localStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("new local store: %v", err)
+	}
+	ttSvc := NewTimetableService(ttRepo, classRepo)
+	storageSvc := NewStorageService(localStore, storageAuthRepo, classRepo)
+	aiReg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
+	asgSvc := NewAssignmentService(asgRepo, classRepo, commRepo, localStore)
+	tbSvc := NewTextbookService(tbRepo, classRepo, localStore)
+	aiSvc := NewAIService(aiReg, aiRepo, classRepo, repository.NewMistakeRepository(pool), tbSvc)
+	commSvc := NewCommunicationService(commRepo, classRepo, authRepo)
+
+	// -------------------------------------------------------------------------
+	// 1. Admin cross-school isolation (class_repo, timetable, storage, AI, workspace)
+	// -------------------------------------------------------------------------
+	t.Run("AdminCrossSchoolIsolation", func(t *testing.T) {
+		if ok, err := classRepo.IsTeacherOfClass(ctx, adminA, classB1); err != nil || ok {
+			t.Fatalf("IsTeacherOfClass(adminA, classB1) = (%v, %v), want (false, nil)", ok, err)
+		}
+		if ok, err := classRepo.IsTeacherOfClass(ctx, adminA, classA1); err != nil || !ok {
+			t.Fatalf("IsTeacherOfClass(adminA, classA1) = (%v, %v), want (true, nil)", ok, err)
+		}
+		if ok, err := classRepo.IsTeacherOfStudent(ctx, adminA, studentB1.ID); err != nil || ok {
+			t.Fatalf("IsTeacherOfStudent(adminA, studentB1) = (%v, %v), want (false, nil)", ok, err)
+		}
+		if ok, err := classRepo.IsTeacherOfStudent(ctx, adminA, studentA1.ID); err != nil || !ok {
+			t.Fatalf("IsTeacherOfStudent(adminA, studentA1) = (%v, %v), want (true, nil)", ok, err)
+		}
+		if ok, err := classRepo.CanReadClass(ctx, adminA, classB1); err != nil || ok {
+			t.Fatalf("CanReadClass(adminA, classB1) = (%v, %v), want (false, nil)", ok, err)
+		}
+		if ok, err := classRepo.CanReadClass(ctx, adminA, classA1); err != nil || !ok {
+			t.Fatalf("CanReadClass(adminA, classA1) = (%v, %v), want (true, nil)", ok, err)
+		}
+
+		// Timetable cross-school blocked for adminA
+		_, err := ttSvc.ListClassTimetable(ctx, adminA, classB1)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA ListClassTimetable(classB1)")
+
+		_, err = ttSvc.CreateTimetableSlot(ctx, adminA, classB1, CreateTimetableSlotInput{
+			DayOfWeek: "Tue", StartTime: "09:00", EndTime: "09:45", Subject: "物理",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA CreateTimetableSlot(classB1)")
+
+		newSubj := "化学"
+		_, err = ttSvc.UpdateTimetableSlot(ctx, adminA, slotB1, UpdateTimetableSlotInput{Subject: &newSubj})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA UpdateTimetableSlot(slotB1)")
+
+		err = ttSvc.DeleteTimetableSlot(ctx, adminA, slotB1)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA DeleteTimetableSlot(slotB1)")
+
+		_, err = ttSvc.BulkSaveTimetableSlots(ctx, adminA, TimetableBulkSaveInput{
+			ReplaceClassIDs: []string{classA1, classB1},
+			Slots: []BulkTimetableSlotItem{
+				{ClassID: classB1, DayOfWeek: "Wed", StartTime: "10:00", EndTime: "10:45", Subject: "数学"},
+			},
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA BulkSaveTimetableSlots(classB1)")
+
+		// Same-school adminA succeeds on classA1
+		if _, err := ttSvc.CreateTimetableSlot(ctx, adminA, classA1, CreateTimetableSlotInput{
+			DayOfWeek: "Mon", StartTime: "08:00", EndTime: "08:45", Subject: "数学",
+		}); err != nil {
+			t.Fatalf("adminA CreateTimetableSlot(classA1) unexpected err: %v", err)
+		}
+
+		// Storage download cross-school blocked for adminA, same-school allowed for adminB
+		objB, err := localStore.Upload(ctx, storage.UploadInput{
+			SchoolID:    schoolB,
+			Category:    storage.CategoryTextbookDocs,
+			ScopeID:     teacherB1.ID,
+			Filename:    "b_doc.txt",
+			ContentType: "text/plain",
+			Body:        []byte("school B secret"),
+		})
+		if err != nil {
+			t.Fatalf("upload school B object: %v", err)
+		}
+		_, err = storageSvc.Download(ctx, adminA, objB.Key, "")
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA Download(schoolB object)")
+		dlRes, err := storageSvc.Download(ctx, adminB, objB.Key, "")
+		if err != nil {
+			t.Fatalf("adminB Download(schoolB object) unexpected err: %v", err)
+		}
+		_ = dlRes.Body.Close()
+
+		// AI grading, lesson plan, and message translation cross-school blocked for adminA
+		_, err = aiSvc.GenerateLessonPlan(ctx, adminA, ai.GenerateLessonPlanInput{
+			ClassID: classB1, Subject: "数学", Topic: "一次函数",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA GenerateLessonPlan(classB1)")
+
+		_, err = aiSvc.GenerateSubmissionAIGrade(ctx, adminA, subB1, ai.RequestProviderConfig{Provider: "mock"})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA GenerateSubmissionAIGrade(subB1)")
+		if _, err := aiSvc.GenerateSubmissionAIGrade(ctx, adminB, subB1, ai.RequestProviderConfig{Provider: "mock"}); err != nil {
+			t.Fatalf("adminB GenerateSubmissionAIGrade(subB1) unexpected err: %v", err)
+		}
+
+		_, err = aiSvc.TranslateMessage(ctx, adminA, msgB1, TranslateMessageInput{
+			RequestProviderConfig: ai.RequestProviderConfig{Provider: "mock"},
+			TargetLocale:          "zh-CN",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA TranslateMessage(msgB1)")
+		if _, err := aiSvc.TranslateMessage(ctx, adminB, msgB1, TranslateMessageInput{
+			RequestProviderConfig: ai.RequestProviderConfig{Provider: "mock"},
+			TargetLocale:          "zh-CN",
+		}); err != nil {
+			t.Fatalf("adminB TranslateMessage(msgB1) unexpected err: %v", err)
+		}
+
+		// Workspace dashboard missing school does NOT fall back to another school
+		_, err = asgSvc.GetWorkspaceDashboard(ctx, orphanUser, "student", "")
+		assertAPIErrorStatus(t, err, http.StatusNotFound, "orphanUser GetWorkspaceDashboard")
+
+		dashA, err := asgSvc.GetWorkspaceDashboard(ctx, studentA1, "student", "")
+		if err != nil {
+			t.Fatalf("studentA1 GetWorkspaceDashboard unexpected err: %v", err)
+		}
+		if dashA.School.ID != schoolA || dashA.School.Name != "学校A" {
+			t.Fatalf("studentA1 dashboard school = %+v, want schoolA", dashA.School)
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// 2. BYOD document isolation, conflict ownership & textbook bindings authz
+	// -------------------------------------------------------------------------
+	t.Run("BYODDocumentsAndTextbookBindingsAuthz", func(t *testing.T) {
+		// Cross-school / traversal / unauthorized classId rejected
+		_, err := tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
+			R2Key:    "schools/" + schoolB + "/textbook-docs/evil.pdf",
+			Filename: "evil.pdf",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 cross-school r2Key")
+
+		_, err = tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
+			R2Key:    "schools/" + schoolA + "/textbook-docs/../" + schoolB + "/evil.pdf",
+			Filename: "evil.pdf",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 path traversal r2Key")
+
+		_, err = tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
+			R2Key:    "schools/" + schoolA + "/textbook-docs/a2.pdf",
+			Filename: "a2.pdf",
+			ClassID:  &classA2,
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 unauthorized classA2")
+
+		// TeacherA1 registers class-scoped textbook doc with 2 chunks
+		keyClassA1 := "schools/" + schoolA + "/textbook-docs/class_a1_" + sfx + ".pdf"
+		docRes, err := tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
+			R2Key:      keyClassA1,
+			Filename:   "class_a1.pdf",
+			SourceType: "textbook",
+			ClassID:    &classA1,
+			PreparsedChunks: []PreparsedChunkInput{
+				{PageNumber: 1, Heading: "P1", Content: "Original chunk 1"},
+				{PageNumber: 2, Heading: "P2", Content: "Original chunk 2"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("teacherA1 RegisterAndParseDocument failed: %v", err)
+		}
+		docA1 := docRes["document"].(*repository.TextbookDocumentItem)
+
+		// TeacherA2 (same school, different uploader) tries to overwrite -> 403 and chunks preserved
+		_, err = tbSvc.RegisterAndParseDocument(ctx, teacherA2, ParseDocumentInput{
+			R2Key:    keyClassA1,
+			Filename: "hijacked.pdf",
+			PreparsedChunks: []PreparsedChunkInput{
+				{PageNumber: 1, Heading: "H", Content: "Hijacked"},
+			},
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA2 overwrite teacherA1 doc")
+
+		// Verify original 2 chunks are still intact
+		var chunkCount int
+		if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM textbook_document_chunks WHERE document_id = $1`, docA1.ID).Scan(&chunkCount); err != nil {
+			t.Fatalf("count chunks: %v", err)
+		}
+		if chunkCount != 2 {
+			t.Fatalf("expected 2 intact chunks after rejected overwrite, got %d", chunkCount)
+		}
+
+		// Same-school adminA can overwrite
+		if _, err := tbSvc.RegisterAndParseDocument(ctx, adminA, ParseDocumentInput{
+			R2Key:    keyClassA1,
+			Filename: "admin_updated.pdf",
+			PreparsedChunks: []PreparsedChunkInput{
+				{PageNumber: 1, Heading: "P1", Content: "Admin updated chunk 1"},
+				{PageNumber: 2, Heading: "P2", Content: "Admin updated chunk 2"},
+			},
+		}); err != nil {
+			t.Fatalf("adminA overwrite same-school doc unexpected err: %v", err)
+		}
+
+		// Teacher-only courseware (no classId)
+		keyCourseware := "schools/" + schoolA + "/lesson-materials/" + teacherA1.ID + "/cw_" + sfx + ".pdf"
+		cwRes, err := tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
+			R2Key:      keyCourseware,
+			Filename:   "teacher_only_cw.pdf",
+			SourceType: "courseware",
+			PreparsedChunks: []PreparsedChunkInput{
+				{PageNumber: 1, Heading: "CW", Content: "Teacher only slides"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("teacherA1 register courseware failed: %v", err)
+		}
+		cwDoc := cwRes["document"].(*repository.TextbookDocumentItem)
+
+		// StudentA1 cannot view/annotate teacher-only courseware, nor see it in ListDocuments
+		_, err = tbSvc.GetDocumentDetail(ctx, studentA1, cwDoc.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA1 GetDocumentDetail(teacher courseware)")
+		_, err = tbSvc.CreateAnnotation(ctx, studentA1, cwDoc.ID, CreateAnnotationInput{PageNumber: 1, NoteContent: "hi"})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA1 CreateAnnotation(teacher courseware)")
+
+		docsForStudentA1, err := tbSvc.ListDocuments(ctx, studentA1, "", "", "", []string{keyClassA1, keyCourseware})
+		if err != nil {
+			t.Fatalf("studentA1 ListDocuments failed: %v", err)
+		}
+		if len(docsForStudentA1) != 1 || docsForStudentA1[0].ID != docA1.ID {
+			t.Fatalf("studentA1 ListDocuments expected only docA1, got %+v", docsForStudentA1)
+		}
+
+		// StudentA2 (other class) cannot view/annotate classA1 doc
+		_, err = tbSvc.GetDocumentDetail(ctx, studentA2, docA1.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA2 GetDocumentDetail(classA1 doc)")
+		_, err = tbSvc.CreateAnnotation(ctx, studentA2, docA1.ID, CreateAnnotationInput{PageNumber: 1, NoteContent: "x"})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA2 CreateAnnotation(classA1 doc)")
+
+		// StudentA1 (enrolled in classA1) can view & annotate classA1 doc
+		if _, err := tbSvc.GetDocumentDetail(ctx, studentA1, docA1.ID); err != nil {
+			t.Fatalf("studentA1 GetDocumentDetail(classA1 doc) unexpected err: %v", err)
+		}
+		if _, err := tbSvc.CreateAnnotation(ctx, studentA1, docA1.ID, CreateAnnotationInput{PageNumber: 1, NoteContent: "good"}); err != nil {
+			t.Fatalf("studentA1 CreateAnnotation(classA1 doc) unexpected err: %v", err)
+		}
+
+		// ListBindings authorization
+		_, err = tbSvc.ListBindings(ctx, studentA2, "", studentA1.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA2 ListBindings(studentA1)")
+
+		_, err = tbSvc.ListBindings(ctx, teacherA2, "", studentA1.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA2 ListBindings(studentA1)")
+
+		_, err = tbSvc.ListBindings(ctx, parentUnbound, "", studentA1.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "parentUnbound ListBindings(studentA1)")
+
+		_, err = tbSvc.ListBindings(ctx, adminB, "", studentA1.ID)
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminB ListBindings(studentA1)")
+
+		// Unbound parent with no params gets empty list, NOT school-wide bindings
+		unboundBindings, err := tbSvc.ListBindings(ctx, parentUnbound, "", "")
+		if err != nil {
+			t.Fatalf("parentUnbound ListBindings() unexpected err: %v", err)
+		}
+		if len(unboundBindings) != 0 {
+			t.Fatalf("parentUnbound ListBindings() expected 0 bindings, got %d", len(unboundBindings))
+		}
+
+		// Bound parentA1 with no params gets ONLY classA1 bindings (not classA2)
+		parentA1Bindings, err := tbSvc.ListBindings(ctx, parentA1, "", "")
+		if err != nil {
+			t.Fatalf("parentA1 ListBindings() unexpected err: %v", err)
+		}
+		if len(parentA1Bindings) != 1 || parentA1Bindings[0].ClassID != classA1 {
+			t.Fatalf("parentA1 ListBindings() expected only classA1 binding, got %+v", parentA1Bindings)
+		}
+
+		// Legitimate callers for studentA1
+		for _, caller := range []*auth.AuthUser{studentA1, parentA1, teacherA1, adminA} {
+			list, err := tbSvc.ListBindings(ctx, caller, "", studentA1.ID)
+			if err != nil {
+				t.Fatalf("%s ListBindings(studentA1) unexpected err: %v", caller.Role, err)
+			}
+			if len(list) != 1 || list[0].ClassID != classA1 {
+				t.Fatalf("%s ListBindings(studentA1) expected classA1 binding, got %+v", caller.Role, list)
+			}
+		}
+	})
+
+	// -------------------------------------------------------------------------
+	// 3. Direct message same-school/relationship checks & announcement broadcast guard
+	// -------------------------------------------------------------------------
+	t.Run("DirectMessagesAndAnnouncementsAuthz", func(t *testing.T) {
+		// Cross-school direct messages rejected
+		_, err := commSvc.SendDirectMessage(ctx, teacherA1, DirectMessageInput{
+			RecipientID: teacherB1.ID, Subject: "Hi", Body: "Cross school",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 -> teacherB1")
+
+		_, err = commSvc.SendDirectMessage(ctx, adminA, DirectMessageInput{
+			RecipientID: teacherB1.ID, Subject: "Hi", Body: "Admin cross school",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA -> teacherB1")
+
+		// Same-school unrelated roles rejected
+		_, err = commSvc.SendDirectMessage(ctx, studentA1, DirectMessageInput{
+			RecipientID: teacherA2.ID, Subject: "Hi", Body: "Not my teacher",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA1 -> unrelated teacherA2")
+
+		_, err = commSvc.SendDirectMessage(ctx, studentA1, DirectMessageInput{
+			RecipientID: studentA2.ID, Subject: "Hi", Body: "Student to student",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "studentA1 -> studentA2")
+
+		_, err = commSvc.SendDirectMessage(ctx, parentA1, DirectMessageInput{
+			RecipientID: teacherA2.ID, Subject: "Hi", Body: "Not child's teacher",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "parentA1 -> unrelated teacherA2")
+
+		_, err = commSvc.SendDirectMessage(ctx, parentUnbound, DirectMessageInput{
+			RecipientID: teacherA1.ID, Subject: "Hi", Body: "Unbound parent",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "parentUnbound -> teacherA1")
+
+		_, err = commSvc.SendDirectMessage(ctx, teacherA2, DirectMessageInput{
+			RecipientID: studentA1.ID, Subject: "Hi", Body: "Not my student",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA2 -> unrelated studentA1")
+
+		_, err = commSvc.SendDirectMessage(ctx, teacherA2, DirectMessageInput{
+			RecipientID: parentA1.ID, Subject: "Hi", Body: "Not my student's parent",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA2 -> unrelated parentA1")
+
+		// Legitimate same-school direct messages succeed
+		validMsgs := []struct {
+			name      string
+			sender    *auth.AuthUser
+			recipient *auth.AuthUser
+			studentID *string
+		}{
+			{"adminA -> parentA1", adminA, parentA1, nil},
+			{"parentA1 -> adminA", parentA1, adminA, nil},
+			{"teacherA1 -> colleague teacherA2", teacherA1, teacherA2, nil},
+			{"teacherA1 -> studentA1", teacherA1, studentA1, &studentA1.ID},
+			{"teacherA1 -> parentA1", teacherA1, parentA1, &studentA1.ID},
+			{"studentA1 -> teacherA1", studentA1, teacherA1, nil},
+			{"parentA1 -> teacherA1", parentA1, teacherA1, &studentA1.ID},
+		}
+		for _, tc := range validMsgs {
+			if _, err := commSvc.SendDirectMessage(ctx, tc.sender, DirectMessageInput{
+				RecipientID: tc.recipient.ID,
+				StudentID:   tc.studentID,
+				Subject:     "合法私信",
+				Body:        tc.name,
+			}); err != nil {
+				t.Fatalf("expected valid direct message %s to succeed, got err: %v", tc.name, err)
+			}
+		}
+
+		// Announcement broadcast guard
+		_, err = commSvc.CreateAnnouncement(ctx, teacherA1, CreateAnnouncementInput{
+			ClassID: nil, TitleZh: "全校公告", BodyZh: "普通教师越权广播",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 nil classId announcement")
+
+		emptyCID := "   "
+		_, err = commSvc.CreateAnnouncement(ctx, teacherA1, CreateAnnouncementInput{
+			ClassID: &emptyCID, TitleZh: "全校公告", BodyZh: "普通教师空字符串广播",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 empty classId announcement")
+
+		_, err = commSvc.CreateAnnouncement(ctx, teacherA1, CreateAnnouncementInput{
+			ClassID: &classA2, TitleZh: "他班公告", BodyZh: "越权班级",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 classA2 announcement")
+
+		_, err = commSvc.CreateAnnouncement(ctx, adminA, CreateAnnouncementInput{
+			ClassID: &classB1, TitleZh: "他校公告", BodyZh: "管理员跨校班级",
+		})
+		assertAPIErrorStatus(t, err, http.StatusForbidden, "adminA classB1 announcement")
+
+		// Legitimate announcements succeed
+		if _, err := commSvc.CreateAnnouncement(ctx, teacherA1, CreateAnnouncementInput{
+			ClassID: &classA1, TitleZh: "本班公告", BodyZh: "合法班级公告",
+		}); err != nil {
+			t.Fatalf("teacherA1 classA1 announcement unexpected err: %v", err)
+		}
+		if _, err := commSvc.CreateAnnouncement(ctx, adminA, CreateAnnouncementInput{
+			ClassID: nil, TitleZh: "本校全校公告", BodyZh: "合法管理员全校广播",
+		}); err != nil {
+			t.Fatalf("adminA school-wide announcement unexpected err: %v", err)
+		}
+	})
+}

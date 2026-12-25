@@ -73,6 +73,24 @@ func (r *ClassRepository) IsTeacherOfClass(ctx context.Context, user *auth.AuthU
 		return false, nil
 	}
 	if user.Role == "admin" {
+		if user.SchoolID == "" {
+			return false, nil
+		}
+		if err := RequirePool(r.pool); err != nil {
+			return false, err
+		}
+		var id string
+		err := r.pool.QueryRow(
+			ctx,
+			`SELECT id FROM grades_classes WHERE id = $1 AND school_id = $2 LIMIT 1`,
+			classID, user.SchoolID,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	if user.Role != "teacher" {
@@ -101,6 +119,24 @@ func (r *ClassRepository) IsTeacherOfStudent(ctx context.Context, user *auth.Aut
 		return false, nil
 	}
 	if user.Role == "admin" {
+		if user.SchoolID == "" {
+			return false, nil
+		}
+		if err := RequirePool(r.pool); err != nil {
+			return false, err
+		}
+		var id string
+		err := r.pool.QueryRow(
+			ctx,
+			`SELECT id FROM users WHERE id = $1 AND school_id = $2 AND role = 'student' LIMIT 1`,
+			studentID, user.SchoolID,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 		return true, nil
 	}
 	if user.Role != "teacher" {
@@ -133,7 +169,7 @@ func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser,
 		return false, nil
 	}
 	if user.Role == "admin" {
-		return true, nil
+		return r.IsTeacherOfClass(ctx, user, classID)
 	}
 	if user.Role == "teacher" {
 		return r.IsTeacherOfClass(ctx, user, classID)
@@ -145,8 +181,12 @@ func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser,
 		var id string
 		err := r.pool.QueryRow(
 			ctx,
-			`SELECT id FROM class_enrollments WHERE class_id = $1 AND student_user_id = $2 LIMIT 1`,
-			classID, user.ID,
+			`SELECT ce.id
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE ce.class_id = $1 AND ce.student_user_id = $2 AND gc.school_id = $3
+			 LIMIT 1`,
+			classID, user.ID, user.SchoolID,
 		).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -160,9 +200,10 @@ func (r *ClassRepository) CanReadClass(ctx context.Context, user *auth.AuthUser,
 			`SELECT ce.id
 			 FROM parent_student_links psl
 			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
-			 WHERE psl.parent_user_id = $1 AND ce.class_id = $2
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE psl.parent_user_id = $1 AND ce.class_id = $2 AND gc.school_id = $3
 			 LIMIT 1`,
-			user.ID, classID,
+			user.ID, classID, user.SchoolID,
 		).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil

@@ -3657,12 +3657,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 	}
 
 	// Phase 1: Concurrently fetch school metadata, current user profile, and role-scoped classes/children
-	school := WorkspaceSchool{
-		ID:     user.SchoolID,
-		Name:   "星辰实验学校（小初高十二年一贯制）",
-		NameEn: "Starlight Experimental K12 School",
-		Code:   "STARLIGHT-K12",
-	}
+	school := WorkspaceSchool{}
 	currentUser := WorkspaceCurrentUser{
 		ID:            user.ID,
 		DisplayName:   user.DisplayName,
@@ -3679,16 +3674,20 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 
 	// 1. School metadata
 	phase1.Go(func() error {
-		sVal := school
-		if err := pool.QueryRow(
+		if strings.TrimSpace(user.SchoolID) == "" {
+			return apierror.NotFound("SCHOOL_NOT_FOUND", "School not found")
+		}
+		var sVal WorkspaceSchool
+		err := pool.QueryRow(
 			phase1Ctx,
 			`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
 			user.SchoolID,
-		).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code); err != nil {
-			_ = pool.QueryRow(
-				phase1Ctx,
-				`SELECT id, name, name_en, code FROM schools LIMIT 1`,
-			).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code)
+		).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return apierror.NotFound("SCHOOL_NOT_FOUND", "School not found")
+			}
+			return apierror.Internal("Failed to load school metadata")
 		}
 		school = sVal
 		return nil
@@ -3804,7 +3803,9 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		})
 	}
 
-	_ = phase1.Wait()
+	if err := phase1.Wait(); err != nil {
+		return nil, err
+	}
 
 	if currentUser.ClassName == "" && len(classes) > 0 {
 		currentUser.ClassName = classes[0].ClassName

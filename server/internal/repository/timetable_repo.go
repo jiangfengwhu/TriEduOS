@@ -205,6 +205,38 @@ func (r *TimetableRepository) ListOwnedClassIDs(
 	return owned, rows.Err()
 }
 
+func (r *TimetableRepository) ListSchoolClassIDs(
+	ctx context.Context,
+	schoolID string,
+	classIDs []string,
+) ([]string, error) {
+	if len(classIDs) == 0 || schoolID == "" {
+		return make([]string, 0), nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id FROM grades_classes WHERE school_id = $1 AND id = ANY($2)`,
+		schoolID, classIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	matched := make([]string, 0, len(classIDs))
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		matched = append(matched, id)
+	}
+	return matched, rows.Err()
+}
+
 func (r *TimetableRepository) ListSlotsByIDs(
 	ctx context.Context,
 	schoolID string,
