@@ -67,7 +67,7 @@ function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
 }
 
 function TriEduOSAppInner() {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -493,6 +493,7 @@ function TriEduOSAppInner() {
       ) : dashboard ? (
         <ErrorBoundary
           key={`${role}-${authUser.id}`}
+          resetKeys={[locale, activeTab, role, authUser.id]}
           onReset={() => void loadWorkspace(role, selectedChildId)}
         >
           <Suspense fallback={<WorkspaceSkeleton />}>

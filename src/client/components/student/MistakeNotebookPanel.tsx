@@ -86,6 +86,8 @@ import { CardListSkeleton } from "../ui/Skeleton";
 interface MistakeNotebookPanelProps {
   assignments: StudentAssignmentDetail[];
   aiSettings: ClientAISettings;
+  initialViewMode?: "all" | "due";
+  onConsumeInitialViewMode?: () => void;
   onRefresh?: () => Promise<void>;
   onStartTutor: (opts: {
     subject?: string;
@@ -1158,6 +1160,8 @@ function isEditableFocusTarget(el: Element | null): boolean {
 export function MistakeNotebookPanel({
   assignments,
   aiSettings,
+  initialViewMode,
+  onConsumeInitialViewMode,
   onRefresh,
   onStartTutor,
 }: MistakeNotebookPanelProps) {
@@ -1168,7 +1172,14 @@ export function MistakeNotebookPanel({
   const [reviewStats, setReviewStats] = useState<MistakeReviewStats>(EMPTY_REVIEW_STATS);
   const [practiceSessions, setPracticeSessions] = useState<StudentPracticeSession[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<"all" | "due">("all");
+  const [viewMode, setViewMode] = useState<"all" | "due">(initialViewMode ?? "all");
+
+  useEffect(() => {
+    if (initialViewMode) {
+      setViewMode(initialViewMode);
+      onConsumeInitialViewMode?.();
+    }
+  }, [initialViewMode, onConsumeInitialViewMode]);
   const [masteryFilter, setMasteryFilter] = useState<string>("all");
   const [subjectFilter, setSubjectFilter] = useState<string>("all");
   const [difficultyFilter, setDifficultyFilter] = useState<string>("all");
