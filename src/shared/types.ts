@@ -239,6 +239,22 @@ export interface AuthSessionResponse {
   token?: string;
 }
 
+export interface AuthRecoveryStatusResponse {
+  emailResetEnabled: boolean;
+}
+
+export interface StudentPasswordResetTokenResponse {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  token: string;
+  resetUrl: string;
+  issuedAt: string;
+  expiresAt: string;
+  expiresInMinutes: number;
+}
+
 export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned";
 
 export interface ClassInviteCodeInfo {

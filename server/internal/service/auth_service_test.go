@@ -1,0 +1,287 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+type fakeAuthStore struct {
+	AuthStore
+	mu             sync.Mutex
+	usersByID      map[string]*auth.AuthUser
+	usersByEmail   map[string]*auth.AuthUser
+	tokensByHash   map[string]*repository.PasswordResetRow
+	credentials    map[string]auth.PasswordHashResult
+	revokedUserIDs []string
+}
+
+func newFakeAuthStore(users ...*auth.AuthUser) *fakeAuthStore {
+	s := &fakeAuthStore{
+		usersByID:    make(map[string]*auth.AuthUser),
+		usersByEmail: make(map[string]*auth.AuthUser),
+		tokensByHash: make(map[string]*repository.PasswordResetRow),
+		credentials:  make(map[string]auth.PasswordHashResult),
+	}
+	for _, u := range users {
+		cp := *u
+		cp.IsDemo = auth.IsDemoUserID(cp.ID)
+		s.usersByID[cp.ID] = &cp
+		s.usersByEmail[strings.ToLower(cp.Email)] = &cp
+	}
+	return s
+}
+
+func (f *fakeAuthStore) FindActiveUserByEmail(_ context.Context, lowerEmail string) (*auth.AuthUser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.usersByEmail[lowerEmail]
+	if !ok {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (f *fakeAuthStore) FindActiveUserByID(_ context.Context, userID string) (*auth.AuthUser, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, ok := f.usersByID[userID]
+	if !ok {
+		return nil, nil
+	}
+	cp := *u
+	return &cp, nil
+}
+
+func (f *fakeAuthStore) CreatePasswordResetToken(_ context.Context, id, userID, tokenHash string, expiresAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tokensByHash[tokenHash] = &repository.PasswordResetRow{
+		ID:        id,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+	}
+	return nil
+}
+
+func (f *fakeAuthStore) ReplacePasswordResetToken(_ context.Context, id, userID, tokenHash string, now, expiresAt time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	usedAt := now
+	for _, row := range f.tokensByHash {
+		if row.UserID == userID && row.UsedAt == nil {
+			t := usedAt
+			row.UsedAt = &t
+		}
+	}
+	f.tokensByHash[tokenHash] = &repository.PasswordResetRow{
+		ID:        id,
+		UserID:    userID,
+		ExpiresAt: expiresAt,
+	}
+	return nil
+}
+
+func (f *fakeAuthStore) FindPasswordResetToken(_ context.Context, tokenHash string) (*repository.PasswordResetRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.tokensByHash[tokenHash]
+	if !ok {
+		return nil, nil
+	}
+	cp := *row
+	return &cp, nil
+}
+
+func (f *fakeAuthStore) CompletePasswordReset(_ context.Context, resetID, userID string, cred auth.PasswordHashResult, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.credentials[userID] = cred
+	for _, row := range f.tokensByHash {
+		if row.ID == resetID {
+			t := now
+			row.UsedAt = &t
+		}
+	}
+	f.revokedUserIDs = append(f.revokedUserIDs, userID)
+	return nil
+}
+
+type fakeClassAuthzStore struct {
+	allowed map[string]bool // key: teacherID + ":" + studentID
+}
+
+func (f *fakeClassAuthzStore) IsTeacherOfStudent(_ context.Context, user *auth.AuthUser, studentID string) (bool, error) {
+	if user == nil {
+		return false, nil
+	}
+	if user.Role == "admin" {
+		return true, nil
+	}
+	return f.allowed[user.ID+":"+studentID], nil
+}
+
+func assertAppError(t *testing.T, err error, wantStatus int, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error (%d %s), got nil", wantStatus, wantCode)
+	}
+	var appErr *apierror.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("expected *apierror.AppError, got %T: %v", err, err)
+	}
+	if appErr.Status != wantStatus || appErr.Code != wantCode {
+		t.Fatalf("expected (%d %s), got (%d %s: %s)", wantStatus, wantCode, appErr.Status, appErr.Code, appErr.Message)
+	}
+}
+
+func TestRequestPasswordResetAntiEnumerationAndRateLimit(t *testing.T) {
+	activeUser := &auth.AuthUser{
+		ID:              "usr_stu_01",
+		SchoolID:        "sch_01",
+		Email:           "student@school.edu",
+		DisplayName:     "陈同学",
+		Role:            "student",
+		PreferredLocale: "zh-CN",
+	}
+	demoStudentCopy := auth.DemoUsersByRole["student"]
+	demoUser := &demoStudentCopy
+
+	store := newFakeAuthStore(activeUser, demoUser)
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+
+	// Unknown email -> silently succeeds without issuing token
+	res, err := svc.RequestPasswordReset(context.Background(), "unknown@school.edu", "10.0.0.1")
+	if err != nil {
+		t.Fatalf("unexpected error for unknown email: %v", err)
+	}
+	if res.Issued || res.Token != "" {
+		t.Fatalf("expected Issued=false for unknown email")
+	}
+
+	// Demo account -> silently succeeds without issuing token
+	res, err = svc.RequestPasswordReset(context.Background(), demoUser.Email, "10.0.0.2")
+	if err != nil {
+		t.Fatalf("unexpected error for demo email: %v", err)
+	}
+	if res.Issued || res.Token != "" {
+		t.Fatalf("expected Issued=false for demo account")
+	}
+
+	// Active account -> issues token and hits 5/15min rate limit on 6th call
+	for i := 0; i < 5; i++ {
+		r, reqErr := svc.RequestPasswordReset(context.Background(), "student@school.edu", "")
+		if reqErr != nil {
+			t.Fatalf("attempt %d failed unexpectedly: %v", i+1, reqErr)
+		}
+		if !r.Issued || r.Token == "" || r.PreferredLocale != "zh-CN" {
+			t.Fatalf("attempt %d expected issued token with locale zh-CN", i+1)
+		}
+	}
+	_, err = svc.RequestPasswordReset(context.Background(), "student@school.edu", "")
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+}
+
+func TestIssueStudentPasswordResetTokenAuthzLifecycleAndAudit(t *testing.T) {
+	teacherA := &auth.AuthUser{ID: "usr_teacher_a", SchoolID: "sch_1", Role: "teacher", DisplayName: "张老师"}
+	teacherB := &auth.AuthUser{ID: "usr_teacher_b", SchoolID: "sch_1", Role: "teacher", DisplayName: "李老师"}
+	adminSchool1 := &auth.AuthUser{ID: "usr_admin_1", SchoolID: "sch_1", Role: "admin", DisplayName: "教务主任"}
+	adminSchool2 := &auth.AuthUser{ID: "usr_admin_2", SchoolID: "sch_2", Role: "admin", DisplayName: "他校管理员"}
+	parent := &auth.AuthUser{ID: "usr_parent_1", SchoolID: "sch_1", Role: "parent", DisplayName: "家长"}
+	student1 := &auth.AuthUser{
+		ID:            "usr_stu_1",
+		SchoolID:      "sch_1",
+		Email:         "stu1@school.edu",
+		DisplayName:   "张明",
+		DisplayNameEn: "Ming Zhang",
+		Role:          "student",
+	}
+	demoStudentCopy := auth.DemoUsersByRole["student"]
+	demoStudent := &demoStudentCopy
+
+	store := newFakeAuthStore(teacherA, teacherB, adminSchool1, adminSchool2, parent, student1, demoStudent)
+	classAuthz := &fakeClassAuthzStore{
+		allowed: map[string]bool{
+			"usr_teacher_a:usr_stu_1": true,
+		},
+	}
+
+	svc := NewAuthServiceWithStores(store, classAuthz)
+	var audits []StudentPasswordResetAuditEntry
+	svc.onResetAudit = func(entry StudentPasswordResetAuditEntry) {
+		audits = append(audits, entry)
+	}
+
+	// 1. Cross-class teacher -> 403 FORBIDDEN
+	_, err := svc.IssueStudentPasswordResetToken(context.Background(), teacherB, student1.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+	// 2. Parent -> 403 FORBIDDEN
+	_, err = svc.IssueStudentPasswordResetToken(context.Background(), parent, student1.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+	// 3. Target is teacher (non-student) -> 403 FORBIDDEN
+	_, err = svc.IssueStudentPasswordResetToken(context.Background(), adminSchool1, teacherA.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+	// 4. Demo student -> 403 DEMO_ACCOUNT_RESTRICTED
+	_, err = svc.IssueStudentPasswordResetToken(context.Background(), adminSchool1, demoStudent.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusForbidden, "DEMO_ACCOUNT_RESTRICTED")
+
+	// 5. Admin from another school -> 403 FORBIDDEN
+	_, err = svc.IssueStudentPasswordResetToken(context.Background(), adminSchool2, student1.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusForbidden, "FORBIDDEN")
+
+	// 6. Homeroom teacher issues token #1
+	first, err := svc.IssueStudentPasswordResetToken(context.Background(), teacherA, student1.ID, "https://eduos.example.com")
+	if err != nil {
+		t.Fatalf("expected teacherA to issue token, got %v", err)
+	}
+	if first.Token == "" || !strings.HasPrefix(first.ResetURL, "https://eduos.example.com/?resetToken=") || first.ExpiresInMinutes != 30 {
+		t.Fatalf("unexpected first issued payload: %+v", first)
+	}
+	if len(audits) != 1 || audits[0].ActorID != teacherA.ID || audits[0].TargetStudentID != student1.ID {
+		t.Fatalf("expected audit entry for first token, got %+v", audits)
+	}
+
+	// 7. Same-school admin issues token #2 -> invalidates token #1
+	second, err := svc.IssueStudentPasswordResetToken(context.Background(), adminSchool1, student1.ID, "https://eduos.example.com")
+	if err != nil {
+		t.Fatalf("expected adminSchool1 to issue token, got %v", err)
+	}
+	if second.Token == first.Token {
+		t.Fatalf("expected distinct reset tokens")
+	}
+
+	// Token #1 must now be invalid (invalidated when token #2 was issued)
+	err = svc.ResetPassword(context.Background(), first.Token, "NewSecurePass123!")
+	assertAppError(t, err, http.StatusBadRequest, "INVALID_RESET_TOKEN")
+
+	// Token #2 succeeds, revokes sessions, and cannot be reused
+	if err := svc.ResetPassword(context.Background(), second.Token, "NewSecurePass123!"); err != nil {
+		t.Fatalf("expected second token to reset password, got %v", err)
+	}
+	if len(store.revokedUserIDs) != 1 || store.revokedUserIDs[0] != student1.ID {
+		t.Fatalf("expected active sessions revoked for %s, got %+v", student1.ID, store.revokedUserIDs)
+	}
+	err = svc.ResetPassword(context.Background(), second.Token, "AnotherPass123!")
+	assertAppError(t, err, http.StatusBadRequest, "INVALID_RESET_TOKEN")
+
+	// 8. Per-student rate limit (2 already issued, 3 more allowed, 6th returns 429)
+	for i := 0; i < 3; i++ {
+		if _, err := svc.IssueStudentPasswordResetToken(context.Background(), teacherA, student1.ID, "https://eduos.example.com"); err != nil {
+			t.Fatalf("rate limit warmup %d failed: %v", i+1, err)
+		}
+	}
+	_, err = svc.IssueStudentPasswordResetToken(context.Background(), teacherA, student1.ID, "https://eduos.example.com")
+	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+}

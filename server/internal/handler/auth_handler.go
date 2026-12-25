@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -16,6 +17,8 @@ type AuthHandler struct {
 	authSvc               *service.AuthService
 	authenticator         *auth.Authenticator
 	isProduction          bool
+	mailer                mail.Mailer
+	appBaseURL            string
 	onPasswordResetIssued func(email, token string)
 }
 
@@ -23,12 +26,16 @@ func NewAuthHandler(
 	authSvc *service.AuthService,
 	authenticator *auth.Authenticator,
 	isProduction bool,
+	mailer mail.Mailer,
+	appBaseURL string,
 	onPasswordResetIssued func(email, token string),
 ) *AuthHandler {
 	return &AuthHandler{
 		authSvc:               authSvc,
 		authenticator:         authenticator,
 		isProduction:          isProduction,
+		mailer:                mailer,
+		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
 		onPasswordResetIssued: onPasswordResetIssued,
 	}
 }
@@ -40,8 +47,10 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/demo", h.LoginDemo)
 	api.POST("/auth/logout", h.Logout)
 	api.GET("/auth/me", h.authenticator.RequireAuth(), h.Me)
+	api.GET("/auth/recovery-status", h.RecoveryStatus)
 	api.POST("/auth/forgot-password", h.ForgotPassword)
 	api.POST("/auth/reset-password", h.ResetPassword)
+	api.POST("/auth/admin/students/:studentId/reset-token", h.authenticator.RequireAuth("teacher", "admin"), h.IssueStudentResetToken)
 	api.POST("/auth/change-password", h.authenticator.RequireAuth(), h.ChangePassword)
 	api.PATCH("/auth/profile", h.authenticator.RequireAuth(), h.UpdateProfile)
 	api.GET("/auth/sessions", h.authenticator.RequireAuth(), h.ListSessions)
@@ -117,7 +126,29 @@ func (h *AuthHandler) Me(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
+func (h *AuthHandler) isEmailResetAvailable() bool {
+	return (h.mailer != nil && h.mailer.IsConfigured()) || h.onPasswordResetIssued != nil
+}
+
+func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
+	c.JSON(http.StatusOK, gin.H{
+		"emailResetEnabled": h.isEmailResetAvailable(),
+	})
+}
+
 func (h *AuthHandler) ForgotPassword(c *gin.Context) {
+	if !h.isEmailResetAvailable() {
+		apierror.WriteError(
+			c,
+			apierror.ServiceUnavailable(
+				"MAIL_SERVICE_UNCONFIGURED",
+				"Self-service email password recovery is currently unavailable. Please contact your teacher or school administrator for a reset token.",
+			),
+			h.isProduction,
+		)
+		return
+	}
+
 	var body struct {
 		Email string `json:"email"`
 	}
@@ -141,12 +172,49 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	if res.Issued && res.Token != "" {
 		if h.onPasswordResetIssued != nil {
 			h.onPasswordResetIssued(res.Email, res.Token)
-		} else if !h.isProduction {
-			log.Printf("[PasswordReset] issued reset token for %s", res.Email)
+		}
+		if h.mailer != nil && h.mailer.IsConfigured() {
+			resetURL := mail.BuildResetURL(h.appBaseURL, res.Token)
+			msg := mail.BuildPasswordResetMessage(mail.PasswordResetEmailParams{
+				To:               res.Email,
+				DisplayName:      res.DisplayName,
+				Token:            res.Token,
+				ResetURL:         resetURL,
+				Locale:           res.PreferredLocale,
+				ExpiresInMinutes: 30,
+			})
+			if sendErr := h.mailer.Send(c.Request.Context(), msg); sendErr != nil {
+				log.Printf(
+					"[WARN] [PasswordReset] mail delivery failed (provider=%s, recipient=%s): %v",
+					h.mailer.Provider(),
+					mail.MaskEmail(res.Email),
+					sendErr,
+				)
+				apierror.WriteError(
+					c,
+					apierror.ServiceUnavailable(
+						"MAIL_DELIVERY_FAILED",
+						"Failed to deliver password reset email. Please try again later or contact your teacher or school administrator.",
+					),
+					h.isProduction,
+				)
+				return
+			}
 		}
 	}
 	// Uniform response to prevent account enumeration
 	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+func (h *AuthHandler) IssueStudentResetToken(c *gin.Context) {
+	actor, _ := auth.CurrentUser(c)
+	studentID := c.Param("studentId")
+	issued, err := h.authSvc.IssueStudentPasswordResetToken(c.Request.Context(), actor, studentID, h.appBaseURL)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProduction)
+		return
+	}
+	c.JSON(http.StatusCreated, issued)
 }
 
 func (h *AuthHandler) ResetPassword(c *gin.Context) {

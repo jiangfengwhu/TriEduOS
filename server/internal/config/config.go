@@ -30,7 +30,45 @@ const (
 	DefaultAnthropicBaseURL    = "https://api.anthropic.com/v1"
 	DefaultAnthropicModel      = "claude-3-5-sonnet-latest"
 	DefaultCustomAIModel       = "gpt-4o-mini"
+	DefaultMailFromName        = "TriEduOS"
+	DefaultMailSMTPPort        = 587
+	DefaultMailResendBaseURL   = "https://api.resend.com"
+	DefaultMailTimeout         = 8 * time.Second
+	MinMailTimeout             = 5 * time.Second
+	MaxMailTimeout             = 10 * time.Second
 )
+
+// MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
+type MailConfig struct {
+	Provider      string
+	FromAddress   string
+	FromName      string
+	AppBaseURL    string
+	Timeout       time.Duration
+	SMTPHost      string
+	SMTPPort      int
+	SMTPUsername  string
+	SMTPPassword  string
+	SMTPStartTLS  bool
+	SMTPUseTLS    bool
+	ResendAPIKey  string
+	ResendBaseURL string
+}
+
+// IsConfigured reports whether a supported mail provider has the required settings.
+func (m MailConfig) IsConfigured() bool {
+	if strings.TrimSpace(m.FromAddress) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(m.Provider)) {
+	case "smtp":
+		return strings.TrimSpace(m.SMTPHost) != "" && m.SMTPPort > 0
+	case "resend":
+		return strings.TrimSpace(m.ResendAPIKey) != ""
+	default:
+		return false
+	}
+}
 
 // AIConfig holds server-side default credentials and model settings for external AI providers.
 type AIConfig struct {
@@ -67,6 +105,7 @@ type Config struct {
 	SessionCookieName   string
 	CORSAllowOrigins    []string
 	AI                  AIConfig
+	Mail                MailConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -110,6 +149,35 @@ func Load() Config {
 		CustomAIModel:    firstNonEmpty(os.Getenv("CUSTOM_AI_MODEL"), DefaultCustomAIModel),
 	}
 
+	mailProvider := strings.ToLower(strings.TrimSpace(os.Getenv("MAIL_PROVIDER")))
+	mailFrom := firstNonEmpty(os.Getenv("MAIL_FROM"), os.Getenv("MAIL_FROM_ADDRESS"))
+	mailFromName := firstNonEmpty(os.Getenv("MAIL_FROM_NAME"), DefaultMailFromName)
+	appBaseURL := normalizeBaseURL(os.Getenv("APP_BASE_URL"), appDomain)
+	mailTimeout := clampDuration(
+		parsePositiveDuration(os.Getenv("MAIL_TIMEOUT"), DefaultMailTimeout),
+		MinMailTimeout,
+		MaxMailTimeout,
+	)
+	smtpPort := int(parsePositiveInt32(os.Getenv("SMTP_PORT"), int32(DefaultMailSMTPPort)))
+	smtpUseTLS := parseBool(os.Getenv("SMTP_USE_TLS"), smtpPort == 465)
+	smtpStartTLS := parseBool(os.Getenv("SMTP_STARTTLS"), !smtpUseTLS)
+
+	mailCfg := MailConfig{
+		Provider:      mailProvider,
+		FromAddress:   mailFrom,
+		FromName:      mailFromName,
+		AppBaseURL:    appBaseURL,
+		Timeout:       mailTimeout,
+		SMTPHost:      strings.TrimSpace(os.Getenv("SMTP_HOST")),
+		SMTPPort:      smtpPort,
+		SMTPUsername:  firstNonEmpty(os.Getenv("SMTP_USER"), os.Getenv("SMTP_USERNAME")),
+		SMTPPassword:  firstNonEmpty(os.Getenv("SMTP_PASS"), os.Getenv("SMTP_PASSWORD")),
+		SMTPStartTLS:  smtpStartTLS,
+		SMTPUseTLS:    smtpUseTLS,
+		ResendAPIKey:  strings.TrimSpace(os.Getenv("RESEND_API_KEY")),
+		ResendBaseURL: strings.TrimRight(firstNonEmpty(os.Getenv("RESEND_BASE_URL"), DefaultMailResendBaseURL), "/"),
+	}
+
 	return Config{
 		ListenAddr:          listenAddr,
 		AppEnv:              appEnv,
@@ -127,7 +195,13 @@ func Load() Config {
 		SessionCookieName:   sessionCookieName,
 		CORSAllowOrigins:    corsOrigins,
 		AI:                  aiCfg,
+		Mail:                mailCfg,
 	}
+}
+
+// ResetPasswordBaseURL returns the normalized site base URL used for password reset links.
+func (c Config) ResetPasswordBaseURL() string {
+	return normalizeBaseURL(c.Mail.AppBaseURL, c.AppDomain)
 }
 
 // IsProduction returns true when APP_ENV is set to "production".
@@ -218,4 +292,44 @@ func defaultCORSOrigins(domain, appEnv string) []string {
 		)
 	}
 	return origins
+}
+
+func normalizeBaseURL(rawBaseURL, appDomain string) string {
+	trimmed := strings.TrimSpace(rawBaseURL)
+	if trimmed != "" {
+		if !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
+			trimmed = "https://" + trimmed
+		}
+		return strings.TrimRight(trimmed, "/")
+	}
+	domain := strings.TrimSpace(appDomain)
+	if domain == "" {
+		domain = DefaultAppDomain
+	}
+	if strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://") {
+		return strings.TrimRight(domain, "/")
+	}
+	return "https://" + strings.TrimRight(domain, "/")
+}
+
+func clampDuration(d, minD, maxD time.Duration) time.Duration {
+	if d < minD {
+		return minD
+	}
+	if d > maxD {
+		return maxD
+	}
+	return d
+}
+
+func parseBool(raw string, fallback bool) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	v, err := strconv.ParseBool(trimmed)
+	if err != nil {
+		return fallback
+	}
+	return v
 }

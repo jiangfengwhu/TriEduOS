@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
   BookOpen,
@@ -21,12 +22,14 @@ import { useEffect, useId, useState, type SubmitEvent } from "react";
 import type { AuthUser, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import {
+  getAuthRecoveryStatus,
   loginAccount,
   loginDemoAccount,
   registerAccount,
   requestPasswordResetApi,
   resetPasswordApi,
 } from "../lib/api";
+import { classifyForgotPasswordError } from "../lib/account-recovery";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 
@@ -67,6 +70,8 @@ export function AuthScreen({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
+  const [warningNotice, setWarningNotice] = useState<string | null>(null);
+  const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [demoLoading, setDemoLoading] = useState<WorkspaceRole | null>(null);
@@ -87,10 +92,28 @@ export function AuthScreen({
     }
   }, [mode, role]);
 
+  useEffect(() => {
+    if (mode !== "forgot") return;
+    let cancelled = false;
+    void getAuthRecoveryStatus()
+      .then((res) => {
+        if (!cancelled) {
+          setEmailResetEnabled(res.emailResetEnabled);
+        }
+      })
+      .catch(() => {
+        // Keep null so form submission remains available and server error code governs UI state.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode]);
+
   function switchMode(next: AuthViewMode) {
     setMode(next);
     setError(null);
     setInfoNotice(null);
+    setWarningNotice(null);
   }
 
   async function handleSubmit(e: SubmitEvent<HTMLFormElement>) {
@@ -131,12 +154,21 @@ export function AuthScreen({
     e.preventDefault();
     setError(null);
     setInfoNotice(null);
+    setWarningNotice(null);
     setSubmitting(true);
     try {
       await requestPasswordResetApi(email);
       setInfoNotice(t.auth.forgotPasswordSent);
     } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
+      const classified = classifyForgotPasswordError(err, t);
+      if (classified.kind === "degraded") {
+        setWarningNotice(classified.message);
+        if (classified.code === "MAIL_SERVICE_UNCONFIGURED") {
+          setEmailResetEnabled(false);
+        }
+      } else {
+        setError(classified.message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -657,6 +689,35 @@ export function AuthScreen({
                       {t.auth.forgotPasswordSubtitle}
                     </p>
                   </div>
+
+                  {(emailResetEnabled === false || warningNotice) && (
+                    <div
+                      role="status"
+                      data-testid="forgot-password-degraded-banner"
+                      className="space-y-2.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-950"
+                    >
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <div className="space-y-1">
+                          <div className="font-semibold text-amber-900">
+                            {t.auth.forgotPasswordDegradedTitle}
+                          </div>
+                          <p className="text-amber-800">
+                            {warningNotice ?? t.auth.forgotPasswordDegradedHint}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => switchMode("reset")}
+                        className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-900 transition hover:bg-amber-100/70"
+                      >
+                        <KeyRound className="h-3.5 w-3.5 text-amber-700" />
+                        <span>{t.auth.forgotPasswordUseTokenCta}</span>
+                      </button>
+                    </div>
+                  )}
+
                   <form onSubmit={handleForgotSubmit} className="space-y-4">
                     <div>
                       <label

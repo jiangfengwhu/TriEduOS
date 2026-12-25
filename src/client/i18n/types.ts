@@ -155,6 +155,9 @@ export interface TranslationDictionary {
     forgotPasswordSubmit: string;
     forgotPasswordSending: string;
     forgotPasswordSent: string;
+    forgotPasswordDegradedTitle: string;
+    forgotPasswordDegradedHint: string;
+    forgotPasswordUseTokenCta: string;
     hasResetTokenLink: string;
     backToSignIn: string;
     resetPasswordTitle: string;
@@ -469,6 +472,18 @@ export interface TranslationDictionary {
     rosterSearchPlaceholder: string;
     rosterEmpty: string;
     rosterParentCodeBtn: string;
+    rosterResetPasswordBtn: string;
+    rosterResetModalTitle: string;
+    rosterResetModalSubtitle: string;
+    rosterResetModalWarning: string;
+    rosterResetGenerateBtn: string;
+    rosterResetGenerating: string;
+    rosterResetTokenLabel: string;
+    rosterResetLinkLabel: string;
+    rosterResetCopyTokenBtn: string;
+    rosterResetCopyLinkBtn: string;
+    rosterResetExpiresAtLabel: string;
+    rosterResetDoneBtn: string;
     rosterGenerateCodeBtn: string;
     rosterCopyInviteBtn: string;
     rosterInviteTemplate: string;

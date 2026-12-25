@@ -245,6 +245,33 @@ func (r *AuthRepository) FindUserByID(ctx context.Context, userID string) (*auth
 	return &u, nil
 }
 
+func (r *AuthRepository) FindActiveUserByID(ctx context.Context, userID string) (*auth.AuthUser, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var u auth.AuthUser
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, email, COALESCE(phone, ''), COALESCE(avatar_key, ''),
+		        display_name, display_name_en, role, preferred_locale
+		 FROM users
+		 WHERE id = $1 AND status = 'active'
+		 LIMIT 1`,
+		userID,
+	).Scan(
+		&u.ID, &u.SchoolID, &u.Email, &u.Phone, &u.AvatarKey,
+		&u.DisplayName, &u.DisplayNameEn, &u.Role, &u.PreferredLocale,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u.IsDemo = auth.IsDemoUserID(u.ID)
+	return &u, nil
+}
+
 func (r *AuthRepository) EnsureDemoUser(ctx context.Context, demoUser auth.AuthUser) (*auth.AuthUser, error) {
 	existing, err := r.FindUserByID(ctx, demoUser.ID)
 	if err != nil {
@@ -393,6 +420,42 @@ func (r *AuthRepository) CreatePasswordResetToken(
 		id, userID, tokenHash, expiresAt.UTC(),
 	)
 	return err
+}
+
+// ReplacePasswordResetToken invalidates all prior unused password reset tokens for userID
+// and inserts a newly issued token hash atomically within a transaction.
+func (r *AuthRepository) ReplacePasswordResetToken(
+	ctx context.Context,
+	id, userID, tokenHash string,
+	now, expiresAt time.Time,
+) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err = tx.Exec(
+		ctx,
+		`UPDATE password_reset_tokens SET used_at = $1 WHERE user_id = $2 AND used_at IS NULL`,
+		now.UTC(), userID,
+	); err != nil {
+		return err
+	}
+
+	if _, err = tx.Exec(
+		ctx,
+		`INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+		 VALUES ($1, $2, $3, $4)`,
+		id, userID, tokenHash, expiresAt.UTC(),
+	); err != nil {
+		return err
+	}
+
+	return tx.Commit(ctx)
 }
 
 func (r *AuthRepository) FindPasswordResetToken(ctx context.Context, tokenHash string) (*PasswordResetRow, error) {
