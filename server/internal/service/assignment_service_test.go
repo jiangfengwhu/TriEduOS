@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -880,6 +881,166 @@ func TestAggregateVisibleMaterials_RoleAndTenantIsolation(t *testing.T) {
 	for _, forbidden := range []string{otherSchoolHW, sensitiveMsg, sensitiveLeave, sensitiveMistake} {
 		if adminSet[forbidden] {
 			t.Fatalf("admin received forbidden/sensitive key %q", forbidden)
+		}
+	}
+}
+
+type countingStorage struct {
+	storage.Store
+	openCalls         atomic.Int32
+	headCalls         atomic.Int32
+	listCalls         atomic.Int32
+	listPrefixesCalls atomic.Int32
+}
+
+func (c *countingStorage) Open(ctx context.Context, key string) (io.ReadSeekCloser, *storage.ObjectSummary, error) {
+	c.openCalls.Add(1)
+	return c.Store.Open(ctx, key)
+}
+
+func (c *countingStorage) Head(ctx context.Context, key string) (*storage.ObjectSummary, error) {
+	c.headCalls.Add(1)
+	return c.Store.Head(ctx, key)
+}
+
+func (c *countingStorage) List(ctx context.Context, prefix string) ([]storage.ObjectSummary, error) {
+	c.listCalls.Add(1)
+	return c.Store.List(ctx, prefix)
+}
+
+func (c *countingStorage) ListPrefixes(ctx context.Context, prefixes []string) ([]storage.ObjectSummary, error) {
+	c.listPrefixesCalls.Add(1)
+	return c.Store.ListPrefixes(ctx, prefixes)
+}
+
+func TestAggregateVisibleMaterials_SortingDedupLimitAndCandidateHead(t *testing.T) {
+	ctx := context.Background()
+	rawStore, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	// Put 60 scoped files across 2 classes and 2 students (exceeding the 50-item cap).
+	var duplicateInPrefix string
+	for i := range 30 {
+		hwKey := fmt.Sprintf("schools/sch_a/homework/stu_%d/%03d-hw.pdf", (i%2)+1, i)
+		if _, err := rawStore.Put(ctx, hwKey, []byte("hw"), "application/pdf", "hw.pdf"); err != nil {
+			t.Fatalf("Put(%q): %v", hwKey, err)
+		}
+		if i == 0 {
+			duplicateInPrefix = hwKey
+		}
+		lmKey := fmt.Sprintf("schools/sch_a/lesson-materials/cls_%d/%03d-lm.pdf", (i%2)+1, i)
+		if _, err := rawStore.Put(ctx, lmKey, []byte("lm"), "application/pdf", "lm.pdf"); err != nil {
+			t.Fatalf("Put(%q): %v", lmKey, err)
+		}
+	}
+
+	// Early announcement key sorts lexicographically before "homework/" and must enter Top-50 via Head.
+	earlyAnnKey := "schools/sch_a/announcements/cls_1/000-early-ann.pdf"
+	// Late lesson-materials key sorts after the 50th prefix item and should be pruned before Head.
+	lateLessonKey := "schools/sch_a/lesson-materials/cls_9/999-late-doc.pdf"
+	// Forbidden keys (other school & sensitive category) passed in extraKeys must be ignored.
+	otherSchoolKey := "schools/sch_b/announcements/cls_1/000-other.pdf"
+	sensitiveKey := "schools/sch_a/mistake-photos/stu_1/000-mistake.png"
+
+	for _, k := range []string{earlyAnnKey, lateLessonKey, otherSchoolKey, sensitiveKey} {
+		if _, err := rawStore.Put(ctx, k, []byte("extra"), "application/pdf", "extra.pdf"); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+
+	spy := &countingStorage{Store: rawStore}
+	svc := &AssignmentService{store: spy}
+	teacher := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
+
+	items := svc.aggregateVisibleMaterials(
+		ctx,
+		teacher,
+		"sch_a",
+		[]string{"cls_1", "cls_2", "cls_1"}, // includes duplicate class ID
+		[]string{"stu_1", "stu_2"},
+		[]string{earlyAnnKey, earlyAnnKey, duplicateInPrefix, lateLessonKey, otherSchoolKey, sensitiveKey},
+	)
+
+	if len(items) != 50 {
+		t.Fatalf("expected 50 aggregated materials, got %d", len(items))
+	}
+	if items[0].Key != earlyAnnKey {
+		t.Fatalf("expected first item to be %q, got %q", earlyAnnKey, items[0].Key)
+	}
+
+	seen := make(map[string]struct{}, len(items))
+	for i, it := range items {
+		if _, dup := seen[it.Key]; dup {
+			t.Fatalf("duplicate key %q in aggregated materials", it.Key)
+		}
+		seen[it.Key] = struct{}{}
+		if i > 0 && items[i-1].Key >= it.Key {
+			t.Fatalf("aggregated materials not sorted at index %d: %q >= %q", i, items[i-1].Key, it.Key)
+		}
+		if it.Key == otherSchoolKey || it.Key == sensitiveKey || it.Key == lateLessonKey {
+			t.Fatalf("unexpected key %q in Top-50 result", it.Key)
+		}
+	}
+
+	if got := spy.openCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 Open calls, got %d", got)
+	}
+	if got := spy.listCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 per-prefix List calls, got %d", got)
+	}
+	if got := spy.listPrefixesCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 batch ListPrefixes call, got %d", got)
+	}
+	if got := spy.headCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 Head call (only for %q), got %d", earlyAnnKey, got)
+	}
+}
+
+func BenchmarkAggregateVisibleMaterials(b *testing.B) {
+	ctx := context.Background()
+	store, err := storage.NewLocalStorage(b.TempDir())
+	if err != nil {
+		b.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	for i := range 1000 {
+		school := fmt.Sprintf("sch_%02d", i%5)
+		if i%2 == 0 {
+			k := storage.BuildStorageKey(school, storage.CategoryLessonMaterials, fmt.Sprintf("cls_%02d", i%10), "slides.pdf", int64(1700000000000+i))
+			if _, err := store.Put(ctx, k, []byte("pdf"), "application/pdf", "slides.pdf"); err != nil {
+				b.Fatalf("Put: %v", err)
+			}
+		} else {
+			k := storage.BuildStorageKey(school, storage.CategoryHomework, fmt.Sprintf("stu_%02d", i%20), "hw.pdf", int64(1700000000000+i))
+			if _, err := store.Put(ctx, k, []byte("pdf"), "application/pdf", "hw.pdf"); err != nil {
+				b.Fatalf("Put: %v", err)
+			}
+		}
+	}
+	annKey := "schools/sch_00/announcements/cls_00/1700000000000-ann.pdf"
+	if _, err := store.Put(ctx, annKey, []byte("ann"), "application/pdf", "ann.pdf"); err != nil {
+		b.Fatalf("Put ann: %v", err)
+	}
+
+	classIDs := []string{"cls_00", "cls_01", "cls_02", "cls_03", "cls_04"}
+	studentIDs := make([]string, 20)
+	for i := range 20 {
+		studentIDs[i] = fmt.Sprintf("stu_%02d", i)
+	}
+	teacher := &auth.AuthUser{ID: "tch_bench", Role: "teacher", SchoolID: "sch_00"}
+	svc := &AssignmentService{store: store}
+
+	// Warm up cold index load.
+	_ = svc.aggregateVisibleMaterials(ctx, teacher, "sch_00", classIDs, studentIDs, []string{annKey})
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res := svc.aggregateVisibleMaterials(ctx, teacher, "sch_00", classIDs, studentIDs, []string{annKey})
+		if len(res) != 50 {
+			b.Fatalf("expected 50 items, got %d", len(res))
 		}
 	}
 }

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestLocalStorageCRUDAndUpload(t *testing.T) {
@@ -435,5 +439,421 @@ func BenchmarkStreamingUploadDownload(b *testing.B) {
 		}
 		_ = rc.Close()
 		_ = store.Delete(ctx, summary.Key)
+	}
+}
+
+func TestLocalStorageColdLoadConcurrencyAndDeltaConsistency(t *testing.T) {
+	ctx := context.Background()
+	baseDir := t.TempDir()
+
+	// Seed disk state via a separate instance so the test instance starts completely cold.
+	seeder, err := NewLocalStorage(baseDir)
+	if err != nil {
+		t.Fatalf("NewLocalStorage seeder: %v", err)
+	}
+	existingKeep := "schools/sch_a/lesson-materials/cls_1/100-keep.pdf"
+	existingDelete := "schools/sch_a/lesson-materials/cls_1/101-delete.pdf"
+	existingOverwrite := "schools/sch_a/lesson-materials/cls_1/102-overwrite.pdf"
+	deleteThenPut := "schools/sch_a/homework/stu_1/103-del-put.pdf"
+	for _, k := range []string{existingKeep, existingDelete, existingOverwrite, deleteThenPut} {
+		if _, err := seeder.Put(ctx, k, []byte("initial"), "application/pdf", "initial.pdf"); err != nil {
+			t.Fatalf("seed Put(%q): %v", k, err)
+		}
+	}
+
+	store, err := NewLocalStorage(baseDir)
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	scanStarted := make(chan struct{})
+	releaseScan := make(chan struct{})
+	var hookOnce sync.Once
+	store.testBeforeDiskScan = func() {
+		hookOnce.Do(func() {
+			close(scanStarted)
+		})
+		<-releaseScan
+	}
+
+	// Trigger multiple concurrent cold-start List calls (1 loader + 2 singleflight waiters).
+	const listWaiters = 3
+	listErrs := make(chan error, listWaiters)
+	var listWG sync.WaitGroup
+	for range listWaiters {
+		listWG.Add(1)
+		go func() {
+			defer listWG.Done()
+			_, err := store.List(ctx, BuildSchoolPrefix("sch_a"))
+			listErrs <- err
+		}()
+	}
+
+	// Wait until the cold-start disk scan is actively in flight.
+	select {
+	case <-scanStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for cold-start disk scan to begin")
+	}
+
+	// Execute concurrent mutations and Head while cold-start disk scan is paused.
+	// None of these may block on indexMu.
+	concurrentPut := "schools/sch_a/homework/stu_2/200-new-put.pdf"
+	putThenDelete := "schools/sch_a/homework/stu_2/201-put-del.pdf"
+	var streamedKey string
+
+	opsDone := make(chan error, 1)
+	go func() {
+		if _, err := store.Put(ctx, concurrentPut, []byte("new-put-data"), "application/pdf", "new-put.pdf"); err != nil {
+			opsDone <- fmt.Errorf("concurrent Put: %w", err)
+			return
+		}
+		if _, err := store.Put(ctx, existingOverwrite, []byte("updated-overwrite-payload"), "application/pdf", "updated.pdf"); err != nil {
+			opsDone <- fmt.Errorf("concurrent overwrite Put: %w", err)
+			return
+		}
+		streamSummary, err := store.UploadStream(ctx, UploadStreamInput{
+			SchoolID:    "sch_a",
+			Category:    CategoryLessonMaterials,
+			ScopeID:     "cls_2",
+			Filename:    "streamed-during-load.pdf",
+			ContentType: "application/pdf",
+			Body:        strings.NewReader("streamed-body"),
+		})
+		if err != nil {
+			opsDone <- fmt.Errorf("concurrent UploadStream: %w", err)
+			return
+		}
+		streamedKey = streamSummary.Key
+
+		if err := store.Delete(ctx, existingDelete); err != nil {
+			opsDone <- fmt.Errorf("concurrent Delete: %w", err)
+			return
+		}
+		if _, err := store.Put(ctx, putThenDelete, []byte("temp"), "text/plain", "temp.txt"); err != nil {
+			opsDone <- fmt.Errorf("putThenDelete Put: %w", err)
+			return
+		}
+		if err := store.Delete(ctx, putThenDelete); err != nil {
+			opsDone <- fmt.Errorf("putThenDelete Delete: %w", err)
+			return
+		}
+		if err := store.Delete(ctx, deleteThenPut); err != nil {
+			opsDone <- fmt.Errorf("deleteThenPut Delete: %w", err)
+			return
+		}
+		if _, err := store.Put(ctx, deleteThenPut, []byte("recreated-payload"), "application/pdf", "recreated.pdf"); err != nil {
+			opsDone <- fmt.Errorf("deleteThenPut Put: %w", err)
+			return
+		}
+
+		// Head must succeed for both pre-existing and newly written keys without blocking.
+		if meta, err := store.Head(ctx, existingKeep); err != nil || meta.Key != existingKeep {
+			opsDone <- fmt.Errorf("Head(existingKeep) failed: meta=%+v err=%v", meta, err)
+			return
+		}
+		if meta, err := store.Head(ctx, concurrentPut); err != nil || meta.Filename != "new-put.pdf" {
+			opsDone <- fmt.Errorf("Head(concurrentPut) failed: meta=%+v err=%v", meta, err)
+			return
+		}
+		opsDone <- nil
+	}()
+
+	select {
+	case err := <-opsDone:
+		if err != nil {
+			close(releaseScan)
+			t.Fatalf("concurrent operations during cold load failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(releaseScan)
+		t.Fatal("concurrent Put/UploadStream/Delete/Head blocked while cold-start index load was in flight")
+	}
+
+	// Unblock cold-start disk scan and wait for all List callers.
+	close(releaseScan)
+	listWG.Wait()
+	close(listErrs)
+	for err := range listErrs {
+		if err != nil {
+			t.Fatalf("concurrent cold List returned error: %v", err)
+		}
+	}
+
+	// Verify final merged index reflects every delta accurately.
+	all, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("final List failed: %v", err)
+	}
+	byKey := make(map[string]ObjectSummary, len(all))
+	for i, item := range all {
+		if i > 0 && all[i-1].Key >= item.Key {
+			t.Fatalf("final List not strictly sorted at index %d: %q >= %q", i, all[i-1].Key, item.Key)
+		}
+		byKey[item.Key] = item
+	}
+
+	for _, mustExist := range []string{existingKeep, existingOverwrite, concurrentPut, streamedKey, deleteThenPut} {
+		if _, ok := byKey[mustExist]; !ok {
+			t.Errorf("expected key %q missing after cold load merge", mustExist)
+		}
+	}
+	for _, mustNotExist := range []string{existingDelete, putThenDelete} {
+		if _, ok := byKey[mustNotExist]; ok {
+			t.Errorf("deleted key %q unexpectedly present after cold load merge", mustNotExist)
+		}
+	}
+	if got := byKey[existingOverwrite]; got.Filename != "updated.pdf" || got.Size != int64(len("updated-overwrite-payload")) {
+		t.Errorf("overwritten key has stale snapshot metadata: %+v", got)
+	}
+	if got := byKey[deleteThenPut]; got.Filename != "recreated.pdf" || got.Size != int64(len("recreated-payload")) {
+		t.Errorf("delete-then-put key has unexpected metadata: %+v", got)
+	}
+
+	// High-concurrency race stress across all methods after index is loaded.
+	var stressWG sync.WaitGroup
+	for g := range 6 {
+		stressWG.Add(1)
+		go func(worker int) {
+			defer stressWG.Done()
+			for i := range 20 {
+				k := fmt.Sprintf("schools/sch_race/homework/stu_%d/%03d-file.txt", worker, i)
+				_, _ = store.Put(ctx, k, []byte("race-body"), "text/plain", "file.txt")
+				_, _ = store.Head(ctx, k)
+				_, _ = store.List(ctx, fmt.Sprintf("schools/sch_race/homework/stu_%d/", worker))
+				_, _ = store.ListPrefixes(ctx, []string{"schools/sch_a/", "schools/sch_race/"})
+				if i%2 == 0 {
+					_ = store.Delete(ctx, k)
+				}
+			}
+		}(g)
+	}
+	stressWG.Wait()
+}
+
+func TestLocalStoragePrefixLookupAndListPrefixesEdgeCases(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	keys := []string{
+		"schools/sch_a/announcements/cls_1/001-ann.pdf",
+		"schools/sch_a/homework/stu_1/002-hw.pdf",
+		"schools/sch_a/homework/stu_2/003-hw.pdf",
+		"schools/sch_a/lesson-materials/cls_1/004-doc.pdf",
+		"schools/sch_a2/homework/stu_1/005-other-school.pdf",
+		"schools/sch_b/lesson-materials/cls_1/006-b.pdf",
+	}
+	for _, k := range keys {
+		if _, err := store.Put(ctx, k, []byte("payload-"+k), "application/pdf", filepath.Base(k)); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+
+	// 1. Empty prefix returns all keys in ascending order.
+	all, err := store.List(ctx, "")
+	if err != nil {
+		t.Fatalf("List(''): %v", err)
+	}
+	if len(all) != len(keys) {
+		t.Fatalf("List('') len=%d, want %d", len(all), len(keys))
+	}
+	for i, want := range keys {
+		if all[i].Key != want {
+			t.Fatalf("List('')[%d]=%q, want %q", i, all[i].Key, want)
+		}
+	}
+
+	// 2. Trailing slash vs prefix without slash (sch_a vs sch_a2 boundary).
+	withSlash, err := store.List(ctx, "schools/sch_a/")
+	if err != nil {
+		t.Fatalf("List(sch_a/): %v", err)
+	}
+	if len(withSlash) != 4 {
+		t.Fatalf("List(sch_a/) len=%d, want 4: %+v", len(withSlash), withSlash)
+	}
+	withoutSlash, err := store.List(ctx, "schools/sch_a")
+	if err != nil {
+		t.Fatalf("List(sch_a): %v", err)
+	}
+	if len(withoutSlash) != 5 {
+		t.Fatalf("List(sch_a) len=%d, want 5 (including sch_a2): %+v", len(withoutSlash), withoutSlash)
+	}
+
+	// 3. Partial segment prefix and leading slash normalization.
+	partial, err := store.List(ctx, "/schools/sch_a/less")
+	if err != nil {
+		t.Fatalf("List(partial): %v", err)
+	}
+	if len(partial) != 1 || partial[0].Key != keys[3] {
+		t.Fatalf("List(partial)=%+v, want [%s]", partial, keys[3])
+	}
+
+	// 4. Non-existent prefix returns non-nil empty slice.
+	none, err := store.List(ctx, "schools/sch_zzz/")
+	if err != nil || none == nil || len(none) != 0 {
+		t.Fatalf("List(missing): got %#v err=%v", none, err)
+	}
+
+	// 5. ListPrefixes: empty input, duplicates, unsorted, overlapping/nested prefixes, and "" wildcard.
+	emptyRes, err := store.ListPrefixes(ctx, nil)
+	if err != nil || emptyRes == nil || len(emptyRes) != 0 {
+		t.Fatalf("ListPrefixes(nil): got %#v err=%v", emptyRes, err)
+	}
+
+	batch, err := store.ListPrefixes(ctx, []string{
+		"schools/sch_a/lesson-materials/cls_1/",
+		"schools/sch_a/homework/stu_1/",
+		"schools/sch_a/homework/stu_1/", // duplicate
+		"/schools/sch_a/announcements/", // leading slash
+		"schools/sch_a/announcements/cls_1/", // covered by shorter prefix above
+		"schools/sch_missing/",
+	})
+	if err != nil {
+		t.Fatalf("ListPrefixes: %v", err)
+	}
+	wantBatch := []string{keys[0], keys[1], keys[3]}
+	gotBatch := make([]string, len(batch))
+	for i, it := range batch {
+		gotBatch[i] = it.Key
+	}
+	if !slices.Equal(gotBatch, wantBatch) {
+		t.Fatalf("ListPrefixes keys=%v, want %v", gotBatch, wantBatch)
+	}
+
+	wildcard, err := store.ListPrefixes(ctx, []string{"schools/sch_b/", ""})
+	if err != nil || len(wildcard) != len(keys) {
+		t.Fatalf("ListPrefixes with empty prefix: len=%d err=%v", len(wildcard), err)
+	}
+
+	if _, err := store.ListPrefixes(ctx, []string{"schools/sch_a/", "../escape"}); !errors.Is(err, ErrPathTraversal) {
+		t.Fatalf("ListPrefixes path traversal: expected ErrPathTraversal, got %v", err)
+	}
+
+	// 6. prefixUpperBound boundary cases.
+	if upper, ok := prefixUpperBound("\xff"); ok || upper != "" {
+		t.Fatalf("prefixUpperBound(0xff) = (%q, %v), want ('', false)", upper, ok)
+	}
+	if upper, ok := prefixUpperBound("a\xff"); !ok || upper != "b" {
+		t.Fatalf("prefixUpperBound(a\\xff) = (%q, %v), want ('b', true)", upper, ok)
+	}
+
+	// 7. Head metadata & external deletion eviction.
+	meta, err := store.Head(ctx, keys[0])
+	if err != nil || meta.Key != keys[0] || meta.Filename != "001-ann.pdf" {
+		t.Fatalf("Head existing failed: meta=%+v err=%v", meta, err)
+	}
+	if _, err := store.Head(ctx, "schools/sch_a/missing.pdf"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Head missing: expected ErrNotFound, got %v", err)
+	}
+	if _, err := store.Head(ctx, "../secret"); !errors.Is(err, ErrPathTraversal) {
+		t.Fatalf("Head traversal: expected ErrPathTraversal, got %v", err)
+	}
+	if _, err := store.Head(ctx, keys[0]+metaFileSuffix); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("Head meta sidecar: expected ErrInvalidKey, got %v", err)
+	}
+
+	extPath := filepath.Join(store.BaseDir(), filepath.FromSlash(keys[2]))
+	if err := os.Remove(extPath); err != nil {
+		t.Fatalf("os.Remove external: %v", err)
+	}
+	if _, err := store.Head(ctx, keys[2]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Head externally deleted: expected ErrNotFound, got %v", err)
+	}
+	afterEvict, err := store.List(ctx, "schools/sch_a/homework/")
+	if err != nil || len(afterEvict) != 1 || afterEvict[0].Key != keys[1] {
+		t.Fatalf("expected evicted key removed from sorted index, got %+v err=%v", afterEvict, err)
+	}
+}
+
+func BenchmarkLocalStorageListNarrowPrefix(b *testing.B) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(b.TempDir())
+	if err != nil {
+		b.Fatalf("NewLocalStorage: %v", err)
+	}
+	for i := range 1000 {
+		school := fmt.Sprintf("sch_%02d", i%5)
+		cls := fmt.Sprintf("cls_%02d", i%20)
+		key := BuildStorageKey(school, CategoryLessonMaterials, cls, "slide.pdf", int64(1700000000000+i))
+		if _, err := store.Put(ctx, key, []byte("mock-pdf"), "application/pdf", "slide.pdf"); err != nil {
+			b.Fatalf("Put: %v", err)
+		}
+	}
+	prefix := "schools/sch_00/lesson-materials/cls_00/"
+	if _, err := store.List(ctx, prefix); err != nil {
+		b.Fatalf("List warmup: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		items, err := store.List(ctx, prefix)
+		if err != nil || len(items) != 50 {
+			b.Fatalf("List narrow prefix failed: len=%d err=%v", len(items), err)
+		}
+	}
+}
+
+func BenchmarkLocalStorageListPrefixes(b *testing.B) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(b.TempDir())
+	if err != nil {
+		b.Fatalf("NewLocalStorage: %v", err)
+	}
+	for i := range 1000 {
+		school := fmt.Sprintf("sch_%02d", i%5)
+		scope := fmt.Sprintf("cls_%02d", i%20)
+		cat := CategoryLessonMaterials
+		if i%2 == 0 {
+			cat = CategoryHomework
+			scope = fmt.Sprintf("stu_%02d", i%20)
+		}
+		key := BuildStorageKey(school, cat, scope, "doc.pdf", int64(1700000000000+i))
+		if _, err := store.Put(ctx, key, []byte("mock"), "application/pdf", "doc.pdf"); err != nil {
+			b.Fatalf("Put: %v", err)
+		}
+	}
+	prefixes := make([]string, 0, 10)
+	for i := range 5 {
+		prefixes = append(prefixes, fmt.Sprintf("schools/sch_00/lesson-materials/cls_%02d/", i))
+		prefixes = append(prefixes, fmt.Sprintf("schools/sch_00/homework/stu_%02d/", i))
+	}
+	if _, err := store.ListPrefixes(ctx, prefixes); err != nil {
+		b.Fatalf("ListPrefixes warmup: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := store.ListPrefixes(ctx, prefixes); err != nil {
+			b.Fatalf("ListPrefixes: %v", err)
+		}
+	}
+}
+
+func BenchmarkLocalStorageHead(b *testing.B) {
+	ctx := context.Background()
+	store, err := NewLocalStorage(b.TempDir())
+	if err != nil {
+		b.Fatalf("NewLocalStorage: %v", err)
+	}
+	key := "schools/sch_01/lesson-materials/cls_01/1700000000000-slide.pdf"
+	if _, err := store.Put(ctx, key, []byte("mock-pdf-body"), "application/pdf", "slide.pdf"); err != nil {
+		b.Fatalf("Put: %v", err)
+	}
+	if _, err := store.List(ctx, ""); err != nil {
+		b.Fatalf("List warmup: %v", err)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		meta, err := store.Head(ctx, key)
+		if err != nil || meta == nil {
+			b.Fatalf("Head: %v", err)
+		}
 	}
 }

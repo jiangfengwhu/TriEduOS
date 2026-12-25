@@ -94,18 +94,34 @@ type Store interface {
 	Upload(ctx context.Context, input UploadInput) (*ObjectSummary, error)
 	UploadStream(ctx context.Context, input UploadStreamInput) (*ObjectSummary, error)
 	Get(ctx context.Context, key string) (*ObjectData, error)
+	Head(ctx context.Context, key string) (*ObjectSummary, error)
 	Open(ctx context.Context, key string) (io.ReadSeekCloser, *ObjectSummary, error)
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]ObjectSummary, error)
+	ListPrefixes(ctx context.Context, prefixes []string) ([]ObjectSummary, error)
 	CheckWritable(ctx context.Context) error
+}
+
+type indexDelta struct {
+	deleted bool
+	summary ObjectSummary
+}
+
+type indexLoadState struct {
+	done chan struct{}
+	err  error
 }
 
 // LocalStorage implements Store backed by a local filesystem directory.
 type LocalStorage struct {
-	baseDir     string
-	indexMu     sync.RWMutex
-	indexLoaded bool
-	index       map[string]ObjectSummary
+	baseDir            string
+	indexMu            sync.RWMutex
+	indexLoaded        bool
+	loadState          *indexLoadState
+	pendingDeltas      map[string]indexDelta
+	index              map[string]ObjectSummary
+	sortedEntries      []ObjectSummary
+	testBeforeDiskScan func()
 }
 
 // NewLocalStorage initializes a LocalStorage rooted at baseDir, creating the directory if needed.
@@ -415,6 +431,42 @@ func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentTy
 	return summary, nil
 }
 
+// Head returns object metadata without opening the underlying file handle.
+// If the file has disappeared externally, Head evicts the stale entry from the
+// in-memory index and returns ErrNotFound.
+func (s *LocalStorage) Head(_ context.Context, key string) (*ObjectSummary, error) {
+	cleanKey, targetPath, err := s.resolveSafePath(key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(cleanKey, metaFileSuffix) {
+		return nil, ErrInvalidKey
+	}
+
+	info, err := os.Lstat(targetPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.deleteIndexEntry(cleanKey)
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("stat storage object: %w", err)
+	}
+	if info.IsDir() {
+		return nil, ErrNotFound
+	}
+	if err := s.verifyPathInsideBase(targetPath); err != nil {
+		return nil, err
+	}
+
+	if cached, ok := s.getIndexEntry(cleanKey); ok {
+		cached.Size = info.Size()
+		return &cached, nil
+	}
+
+	summary := s.readSummary(cleanKey, targetPath, info, nil)
+	return &summary, nil
+}
+
 // Open opens a stored object as an io.ReadSeekCloser along with its ObjectSummary without
 // buffering the entire file in heap memory. If the file has disappeared externally, Open
 // evicts the stale entry from the in-memory index and returns ErrNotFound.
@@ -542,12 +594,12 @@ func (s *LocalStorage) Delete(_ context.Context, key string) error {
 }
 
 // List returns stored objects whose key starts with prefix.
-// It serves queries from an in-memory summary index (cold-loaded once on first List)
-// and supports prefix-pruned directory walking.
+// It serves queries from an in-memory sorted prefix index (cold-loaded once on first List)
+// using binary search without scanning unrelated keys or over-allocating slices.
 func (s *LocalStorage) List(_ context.Context, prefix string) ([]ObjectSummary, error) {
-	cleanPrefix := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
-	if strings.Contains(cleanPrefix, "..") || strings.ContainsRune(cleanPrefix, 0) {
-		return nil, ErrPathTraversal
+	cleanPrefix, err := normalizeListPrefix(prefix)
+	if err != nil {
+		return nil, err
 	}
 
 	if err := s.ensureIndexLoaded(); err != nil {
@@ -555,18 +607,116 @@ func (s *LocalStorage) List(_ context.Context, prefix string) ([]ObjectSummary, 
 	}
 
 	s.indexMu.RLock()
-	results := make([]ObjectSummary, 0, len(s.index))
-	for k, summary := range s.index {
-		if cleanPrefix == "" || strings.HasPrefix(k, cleanPrefix) {
-			results = append(results, summary)
-		}
+	start, end := s.findPrefixRangeLocked(cleanPrefix)
+	matchCount := end - start
+	results := make([]ObjectSummary, matchCount)
+	if matchCount > 0 {
+		copy(results, s.sortedEntries[start:end])
 	}
 	s.indexMu.RUnlock()
 
-	slices.SortFunc(results, func(a, b ObjectSummary) int {
-		return cmp.Compare(a.Key, b.Key)
-	})
 	return results, nil
+}
+
+// ListPrefixes returns stored objects matching any of the given prefixes in sorted,
+// deduplicated key order under a single read lock acquisition.
+func (s *LocalStorage) ListPrefixes(_ context.Context, prefixes []string) ([]ObjectSummary, error) {
+	if len(prefixes) == 0 {
+		return make([]ObjectSummary, 0), nil
+	}
+
+	cleaned := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		cleanPrefix, err := normalizeListPrefix(p)
+		if err != nil {
+			return nil, err
+		}
+		cleaned = append(cleaned, cleanPrefix)
+	}
+
+	slices.Sort(cleaned)
+	// Deduplicate and prune prefixes already covered by a shorter prefix.
+	effective := cleaned[:0]
+	for _, p := range cleaned {
+		if len(effective) > 0 && strings.HasPrefix(p, effective[len(effective)-1]) {
+			continue
+		}
+		effective = append(effective, p)
+	}
+
+	if err := s.ensureIndexLoaded(); err != nil {
+		return nil, err
+	}
+
+	type indexRange struct {
+		start int
+		end   int
+	}
+
+	s.indexMu.RLock()
+	ranges := make([]indexRange, 0, len(effective))
+	totalCount := 0
+	for _, p := range effective {
+		start, end := s.findPrefixRangeLocked(p)
+		if end > start {
+			ranges = append(ranges, indexRange{start: start, end: end})
+			totalCount += end - start
+		}
+	}
+	results := make([]ObjectSummary, 0, totalCount)
+	for _, r := range ranges {
+		results = append(results, s.sortedEntries[r.start:r.end]...)
+	}
+	s.indexMu.RUnlock()
+
+	return results, nil
+}
+
+func normalizeListPrefix(prefix string) (string, error) {
+	cleanPrefix := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
+	if strings.Contains(cleanPrefix, "..") || strings.ContainsRune(cleanPrefix, 0) {
+		return "", ErrPathTraversal
+	}
+	return cleanPrefix, nil
+}
+
+// prefixUpperBound returns the smallest string strictly greater than all strings
+// starting with prefix. Returns ("", false) when no such bound exists.
+func prefixUpperBound(prefix string) (string, bool) {
+	for i := len(prefix) - 1; i >= 0; i-- {
+		if prefix[i] < 0xff {
+			b := make([]byte, i+1)
+			copy(b, prefix[:i])
+			b[i] = prefix[i] + 1
+			return string(b), true
+		}
+	}
+	return "", false
+}
+
+func compareEntryKey(entry ObjectSummary, key string) int {
+	return cmp.Compare(entry.Key, key)
+}
+
+func (s *LocalStorage) findPrefixRangeLocked(cleanPrefix string) (int, int) {
+	n := len(s.sortedEntries)
+	if n == 0 {
+		return 0, 0
+	}
+	if cleanPrefix == "" {
+		return 0, n
+	}
+
+	start, _ := slices.BinarySearchFunc(s.sortedEntries, cleanPrefix, compareEntryKey)
+	if start >= n {
+		return n, n
+	}
+
+	if upper, ok := prefixUpperBound(cleanPrefix); ok {
+		relEnd, _ := slices.BinarySearchFunc(s.sortedEntries[start:], upper, compareEntryKey)
+		return start, start + relEnd
+	}
+	return start, n
 }
 
 func (s *LocalStorage) ensureIndexLoaded() error {
@@ -578,28 +728,89 @@ func (s *LocalStorage) ensureIndexLoaded() error {
 	}
 
 	s.indexMu.Lock()
-	defer s.indexMu.Unlock()
 	if s.indexLoaded {
+		s.indexMu.Unlock()
 		return nil
+	}
+	if s.loadState != nil {
+		ls := s.loadState
+		s.indexMu.Unlock()
+		<-ls.done
+		return ls.err
+	}
+
+	ls := &indexLoadState{done: make(chan struct{})}
+	s.loadState = ls
+	s.pendingDeltas = make(map[string]indexDelta)
+	beforeScan := s.testBeforeDiskScan
+	s.indexMu.Unlock()
+
+	finished := false
+	defer func() {
+		if !finished {
+			s.indexMu.Lock()
+			s.pendingDeltas = nil
+			ls.err = errors.New("storage index load aborted")
+			s.loadState = nil
+			close(ls.done)
+			s.indexMu.Unlock()
+		}
+	}()
+
+	if beforeScan != nil {
+		beforeScan()
 	}
 
 	items, err := s.listFromDisk("")
-	if err != nil {
-		return err
+	var idx map[string]ObjectSummary
+	if err == nil {
+		idx = make(map[string]ObjectSummary, len(items))
+		for _, item := range items {
+			idx[item.Key] = item
+		}
 	}
-	idx := make(map[string]ObjectSummary, len(items))
-	for _, item := range items {
-		idx[item.Key] = item
+
+	s.indexMu.Lock()
+	if err == nil {
+		for k, delta := range s.pendingDeltas {
+			if delta.deleted {
+				delete(idx, k)
+			} else {
+				idx[k] = delta.summary
+			}
+		}
+		sorted := make([]ObjectSummary, 0, len(idx))
+		for _, item := range idx {
+			sorted = append(sorted, item)
+		}
+		slices.SortFunc(sorted, func(a, b ObjectSummary) int {
+			return cmp.Compare(a.Key, b.Key)
+		})
+		s.index = idx
+		s.sortedEntries = sorted
+		s.indexLoaded = true
 	}
-	s.index = idx
-	s.indexLoaded = true
-	return nil
+	s.pendingDeltas = nil
+	ls.err = err
+	s.loadState = nil
+	finished = true
+	close(ls.done)
+	s.indexMu.Unlock()
+	return err
 }
 
 func (s *LocalStorage) setIndexEntry(cleanKey string, summary ObjectSummary) {
 	s.indexMu.Lock()
 	if s.indexLoaded {
 		s.index[cleanKey] = summary
+		pos, found := slices.BinarySearchFunc(s.sortedEntries, cleanKey, compareEntryKey)
+		if found {
+			s.sortedEntries[pos] = summary
+		} else {
+			s.sortedEntries = slices.Insert(s.sortedEntries, pos, summary)
+		}
+	} else if s.loadState != nil {
+		s.pendingDeltas[cleanKey] = indexDelta{summary: summary}
 	}
 	s.indexMu.Unlock()
 }
@@ -607,7 +818,14 @@ func (s *LocalStorage) setIndexEntry(cleanKey string, summary ObjectSummary) {
 func (s *LocalStorage) deleteIndexEntry(cleanKey string) {
 	s.indexMu.Lock()
 	if s.indexLoaded {
-		delete(s.index, cleanKey)
+		if _, exists := s.index[cleanKey]; exists {
+			delete(s.index, cleanKey)
+			if pos, found := slices.BinarySearchFunc(s.sortedEntries, cleanKey, compareEntryKey); found {
+				s.sortedEntries = slices.Delete(s.sortedEntries, pos, pos+1)
+			}
+		}
+	} else if s.loadState != nil {
+		s.pendingDeltas[cleanKey] = indexDelta{deleted: true}
 	}
 	s.indexMu.Unlock()
 }
@@ -615,11 +833,16 @@ func (s *LocalStorage) deleteIndexEntry(cleanKey string) {
 func (s *LocalStorage) getIndexEntry(cleanKey string) (ObjectSummary, bool) {
 	s.indexMu.RLock()
 	defer s.indexMu.RUnlock()
-	if !s.indexLoaded {
-		return ObjectSummary{}, false
+	if s.indexLoaded {
+		summary, ok := s.index[cleanKey]
+		return summary, ok
 	}
-	summary, ok := s.index[cleanKey]
-	return summary, ok
+	if s.loadState != nil {
+		if delta, ok := s.pendingDeltas[cleanKey]; ok && !delta.deleted {
+			return delta.summary, true
+		}
+	}
+	return ObjectSummary{}, false
 }
 
 // computeWalkStartDir computes the deepest directory under baseDir that contains all keys matching cleanPrefix.

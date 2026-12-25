@@ -3768,16 +3768,48 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 	candidateKeys = append(candidateKeys, extraKeys...)
 	candidateKeys = append(candidateKeys, s.queryVisibleMaterialKeysBatch(ctx, user, effectiveSchoolID, classIDs, studentIDs)...)
 
-	byKey := make(map[string]storage.ObjectSummary)
-	addIfAllowed := func(summary storage.ObjectSummary) {
+	const maxVisibleMaterials = 50
+
+	var prefixes []string
+	if user.Role == "admin" {
+		prefixes = []string{
+			schoolPrefix + string(storage.CategoryLessonMaterials) + "/",
+			schoolPrefix + string(storage.CategoryHomework) + "/",
+			schoolPrefix + string(storage.CategoryAnnouncements) + "/",
+		}
+	} else {
+		prefixes = make([]string, 0, len(classIDs)+len(studentIDs))
+		for _, cid := range classIDs {
+			prefixes = append(prefixes, schoolPrefix+string(storage.CategoryLessonMaterials)+"/"+cid+"/")
+		}
+		for _, sid := range studentIDs {
+			prefixes = append(prefixes, schoolPrefix+string(storage.CategoryHomework)+"/"+sid+"/")
+		}
+	}
+
+	byKey := make(map[string]storage.ObjectSummary, maxVisibleMaterials)
+	addIfAllowed := func(summary storage.ObjectSummary) bool {
 		parsed, ok := parseCanonicalStorageKey(summary.Key)
 		if !ok || parsed.SchoolID != effectiveSchoolID {
-			return
+			return false
 		}
 		if _, allowed := visibleDashboardMaterialCategories[parsed.Category]; !allowed {
-			return
+			return false
 		}
 		byKey[summary.Key] = summary
+		return true
+	}
+
+	var maxTop50Key string
+	if len(prefixes) > 0 {
+		if items, err := s.store.ListPrefixes(ctx, prefixes); err == nil {
+			for _, item := range items {
+				if addIfAllowed(item) && len(byKey) >= maxVisibleMaterials {
+					maxTop50Key = item.Key
+					break
+				}
+			}
+		}
 	}
 
 	for _, rawKey := range uniqueNonEmptyStrings(candidateKeys) {
@@ -3788,36 +3820,18 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 		if _, allowed := visibleDashboardMaterialCategories[parsed.Category]; !allowed {
 			continue
 		}
-		rc, summary, err := s.store.Open(ctx, rawKey)
+		if _, exists := byKey[rawKey]; exists {
+			continue
+		}
+		if maxTop50Key != "" && rawKey >= maxTop50Key {
+			continue
+		}
+		summary, err := s.store.Head(ctx, rawKey)
 		if err != nil {
 			continue
 		}
-		_ = rc.Close()
 		if summary != nil {
 			addIfAllowed(*summary)
-		}
-	}
-
-	listScopedPrefix := func(prefix string) {
-		items, err := s.store.List(ctx, prefix)
-		if err != nil {
-			return
-		}
-		for _, item := range items {
-			addIfAllowed(item)
-		}
-	}
-
-	if user.Role == "admin" {
-		listScopedPrefix(schoolPrefix + string(storage.CategoryLessonMaterials) + "/")
-		listScopedPrefix(schoolPrefix + string(storage.CategoryHomework) + "/")
-		listScopedPrefix(schoolPrefix + string(storage.CategoryAnnouncements) + "/")
-	} else {
-		for _, cid := range classIDs {
-			listScopedPrefix(schoolPrefix + string(storage.CategoryLessonMaterials) + "/" + cid + "/")
-		}
-		for _, sid := range studentIDs {
-			listScopedPrefix(schoolPrefix + string(storage.CategoryHomework) + "/" + sid + "/")
 		}
 	}
 
@@ -3828,8 +3842,8 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 	slices.SortFunc(result, func(a, b storage.ObjectSummary) int {
 		return cmp.Compare(a.Key, b.Key)
 	})
-	if len(result) > 50 {
-		result = result[:50]
+	if len(result) > maxVisibleMaterials {
+		result = result[:maxVisibleMaterials]
 	}
 	return result
 }
