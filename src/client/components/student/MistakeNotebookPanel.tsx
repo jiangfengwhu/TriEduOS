@@ -637,8 +637,8 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
               <div className="border-t border-emerald-100 pt-2.5">
                 <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
                   {locale === "en"
-                    ? "FSRS Memory Rating (Schedules Next Review)"
-                    : "FSRS 记忆自评（自动调度下次复习间隔）"}
+                    ? "Memory Self-Rating (Auto-Schedules Next Review)"
+                    : "记忆自评（智能规划下次复习间隔）"}
                 </p>
                 <div className="grid grid-cols-4 gap-1.5">
                   {ratingItems.map((item) => (
@@ -808,7 +808,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
   return (
     <section
       className="print-hidden mx-auto max-w-3xl space-y-4"
-      aria-label={locale === "en" ? "Immersive FSRS Review Session" : "沉浸式单卡 FSRS 复习会话"}
+      aria-label={locale === "en" ? "Immersive Spaced Review Session" : "沉浸式单卡智能复习会话"}
     >
       {/* Top Progress Bar */}
       <div className="rounded-2xl border border-indigo-200/80 bg-white p-4 shadow-2xs">
@@ -1025,7 +1025,7 @@ function ReviewClearedCelebration({
         <Trophy className="h-7 w-7" />
       </div>
       <h3 className="mt-3 text-lg font-bold text-slate-900">
-        {locale === "en" ? "Today's FSRS Review Cleared!" : "今日复习已清零！"}
+        {locale === "en" ? "Today's Smart Review Cleared!" : "今日复习已清零！"}
       </h3>
       <p className="mt-1 text-xs text-slate-600">
         {locale === "en"
@@ -1690,8 +1690,8 @@ export function MistakeNotebookPanel({
             ? `Rated Again (${intervalStr}) — re-queued at the end of this session.`
             : `已评为「重来」（${intervalStr}），已排入本次队列末尾再次巩固。`
           : locale === "en"
-            ? `FSRS scheduled next review in ${intervalStr}.`
-            : `FSRS 记忆调度已更新：下次复习间隔 ${intervalStr}。`,
+            ? `Smart review scheduled next practice in ${intervalStr}.`
+            : `智能复习计划已更新：下次复习间隔 ${intervalStr}。`,
       );
 
       // Reconcile server card state
@@ -1772,8 +1772,8 @@ export function MistakeNotebookPanel({
       setLastUndoableReview(null);
       setNotice(
         locale === "en"
-          ? "Last FSRS rating undone — card restored to queue."
-          : "已撤回上一步 FSRS 评分，该错题已放回待复习队列首位。",
+          ? "Last rating undone — card restored to queue."
+          : "已撤回上一步自评，该错题已放回待复习队列首位。",
       );
       void onRefresh?.();
     } catch (err) {
@@ -2046,8 +2046,8 @@ export function MistakeNotebookPanel({
         setMistakes((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
         setNotice(
           locale === "en"
-            ? `Practice graded! Linked mistake FSRS updated (next review in ${intervalLabel}).`
-            : `变式练习已批改！关联错题 FSRS 调度已更新（下次复习间隔 ${intervalLabel}）。`,
+            ? `Practice graded! Linked mistake review schedule updated (next review in ${intervalLabel}).`
+            : `变式练习已批改！关联错题复习计划已更新（下次复习间隔 ${intervalLabel}）。`,
         );
       }
       void onRefresh?.();
@@ -2084,7 +2084,7 @@ export function MistakeNotebookPanel({
         setNotice(
           locale === "en"
             ? "Variant question added to your Mistake Notebook."
-            : "该变式错题已一键收入错题本并加入 FSRS 复习队列。",
+            : "该变式错题已一键收入错题本并加入智能复习队列。",
         );
         void onRefresh?.();
       } catch (err) {
@@ -2304,7 +2304,7 @@ export function MistakeNotebookPanel({
               }`}
             >
               <Clock className="h-3.5 w-3.5" />
-              {locale === "en" ? "Today's FSRS Due" : "今日到期复习 (FSRS)"}
+              {locale === "en" ? "Today's Smart Review" : "今日到期复习"}
               <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] font-bold">
                 {dueCount}
               </span>
@@ -2668,8 +2668,8 @@ export function MistakeNotebookPanel({
                 <CheckCircle2 className="h-4 w-4 text-indigo-600" />
                 <span className="font-semibold">
                   {locale === "en"
-                    ? "Linked mistake FSRS updated!"
-                    : "关联错题掌握度与 FSRS 调度已同步更新："}
+                    ? "Linked mistake review schedule updated!"
+                    : "关联错题掌握度与复习计划已同步更新："}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${masteryStyle[practiceFsrsFeedback.masteryStatus]}`}
@@ -3121,7 +3121,7 @@ export function MistakeNotebookPanel({
           <span>
             {locale === "en"
               ? "Review recorded."
-              : "已记录本次 FSRS 评分。"}
+              : "已记录本次复习自评。"}
           </span>
           <button
             type="button"

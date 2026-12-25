@@ -79,25 +79,27 @@ type TextbookChapter struct {
 }
 
 type TextbookBinding struct {
-	ID          string `json:"id"`
-	SchoolID    string `json:"schoolId"`
-	ClassID     string `json:"classId"`
-	ClassName   string `json:"className"`
-	ClassNameEn string `json:"classNameEn"`
-	SubjectCode string `json:"subjectCode"`
-	SubjectZh   string `json:"subjectZh"`
-	TextbookID  string `json:"textbookId"`
-	TitleZh     string `json:"titleZh"`
-	TitleEn     string `json:"titleEn"`
-	RegionCode  string `json:"regionCode"`
-	EditionName string `json:"editionName"`
-	Publisher   string `json:"publisher"`
-	GradeLevel  int    `json:"gradeLevel"`
-	Semester    string `json:"semester"`
-	BoundByID   string `json:"boundByUserId"`
-	Note        string `json:"note"`
-	CreatedAt   string `json:"createdAt"`
-	UpdatedAt   string `json:"updatedAt"`
+	ID          string       `json:"id"`
+	SchoolID    string       `json:"schoolId"`
+	ClassID     string       `json:"classId"`
+	ClassName   string       `json:"className"`
+	ClassNameEn string       `json:"classNameEn"`
+	Stage       string       `json:"stage"`
+	SubjectCode string       `json:"subjectCode"`
+	SubjectZh   string       `json:"subjectZh"`
+	TextbookID  string       `json:"textbookId"`
+	TitleZh     string       `json:"titleZh"`
+	TitleEn     string       `json:"titleEn"`
+	RegionCode  string       `json:"regionCode"`
+	EditionName string       `json:"editionName"`
+	Publisher   string       `json:"publisher"`
+	GradeLevel  int          `json:"gradeLevel"`
+	Semester    string       `json:"semester"`
+	BoundByID   string       `json:"boundByUserId"`
+	Note        string       `json:"note"`
+	CreatedAt   string       `json:"createdAt"`
+	UpdatedAt   string       `json:"updatedAt"`
+	Textbook    TextbookItem `json:"textbook"`
 }
 
 func (r *TextbookRepository) ListRegions(ctx context.Context) ([]CurriculumRegion, error) {
@@ -319,13 +321,19 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 		err  error
 	)
 	base := `
-		SELECT ct.id, ct.school_id, ct.class_id, gc.class_name, gc.class_name_en,
-		       ct.subject_code, ct.subject_zh, ct.textbook_id, t.title_zh, t.title_en,
-		       t.region_code, t.edition_name, t.publisher, t.grade_level, t.semester,
+		SELECT ct.id, ct.school_id, ct.class_id, gc.class_name, gc.class_name_en, gc.stage,
+		       ct.subject_code, ct.subject_zh, ct.textbook_id,
+		       t.id, t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
+		       t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
+		       t.subject_code, t.subject_zh, t.subject_en,
+		       t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
+		       t.curriculum_standard_zh, t.curriculum_standard_en,
+		       (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
 		       ct.bound_by_user_id, ct.note, ct.created_at, ct.updated_at
 		FROM class_textbooks ct
 		JOIN grades_classes gc ON gc.id = ct.class_id
 		JOIN textbooks t ON t.id = ct.textbook_id
+		LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
 	`
 	if len(classIDs) > 0 {
 		rows, err = r.pool.Query(ctx, base+` WHERE ct.school_id = $1 AND ct.class_id = ANY($2) ORDER BY ct.updated_at DESC`, schoolID, classIDs)
@@ -340,13 +348,26 @@ func (r *TextbookRepository) ListBindings(ctx context.Context, schoolID string, 
 	items := make([]TextbookBinding, 0)
 	for rows.Next() {
 		var b TextbookBinding
+		var tb TextbookItem
 		var createdAt, updatedAt time.Time
 		if rows.Scan(
-			&b.ID, &b.SchoolID, &b.ClassID, &b.ClassName, &b.ClassNameEn,
-			&b.SubjectCode, &b.SubjectZh, &b.TextbookID, &b.TitleZh, &b.TitleEn,
-			&b.RegionCode, &b.EditionName, &b.Publisher, &b.GradeLevel, &b.Semester,
+			&b.ID, &b.SchoolID, &b.ClassID, &b.ClassName, &b.ClassNameEn, &b.Stage,
+			&b.SubjectCode, &b.SubjectZh, &b.TextbookID,
+			&tb.ID, &tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
+			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
+			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
+			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
+			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
 			&b.BoundByID, &b.Note, &createdAt, &updatedAt,
 		) == nil {
+			b.Textbook = tb
+			b.TitleZh = tb.TitleZh
+			b.TitleEn = tb.TitleEn
+			b.RegionCode = tb.RegionCode
+			b.EditionName = tb.EditionName
+			b.Publisher = tb.Publisher
+			b.GradeLevel = tb.GradeLevel
+			b.Semester = tb.Semester
 			b.CreatedAt = FormatISO(createdAt)
 			b.UpdatedAt = FormatISO(updatedAt)
 			items = append(items, b)
@@ -915,6 +936,42 @@ func (r *TextbookRepository) ListOERQuestions(ctx context.Context, subjectCode, 
 		}
 	}
 	return items, nil
+}
+
+func (r *TextbookRepository) GetOERQuestionByID(ctx context.Context, questionID string) (*OERQuestionItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var it OERQuestionItem
+	var optJSON, kpJSON string
+	var ca time.Time
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT q.id, q.source_id, s.name, s.content_license, q.external_id, q.subject_code,
+		        q.difficulty, q.question_text, q.options_json, q.answer_key, q.explanation,
+		        q.knowledge_point_routes_json, q.knowledge_node_id, q.locale, q.created_at
+		 FROM oer_questions q
+		 JOIN oer_sources s ON s.id = q.source_id
+		 WHERE q.id = $1 AND s.status = 'approved'
+		 LIMIT 1`,
+		questionID,
+	).Scan(
+		&it.ID, &it.SourceID, &it.SourceName, &it.ContentLicense, &it.ExternalID, &it.SubjectCode,
+		&it.Difficulty, &it.QuestionText, &optJSON, &it.AnswerKey, &it.Explanation,
+		&kpJSON, &it.KnowledgeNodeID, &it.Locale, &ca,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "OER question not found")
+		}
+		return nil, apierror.Internal("Failed to load OER question")
+	}
+	it.Options = make([]string, 0)
+	_ = json.Unmarshal([]byte(optJSON), &it.Options)
+	it.KnowledgePointRoutes = make([]string, 0)
+	_ = json.Unmarshal([]byte(kpJSON), &it.KnowledgePointRoutes)
+	it.CreatedAt = FormatISO(ca)
+	return &it, nil
 }
 
 // ==================== BYOD Documents & PDF Annotations ====================

@@ -5,6 +5,7 @@
  * duplicate boards or memory leaks across mount/unmount cycles.
  */
 import { useEffect, useId, useState } from "react";
+import { useI18n } from "../../i18n/context";
 
 export interface JsxGraphElementSpec {
   type: "point" | "line" | "segment" | "circle" | "polygon" | "angle" | "midpoint" | "perpendicular";
@@ -35,6 +36,8 @@ interface JxgModule {
 }
 
 export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCanvasConfig }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const rawId = useId();
   const boardDomId = `jxg-board-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [error, setError] = useState<string | null>(null);
@@ -86,16 +89,19 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
           board.create("perpendicular", [radius, T], {
             strokeColor: "#059669",
             strokeWidth: 2,
-            name: "切线",
+            name: isEn ? "Tangent" : "切线",
           });
         } else if (config.preset === "parabola-focus") {
-          const F = board.create("point", [0, 1.5], { name: "F(焦点)", color: "#e11d48" });
+          const F = board.create("point", [0, 1.5], {
+            name: isEn ? "F (Focus)" : "F(焦点)",
+            color: "#e11d48",
+          });
           const d1 = board.create("point", [-4, -1.5], { visible: false });
           const d2 = board.create("point", [4, -1.5], { visible: false });
           const dir = board.create("line", [d1, d2], {
             strokeColor: "#64748b",
             dash: 2,
-            name: "准线",
+            name: isEn ? "Directrix" : "准线",
           });
           board.create("parabola", [F, dir], { strokeColor: "#4f46e5", strokeWidth: 2 });
         } else {
@@ -141,18 +147,20 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
         container.innerHTML = "";
       }
     };
-  }, [boardDomId, config]);
+  }, [boardDomId, config, isEn]);
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-emerald-200/80 bg-white shadow-2xs">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-emerald-50/50 px-3.5 py-2 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-emerald-900">
+    <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-success-border)] bg-[var(--surface-card)] shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--tone-success-bg)] px-3.5 py-2 text-xs">
+        <div className="flex items-center gap-2 font-semibold text-[var(--tone-success-ink)]">
           <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-            JSXGraph · MIT
+            {isEn ? "Geometry Lab" : "动态几何"}
           </span>
-          <span>{config.title || "动态平面几何画板"}</span>
+          <span>{config.title || (isEn ? "Interactive Geometry Board" : "动态平面几何画板")}</span>
         </div>
-        <span className="text-[11px] text-slate-500">拖动顶点可实时探究几何性质</span>
+        <span className="text-[11px] text-[var(--ink-secondary)]">
+          {isEn ? "Drag vertices to explore geometric properties" : "拖动顶点可实时探究几何性质"}
+        </span>
       </div>
 
       {error ? (

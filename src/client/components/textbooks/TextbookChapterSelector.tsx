@@ -154,6 +154,7 @@ export function TextbookChapterSelector({
     const seen = new Set<string>();
     const list: TextbookSummary[] = [];
     for (const b of bindings) {
+      if (!b?.textbook || !b.textbook.id) continue;
       if (!seen.has(b.textbookId)) {
         seen.add(b.textbookId);
         list.push(b.textbook);

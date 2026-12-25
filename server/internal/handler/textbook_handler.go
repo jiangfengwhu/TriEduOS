@@ -45,6 +45,7 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/oer/sources", anyAuth, h.listOERSources)
 	api.POST("/oer/import", teacherOrAdmin, h.importOERSource)
 	api.GET("/oer/questions", anyAuth, h.listOERQuestions)
+	api.POST("/oer/questions/:id/attempt", studentOnly, h.attemptOERQuestion)
 
 	// BYOD Documents & PDF Annotations
 	api.GET("/documents", anyAuth, h.listDocuments)
@@ -215,6 +216,21 @@ func (h *TextbookHandler) listOERQuestions(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"questions": qs})
+}
+
+func (h *TextbookHandler) attemptOERQuestion(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var in service.AttemptOERQuestionInput
+	if err := apierror.BindJSON(c, &in, false); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	res, err := h.svc.AttemptOERQuestion(c.Request.Context(), user, c.Param("id"), in)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *TextbookHandler) listDocuments(c *gin.Context) {

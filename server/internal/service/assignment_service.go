@@ -960,11 +960,12 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 
 	var existingStatus string
 	var existingRev int
+	var existingAutoSummaryJSON *string
 	_ = s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT status, revision_count FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		`SELECT status, revision_count, auto_objective_summary_json FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
 		assignmentID, student.ID,
-	).Scan(&existingStatus, &existingRev)
+	).Scan(&existingStatus, &existingRev, &existingAutoSummaryJSON)
 	if existingStatus == "graded" {
 		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be modified unless returned by the teacher")
 	}
@@ -1002,6 +1003,11 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		gradedAt = &now
 		nextStatus = "graded"
 		feedback = evalRes.FinalAutoFeedback
+	}
+
+	shouldRecordBKT := evalRes.HasObjective && evalRes.AutoSummary != nil && ShouldRecordQuizBKT(existingStatus, existingAutoSummaryJSON)
+	if evalRes.AutoSummary != nil && (shouldRecordBKT || !ShouldRecordQuizBKT(existingStatus, existingAutoSummaryJSON)) {
+		evalRes.AutoSummary.BKTRecorded = true
 	}
 
 	var autoSummaryJSON *string
@@ -1058,6 +1064,25 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	).Scan(&subID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to submit assignment")
+	}
+
+	// Idempotent, non-blocking BKT mastery write-back for auto-graded objective questions
+	if shouldRecordBKT && evalRes.AutoSummary != nil && evalRes.AutoSummary.Possible > 0 {
+		passed := (evalRes.AutoSummary.Earned / evalRes.AutoSummary.Possible) >= 0.7
+		kps := ExtractKnowledgePointsFromJSON(rec.KnowledgePtsJSON)
+		if len(kps) == 0 && strings.TrimSpace(rec.TitleZh) != "" {
+			kps = []string{strings.TrimSpace(rec.TitleZh)}
+		}
+		obs := make([]KnowledgeObservationInput, 0, len(kps))
+		for _, kp := range kps {
+			obs = append(obs, KnowledgeObservationInput{
+				StudentID:          student.ID,
+				SchoolID:           student.SchoolID,
+				KnowledgePointName: kp,
+				IsCorrect:          passed,
+			})
+		}
+		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "quiz_auto_grade")
 	}
 
 	return map[string]any{
@@ -1124,17 +1149,19 @@ type GradeSubmissionInput struct {
 
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
 	var (
-		assignmentID, studentID, classID, titleZh, questionsJSON string
-		maxScore                                                 int
+		assignmentID, studentID, classID, titleZh, questionsJSON, knowledgePtsJSON string
+		studentSchoolID                                                            string
+		maxScore                                                                   int
 	)
 	err := s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh, a.max_score, a.questions_json
+		`SELECT s.assignment_id, s.student_user_id, u.school_id, a.class_id, a.title_zh, a.max_score, a.questions_json, a.knowledge_points_json
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
+		 JOIN users u ON u.id = s.student_user_id
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
-	).Scan(&assignmentID, &studentID, &classID, &titleZh, &maxScore, &questionsJSON)
+	).Scan(&assignmentID, &studentID, &studentSchoolID, &classID, &titleZh, &maxScore, &questionsJSON, &knowledgePtsJSON)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
@@ -1189,6 +1216,29 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to grade submission")
+	}
+
+	// Non-blocking BKT mastery write-back for the submitting student (never the grading teacher)
+	if maxScore > 0 && studentID != "" {
+		targetSchoolID := studentSchoolID
+		if targetSchoolID == "" {
+			targetSchoolID = teacher.SchoolID
+		}
+		passed := (finalScore / float64(maxScore)) >= 0.7
+		kps := ExtractKnowledgePointsFromJSON(knowledgePtsJSON)
+		if len(kps) == 0 && strings.TrimSpace(titleZh) != "" {
+			kps = []string{strings.TrimSpace(titleZh)}
+		}
+		obs := make([]KnowledgeObservationInput, 0, len(kps))
+		for _, kp := range kps {
+			obs = append(obs, KnowledgeObservationInput{
+				StudentID:          studentID,
+				SchoolID:           targetSchoolID,
+				KnowledgePointName: kp,
+				IsCorrect:          passed,
+			})
+		}
+		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")
 	}
 
 	// Notify student & linked parents

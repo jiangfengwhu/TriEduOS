@@ -198,6 +198,9 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 	if err != nil {
 		return nil, apierror.Internal("Failed to create mistake entry")
 	}
+	// Non-blocking negative BKT observation when student logs a new mistake
+	s.updateBKTForKnowledgePoint(ctx, student, "", kp, false)
+
 	row, err := s.repo.GetMistakeByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -437,7 +440,7 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 	}
 
 	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint
-	s.updateBKTForKnowledgePoint(ctx, student, existing.KnowledgePoint, rating >= FSRSRatingGood)
+	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, rating >= FSRSRatingGood)
 
 	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
@@ -555,51 +558,17 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	}, nil
 }
 
-func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, kp string, isCorrect bool) {
-	if strings.TrimSpace(kp) == "" {
+func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp string, isCorrect bool) {
+	if strings.TrimSpace(nodeID) == "" && strings.TrimSpace(kp) == "" {
 		return
 	}
-	var nodeID string
-	err := s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT id FROM knowledge_nodes WHERE name_zh = $1 OR name_en = $1 LIMIT 1`,
-		strings.TrimSpace(kp),
-	).Scan(&nodeID)
-	if err != nil || nodeID == "" {
-		return
-	}
-
-	state := CreateInitialBKTState()
-	var attempts, correct int
-	_ = s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
-		 FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2 LIMIT 1`,
-		student.ID, nodeID,
-	).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &attempts, &correct)
-
-	next := UpdateBKTMastery(state, isCorrect)
-	attempts++
-	if isCorrect {
-		correct++
-	}
-	now := time.Now().UTC()
-	_, _ = s.repo.Pool().Exec(
-		ctx,
-		`INSERT INTO student_knowledge_mastery (
-		   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
-		   attempts, correct_count, last_event_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
-		 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
-		   p_know = EXCLUDED.p_know,
-		   attempts = EXCLUDED.attempts,
-		   correct_count = EXCLUDED.correct_count,
-		   last_event_at = EXCLUDED.last_event_at,
-		   updated_at = EXCLUDED.updated_at`,
-		auth.NewID("skm", 10), student.SchoolID, student.ID, nodeID,
-		next.PKnow, next.PInit, next.PTransit, next.PGuess, next.PSlip,
-		attempts, correct, now,
-	)
+	RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), []KnowledgeObservationInput{{
+		StudentID:          student.ID,
+		SchoolID:           student.SchoolID,
+		NodeID:             nodeID,
+		KnowledgePointName: kp,
+		IsCorrect:          isCorrect,
+	}}, "mistake")
 }
 
 type ImportMistakeFromSubmissionInput struct {

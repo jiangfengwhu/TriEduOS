@@ -770,6 +770,7 @@ export function TeacherWorkspace({
       {activeTab === "textbooks" && (
         <TextbookLibraryPanel
           role="teacher"
+          currentUserId={dashboard.currentUser.id}
           classes={dashboard.classes}
           onPrepLesson={(payload) => {
             setLessonPrepLaunchContext(payload);
