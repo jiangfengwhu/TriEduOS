@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
@@ -67,7 +68,8 @@ func (h *AssignmentHandler) getWorkspace(c *gin.Context) {
 		apierror.WriteError(c, apierror.Forbidden("FORBIDDEN", "Not authorized to access this role workspace"), h.isProd)
 		return
 	}
-	res, err := h.svc.GetWorkspaceDashboard(c.Request.Context(), user, role)
+	selectedStudentID := strings.TrimSpace(c.Query("studentId"))
+	res, err := h.svc.GetWorkspaceDashboard(c.Request.Context(), user, role, selectedStudentID)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
