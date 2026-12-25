@@ -4,6 +4,8 @@ import {
   BarChart3,
   BookOpen,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
   Search,
   SlidersHorizontal,
@@ -29,7 +31,7 @@ import {
   updateGradebookWeightsApi,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
-import { shouldShowDispersionStats } from "../../lib/ui-semantics";
+import { shouldShowDispersionStats, shouldShowGradebookCharts } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
 import type { EChartsCoreOption } from "echarts/core";
 import { EChartsBox } from "../charts/EChartsBox";
@@ -112,6 +114,7 @@ export function GradebookPanel({
   const [weightsError, setWeightsError] = useState<string | null>(null);
   const [analyticsAssignmentId, setAnalyticsAssignmentId] = useState<string | null>(null);
   const [profile360StudentId, setProfile360StudentId] = useState<string | null>(null);
+  const [chartsExpanded, setChartsExpanded] = useState(false);
 
   const gradebookAgentContext = useMemo(() => {
     const activeClass = classes.find((c) => c.id === selectedClassId);
@@ -477,7 +480,7 @@ export function GradebookPanel({
           if (!d?.value) return "";
           return isEn
             ? `<strong>${d.name}</strong><br/>Completion: ${d.value[0]}%<br/>Avg Score: ${d.value[1]}%<br/>Z-Score: ${d.zScore}`
-            : `<strong>${d.name}</strong><br/>完成率：${d.value[0]}%<br/>均分：${d.value[1]}%<br/>Z-Score：${d.zScore}`;
+            : `<strong>${d.name}</strong><br/>完成率：${d.value[0]}%<br/>均分：${d.value[1]}%<br/>偏离指数：${d.zScore}`;
         },
       },
       legend: {
@@ -509,11 +512,11 @@ export function GradebookPanel({
           name: isEn ? "Normal" : "正常区间",
           type: "scatter",
           symbolSize: 11,
-          itemStyle: { color: "#4f46e5" },
+          itemStyle: { color: "#0f4c81" },
           data: normalPts,
         },
         {
-          name: isEn ? "Outlier (|Z|>=1.5)" : "异常预警 (|Z|≥1.5)",
+          name: isEn ? "Outlier (|Z|>=1.5)" : "异常预警",
           type: "scatter",
           symbolSize: 13,
           itemStyle: { color: "#e11d48" },
@@ -523,79 +526,178 @@ export function GradebookPanel({
     };
   }, [gradebook, isEn, pick]);
 
+  const gradedSampleCount = useMemo(
+    () => (gradebook?.students ?? []).filter((s) => s.averageScore !== null).length,
+    [gradebook],
+  );
+  const canShowCharts = shouldShowGradebookCharts(gradedSampleCount);
+
   return (
-    <div className="space-y-3.5">
-      {/* Compact Header & Class Selector + Search/Sort + Export CSV */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5">
-            <BarChart3 className="h-4 w-4 text-indigo-600" />
-            <h2 className="text-sm font-semibold text-slate-900">{t.teacher.gbTitle}</h2>
+    <div className="space-y-3">
+      {/* Unified Filter Toolbar & Single-Row Horizontal Summary Strip */}
+      <section className="overflow-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label={t.teacher.selectClassLabel}
+              value={selectedClassId}
+              onChange={(e) => setSelectedClassId(e.target.value)}
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {classes.map((cls) => (
+                <option key={cls.id} value={cls.id}>
+                  {pick(cls.className, cls.classNameEn)}
+                </option>
+              ))}
+            </select>
+            <div className="relative min-w-[150px] max-w-[200px]">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.teacher.gbSearchPlaceholder}
+                className="h-8 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] pl-7 pr-2.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              />
+            </div>
+            <select
+              aria-label={t.teacher.gbFilterMasteryAll}
+              value={masteryFilter}
+              onChange={(e) => setMasteryFilter(e.target.value)}
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <option value="all">{t.teacher.gbFilterMasteryAll}</option>
+              <option value="excellent">{t.teacher.gbMasteryExcellent}</option>
+              <option value="proficient">{t.teacher.gbMasteryProficient}</option>
+              <option value="developing">{t.teacher.gbMasteryDeveloping}</option>
+              <option value="needs-support">{t.teacher.gbMasteryNeedsSupport}</option>
+            </select>
+            <select
+              aria-label={t.teacher.gbSortName}
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as SortKey)}
+              className="h-8 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <option value="name">{t.teacher.gbSortName}</option>
+              <option value="avgDesc">{t.teacher.gbSortAvgDesc}</option>
+              <option value="avgAsc">{t.teacher.gbSortAvgAsc}</option>
+              <option value="completionDesc">{t.teacher.gbSortCompletionDesc}</option>
+            </select>
           </div>
-          <select
-            value={selectedClassId}
-            onChange={(e) => setSelectedClassId(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800"
-          >
-            {classes.map((cls) => (
-              <option key={cls.id} value={cls.id}>
-                {pick(cls.className, cls.classNameEn)}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[150px] max-w-[200px]">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.teacher.gbSearchPlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1 pl-7 pr-2.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
-            />
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!gradebook}
+              onClick={handleOpenWeightsModal}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>{isEn ? "Weights" : "权重配置"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={!gradebook || filteredStudents.length === 0}
+              onClick={handleExportCsv}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--role-primary)] px-3 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>{t.teacher.gbExportCsvBtn}</span>
+            </button>
           </div>
-          <select
-            value={masteryFilter}
-            onChange={(e) => setMasteryFilter(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700"
-          >
-            <option value="all">{t.teacher.gbFilterMasteryAll}</option>
-            <option value="excellent">{t.teacher.gbMasteryExcellent}</option>
-            <option value="proficient">{t.teacher.gbMasteryProficient}</option>
-            <option value="developing">{t.teacher.gbMasteryDeveloping}</option>
-            <option value="needs-support">{t.teacher.gbMasteryNeedsSupport}</option>
-          </select>
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortKey)}
-            className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700"
-          >
-            <option value="name">{t.teacher.gbSortName}</option>
-            <option value="avgDesc">{t.teacher.gbSortAvgDesc}</option>
-            <option value="avgAsc">{t.teacher.gbSortAvgAsc}</option>
-            <option value="completionDesc">{t.teacher.gbSortCompletionDesc}</option>
-          </select>
-          <button
-            type="button"
-            disabled={!gradebook}
-            onClick={handleOpenWeightsModal}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>{isEn ? "Weights" : "权重配置"}</span>
-          </button>
-          <button
-            type="button"
-            disabled={!gradebook || filteredStudents.length === 0}
-            onClick={handleExportCsv}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5 text-indigo-600" />
-            <span>{t.teacher.gbExportCsvBtn}</span>
-          </button>
         </div>
-      </div>
+
+        {/* Single-Row Horizontal Summary Strip */}
+        {gradebook && gradebook.students.length > 0 && (
+          <div
+            data-testid="gradebook-summary-strip"
+            className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3.5 py-2"
+          >
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[var(--ink-muted)]">{t.teacher.gbClassAvg}</span>
+                <span className="text-sm font-bold text-[var(--role-soft-ink)] tabular-nums">
+                  {gradebook.classAveragePercent !== null ? `${gradebook.classAveragePercent}%` : "—"}
+                </span>
+              </div>
+              <div className="hidden h-3.5 w-px bg-[var(--surface-border)] sm:block" />
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[var(--ink-muted)]">{t.teacher.gbCompletionRate}</span>
+                <span className="text-sm font-bold text-[var(--tone-success-ink)] tabular-nums">
+                  {gradebook.overallCompletionRate}%
+                </span>
+              </div>
+              <div className="hidden h-3.5 w-px bg-[var(--surface-border)] sm:block" />
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[var(--ink-muted)]">{t.teacher.gbStudentsCount}</span>
+                <span className="text-sm font-bold text-[var(--ink-primary)] tabular-nums">
+                  {gradebook.totalStudents}
+                </span>
+              </div>
+              <div className="hidden h-3.5 w-px bg-[var(--surface-border)] sm:block" />
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[var(--ink-muted)]">{t.teacher.gbAssignmentsCount}</span>
+                <span className="text-sm font-bold text-[var(--ink-primary)] tabular-nums">
+                  {gradebook.totalAssignments}
+                </span>
+              </div>
+              {gradebook.statistics && canShowCharts && (
+                <>
+                  <div className="hidden h-3.5 w-px bg-[var(--surface-border)] md:block" />
+                  <div className="hidden items-baseline gap-1.5 md:flex">
+                    <span className="text-[var(--ink-muted)]">{isEn ? "Median" : "中位数"}</span>
+                    <span className="text-sm font-bold text-[var(--ink-primary)] tabular-nums">
+                      {gradebook.statistics.median}%
+                    </span>
+                  </div>
+                </>
+              )}
+              {outlierCount > 0 && canShowCharts && (
+                <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)] tabular-nums">
+                  {isEn ? `Outliers: ${outlierCount}` : `异常预警 ${outlierCount} 人`}
+                </span>
+              )}
+            </div>
+
+            {canShowCharts ? (
+              <button
+                type="button"
+                data-testid="gradebook-toggle-charts-btn"
+                aria-expanded={chartsExpanded}
+                onClick={() => setChartsExpanded((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                <span>
+                  {chartsExpanded
+                    ? isEn
+                      ? "Hide Analytics Charts"
+                      : "收起统计图表"
+                    : isEn
+                      ? "Show Analytics Charts"
+                      : "展开统计图表"}
+                </span>
+                {chartsExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            ) : (
+              <span
+                data-testid="gradebook-small-sample-hint"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)]"
+              >
+                <BarChart3 className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <span>
+                  {isEn
+                    ? "Analytics hidden (fewer than 3 graded students)"
+                    : "样本量不足 3 人，暂不展示分布图表与极值区间"}
+                </span>
+              </span>
+            )}
+          </div>
+        )}
+      </section>
 
       {loadError && (
         <InlineErrorAlert
@@ -609,106 +711,65 @@ export function GradebookPanel({
         <TableSkeleton rows={5} cols={4} />
       ) : !gradebook || gradebook.students.length === 0 ? (
         !loadError ? (
-          <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-card)] p-8 text-center text-sm text-[var(--ink-muted)]">
             {t.teacher.gbEmpty}
           </div>
         ) : null
       ) : (
         <>
-          {/* Compact Summary KPIs & Score Distribution */}
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5">
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
-              <p className="text-[11px] text-slate-500">{t.teacher.gbClassAvg}</p>
-              <p className="mt-0.5 text-xl font-bold text-indigo-700 tabular-nums">
-                {gradebook.classAveragePercent !== null ? `${gradebook.classAveragePercent}%` : "—"}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
-              <p className="text-[11px] text-slate-500">{t.teacher.gbCompletionRate}</p>
-              <p className="mt-0.5 text-xl font-bold text-emerald-700 tabular-nums">
-                {gradebook.overallCompletionRate}%
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
-              <p className="text-[11px] text-slate-500">{t.teacher.gbStudentsCount}</p>
-              <p className="mt-0.5 text-xl font-bold text-slate-900 tabular-nums">
-                {gradebook.totalStudents}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
-              <p className="text-[11px] text-slate-500">{t.teacher.gbAssignmentsCount}</p>
-              <p className="mt-0.5 text-xl font-bold text-slate-900 tabular-nums">
-                {gradebook.totalAssignments}
-              </p>
-            </div>
-            <div className="col-span-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs lg:col-span-1">
-              <p className="text-[11px] text-slate-500">{t.teacher.gbScoreDistributionTitle}</p>
-              <div className="mt-1 flex flex-wrap gap-1 text-[10px] font-semibold tabular-nums">
-                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
-                  ≥90: {distribution.excellent}
-                </span>
-                <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
-                  80+: {distribution.proficient}
-                </span>
-                <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">
-                  60+: {distribution.developing}
-                </span>
-                <span className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">
-                  &lt;60: {distribution.needsSupport}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Statistical Summary & Interactive ECharts Analytics */}
-          {gradebook.statistics && (() => {
-            const gradedSampleCount = gradebook.students.filter(
-              (s) => s.averageScore !== null,
-            ).length;
+          {/* On-Demand Collapsible Analytics Drawer (Hidden by default & guarded when gradedSampleCount < 3) */}
+          {canShowCharts && chartsExpanded && gradebook.statistics && (() => {
             const showDispersion = shouldShowDispersionStats(
               gradedSampleCount,
               gradebook.statistics.stdDev,
               gradebook.statistics.iqr,
             );
             return (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2 text-xs text-slate-700">
-                  <span className="font-semibold text-indigo-800">
-                    {isEn ? "Class Distribution Stats" : "班级成绩统计学概览"}:
+              <div data-testid="gradebook-analytics-drawer" className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-3.5 py-2 text-xs text-[var(--ink-secondary)]">
+                  <span className="font-semibold text-[var(--role-soft-ink)]">
+                    {isEn ? "Class Distribution Stats" : "班级成绩分布概览"}:
                   </span>
-                  <span className="rounded-lg bg-white px-2.5 py-0.5 font-medium shadow-2xs tabular-nums">
+                  <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium tabular-nums">
                     {isEn ? "Median" : "中位数"}: <strong>{gradebook.statistics.median}%</strong>
                   </span>
-                  {showDispersion ? (
+                  <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium tabular-nums">
+                    {isEn ? "Range" : "分数区间"}:{" "}
+                    <strong>
+                      {gradebook.statistics.min}%–{gradebook.statistics.max}%
+                    </strong>
+                  </span>
+                  {showDispersion && (
                     <>
-                      <span className="rounded-lg bg-white px-2.5 py-0.5 font-medium shadow-2xs tabular-nums">
-                        {isEn ? "Std Dev (σ)" : "标准差 (σ)"}: <strong>{gradebook.statistics.stdDev}</strong>
+                      <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium tabular-nums">
+                        {isEn ? "Std Dev" : "标准差"}:{" "}
+                        <strong>{gradebook.statistics.stdDev}</strong>
                       </span>
-                      <span className="rounded-lg bg-white px-2.5 py-0.5 font-medium shadow-2xs tabular-nums">
-                        Q1–Q3 / IQR: <strong>{gradebook.statistics.q1}%–{gradebook.statistics.q3}% ({gradebook.statistics.iqr})</strong>
+                      <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium tabular-nums">
+                        {isEn ? "Q1–Q3" : "四分位区间"}:{" "}
+                        <strong>
+                          {gradebook.statistics.q1}%–{gradebook.statistics.q3}%
+                        </strong>
                       </span>
                     </>
-                  ) : (
-                    <span
-                      data-testid="gradebook-small-sample-hint"
-                      className="rounded-lg bg-white px-2.5 py-0.5 text-[11px] font-medium text-slate-500 shadow-2xs"
-                    >
-                      {isEn
-                        ? "Small sample — dispersion stats hidden"
-                        : "样本量较少，暂不展示离散度指标"}
-                    </span>
                   )}
-                  <span className="rounded-lg bg-white px-2.5 py-0.5 font-medium shadow-2xs tabular-nums">
-                    {isEn ? "Range" : "极值"}: <strong>{gradebook.statistics.min}%–{gradebook.statistics.max}%</strong>
-                  </span>
-                  {outlierCount > 0 && (
-                    <span className="rounded-lg bg-rose-100 px-2.5 py-0.5 font-semibold text-rose-700 tabular-nums">
-                      {isEn ? `Outliers: ${outlierCount}` : `异常预警学生：${outlierCount} 人`}
+                  <div className="flex flex-wrap gap-1 text-[10px] font-semibold tabular-nums">
+                    <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                      ≥90: {distribution.excellent}
                     </span>
-                  )}
+                    <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
+                      80+: {distribution.proficient}
+                    </span>
+                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-amber-800">
+                      60+: {distribution.developing}
+                    </span>
+                    <span className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">
+                      &lt;60: {distribution.needsSupport}
+                    </span>
+                  </div>
                   {showDispersion && gradebook.scoreClusters && gradebook.scoreClusters.length > 0 && (
-                    <span className="rounded-lg bg-white px-2.5 py-0.5 font-medium text-slate-600 tabular-nums">
-                      {isEn ? "Ckmeans Tiers" : "自然分层"}:{" "}
+                    <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 font-medium text-[var(--ink-secondary)] tabular-nums">
+                      {isEn ? "Score Tiers" : "自然分层"}:{" "}
                       {gradebook.scoreClusters
                         .map((c) => `${Math.min(...c)}–${Math.max(...c)}% (${c.length})`)
                         .join(" · ")}
@@ -716,9 +777,9 @@ export function GradebookPanel({
                   )}
                 </div>
 
-                <div className="grid gap-3.5 lg:grid-cols-2">
-                  <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                    <h3 className="mb-2 text-xs font-semibold text-slate-900">
+                <div className="grid gap-3 lg:grid-cols-2">
+                  <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs">
+                    <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
                       {isEn ? "Score Distribution Histogram" : "班级成绩分段分布直方图"}
                     </h3>
                     <EChartsBox
@@ -727,9 +788,9 @@ export function GradebookPanel({
                       ariaLabel={isEn ? "Score distribution histogram" : "成绩分布直方图"}
                     />
                   </section>
-                  <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
-                    <h3 className="mb-2 text-xs font-semibold text-slate-900">
-                      {isEn ? "Avg Score vs Completion (Z-Score Outliers)" : "均分与完成率散点图（Z-Score 异常预警）"}
+                  <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5 shadow-2xs">
+                    <h3 className="mb-2 text-xs font-semibold text-[var(--ink-primary)]">
+                      {isEn ? "Avg Score vs Completion (Outliers)" : "均分与完成率散点图（异常预警）"}
                     </h3>
                     <EChartsBox
                       option={scatterOption}

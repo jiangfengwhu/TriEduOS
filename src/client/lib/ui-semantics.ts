@@ -109,6 +109,14 @@ export function shouldShowDispersionStats(
 }
 
 /**
+ * Determines whether gradebook distribution charts and extreme range carry meaningful signal.
+ * Hides degenerate single-bar/single-point charts and min–max range when graded sample size < 3.
+ */
+export function shouldShowGradebookCharts(gradedSampleCount: number): boolean {
+  return Number.isFinite(gradedSampleCount) && gradedSampleCount >= 3;
+}
+
+/**
  * Filters teacher-parent message contacts by search query and optional unread-only switch.
  */
 export function filterTeacherContacts(

@@ -1571,7 +1571,7 @@ export function AssignmentsGradingPanel({
             resetForm();
             setDrawerOpen(true);
           }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-indigo-700"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>{t.teacher.asgNewDrawerBtn}</span>
@@ -1593,37 +1593,37 @@ export function AssignmentsGradingPanel({
         />
       )}
 
-      {/* Horizontal Assignment Strip */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs">
+      {/* Compact Horizontal Assignment Strip */}
+      <section className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2.5 shadow-2xs">
         {loading ? (
           <CardListSkeleton count={2} />
         ) : assignments.length === 0 ? (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-slate-200 p-4">
-            <p className="text-xs text-slate-500">{t.teacher.asgEmptyList}</p>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--surface-border)] p-3.5">
+            <p className="text-xs text-[var(--ink-muted)]">{t.teacher.asgEmptyList}</p>
             <button
               type="button"
               onClick={() => {
                 resetForm();
                 setDrawerOpen(true);
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>{t.teacher.asgNewDrawerBtn}</span>
             </button>
           </div>
         ) : (
-          <div className="flex flex-nowrap gap-2.5 overflow-x-auto pb-1">
+          <div className="flex flex-nowrap gap-2 overflow-x-auto pb-0.5">
             {assignments.map((asg) => {
               const isSelected = activeAssignment?.id === asg.id;
               return (
                 <div
                   key={asg.id}
                   onClick={() => void handleSelectAssignmentWithGuard(asg)}
-                  className={`group flex min-w-[240px] max-w-[300px] shrink-0 cursor-pointer flex-col justify-between rounded-xl border p-3 transition ${
+                  className={`group flex min-w-[216px] max-w-[264px] shrink-0 cursor-pointer flex-col justify-between rounded-xl border px-2.5 py-2 transition ${
                     isSelected
-                      ? "border-indigo-500 bg-indigo-50/50 ring-1 ring-indigo-500/20"
-                      : "border-slate-200 bg-slate-50/50 hover:border-indigo-300 hover:bg-white"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)]/70 ring-1 ring-[var(--role-border)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-muted)]/50 hover:border-[var(--role-border)] hover:bg-[var(--surface-card)]"
                   }`}
                 >
                   <div>
@@ -2020,9 +2020,9 @@ export function AssignmentsGradingPanel({
               </section>
             </div>
           ) : (
-        <div className="grid gap-4 lg:grid-cols-12">
+        <div className="grid gap-3 lg:h-[calc(100vh-425px)] lg:min-h-[340px] lg:max-h-[640px] lg:grid-cols-12">
           {/* Left Pane: Student Submission Queue */}
-          <aside className="flex flex-col rounded-2xl border border-slate-200 bg-white p-3.5 shadow-2xs lg:col-span-4">
+          <aside className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 shadow-2xs lg:col-span-4">
             <div className="mb-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="truncate text-sm font-bold text-slate-900">
@@ -2186,10 +2186,10 @@ export function AssignmentsGradingPanel({
             </p>
           </aside>
 
-          {/* Right Pane: Immersive Grading Inspector */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs lg:col-span-8">
+          {/* Right Pane: Immersive Grading Inspector (Independently Scrollable + Sticky Bottom Action Bar) */}
+          <section className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs lg:col-span-8">
             {!activeSubmission ? (
-              <div className="flex min-h-[360px] items-center justify-center text-sm text-slate-400">
+              <div className="flex min-h-[360px] flex-1 items-center justify-center p-5 text-sm text-[var(--ink-muted)]">
                 {t.teacher.subEmptyList}
               </div>
             ) : (
@@ -2199,7 +2199,8 @@ export function AssignmentsGradingPanel({
                 const aiSug = aiSuggestions[sub.id];
                 const rubricMap = draftRubricScores[sub.id] ?? {};
                 return (
-                  <div className="space-y-4">
+                  <div className="flex min-h-0 flex-1 flex-col">
+                    <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-4">
                     {/* Student Header + One-Click AI Grade */}
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                       <div>
@@ -2295,18 +2296,18 @@ export function AssignmentsGradingPanel({
                                   : "text-slate-600 hover:bg-slate-50"
                               }`}
                             >
-                              {locale === "en" ? "Math Equal (isEqual)" : "数学等价 (isEqual)"}
+                              {locale === "en" ? "Math Equal (isEqual)" : "数学等价"}
                             </button>
                             <button
                               type="button"
                               onClick={() => setSymbolicMode("isSame")}
                               className={`rounded-md px-2 py-0.5 font-semibold transition ${
                                 symbolicMode === "isSame"
-                                  ? "bg-indigo-600 text-white"
+                                  ? "bg-[var(--role-primary)] text-white"
                                   : "text-slate-600 hover:bg-slate-50"
                               }`}
                             >
-                              {locale === "en" ? "Exact Form (isSame)" : "严格化简 (isSame)"}
+                              {locale === "en" ? "Exact Form (isSame)" : "严格化简"}
                             </button>
                           </div>
                         </div>
@@ -2707,12 +2708,12 @@ export function AssignmentsGradingPanel({
                       </div>
                     )}
 
-                    {/* Score & Feedback Confirmation Form */}
+                    {/* Score & Feedback Inputs */}
                     {!isVirtualPending && (
-                      <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4">
+                      <div className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5">
                         <div className="grid gap-3 sm:grid-cols-4">
                           <div>
-                            <label className="mb-1 block text-xs font-semibold text-slate-700">
+                            <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                               {t.teacher.subScoreLabel} (/{activeAssignment.maxScore})
                             </label>
                             <input
@@ -2724,18 +2725,18 @@ export function AssignmentsGradingPanel({
                               onChange={(e) =>
                                 setDraftScores((prev) => ({ ...prev, [sub.id]: e.target.value }))
                               }
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-base font-bold text-indigo-700 tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-base font-bold text-[var(--role-soft-ink)] tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                             />
                           </div>
                           <div className="sm:col-span-3">
                             <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
-                              <label className="text-xs font-semibold text-slate-700">
+                              <label className="text-xs font-semibold text-[var(--ink-secondary)]">
                                 {t.teacher.subFeedbackLabel}
                               </label>
                               <button
                                 type="button"
                                 onClick={() => setCommentBankOpen(true)}
-                                className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                                className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                               >
                                 <Settings2 className="h-3 w-3" />
                                 <span>{locale === "zh-CN" ? "管理评语库" : "Comment Bank"}</span>
@@ -2756,7 +2757,7 @@ export function AssignmentsGradingPanel({
                                     key={idx}
                                     type="button"
                                     onClick={() => handleInsertQuickComment(sub.id, tag)}
-                                    className="inline-flex items-center gap-1 rounded-full border border-indigo-100 bg-indigo-50/70 px-2 py-0.5 text-[10px] font-medium text-indigo-700 hover:bg-indigo-100"
+                                    className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)] hover:opacity-90"
                                   >
                                     <MessageSquarePlus className="h-2.5 w-2.5" />
                                     <span className="max-w-[180px] truncate">{tag}</span>
@@ -2773,52 +2774,77 @@ export function AssignmentsGradingPanel({
                                 }))
                               }
                               placeholder={t.teacher.subFeedbackPlaceholder}
-                              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-relaxed focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs leading-relaxed text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                             />
                           </div>
                         </div>
+                      </div>
+                    )}
+                    </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                    {/* Sticky Bottom Action Bar with Restrained Keyboard Shortcut Micro-Hints */}
+                    {!isVirtualPending && (
+                      <div
+                        data-testid="grading-sticky-action-bar"
+                        className="sticky bottom-0 z-10 flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-card)]/95 px-3.5 py-2 backdrop-blur-xs"
+                      >
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => {
                               setReturnTargetSub(sub);
                               setReturnReasonInput(sub.returnReason ?? "");
                             }}
-                            className="inline-flex items-center gap-1.5 rounded-xl border border-orange-300 bg-orange-50 px-3.5 py-2 text-xs font-semibold text-orange-800 transition hover:bg-orange-100"
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
                             <span>{t.loop7.returnForRevisionBtn}</span>
                           </button>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={
-                                savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
-                              }
-                              onClick={() => void handleConfirmGrade(sub, false)}
-                              className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
-                            >
+                          <span
+                            data-testid="grading-shortcut-hints"
+                            className="hidden items-center gap-1 text-[11px] text-[var(--ink-muted)] sm:inline-flex"
+                          >
+                            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                              J/K
+                            </kbd>
+                            <span className="hidden xl:inline">{locale === "zh-CN" ? "切换" : "Nav"}</span>
+                            <span aria-hidden="true">·</span>
+                            <kbd className="rounded border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                              ⌘/Ctrl+Enter
+                            </kbd>
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={
+                              savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
+                            }
+                            onClick={() => void handleConfirmGrade(sub, false)}
+                            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          >
+                            {savingGradeSubId === sub.id
+                              ? t.common.saving
+                              : t.teacher.subConfirmGradeBtn}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
+                            }
+                            onClick={() => void handleConfirmGrade(sub, true)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <span>
                               {savingGradeSubId === sub.id
                                 ? t.common.saving
-                                : t.teacher.subConfirmGradeBtn}
-                            </button>
-                            <button
-                              type="button"
-                              disabled={
-                                savingGradeSubId === sub.id || !(draftScores[sub.id] ?? "").trim()
-                              }
-                              onClick={() => void handleConfirmGrade(sub, true)}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              <span>
-                                {savingGradeSubId === sub.id
-                                  ? t.common.saving
-                                  : t.teacher.subSaveAndNextBtn}
-                              </span>
-                            </button>
-                          </div>
+                                : t.teacher.subSaveAndNextBtn}
+                            </span>
+                            <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] font-medium text-white/95 md:inline">
+                              ⌘/Ctrl+Enter
+                            </kbd>
+                          </button>
                         </div>
                       </div>
                     )}
@@ -2953,11 +2979,11 @@ export function AssignmentsGradingPanel({
                       onChange={(e) => setAssignmentType(e.target.value as AssignmentCategory)}
                       className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                     >
-                      <option value="homework">{locale === "zh-CN" ? "日常作业 (homework)" : "Homework"}</option>
-                      <option value="quiz">{locale === "zh-CN" ? "随堂小测 (quiz)" : "Quiz"}</option>
-                      <option value="midterm">{locale === "zh-CN" ? "期中测验 (midterm)" : "Midterm"}</option>
-                      <option value="final">{locale === "zh-CN" ? "期末考试 (final)" : "Final"}</option>
-                      <option value="participation">{locale === "zh-CN" ? "平时表现 (participation)" : "Participation"}</option>
+                      <option value="homework">{locale === "zh-CN" ? "日常作业" : "Homework"}</option>
+                      <option value="quiz">{locale === "zh-CN" ? "随堂小测" : "Quiz"}</option>
+                      <option value="midterm">{locale === "zh-CN" ? "期中测验" : "Midterm"}</option>
+                      <option value="final">{locale === "zh-CN" ? "期末考试" : "Final"}</option>
+                      <option value="participation">{locale === "zh-CN" ? "平时表现" : "Participation"}</option>
                     </select>
                   </div>
                   <div>

@@ -84,7 +84,6 @@ const LessonPrepStudio = lazy(loadLessonPrepStudio);
 const TeacherMessagesPanel = lazy(loadTeacherMessagesPanel);
 const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
 import { useI18n } from "../i18n/context";
-import { safeScrollIntoView } from "../lib/motion";
 import {
   createClass,
   createParentLinkCode,
@@ -529,22 +528,44 @@ export function TeacherWorkspace({
 
   const isOverview = activeTab === "overview";
   const showExpandedStats = isOverview ? overviewStatsExpanded : subtabStatsExpanded;
+  const subpageTitle =
+    activeTab === "textbooks"
+      ? t.nav.teacher.textbooks
+      : activeTab === "lesson-prep"
+        ? t.nav.teacher.lessonPrep
+        : activeTab === "classes"
+          ? t.nav.teacher.classes
+          : activeTab === "grading"
+            ? gradingSubtab === "gradebook"
+              ? t.teacher.gbTitle
+              : t.nav.teacher.grading
+            : activeTab === "admin"
+              ? t.nav.teacher.admin
+              : activeTab === "messages"
+                ? t.nav.teacher.messages
+                : t.teacher.welcomeTitle;
 
   return (
-    <div className="space-y-5">
-      {/* Header Banner / Compact Collapsible Toolbar */}
+    <div className="space-y-4">
+      {/* Header Banner (Calm Deep Ocean Blue on Overview) / Single-Line Neutral Slate Context Header (Sub-Pages) */}
       {isOverview ? (
-        <section className="rounded-2xl border border-indigo-400/30 bg-gradient-to-r from-indigo-700 via-indigo-700 to-sky-800 p-5 text-white shadow-sm sm:p-6">
+        <section
+          data-testid="teacher-overview-header"
+          className="rounded-2xl border border-[var(--teacher-hero-border)] bg-[var(--role-primary)] bg-[image:var(--teacher-hero-bg)] px-5 py-4 text-white shadow-sm"
+        >
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="min-w-0 flex-1">
-              <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+              <h1 className="text-lg font-bold tracking-tight sm:text-xl">
                 {t.teacher.welcomeTitle}
               </h1>
-              <p className="mt-1 max-w-2xl text-sm text-white/95">{t.teacher.welcomeSubtitle}</p>
+              <p className="mt-1 max-w-2xl text-xs text-white/90 sm:text-sm">
+                {t.teacher.welcomeSubtitle}
+              </p>
             </div>
             <div className="flex shrink-0 flex-wrap items-center gap-2">
               <button
                 type="button"
+                aria-expanded={overviewStatsExpanded}
                 onClick={() => setOverviewStatsExpanded((prev) => !prev)}
                 className="inline-flex items-center gap-1 rounded-xl bg-slate-950/25 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-950/35"
               >
@@ -560,7 +581,7 @@ export function TeacherWorkspace({
               <button
                 type="button"
                 onClick={handleQuickNewAssignment}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-indigo-800 shadow-2xs transition hover:bg-indigo-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary)] shadow-2xs transition hover:bg-[var(--role-soft)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t.teacher.quickNewAssignmentBtn}</span>
@@ -568,7 +589,7 @@ export function TeacherWorkspace({
             </div>
           </div>
           {overviewStatsExpanded && (
-            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
               <StatCard label={t.teacher.statClasses} value={String(dashboard.stats.primaryCount)} />
               <StatCard
                 label={t.teacher.statAssignments}
@@ -583,29 +604,34 @@ export function TeacherWorkspace({
           )}
         </section>
       ) : (
-        <section className="rounded-2xl border border-indigo-400/30 bg-gradient-to-r from-indigo-700 via-indigo-700 to-sky-800 px-4 py-2.5 text-white shadow-xs">
+        <section
+          data-testid="teacher-subpage-header"
+          className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex min-w-0 items-center gap-3">
-              <h1 className="truncate text-sm font-bold tracking-tight sm:text-base">
-                {t.teacher.welcomeTitle}
+              <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
+                {subpageTitle}
               </h1>
+              <div className="hidden h-4 w-px bg-[var(--surface-border)] md:block" />
               <div className="hidden flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:flex">
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5">
-                  {t.teacher.statClasses}: {dashboard.stats.primaryCount}
+                <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)]">
+                  {t.teacher.statClasses} {dashboard.stats.primaryCount}
                 </span>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5">
-                  {t.teacher.statAssignments}: {dashboard.stats.secondaryCount}
+                <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)]">
+                  {t.teacher.statAssignments} {dashboard.stats.secondaryCount}
                 </span>
-                <span className="rounded-full bg-white/15 px-2.5 py-0.5">
-                  {t.teacher.statAttendance}: {dashboard.stats.tertiaryValue}
+                <span className="rounded-full border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-[var(--tone-success-ink)]">
+                  {t.teacher.statAttendance} {dashboard.stats.tertiaryValue}
                 </span>
               </div>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                aria-expanded={subtabStatsExpanded}
                 onClick={() => setSubtabStatsExpanded((prev) => !prev)}
-                className="inline-flex items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/25"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 {subtabStatsExpanded ? (
                   <ChevronUp className="h-3.5 w-3.5" />
@@ -616,54 +642,34 @@ export function TeacherWorkspace({
                   {subtabStatsExpanded ? t.teacher.collapseStatsBtn : t.teacher.expandStatsBtn}
                 </span>
               </button>
-              {activeTab === "admin" ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const input = document.querySelector<HTMLInputElement>(
-                      "#main-content input[type='text']",
-                    );
-                    safeScrollIntoView(input, { behavior: "smooth", block: "center" });
-                    input?.focus();
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{locale === "en" ? "New Announcement" : "发布公告"}</span>
-                </button>
-              ) : activeTab === "grading" && gradingSubtab === "gradebook" ? (
-                <button
-                  type="button"
-                  onClick={handleQuickNewAssignment}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t.teacher.quickNewAssignmentBtn}</span>
-                </button>
-              ) : activeTab === "classes" || activeTab === "textbooks" ? (
-                <button
-                  type="button"
-                  onClick={handleQuickNewAssignment}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/25 bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/20"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t.teacher.quickNewAssignmentBtn}</span>
-                </button>
-              ) : null}
             </div>
           </div>
           {showExpandedStats && (
-            <div className="mt-3 grid grid-cols-2 gap-2.5 border-t border-white/15 pt-3 sm:grid-cols-4">
-              <StatCard label={t.teacher.statClasses} value={String(dashboard.stats.primaryCount)} />
-              <StatCard
-                label={t.teacher.statAssignments}
-                value={String(dashboard.stats.secondaryCount)}
-              />
-              <StatCard label={t.teacher.statAttendance} value={dashboard.stats.tertiaryValue} />
-              <StatCard
-                label={t.teacher.statAnnouncements}
-                value={String(dashboard.stats.quaternaryCount)}
-              />
+            <div className="mt-2.5 grid grid-cols-2 gap-2.5 border-t border-[var(--surface-border)] pt-2.5 sm:grid-cols-4">
+              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statClasses}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+                  {dashboard.stats.primaryCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAssignments}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+                  {dashboard.stats.secondaryCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAttendance}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--tone-success-ink)] tabular-nums">
+                  {dashboard.stats.tertiaryValue}
+                </p>
+              </div>
+              <div className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2">
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.teacher.statAnnouncements}</p>
+                <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">
+                  {dashboard.stats.quaternaryCount}
+                </p>
+              </div>
             </div>
           )}
         </section>
@@ -867,15 +873,15 @@ export function TeacherWorkspace({
 
       {/* Classes, Attendance & Timetable */}
       {activeTab === "classes" && (
-        <div className="space-y-5">
+        <div className="space-y-3">
           {/* Sub-tab Switcher */}
-          <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
             <button
               type="button"
               onClick={() => setClassesSubtab("roster")}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 classesSubtab === "roster"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -887,9 +893,9 @@ export function TeacherWorkspace({
               onClick={() => setClassesSubtab("attendance")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 classesSubtab === "attendance"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -901,9 +907,9 @@ export function TeacherWorkspace({
               onClick={() => setClassesSubtab("timetable")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 classesSubtab === "timetable"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -1503,16 +1509,16 @@ export function TeacherWorkspace({
 
       {/* Assignments, AI Grading & Gradebook */}
       {activeTab === "grading" && (
-        <div className="space-y-5">
-          <div className="inline-flex flex-wrap gap-1 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-2xs">
+        <div className="space-y-3">
+          <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
             <button
               type="button"
               onClick={() => setGradingSubtab("assignments")}
               onMouseEnter={() => void loadAssignmentsGradingPanel()}
               onFocus={() => void loadAssignmentsGradingPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 gradingSubtab === "assignments"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >
@@ -1524,9 +1530,9 @@ export function TeacherWorkspace({
               onClick={() => setGradingSubtab("gradebook")}
               onMouseEnter={() => void loadGradebookPanel()}
               onFocus={() => void loadGradebookPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
                 gradingSubtab === "gradebook"
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "text-slate-600 hover:bg-slate-100"
               }`}
             >

@@ -111,7 +111,7 @@ export function AttendanceTimetablePanel({
   focusLeaveRequestId,
   onConsumeFocusLeaveRequest,
 }: AttendanceTimetablePanelProps) {
-  const { t, pick } = useI18n();
+  const { t, pick, locale } = useI18n();
   const confirm = useConfirm();
   const [selectedClassId, setSelectedClassId] = useSelectedClassId({
     classes,
@@ -996,13 +996,30 @@ export function AttendanceTimetablePanel({
 
           {mode === "attendance" && (
             <div className="flex items-center gap-1.5">
-              <label className="text-xs font-medium text-slate-600">{t.teacher.attDateLabel}</label>
-              <input
-                type="date"
-                value={recordDate}
-                onChange={(e) => void handleChangeDateWithGuard(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800"
-              />
+              <label className="text-xs font-medium text-[var(--ink-secondary)]">
+                {t.teacher.attDateLabel}
+              </label>
+              <div className="relative inline-flex min-w-[132px] items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                <span data-testid="attendance-date-display" className="tabular-nums">
+                  {recordDate || (locale === "zh-CN" ? "选择日期" : "YYYY-MM-DD")}
+                </span>
+                <Calendar className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
+                <input
+                  type="date"
+                  lang={locale}
+                  aria-label={t.teacher.attDateLabel}
+                  value={recordDate}
+                  onClick={(e) => {
+                    try {
+                      e.currentTarget.showPicker?.();
+                    } catch {
+                      // Ignore browsers without showPicker
+                    }
+                  }}
+                  onChange={(e) => void handleChangeDateWithGuard(e.target.value)}
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                />
+              </div>
             </div>
           )}
         </div>
@@ -1285,28 +1302,58 @@ export function AttendanceTimetablePanel({
             </div>
 
             {/* Date Range Filter */}
-            <div className="mb-3 flex flex-wrap items-end gap-2 rounded-xl border border-slate-100 bg-slate-50/80 p-2.5">
-              <div className="flex-1 min-w-[110px]">
-                <label className="mb-0.5 block text-[10px] font-medium text-slate-500">
+            <div className="mb-3 flex flex-wrap items-end gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-2.5">
+              <div className="flex-1 min-w-[116px]">
+                <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeFromLabel}
                 </label>
-                <input
-                  type="date"
-                  value={historyFromDate}
-                  onChange={(e) => setHistoryFromDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
-                />
+                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                  <span className="truncate tabular-nums">
+                    {historyFromDate || (locale === "zh-CN" ? "YYYY-MM-DD" : "Start date")}
+                  </span>
+                  <Calendar className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                  <input
+                    type="date"
+                    lang={locale}
+                    aria-label={t.teacher.attRangeFromLabel}
+                    value={historyFromDate}
+                    onClick={(e) => {
+                      try {
+                        e.currentTarget.showPicker?.();
+                      } catch {
+                        // Ignore browsers without showPicker
+                      }
+                    }}
+                    onChange={(e) => setHistoryFromDate(e.target.value)}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
               </div>
-              <div className="flex-1 min-w-[110px]">
-                <label className="mb-0.5 block text-[10px] font-medium text-slate-500">
+              <div className="flex-1 min-w-[116px]">
+                <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeToLabel}
                 </label>
-                <input
-                  type="date"
-                  value={historyToDate}
-                  onChange={(e) => setHistoryToDate(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs"
-                />
+                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                  <span className="truncate tabular-nums">
+                    {historyToDate || (locale === "zh-CN" ? "YYYY-MM-DD" : "End date")}
+                  </span>
+                  <Calendar className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
+                  <input
+                    type="date"
+                    lang={locale}
+                    aria-label={t.teacher.attRangeToLabel}
+                    value={historyToDate}
+                    onClick={(e) => {
+                      try {
+                        e.currentTarget.showPicker?.();
+                      } catch {
+                        // Ignore browsers without showPicker
+                      }
+                    }}
+                    onChange={(e) => setHistoryToDate(e.target.value)}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
+                </div>
               </div>
               {(historyFromDate || historyToDate) && (
                 <button
