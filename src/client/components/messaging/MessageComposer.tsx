@@ -1,0 +1,191 @@
+import { Paperclip, Send, Sparkles, X } from "lucide-react";
+import { useRef, type SubmitEvent } from "react";
+import type { PendingMessageAttachment } from "../../hooks/useHomeSchoolMessaging";
+import { useI18n } from "../../i18n/context";
+import { MESSAGE_ATTACHMENT_ACCEPT } from "../../lib/messaging-utils";
+
+export type MessagingThemeVariant = "parent" | "teacher";
+
+export interface ComposerQuickTemplateItem {
+  id: string;
+  testId: string;
+  label: string;
+  onSelect: () => void;
+}
+
+export interface ComposerQuickTemplatesConfig {
+  label: string;
+  items: ComposerQuickTemplateItem[];
+}
+
+interface ComposerThemeStyles {
+  form: string;
+  pendingBox: string;
+  pendingText: string;
+  subjectInput: string;
+  attachBtn: string;
+  bodyTextarea: string;
+  sendBtn: string;
+}
+
+const COMPOSER_THEME_STYLES: Record<MessagingThemeVariant, ComposerThemeStyles> = {
+  parent: {
+    form: "space-y-2.5 border-t border-[var(--surface-border)] p-4",
+    pendingBox:
+      "flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-xs",
+    pendingText: "inline-flex min-w-0 items-center gap-1.5 font-medium text-amber-900",
+    subjectInput:
+      "w-full rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+    attachBtn:
+      "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] disabled:opacity-50",
+    bodyTextarea:
+      "flex-1 resize-none rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+    sendBtn:
+      "inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50",
+  },
+  teacher: {
+    form: "space-y-2.5 border-t border-slate-100 p-4",
+    pendingBox:
+      "flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-1.5 text-xs",
+    pendingText: "inline-flex min-w-0 items-center gap-1.5 font-medium text-indigo-900",
+    subjectInput:
+      "w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+    attachBtn:
+      "inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600 transition hover:bg-slate-100 disabled:opacity-50",
+    bodyTextarea:
+      "flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1",
+    sendBtn:
+      "inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50",
+  },
+};
+
+export interface MessageComposerProps {
+  variant: MessagingThemeVariant;
+  error: string | null;
+  subject: string;
+  onSubjectChange: (value: string) => void;
+  body: string;
+  onBodyChange: (value: string) => void;
+  pendingAttachment: PendingMessageAttachment | null;
+  onRemoveAttachment: () => void;
+  onAttachFile: (file: File) => void | Promise<void>;
+  uploadingFile: boolean;
+  sending: boolean;
+  onSubmit: (e: SubmitEvent<HTMLFormElement>) => void | Promise<void>;
+  subjectPlaceholder: string;
+  bodyPlaceholder: string;
+  sendLabel: string;
+  sendingLabel: string;
+  quickTemplates?: ComposerQuickTemplatesConfig;
+}
+
+export function MessageComposer({
+  variant,
+  error,
+  subject,
+  onSubjectChange,
+  body,
+  onBodyChange,
+  pendingAttachment,
+  onRemoveAttachment,
+  onAttachFile,
+  uploadingFile,
+  sending,
+  onSubmit,
+  subjectPlaceholder,
+  bodyPlaceholder,
+  sendLabel,
+  sendingLabel,
+  quickTemplates,
+}: MessageComposerProps) {
+  const { t } = useI18n();
+  const l9 = t.loop9;
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const styles = COMPOSER_THEME_STYLES[variant];
+
+  return (
+    <form onSubmit={onSubmit} className={styles.form}>
+      {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+      {quickTemplates && quickTemplates.items.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--ink-muted)]">
+            <Sparkles className="h-3 w-3 text-[var(--role-primary)]" />
+            <span>{quickTemplates.label}</span>
+          </span>
+          {quickTemplates.items.map((tpl) => (
+            <button
+              key={tpl.id}
+              type="button"
+              data-testid={tpl.testId}
+              onClick={tpl.onSelect}
+              className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-85"
+            >
+              {tpl.label}
+            </button>
+          ))}
+        </div>
+      )}
+      {pendingAttachment && (
+        <div className={styles.pendingBox}>
+          <span className={styles.pendingText}>
+            <Paperclip className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{pendingAttachment.name}</span>
+          </span>
+          <button
+            type="button"
+            onClick={onRemoveAttachment}
+            aria-label={l9.msgRemoveAttachment}
+            className="text-rose-600 hover:text-rose-800"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      <input
+        type="text"
+        value={subject}
+        onChange={(e) => onSubjectChange(e.target.value)}
+        placeholder={subjectPlaceholder}
+        className={styles.subjectInput}
+      />
+      <div className="flex items-end gap-2">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={MESSAGE_ATTACHMENT_ACCEPT}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void onAttachFile(f);
+            e.target.value = "";
+          }}
+        />
+        <button
+          type="button"
+          disabled={uploadingFile}
+          onClick={() => fileInputRef.current?.click()}
+          title={l9.msgAttachBtn}
+          aria-label={l9.msgAttachBtn}
+          className={styles.attachBtn}
+        >
+          <Paperclip className="h-4 w-4" />
+        </button>
+        <textarea
+          rows={2}
+          value={body}
+          onChange={(e) => onBodyChange(e.target.value)}
+          placeholder={bodyPlaceholder}
+          className={styles.bodyTextarea}
+        />
+        <button
+          type="submit"
+          disabled={sending || uploadingFile || (!body.trim() && !pendingAttachment)}
+          className={styles.sendBtn}
+        >
+          <Send className="h-3.5 w-3.5" />
+          <span>{sending ? sendingLabel : sendLabel}</span>
+        </button>
+      </div>
+    </form>
+  );
+}

@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
@@ -737,4 +739,373 @@ func TestSocraticTutorMessages_FourStageScaffoldingAndFallback(t *testing.T) {
 			t.Fatalf("expected fallback reply to reflect hint level %d/4, got: %q", i+1, fb)
 		}
 	}
+}
+
+func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T) {
+	t.Run("parallel speedup and strict message/trace ordering", func(t *testing.T) {
+		var step atomic.Int32
+		var capturedToolMsgOrder []string
+		var mu sync.Mutex
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := step.Add(1)
+			var reqBody struct {
+				Messages []struct {
+					Role       string `json:"role"`
+					ToolCallID string `json:"tool_call_id"`
+					Content    string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+
+			w.Header().Set("Content-Type", "application/json")
+			if n == 1 {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"model": "gpt-4o-mini",
+					"choices": []map[string]any{
+						{
+							"message": map[string]any{
+								"role":    "assistant",
+								"content": "",
+								"tool_calls": []map[string]any{
+									{"id": "call_0", "type": "function", "function": map[string]any{"name": "fetch_metric", "arguments": `{"idx":0}`}},
+									{"id": "call_1", "type": "function", "function": map[string]any{"name": "fetch_metric", "arguments": `{"idx":1}`}},
+									{"id": "call_2", "type": "function", "function": map[string]any{"name": "fetch_metric", "arguments": `{"idx":2}`}},
+									{"id": "call_3", "type": "function", "function": map[string]any{"name": "fetch_metric", "arguments": `{"idx":3}`}},
+								},
+							},
+							"finish_reason": "tool_calls",
+						},
+					},
+				})
+				return
+			}
+
+			mu.Lock()
+			for _, m := range reqBody.Messages {
+				if m.Role == "tool" {
+					capturedToolMsgOrder = append(capturedToolMsgOrder, m.ToolCallID+":"+m.Content)
+				}
+			}
+			mu.Unlock()
+
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": "已完成 4 项指标并行查询。"},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		reg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-parallel-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		// Make earlier calls sleep LONGER than later calls so serial vs out-of-order bugs are exposed.
+		delays := map[string]time.Duration{
+			"call_0": 90 * time.Millisecond,
+			"call_1": 70 * time.Millisecond,
+			"call_2": 50 * time.Millisecond,
+			"call_3": 30 * time.Millisecond,
+		}
+		var inFlight, maxObserved atomic.Int32
+
+		start := time.Now()
+		res, err := reg.ChatWithTools(context.Background(), ChatRequest{
+			Provider: ProviderOpenAI,
+			Role:     "teacher",
+			Locale:   "zh-CN",
+			Messages: []Message{{Role: "user", Content: "查询四项指标"}},
+			Tools: []ToolDefinition{
+				{Name: "fetch_metric", Description: "Fetch metric", Parameters: ToolParameterSchema{Type: "object"}},
+			},
+		}, func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+			cur := inFlight.Add(1)
+			for {
+				prev := maxObserved.Load()
+				if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			defer inFlight.Add(-1)
+
+			time.Sleep(delays[tc.ID])
+			return ToolExecutionOutcome{Output: fmt.Sprintf(`{"id":%q}`, tc.ID)}, nil
+		})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("ChatWithTools parallel failed: %v", err)
+		}
+		// Serial sum is 240ms; parallel should finish well under 200ms and observe concurrency > 1.
+		if maxObserved.Load() < 2 {
+			t.Fatalf("expected concurrent tool execution (maxObserved >= 2), got %d", maxObserved.Load())
+		}
+		if elapsed >= 220*time.Millisecond {
+			t.Fatalf("expected parallel execution faster than serial 240ms, took %v", elapsed)
+		}
+
+		// Trace order must match original toolCalls order
+		if len(res.ToolTrace) != 4 {
+			t.Fatalf("expected 4 trace entries, got %d", len(res.ToolTrace))
+		}
+		for i := 0; i < 4; i++ {
+			wantID := fmt.Sprintf("call_%d", i)
+			if res.ToolTrace[i].ToolCallID != wantID {
+				t.Fatalf("trace[%d].ToolCallID = %q, want %q", i, res.ToolTrace[i].ToolCallID, wantID)
+			}
+		}
+
+		// Messages sent back to LLM must match original toolCalls order
+		mu.Lock()
+		gotMsgs := append([]string(nil), capturedToolMsgOrder...)
+		mu.Unlock()
+		if len(gotMsgs) != 4 {
+			t.Fatalf("expected 4 tool messages sent to LLM, got %v", gotMsgs)
+		}
+		for i := 0; i < 4; i++ {
+			wantPrefix := fmt.Sprintf("call_%d:", i)
+			if !strings.HasPrefix(gotMsgs[i], wantPrefix) {
+				t.Fatalf("tool message[%d] = %q, want prefix %q", i, gotMsgs[i], wantPrefix)
+			}
+		}
+	})
+
+	t.Run("bounded concurrency limit enforced", func(t *testing.T) {
+		const totalCalls = 10
+		const limit = 3
+		calls := make([]ToolCall, totalCalls)
+		for i := 0; i < totalCalls; i++ {
+			calls[i] = ToolCall{ID: fmt.Sprintf("c_%d", i), Name: "work"}
+		}
+		allowed := map[string]ToolDefinition{"work": {Name: "work"}}
+
+		var inFlight, maxObserved atomic.Int32
+		results := executeToolCallsBatch(
+			context.Background(),
+			calls,
+			allowed,
+			func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxObserved.Load()
+					if cur <= prev || maxObserved.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(25 * time.Millisecond)
+				inFlight.Add(-1)
+				return ToolExecutionOutcome{Output: tc.ID}, nil
+			},
+			1,
+			"sess_bound",
+			false,
+			"",
+			limit,
+		)
+
+		if len(results) != totalCalls {
+			t.Fatalf("expected %d results, got %d", totalCalls, len(results))
+		}
+		if maxObserved.Load() > limit {
+			t.Fatalf("concurrency exceeded limit %d: observed %d", limit, maxObserved.Load())
+		}
+		if maxObserved.Load() < 2 {
+			t.Fatalf("expected concurrent execution, maxObserved=%d", maxObserved.Load())
+		}
+		for i, r := range results {
+			want := fmt.Sprintf("c_%d", i)
+			if r.toolMsg.ToolCallID != want || r.toolMsg.Content != want {
+				t.Fatalf("result[%d] = %+v, want %q", i, r.toolMsg, want)
+			}
+		}
+	})
+
+	t.Run("error semantics, unknown tool, secret redaction, panic recovery, StopLoop and cancel", func(t *testing.T) {
+		secret := "sk-tool-secret-777"
+		calls := []ToolCall{
+			{ID: "t0", Name: "unknown_tool"},
+			{ID: "t1", Name: "fail_tool"},
+			{ID: "t2", Name: "panic_tool"},
+			{ID: "t3", Name: "stop_tool"},
+			{ID: "t4", Name: "ok_tool"},
+		}
+		allowed := map[string]ToolDefinition{
+			"fail_tool":  {Name: "fail_tool"},
+			"panic_tool": {Name: "panic_tool"},
+			"stop_tool":  {Name: "stop_tool"},
+			"ok_tool":    {Name: "ok_tool"},
+		}
+
+		results := executeToolCallsBatch(
+			context.Background(),
+			calls,
+			allowed,
+			func(_ context.Context, tc ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+				switch tc.Name {
+				case "fail_tool":
+					return ToolExecutionOutcome{}, fmt.Errorf("db error with %s", secret)
+				case "panic_tool":
+					panic("unexpected nil deref with " + secret)
+				case "stop_tool":
+					return ToolExecutionOutcome{Output: `{"pause":true}`, StopLoop: true}, nil
+				default:
+					return ToolExecutionOutcome{Output: `{"ok":true}`}, nil
+				}
+			},
+			1,
+			"sess_err",
+			false,
+			secret,
+			defaultMaxConcurrentToolCalls,
+		)
+
+		if !strings.Contains(results[0].toolMsg.Content, "UNKNOWN_TOOL") {
+			t.Fatalf("expected UNKNOWN_TOOL for t0, got %+v", results[0])
+		}
+		if !strings.Contains(results[1].toolMsg.Content, "TOOL_EXECUTION_ERROR") || strings.Contains(results[1].traceStep.Error, secret) {
+			t.Fatalf("expected sanitized TOOL_EXECUTION_ERROR for t1, got %+v", results[1])
+		}
+		if !strings.Contains(results[2].traceStep.Error, "panicked") || strings.Contains(results[2].traceStep.Error, secret) {
+			t.Fatalf("expected sanitized panic error for t2, got %+v", results[2])
+		}
+		if !results[3].stopLoop {
+			t.Fatalf("expected stopLoop=true for t3, got %+v", results[3])
+		}
+		if results[4].traceStep.Result != `{"ok":true}` {
+			t.Fatalf("expected ok result for t4, got %+v", results[4])
+		}
+
+		// Context cancellation propagation
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelResults := executeToolCallsBatch(ctx, []ToolCall{{ID: "c0", Name: "ok_tool"}, {ID: "c1", Name: "ok_tool"}}, allowed, func(_ context.Context, _ ToolCall, _ int, _ string) (ToolExecutionOutcome, error) {
+			t.Error("executor should not be invoked when context is already cancelled")
+			return ToolExecutionOutcome{}, nil
+		}, 1, "sess_cancel", false, "", 4)
+		for i, r := range cancelResults {
+			if !strings.Contains(r.traceStep.Error, "context canceled") {
+				t.Fatalf("cancelResults[%d] expected context canceled error, got %+v", i, r.traceStep)
+			}
+		}
+	})
+}
+
+func TestRunStructuredJSON_SuccessFallbackAndDeepCopyIsolation(t *testing.T) {
+	t.Run("upstream JSON parsed and deep-copy isolates fallback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message": map[string]any{
+							"role":    "assistant",
+							"content": "```json\n{\"objectives\":[\"掌握一元二次方程求根公式\"],\"layeredPlan\":{\"basic\":{\"objectives\":[\"会代入求根公式\"],\"teachingFlowNotes\":\"提供公式卡片\"}},\"notes\":\"注意判别式讨论\"}\n```",
+						},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		reg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-structured-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		origFallback := buildFallbackLessonPlan(GenerateLessonPlanInput{
+			Subject: "数学",
+			Topic:   "一元二次方程",
+		}, "zh-CN")
+		origBasicNote := origFallback.LayeredPlan.Basic.TeachingFlowNotes
+
+		res, err := runStructuredJSON(
+			context.Background(),
+			reg,
+			structuredChatParams{
+				Config:        RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+				Role:          "teacher",
+				Locale:        "zh-CN",
+				SystemPrompt:  "Return JSON",
+				UserPrompt:    "Generate lesson plan",
+				AllowFallback: true,
+			},
+			GenerateLessonPlanResponse{Draft: origFallback},
+			func(target *GenerateLessonPlanResponse, meta structuredMeta) {
+				target.Provider = meta.Provider
+				target.Model = meta.Model
+				target.UsedFallback = meta.UsedFallback
+			},
+			func(target *GenerateLessonPlanResponse, parsed map[string]any) {
+				target.Draft.Objectives = toStringSlice(parsed["objectives"], target.Draft.Objectives)
+				if lp, ok := parsed["layeredPlan"].(map[string]any); ok {
+					if b, ok := lp["basic"].(map[string]any); ok {
+						target.Draft.LayeredPlan.Basic.TeachingFlowNotes = strVal(b["teachingFlowNotes"])
+					}
+				}
+			},
+		)
+		if err != nil {
+			t.Fatalf("runStructuredJSON failed: %v", err)
+		}
+		if res.Provider != ProviderOpenAI || res.UsedFallback {
+			t.Fatalf("expected direct openai result, got provider=%s usedFallback=%v", res.Provider, res.UsedFallback)
+		}
+		if len(res.Draft.Objectives) != 1 || res.Draft.Objectives[0] != "掌握一元二次方程求根公式" {
+			t.Fatalf("unexpected merged objectives: %+v", res.Draft.Objectives)
+		}
+		if res.Draft.LayeredPlan.Basic.TeachingFlowNotes != "提供公式卡片" {
+			t.Fatalf("unexpected merged layered note: %q", res.Draft.LayeredPlan.Basic.TeachingFlowNotes)
+		}
+		// Original fallback pointer MUST NOT have been mutated!
+		if origFallback.LayeredPlan.Basic.TeachingFlowNotes != origBasicNote {
+			t.Fatalf("fallback pointer was mutated: got %q, want %q", origFallback.LayeredPlan.Basic.TeachingFlowNotes, origBasicNote)
+		}
+	})
+
+	t.Run("malformed upstream JSON gracefully retains fallback content", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "gpt-4o-mini",
+				"choices": []map[string]any{
+					{
+						"message":       map[string]any{"role": "assistant", "content": "not valid json at all"},
+						"finish_reason": "stop",
+					},
+				},
+			})
+		}))
+		defer srv.Close()
+
+		reg := NewRegistry(config.AIConfig{
+			DefaultProvider: "openai",
+			OpenAIAPIKey:    "sk-malformed-test",
+			OpenAIBaseURL:   srv.URL,
+			OpenAIModel:     "gpt-4o-mini",
+		}, srv.Client())
+
+		asgn, err := GenerateStructuredAssignmentContent(context.Background(), reg, GenerateAssignmentInput{
+			RequestProviderConfig: RequestProviderConfig{Provider: "openai", Locale: "zh-CN"},
+			Subject:               "数学",
+			Topic:                 "相似三角形",
+			QuestionCount:         3,
+		})
+		if err != nil {
+			t.Fatalf("expected graceful fallback on malformed JSON, got err=%v", err)
+		}
+		if asgn.Provider != ProviderOpenAI || len(asgn.Questions) != 3 || !strings.Contains(asgn.TitleZh, "相似三角形") {
+			t.Fatalf("unexpected fallback assignment result: %+v", asgn)
+		}
+	})
 }

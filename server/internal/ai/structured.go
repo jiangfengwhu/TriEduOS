@@ -2,12 +2,122 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"time"
 )
+
+// ==================== Shared Structured Generation Skeleton ====================
+
+type structuredChatParams struct {
+	Config        RequestProviderConfig
+	Role          string
+	Locale        string
+	SystemPrompt  string
+	UserPrompt    string
+	AllowFallback bool
+}
+
+type structuredMeta struct {
+	Provider     ProviderID
+	Model        string
+	UsedFallback bool
+}
+
+func buildStructuredChatRequest(cfg RequestProviderConfig, role, locale string, allowFallback bool, messages []Message) ChatRequest {
+	providerID, _ := NormalizeProviderID(cfg.Provider)
+	return ChatRequest{
+		Provider:      providerID,
+		Model:         cfg.Model,
+		APIKey:        cfg.APIKey,
+		BaseURL:       cfg.BaseURL,
+		Role:          role,
+		Locale:        normalizeLocale(locale),
+		AllowFallback: BoolPtr(allowFallback),
+		Messages:      messages,
+	}
+}
+
+func cloneStructuredValue[T any](v T) T {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var cloned T
+	if err := json.Unmarshal(raw, &cloned); err != nil {
+		return v
+	}
+	return cloned
+}
+
+// runStructuredJSON executes a structured JSON generation turn against registry, deep-copies the
+// fallback value to prevent shared-slice/pointer aliasing, applies response metadata, and invokes
+// merge when a non-mock provider returns a valid JSON object.
+func runStructuredJSON[T any](
+	ctx context.Context,
+	registry *Registry,
+	params structuredChatParams,
+	fallback T,
+	applyMeta func(target *T, meta structuredMeta),
+	merge func(target *T, parsed map[string]any),
+) (T, error) {
+	var zero T
+	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
+		{Role: "system", Content: params.SystemPrompt},
+		{Role: "user", Content: params.UserPrompt},
+	})
+	aiResp, err := registry.Chat(ctx, req)
+	if err != nil {
+		return zero, err
+	}
+
+	out := cloneStructuredValue(fallback)
+	if applyMeta != nil {
+		applyMeta(&out, structuredMeta{
+			Provider:     aiResp.Provider,
+			Model:        aiResp.Model,
+			UsedFallback: aiResp.UsedFallback,
+		})
+	}
+
+	if aiResp.Provider != ProviderMock && merge != nil {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			merge(&out, parsed)
+		}
+	}
+
+	return out, nil
+}
+
+// runOptionalStructuredJSON executes an optional structured JSON turn (e.g. subjective grading)
+// that returns (nil, nil) when the registry is unavailable, the call fails, mock is used, or
+// no valid JSON object can be extracted.
+func runOptionalStructuredJSON[T any](
+	ctx context.Context,
+	registry *Registry,
+	params structuredChatParams,
+	parse func(parsed map[string]any) *T,
+) (*T, error) {
+	if registry == nil {
+		return nil, nil
+	}
+	req := buildStructuredChatRequest(params.Config, params.Role, params.Locale, params.AllowFallback, []Message{
+		{Role: "system", Content: params.SystemPrompt},
+		{Role: "user", Content: params.UserPrompt},
+	})
+	aiResp, err := registry.Chat(ctx, req)
+	if err != nil || aiResp.Provider == ProviderMock {
+		return nil, nil
+	}
+	parsed := ExtractJSONObject(aiResp.Reply)
+	if parsed == nil || parse == nil {
+		return nil, nil
+	}
+	return parse(parsed), nil
+}
 
 // ==================== Shared Context Types ====================
 
@@ -255,32 +365,29 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 	}
 	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string"}],"layeredPlan":{"basic":{"objectives":["string"],"teachingFlowNotes":"string"},"standard":{"objectives":["string"],"teachingFlowNotes":"string"},"challenge":{"objectives":["string"],"teachingFlowNotes":"string"}},"notes":"string"}`)
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "teacher",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: strings.Join(lines, "\n")},
+	return runStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "teacher",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    strings.Join(lines, "\n"),
+			AllowFallback: true,
 		},
-	})
-	if err != nil {
-		return GenerateLessonPlanResponse{}, err
-	}
-
-	draft := fallback
-	provStr := string(aiResp.Provider)
-	modelStr := aiResp.Model
-	draft.AIProvider = &provStr
-	draft.AIModel = &modelStr
-
-	if aiResp.Provider != ProviderMock {
-		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+		GenerateLessonPlanResponse{Draft: fallback},
+		func(target *GenerateLessonPlanResponse, meta structuredMeta) {
+			provStr := string(meta.Provider)
+			modelStr := meta.Model
+			target.Draft.AIProvider = &provStr
+			target.Draft.AIModel = &modelStr
+			target.Provider = meta.Provider
+			target.Model = meta.Model
+			target.UsedFallback = meta.UsedFallback
+		},
+		func(target *GenerateLessonPlanResponse, parsed map[string]any) {
+			draft := &target.Draft
 			draft.Objectives = toStringSlice(parsed["objectives"], draft.Objectives)
 			draft.KeyPoints = toStringSlice(parsed["keyPoints"], draft.KeyPoints)
 			draft.DifficultPoints = toStringSlice(parsed["difficultPoints"], draft.DifficultPoints)
@@ -368,15 +475,8 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 				draft.LayeredPlan.Standard = parseLayer(rawLayered["standard"], draft.LayeredPlan.Standard)
 				draft.LayeredPlan.Challenge = parseLayer(rawLayered["challenge"], draft.LayeredPlan.Challenge)
 			}
-		}
-	}
-
-	return GenerateLessonPlanResponse{
-		Draft:        draft,
-		Provider:     aiResp.Provider,
-		Model:        aiResp.Model,
-		UsedFallback: aiResp.UsedFallback,
-	}, nil
+		},
+	)
 }
 
 // ==================== 2. Structured Assignment / Quiz Generation ====================
@@ -548,31 +648,24 @@ func GenerateStructuredAssignmentContent(ctx context.Context, registry *Registry
 	}
 	lines = append(lines, `Schema: {"titleZh":"string","titleEn":"string","descriptionZh":"string","descriptionEn":"string","questions":[{"id":"q_1","prompt":"string","points":number,"type":"short-answer"|"multiple-choice"|"problem-solving","options":["A. ..."],"answerKey":"string"}],"rubric":[{"criterion":"string","maxPoints":number,"description":"string"}]}`)
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "teacher",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: strings.Join(lines, "\n")},
+	return runStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "teacher",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    strings.Join(lines, "\n"),
+			AllowFallback: true,
 		},
-	})
-	if err != nil {
-		return GenerateAssignmentResponse{}, err
-	}
-
-	out := fallback
-	out.Provider = aiResp.Provider
-	out.Model = aiResp.Model
-	out.UsedFallback = aiResp.UsedFallback
-
-	if aiResp.Provider != ProviderMock {
-		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+		fallback,
+		func(target *GenerateAssignmentResponse, meta structuredMeta) {
+			target.Provider = meta.Provider
+			target.Model = meta.Model
+			target.UsedFallback = meta.UsedFallback
+		},
+		func(out *GenerateAssignmentResponse, parsed map[string]any) {
 			if v := strVal(parsed["titleZh"]); v != "" {
 				out.TitleZh = v
 			}
@@ -638,10 +731,8 @@ func GenerateStructuredAssignmentContent(ctx context.Context, registry *Registry
 					out.Rubric = rub
 				}
 			}
-		}
-	}
-
-	return out, nil
+		},
+	)
 }
 
 // ==================== 3. Submission AI Grading Suggestion ====================
@@ -787,31 +878,24 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 		schemaLine,
 	}, "\n")
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "teacher",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
+	return runStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "teacher",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    userPrompt,
+			AllowFallback: true,
 		},
-	})
-	if err != nil {
-		return AIGradeSuggestion{}, err
-	}
-
-	out := fallback
-	out.Provider = aiResp.Provider
-	out.Model = aiResp.Model
-	out.UsedFallback = aiResp.UsedFallback
-
-	if aiResp.Provider != ProviderMock {
-		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+		fallback,
+		func(target *AIGradeSuggestion, meta structuredMeta) {
+			target.Provider = meta.Provider
+			target.Model = meta.Model
+			target.UsedFallback = meta.UsedFallback
+		},
+		func(out *AIGradeSuggestion, parsed map[string]any) {
 			if rawScore, ok := floatVal(parsed["suggestedScore"]); ok {
 				s := int(math.Round(rawScore))
 				if s < 0 {
@@ -867,10 +951,8 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 					}
 				}
 			}
-		}
-	}
-
-	return out, nil
+		},
+	)
 }
 
 // ==================== 4. Targeted Practice ("举一反三") ====================
@@ -1017,31 +1099,24 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 	}
 	lines = append(lines, `Schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`)
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "teacher",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: strings.Join(lines, "\n")},
+	return runStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "teacher",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    strings.Join(lines, "\n"),
+			AllowFallback: true,
 		},
-	})
-	if err != nil {
-		return TargetedPracticeResult{}, err
-	}
-
-	out := fallback
-	out.Provider = aiResp.Provider
-	out.Model = aiResp.Model
-	out.UsedFallback = aiResp.UsedFallback
-
-	if aiResp.Provider != ProviderMock {
-		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+		fallback,
+		func(target *TargetedPracticeResult, meta structuredMeta) {
+			target.Provider = meta.Provider
+			target.Model = meta.Model
+			target.UsedFallback = meta.UsedFallback
+		},
+		func(out *TargetedPracticeResult, parsed map[string]any) {
 			if t := strVal(parsed["title"]); t != "" {
 				out.Title = t
 			}
@@ -1102,10 +1177,8 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 					out.Questions = qs
 				}
 			}
-		}
-	}
-
-	return out, nil
+		},
+	)
 }
 
 // ==================== 5. Socratic AI Tutor ====================
@@ -1284,19 +1357,9 @@ func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message 
 
 func GenerateSocraticTutorReply(ctx context.Context, registry *Registry, in SocraticTutorInput) (SocraticTutorResult, error) {
 	locale := normalizeLocale(in.Locale)
-	msgs := buildSocraticTutorMessages(in, locale)
-	providerID, _ := NormalizeProviderID(in.Provider)
+	req := buildStructuredChatRequest(in.RequestProviderConfig, "student", locale, true, buildSocraticTutorMessages(in, locale))
 
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "student",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages:      msgs,
-	})
+	aiResp, err := registry.Chat(ctx, req)
 	if err != nil {
 		return SocraticTutorResult{}, err
 	}
@@ -1320,20 +1383,10 @@ func GenerateSocraticTutorReplyStream(
 	onDelta DeltaCallback,
 ) (SocraticTutorResult, error) {
 	locale := normalizeLocale(in.Locale)
-	msgs := buildSocraticTutorMessages(in, locale)
-	providerID, _ := NormalizeProviderID(in.Provider)
+	req := buildStructuredChatRequest(in.RequestProviderConfig, "student", locale, true, buildSocraticTutorMessages(in, locale))
 
 	streamedAny := false
-	aiResp, err := registry.ChatStream(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "student",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages:      msgs,
-	}, func(chunk string, meta StreamDeltaMeta) {
+	aiResp, err := registry.ChatStream(ctx, req, func(chunk string, meta StreamDeltaMeta) {
 		if meta.Provider == ProviderMock {
 			return
 		}
@@ -1671,31 +1724,24 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 	}
 	lines = append(lines, `JSON schema: {"title":"string","summary":"string","highlights":["string"],"weakPoints":["string"],"studyHabits":["string"],"parentTips":["string"],"parentActionItems":[{"id":"act-1","title":"string","durationMinutes":10,"openingScript":"string","subject":"optional string"}]}`)
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "parent",
-		Locale:        locale,
-		AllowFallback: BoolPtr(true),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: strings.Join(lines, "\n")},
+	return runStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "parent",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    strings.Join(lines, "\n"),
+			AllowFallback: true,
 		},
-	})
-	if err != nil {
-		return ParentWeeklyReportAIResult{}, err
-	}
-
-	out := fallback
-	out.Provider = aiResp.Provider
-	out.Model = aiResp.Model
-	out.UsedFallback = aiResp.UsedFallback
-
-	if aiResp.Provider != ProviderMock {
-		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+		fallback,
+		func(target *ParentWeeklyReportAIResult, meta structuredMeta) {
+			target.Provider = meta.Provider
+			target.Model = meta.Model
+			target.UsedFallback = meta.UsedFallback
+		},
+		func(out *ParentWeeklyReportAIResult, parsed map[string]any) {
 			if v := strVal(parsed["title"]); v != "" {
 				out.Title = v
 			}
@@ -1714,10 +1760,8 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 				}
 				out.ParentTips = tips
 			}
-		}
-	}
-
-	return out, nil
+		},
+	)
 }
 
 // ==================== 7. Subjective Practice Answer AI Grading ====================
@@ -1757,70 +1801,62 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 		fmt.Sprintf("Max Points: %d", in.MaxPoints),
 	}, "\n")
 
-	providerID, _ := NormalizeProviderID(in.Provider)
-	aiResp, err := registry.Chat(ctx, ChatRequest{
-		Provider:      providerID,
-		Model:         in.Model,
-		APIKey:        in.APIKey,
-		BaseURL:       in.BaseURL,
-		Role:          "teacher",
-		Locale:        locale,
-		AllowFallback: BoolPtr(false),
-		Messages: []Message{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
+	return runOptionalStructuredJSON(
+		ctx,
+		registry,
+		structuredChatParams{
+			Config:        in.RequestProviderConfig,
+			Role:          "teacher",
+			Locale:        locale,
+			SystemPrompt:  systemPrompt,
+			UserPrompt:    userPrompt,
+			AllowFallback: false,
 		},
-	})
-	if err != nil || aiResp.Provider == ProviderMock {
-		return nil, nil
-	}
-
-	parsed := ExtractJSONObject(aiResp.Reply)
-	if parsed == nil {
-		return nil, nil
-	}
-	ratio := 0.0
-	if v, ok := floatVal(parsed["scoreRatio"]); ok {
-		if v < 0 {
-			v = 0
-		}
-		if v > 1 {
-			v = 1
-		}
-		ratio = v
-	}
-	isCorrect := false
-	if b, ok := parsed["isCorrect"].(bool); ok {
-		isCorrect = b
-	}
-	if ratio >= 0.85 {
-		isCorrect = true
-	}
-	earned := int(math.Round(float64(in.MaxPoints) * ratio))
-	if isCorrect {
-		earned = in.MaxPoints
-	}
-	feedback := strVal(parsed["feedback"])
-	if feedback == "" {
-		if isCorrect {
-			if locale == "en" {
-				feedback = "Great job! Your reasoning matches the key concepts."
-			} else {
-				feedback = "回答准确，解题思路清晰！"
+		func(parsed map[string]any) *PracticeSubjectiveGradeResult {
+			ratio := 0.0
+			if v, ok := floatVal(parsed["scoreRatio"]); ok {
+				if v < 0 {
+					v = 0
+				}
+				if v > 1 {
+					v = 1
+				}
+				ratio = v
 			}
-		} else {
-			if locale == "en" {
-				feedback = "Review the key steps: " + in.Explanation
-			} else {
-				feedback = "建议对照解析复盘关键步骤：" + in.Explanation
+			isCorrect := false
+			if b, ok := parsed["isCorrect"].(bool); ok {
+				isCorrect = b
 			}
-		}
-	}
-	return &PracticeSubjectiveGradeResult{
-		IsCorrect:    isCorrect,
-		EarnedPoints: earned,
-		Feedback:     feedback,
-	}, nil
+			if ratio >= 0.85 {
+				isCorrect = true
+			}
+			earned := int(math.Round(float64(in.MaxPoints) * ratio))
+			if isCorrect {
+				earned = in.MaxPoints
+			}
+			feedback := strVal(parsed["feedback"])
+			if feedback == "" {
+				if isCorrect {
+					if locale == "en" {
+						feedback = "Great job! Your reasoning matches the key concepts."
+					} else {
+						feedback = "回答准确，解题思路清晰！"
+					}
+				} else {
+					if locale == "en" {
+						feedback = "Review the key steps: " + in.Explanation
+					} else {
+						feedback = "建议对照解析复盘关键步骤：" + in.Explanation
+					}
+				}
+			}
+			return &PracticeSubjectiveGradeResult{
+				IsCorrect:    isCorrect,
+				EarnedPoints: earned,
+				Feedback:     feedback,
+			}
+		},
+	)
 }
 
 // ==================== 8. Parent Advisor System Prompt ====================

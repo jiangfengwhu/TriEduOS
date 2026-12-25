@@ -19,11 +19,64 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
+type studentHubHooks struct {
+	listClasses           func(ctx context.Context, user *auth.AuthUser) ([]repository.SchoolClassSummary, error)
+	listAssignments       func(ctx context.Context, student *auth.AuthUser) ([]map[string]any, error)
+	listAssignmentSummary func(ctx context.Context, studentID string) ([]studentAssignmentScoreSummary, error)
+	listAnnouncements     func(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.AnnouncementItem, error)
+	listTimetable         func(ctx context.Context, classIDs []string) []repository.TimetableSlot
+	listMaterials         func(ctx context.Context, classIDs []string) []map[string]any
+	listR2Materials       func(ctx context.Context) []storage.ObjectSummary
+	queryMistakes         func(ctx context.Context, studentID string) StudentMistakeSummaryInput
+	queryAttendance       func(ctx context.Context, studentID string) []repository.AttendanceItem
+	queryClassPercents    func(ctx context.Context, classIDs []string) []float64
+	queryActiveDates      func(ctx context.Context, studentID string, since time.Time) map[string]struct{}
+	queryReviewedToday    func(ctx context.Context, studentID string, todayStart time.Time) int
+}
+
 type AssignmentService struct {
 	repo      *repository.AssignmentRepository
 	classRepo *repository.ClassRepository
 	commRepo  *repository.CommunicationRepository
 	store     storage.Store
+	hubHooks  *studentHubHooks
+}
+
+const (
+	defaultSubmissionListLimit = 200
+	maxSubmissionListLimit     = 500
+)
+
+func normalizeSubmissionPagination(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = defaultSubmissionListLimit
+	} else if limit > maxSubmissionListLimit {
+		limit = maxSubmissionListLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+func isTrivialJSONArray(raw string) bool {
+	s := strings.TrimSpace(raw)
+	return s == "" || s == "[]" || s == "null"
+}
+
+func isTrivialJSONArrayPtr(raw *string) bool {
+	if raw == nil {
+		return true
+	}
+	return isTrivialJSONArray(*raw)
+}
+
+func isTrivialJSONValuePtr(raw *string) bool {
+	if raw == nil {
+		return true
+	}
+	s := strings.TrimSpace(*raw)
+	return s == "" || s == "[]" || s == "{}" || s == "null"
 }
 
 func NewAssignmentService(
@@ -267,25 +320,31 @@ func (s *AssignmentService) formatAssignmentForUser(
 	user *auth.AuthUser,
 	submissionStatus string,
 ) map[string]any {
-	var questions []AssignmentQuestion
-	_ = json.Unmarshal([]byte(a.QuestionsJSON), &questions)
-	if questions == nil {
-		questions = make([]AssignmentQuestion, 0)
+	questions := make([]AssignmentQuestion, 0)
+	if !isTrivialJSONArray(a.QuestionsJSON) {
+		_ = json.Unmarshal([]byte(a.QuestionsJSON), &questions)
+		if questions == nil {
+			questions = make([]AssignmentQuestion, 0)
+		}
 	}
 	// CRITICAL: Strip answerKey for students whenever submission is not yet graded!
 	if user.Role == "student" {
 		questions = StripAnswerKeysForStudent(questions, submissionStatus == "graded")
 	}
 
-	var rubric []map[string]any
-	_ = json.Unmarshal([]byte(a.RubricJSON), &rubric)
-	if rubric == nil {
-		rubric = make([]map[string]any, 0)
+	rubric := make([]map[string]any, 0)
+	if !isTrivialJSONArray(a.RubricJSON) {
+		_ = json.Unmarshal([]byte(a.RubricJSON), &rubric)
+		if rubric == nil {
+			rubric = make([]map[string]any, 0)
+		}
 	}
-	var kps []string
-	_ = json.Unmarshal([]byte(a.KnowledgePtsJSON), &kps)
-	if kps == nil {
-		kps = make([]string, 0)
+	kps := make([]string, 0)
+	if !isTrivialJSONArray(a.KnowledgePtsJSON) {
+		_ = json.Unmarshal([]byte(a.KnowledgePtsJSON), &kps)
+		if kps == nil {
+			kps = make([]string, 0)
+		}
 	}
 	now := time.Now().UTC()
 	isScheduled := a.PublishAt != nil && a.PublishAt.After(now)
@@ -763,7 +822,131 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 
 // ==================== Submissions, Start, Submit, Unsubmit, Grade, Return ====================
 
+type assignmentSubmissionRowParams struct {
+	AssignmentID       string
+	StudentID          string
+	StudentName        string
+	StudentNameEn      string
+	StudentEmail       string
+	SubmissionID       *string
+	Content            *string
+	AttachmentKey      *string
+	AnswersJSON        *string
+	Score              *float64
+	Feedback           *string
+	AISuggestedScore   *float64
+	AIFeedbackJSON     *string
+	RubricScoresJSON   *string
+	AutoObjectiveScore *float64
+	AutoObjSummaryJSON *string
+	QuestionScoresJSON *string
+	Status             *string
+	SubmittedAt        *time.Time
+	GradedAt           *time.Time
+	ReturnedAt         *time.Time
+	ReturnReason       *string
+	RevisionCount      *int
+	StartedAt          *time.Time
+	FlaggedJSON        *string
+}
+
+func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
+	st := "pending"
+	if p.Status != nil && *p.Status != "" {
+		st = *p.Status
+	}
+
+	answers := make([]map[string]any, 0)
+	flagged := make([]string, 0)
+	var (
+		aiFB           any
+		rubScores      any
+		autoObjSummary any
+		questionScores []QuestionScoreItem
+	)
+
+	hasSubmission := p.SubmissionID != nil && *p.SubmissionID != ""
+	if hasSubmission {
+		if !isTrivialJSONArrayPtr(p.AnswersJSON) {
+			_ = json.Unmarshal([]byte(*p.AnswersJSON), &answers)
+			if answers == nil {
+				answers = make([]map[string]any, 0)
+			}
+		}
+		if !isTrivialJSONValuePtr(p.AIFeedbackJSON) {
+			_ = json.Unmarshal([]byte(*p.AIFeedbackJSON), &aiFB)
+		}
+		if !isTrivialJSONValuePtr(p.RubricScoresJSON) {
+			_ = json.Unmarshal([]byte(*p.RubricScoresJSON), &rubScores)
+		}
+		if !isTrivialJSONValuePtr(p.AutoObjSummaryJSON) {
+			_ = json.Unmarshal([]byte(*p.AutoObjSummaryJSON), &autoObjSummary)
+		}
+		if !isTrivialJSONArrayPtr(p.QuestionScoresJSON) {
+			_ = json.Unmarshal([]byte(*p.QuestionScoresJSON), &questionScores)
+		}
+		if !isTrivialJSONArrayPtr(p.FlaggedJSON) {
+			_ = json.Unmarshal([]byte(*p.FlaggedJSON), &flagged)
+			if flagged == nil {
+				flagged = make([]string, 0)
+			}
+		}
+	}
+
+	rc := 0
+	if p.RevisionCount != nil {
+		rc = *p.RevisionCount
+	}
+	cntStr := ""
+	if p.Content != nil {
+		cntStr = *p.Content
+	}
+	effectiveID := "pending_" + p.StudentID
+	if hasSubmission {
+		effectiveID = *p.SubmissionID
+	}
+
+	return map[string]any{
+		"id":                   effectiveID,
+		"assignmentId":         p.AssignmentID,
+		"studentId":            p.StudentID,
+		"studentUserId":        p.StudentID,
+		"studentName":          p.StudentName,
+		"studentNameEn":        p.StudentNameEn,
+		"studentEmail":         p.StudentEmail,
+		"content":              cntStr,
+		"attachmentKey":        p.AttachmentKey,
+		"answers":              answers,
+		"quizAnswers":          answers,
+		"score":                p.Score,
+		"feedback":             p.Feedback,
+		"aiSuggestedScore":     p.AISuggestedScore,
+		"aiFeedback":           aiFB,
+		"rubricScores":         rubScores,
+		"autoObjectiveScore":   p.AutoObjectiveScore,
+		"autoObjectiveSummary": autoObjSummary,
+		"questionScores":       questionScores,
+		"status":               st,
+		"submittedAt":          repository.FormatISOPtr(p.SubmittedAt),
+		"gradedAt":             repository.FormatISOPtr(p.GradedAt),
+		"returnedAt":           repository.FormatISOPtr(p.ReturnedAt),
+		"returnReason":         p.ReturnReason,
+		"revisionCount":        rc,
+		"startedAt":            repository.FormatISOPtr(p.StartedAt),
+		"flaggedQuestionIds":   flagged,
+	}
+}
+
 func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	return s.ListAssignmentSubmissionsPaginated(ctx, user, assignmentID, defaultSubmissionListLimit, 0)
+}
+
+func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
+	ctx context.Context,
+	user *auth.AuthUser,
+	assignmentID string,
+	limit, offset int,
+) (map[string]any, error) {
 	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
 	if err != nil {
 		return nil, err
@@ -772,6 +955,8 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 	if err != nil || !owns {
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
 	}
+
+	safeLimit, safeOffset := normalizeSubmissionPagination(limit, offset)
 
 	rows, err := s.repo.Pool().Query(
 		ctx,
@@ -785,8 +970,9 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 		 JOIN users u ON u.id = ce.student_user_id
 		 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
 		 WHERE ce.class_id = $2
-		 ORDER BY u.display_name ASC`,
-		assignmentID, rec.ClassID,
+		 ORDER BY u.display_name ASC, u.id ASC
+		 LIMIT $3 OFFSET $4`,
+		assignmentID, rec.ClassID, safeLimit, safeOffset,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list submissions")
@@ -795,94 +981,18 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 
 	subs := make([]map[string]any, 0)
 	for rows.Next() {
-		var (
-			uid, uname, unameEn, uemail                          string
-			sid, content, attKey, ansJSON, fb, aiFBJSON, rubJSON *string
-			autoObjSummaryJSON, qScoresJSON                      *string
-			status, returnReason, flaggedJSON                    *string
-			score, aiScore, autoObjScore                         *float64
-			subAt, gradAt, retAt, startAt                        *time.Time
-			revCount                                             *int
-		)
+		p := assignmentSubmissionRowParams{AssignmentID: assignmentID}
 		if rows.Scan(
-			&uid, &uname, &unameEn, &uemail,
-			&sid, &content, &attKey, &ansJSON, &score, &fb,
-			&aiScore, &aiFBJSON, &rubJSON,
-			&autoObjScore, &autoObjSummaryJSON, &qScoresJSON,
-			&status, &subAt, &gradAt, &retAt, &returnReason,
-			&revCount, &startAt, &flaggedJSON,
+			&p.StudentID, &p.StudentName, &p.StudentNameEn, &p.StudentEmail,
+			&p.SubmissionID, &p.Content, &p.AttachmentKey, &p.AnswersJSON, &p.Score, &p.Feedback,
+			&p.AISuggestedScore, &p.AIFeedbackJSON, &p.RubricScoresJSON,
+			&p.AutoObjectiveScore, &p.AutoObjSummaryJSON, &p.QuestionScoresJSON,
+			&p.Status, &p.SubmittedAt, &p.GradedAt, &p.ReturnedAt, &p.ReturnReason,
+			&p.RevisionCount, &p.StartedAt, &p.FlaggedJSON,
 		) != nil {
 			continue
 		}
-		st := "pending"
-		if status != nil && *status != "" {
-			st = *status
-		}
-		answers := make([]map[string]any, 0)
-		if ansJSON != nil && *ansJSON != "" {
-			_ = json.Unmarshal([]byte(*ansJSON), &answers)
-		}
-		var aiFB any
-		if aiFBJSON != nil && *aiFBJSON != "" {
-			_ = json.Unmarshal([]byte(*aiFBJSON), &aiFB)
-		}
-		var rubScores any
-		if rubJSON != nil && *rubJSON != "" {
-			_ = json.Unmarshal([]byte(*rubJSON), &rubScores)
-		}
-		var autoObjSummary any
-		if autoObjSummaryJSON != nil && *autoObjSummaryJSON != "" {
-			_ = json.Unmarshal([]byte(*autoObjSummaryJSON), &autoObjSummary)
-		}
-		var questionScores []QuestionScoreItem
-		if qScoresJSON != nil && *qScoresJSON != "" {
-			_ = json.Unmarshal([]byte(*qScoresJSON), &questionScores)
-		}
-		flagged := make([]string, 0)
-		if flaggedJSON != nil && *flaggedJSON != "" {
-			_ = json.Unmarshal([]byte(*flaggedJSON), &flagged)
-		}
-		rc := 0
-		if revCount != nil {
-			rc = *revCount
-		}
-		cntStr := ""
-		if content != nil {
-			cntStr = *content
-		}
-		effectiveID := "pending_" + uid
-		if sid != nil && *sid != "" {
-			effectiveID = *sid
-		}
-		subs = append(subs, map[string]any{
-			"id":                   effectiveID,
-			"assignmentId":         assignmentID,
-			"studentId":            uid,
-			"studentUserId":        uid,
-			"studentName":          uname,
-			"studentNameEn":        unameEn,
-			"studentEmail":         uemail,
-			"content":              cntStr,
-			"attachmentKey":        attKey,
-			"answers":              answers,
-			"quizAnswers":          answers,
-			"score":                score,
-			"feedback":             fb,
-			"aiSuggestedScore":     aiScore,
-			"aiFeedback":           aiFB,
-			"rubricScores":         rubScores,
-			"autoObjectiveScore":   autoObjScore,
-			"autoObjectiveSummary": autoObjSummary,
-			"questionScores":       questionScores,
-			"status":               st,
-			"submittedAt":          repository.FormatISOPtr(subAt),
-			"gradedAt":             repository.FormatISOPtr(gradAt),
-			"returnedAt":           repository.FormatISOPtr(retAt),
-			"returnReason":         returnReason,
-			"revisionCount":        rc,
-			"startedAt":            repository.FormatISOPtr(startAt),
-			"flaggedQuestionIds":   flagged,
-		})
+		subs = append(subs, buildAssignmentSubmissionItem(p))
 	}
 
 	return map[string]any{
@@ -1827,7 +1937,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["submissionAttachmentKey"] = p.SubAttachmentKey
 
 	answers := make([]map[string]any, 0)
-	if p.AnswersJSON != nil && *p.AnswersJSON != "" {
+	if !isTrivialJSONArrayPtr(p.AnswersJSON) {
 		_ = json.Unmarshal([]byte(*p.AnswersJSON), &answers)
 		if answers == nil {
 			answers = make([]map[string]any, 0)
@@ -1836,7 +1946,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["quizAnswers"] = answers
 
 	flagged := make([]string, 0)
-	if p.FlaggedJSON != nil && *p.FlaggedJSON != "" {
+	if !isTrivialJSONArrayPtr(p.FlaggedJSON) {
 		_ = json.Unmarshal([]byte(*p.FlaggedJSON), &flagged)
 		if flagged == nil {
 			flagged = make([]string, 0)
@@ -1845,13 +1955,13 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["flaggedQuestionIds"] = flagged
 
 	var aiFB any
-	if p.AIFeedbackJSON != nil && *p.AIFeedbackJSON != "" {
+	if !isTrivialJSONValuePtr(p.AIFeedbackJSON) {
 		_ = json.Unmarshal([]byte(*p.AIFeedbackJSON), &aiFB)
 	}
 	item["aiFeedback"] = aiFB
 
 	var rubScores any
-	if p.RubricScoresJSON != nil && *p.RubricScoresJSON != "" {
+	if !isTrivialJSONValuePtr(p.RubricScoresJSON) {
 		_ = json.Unmarshal([]byte(*p.RubricScoresJSON), &rubScores)
 	}
 	if rubScores != nil {
@@ -1865,8 +1975,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	}
 
 	if st == "graded" {
-		var rawQuestions []AssignmentQuestion
-		_ = json.Unmarshal([]byte(p.Assignment.QuestionsJSON), &rawQuestions)
+		rawQuestions, _ := item["questions"].([]AssignmentQuestion)
 		item["questionGrades"] = BuildQuestionGradeSummaries(rawQuestions, answers)
 	}
 
@@ -2082,6 +2191,64 @@ func ComputeDailyGoal(
 	}
 }
 
+// studentAssignmentScoreSummary holds the minimal projection needed for student progress aggregation
+// without scanning or unmarshaling large assignment/submission text or JSON columns.
+type studentAssignmentScoreSummary struct {
+	ID               string
+	CourseID         string
+	CourseNameZh     string
+	CourseNameEn     string
+	TitleZh          string
+	TitleEn          string
+	DueAtStr         string
+	MaxScore         int
+	SubmissionStatus string
+	Score            *float64
+	GradedAtStr      string
+	IsOverdue        bool
+}
+
+func extractStudentAssignmentScoreSummaries(asgs []map[string]any) []studentAssignmentScoreSummary {
+	summaries := make([]studentAssignmentScoreSummary, 0, len(asgs))
+	for _, a := range asgs {
+		st, _ := a["submissionStatus"].(string)
+		isOverdue, _ := a["isOverdue"].(bool)
+		courseID, _ := a["courseId"].(string)
+		courseNameZh, _ := a["courseNameZh"].(string)
+		courseNameEn, _ := a["courseNameEn"].(string)
+		asgID, _ := a["id"].(string)
+		titleZh, _ := a["titleZh"].(string)
+		titleEn, _ := a["titleEn"].(string)
+		maxScore, _ := a["maxScore"].(int)
+		dueAtStr, _ := a["dueAt"].(string)
+		var score *float64
+		if sc, ok := a["score"].(*float64); ok {
+			score = sc
+		}
+		gradedAtStr := ""
+		if gPtr, ok := a["gradedAt"].(*string); ok && gPtr != nil {
+			gradedAtStr = *gPtr
+		} else if gStr, ok := a["gradedAt"].(string); ok {
+			gradedAtStr = gStr
+		}
+		summaries = append(summaries, studentAssignmentScoreSummary{
+			ID:               asgID,
+			CourseID:         courseID,
+			CourseNameZh:     courseNameZh,
+			CourseNameEn:     courseNameEn,
+			TitleZh:          titleZh,
+			TitleEn:          titleEn,
+			DueAtStr:         dueAtStr,
+			MaxScore:         maxScore,
+			SubmissionStatus: st,
+			Score:            score,
+			GradedAtStr:      gradedAtStr,
+			IsOverdue:        isOverdue,
+		})
+	}
+	return summaries
+}
+
 // BuildStudentProgressPayload builds the full StudentProgressResponse payload (with backward-compatible aliases).
 func BuildStudentProgressPayload(
 	asgs []map[string]any,
@@ -2089,7 +2256,30 @@ func BuildStudentProgressPayload(
 	attendanceRecords []repository.AttendanceItem,
 	classScorePercents []float64,
 ) map[string]any {
-	totalAssignments := len(asgs)
+	return computeStudentProgressFromSummaries(
+		extractStudentAssignmentScoreSummaries(asgs),
+		mistakes,
+		attendanceRecords,
+		classScorePercents,
+	)
+}
+
+func computeStudentProgressFromAssignments(
+	asgs []map[string]any,
+	mistakes StudentMistakeSummaryInput,
+	attendanceRecords []repository.AttendanceItem,
+	classScorePercents []float64,
+) map[string]any {
+	return BuildStudentProgressPayload(asgs, mistakes, attendanceRecords, classScorePercents)
+}
+
+func computeStudentProgressFromSummaries(
+	summaries []studentAssignmentScoreSummary,
+	mistakes StudentMistakeSummaryInput,
+	attendanceRecords []repository.AttendanceItem,
+	classScorePercents []float64,
+) map[string]any {
+	totalAssignments := len(summaries)
 	completedAssignments := 0
 	gradedAssignments := 0
 	pendingAssignments := 0
@@ -2164,9 +2354,8 @@ func BuildStudentProgressPayload(
 		return agg
 	}
 
-	for _, a := range asgs {
-		st, _ := a["submissionStatus"].(string)
-		switch st {
+	for _, a := range summaries {
+		switch a.SubmissionStatus {
 		case "graded":
 			completedAssignments++
 			gradedAssignments++
@@ -2178,75 +2367,50 @@ func BuildStudentProgressPayload(
 		default:
 			pendingAssignments++
 		}
-		if isOverdue, ok := a["isOverdue"].(bool); ok && isOverdue {
+		if a.IsOverdue {
 			overdueAssignments++
 		}
 
-		courseID, _ := a["courseId"].(string)
-		courseNameZh, _ := a["courseNameZh"].(string)
-		courseNameEn, _ := a["courseNameEn"].(string)
-		if courseID != "" || courseNameZh != "" || courseNameEn != "" {
-			agg := ensureSubj(courseID, courseNameZh, courseNameEn)
-			if sc, ok := a["score"].(*float64); ok && sc != nil {
-				ms, _ := a["maxScore"].(int)
-				if ms > 0 {
-					pct := round2((*sc / float64(ms)) * 100.0)
-					agg.scoreSum += pct
-					agg.gradedCount++
+		if a.CourseID != "" || a.CourseNameZh != "" || a.CourseNameEn != "" {
+			agg := ensureSubj(a.CourseID, a.CourseNameZh, a.CourseNameEn)
+			if a.Score != nil && a.MaxScore > 0 {
+				pct := round2((*a.Score / float64(a.MaxScore)) * 100.0)
+				agg.scoreSum += pct
+				agg.gradedCount++
 
-					asgID, _ := a["id"].(string)
-					titleZh, _ := a["titleZh"].(string)
-					titleEn, _ := a["titleEn"].(string)
-					gradedAtStr := ""
-					if gPtr, ok := a["gradedAt"].(*string); ok && gPtr != nil {
-						gradedAtStr = *gPtr
-					} else if gStr, ok := a["gradedAt"].(string); ok {
-						gradedAtStr = gStr
-					}
-					if gradedAtStr == "" {
-						gradedAtStr, _ = a["dueAt"].(string)
-					}
-					trendEntries = append(trendEntries, trendEntry{
-						assignmentID: asgID,
-						titleZh:      titleZh,
-						titleEn:      titleEn,
-						subject:      agg.subject,
-						score:        *sc,
-						maxScore:     ms,
-						percent:      pct,
-						gradedAt:     gradedAtStr,
-						sortKey:      gradedAtStr,
-					})
-				}
-			}
-		} else if sc, ok := a["score"].(*float64); ok && sc != nil {
-			ms, _ := a["maxScore"].(int)
-			if ms > 0 {
-				pct := round2((*sc / float64(ms)) * 100.0)
-				asgID, _ := a["id"].(string)
-				titleZh, _ := a["titleZh"].(string)
-				titleEn, _ := a["titleEn"].(string)
-				gradedAtStr := ""
-				if gPtr, ok := a["gradedAt"].(*string); ok && gPtr != nil {
-					gradedAtStr = *gPtr
-				} else if gStr, ok := a["gradedAt"].(string); ok {
-					gradedAtStr = gStr
-				}
+				gradedAtStr := a.GradedAtStr
 				if gradedAtStr == "" {
-					gradedAtStr, _ = a["dueAt"].(string)
+					gradedAtStr = a.DueAtStr
 				}
 				trendEntries = append(trendEntries, trendEntry{
-					assignmentID: asgID,
-					titleZh:      titleZh,
-					titleEn:      titleEn,
-					subject:      "综合",
-					score:        *sc,
-					maxScore:     ms,
+					assignmentID: a.ID,
+					titleZh:      a.TitleZh,
+					titleEn:      a.TitleEn,
+					subject:      agg.subject,
+					score:        *a.Score,
+					maxScore:     a.MaxScore,
 					percent:      pct,
 					gradedAt:     gradedAtStr,
 					sortKey:      gradedAtStr,
 				})
 			}
+		} else if a.Score != nil && a.MaxScore > 0 {
+			pct := round2((*a.Score / float64(a.MaxScore)) * 100.0)
+			gradedAtStr := a.GradedAtStr
+			if gradedAtStr == "" {
+				gradedAtStr = a.DueAtStr
+			}
+			trendEntries = append(trendEntries, trendEntry{
+				assignmentID: a.ID,
+				titleZh:      a.TitleZh,
+				titleEn:      a.TitleEn,
+				subject:      "综合",
+				score:        *a.Score,
+				maxScore:     a.MaxScore,
+				percent:      pct,
+				gradedAt:     gradedAtStr,
+				sortKey:      gradedAtStr,
+			})
 		}
 	}
 
@@ -2463,57 +2627,130 @@ func BuildStudentProgressPayload(
 	}
 }
 
-func (s *AssignmentService) queryStudentMistakeSummary(ctx context.Context, studentID string) StudentMistakeSummaryInput {
-	var out StudentMistakeSummaryInput
-	pool := s.repo.Pool()
-	_ = pool.QueryRow(
-		ctx,
-		`SELECT COUNT(*),
-		        COUNT(*) FILTER (WHERE mastery_status = 'unmastered'),
-		        COUNT(*) FILTER (WHERE mastery_status = 'reviewing'),
-		        COUNT(*) FILTER (WHERE mastery_status = 'mastered'),
-		        COUNT(*) FILTER (WHERE mastery_status != 'mastered' AND (due_at IS NULL OR due_at <= NOW()))
-		 FROM student_mistakes WHERE student_user_id = $1`,
-		studentID,
-	).Scan(&out.Total, &out.Unmastered, &out.Reviewing, &out.Mastered, &out.DueCount)
-
-	_ = pool.QueryRow(
-		ctx,
-		`SELECT COUNT(*) FROM student_practice_sessions WHERE student_user_id = $1 AND status = 'completed'`,
-		studentID,
-	).Scan(&out.PracticeSessionsCompleted)
-
-	if rows, err := pool.Query(
-		ctx,
-		`SELECT course_id, subject, COUNT(*), COUNT(*) FILTER (WHERE mastery_status = 'mastered')
-		 FROM student_mistakes
-		 WHERE student_user_id = $1
-		 GROUP BY course_id, subject`,
-		studentID,
-	); err == nil {
-		for rows.Next() {
-			var r StudentMistakeSubjectRow
-			if rows.Scan(&r.CourseID, &r.Subject, &r.Total, &r.Mastered) == nil {
-				out.BySubject = append(out.BySubject, r)
-			}
-		}
-		rows.Close()
+func (s *AssignmentService) listStudentAssignmentScoreSummaries(ctx context.Context, studentID string) ([]studentAssignmentScoreSummary, error) {
+	if s.hubHooks != nil && s.hubHooks.listAssignmentSummary != nil {
+		return s.hubHooks.listAssignmentSummary(ctx, studentID)
 	}
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT a.id, a.course_id,
+		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
+		        a.title_zh, a.title_en, a.due_at, a.max_score,
+		        s.status, s.score, s.graded_at
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 JOIN assignments a ON a.class_id = ce.class_id
+		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
+		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		 ORDER BY a.due_at ASC LIMIT 100`,
+		studentID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list student assignment score summaries")
+	}
+	defer rows.Close()
+
+	now := time.Now().UTC()
+	out := make([]studentAssignmentScoreSummary, 0)
+	for rows.Next() {
+		var (
+			rec       studentAssignmentScoreSummary
+			dueAt     time.Time
+			subStatus *string
+			gradedAt  *time.Time
+		)
+		if rows.Scan(
+			&rec.ID, &rec.CourseID,
+			&rec.CourseNameZh, &rec.CourseNameEn,
+			&rec.TitleZh, &rec.TitleEn, &dueAt, &rec.MaxScore,
+			&subStatus, &rec.Score, &gradedAt,
+		) != nil {
+			continue
+		}
+		st := "pending"
+		if subStatus != nil && *subStatus != "" {
+			st = *subStatus
+		}
+		rec.SubmissionStatus = st
+		rec.DueAtStr = repository.FormatISO(dueAt)
+		if gPtr := repository.FormatISOPtr(gradedAt); gPtr != nil {
+			rec.GradedAtStr = *gPtr
+		}
+		rec.IsOverdue = st == "pending" && dueAt.Before(now)
+		out = append(out, rec)
+	}
+	return out, nil
+}
+
+func (s *AssignmentService) queryStudentMistakeSummary(ctx context.Context, studentID string) StudentMistakeSummaryInput {
+	if s.hubHooks != nil && s.hubHooks.queryMistakes != nil {
+		return s.hubHooks.queryMistakes(ctx, studentID)
+	}
+	var (
+		out                       StudentMistakeSummaryInput
+		practiceSessionsCompleted int
+		bySubject                 []StudentMistakeSubjectRow
+	)
+	pool := s.repo.Pool()
+	var g errgroup.Group
+	g.Go(func() error {
+		_ = pool.QueryRow(
+			ctx,
+			`SELECT COUNT(*),
+			        COUNT(*) FILTER (WHERE mastery_status = 'unmastered'),
+			        COUNT(*) FILTER (WHERE mastery_status = 'reviewing'),
+			        COUNT(*) FILTER (WHERE mastery_status = 'mastered'),
+			        COUNT(*) FILTER (WHERE mastery_status != 'mastered' AND (due_at IS NULL OR due_at <= NOW()))
+			 FROM student_mistakes WHERE student_user_id = $1`,
+			studentID,
+		).Scan(&out.Total, &out.Unmastered, &out.Reviewing, &out.Mastered, &out.DueCount)
+		return nil
+	})
+	g.Go(func() error {
+		_ = pool.QueryRow(
+			ctx,
+			`SELECT COUNT(*) FROM student_practice_sessions WHERE student_user_id = $1 AND status = 'completed'`,
+			studentID,
+		).Scan(&practiceSessionsCompleted)
+		return nil
+	})
+	g.Go(func() error {
+		if rows, err := pool.Query(
+			ctx,
+			`SELECT course_id, subject, COUNT(*), COUNT(*) FILTER (WHERE mastery_status = 'mastered')
+			 FROM student_mistakes
+			 WHERE student_user_id = $1
+			 GROUP BY course_id, subject`,
+			studentID,
+		); err == nil {
+			for rows.Next() {
+				var r StudentMistakeSubjectRow
+				if rows.Scan(&r.CourseID, &r.Subject, &r.Total, &r.Mastered) == nil {
+					bySubject = append(bySubject, r)
+				}
+			}
+			rows.Close()
+		}
+		return nil
+	})
+	_ = g.Wait()
+	out.PracticeSessionsCompleted = practiceSessionsCompleted
+	out.BySubject = bySubject
 	return out
 }
 
-func (s *AssignmentService) buildStudentProgressFromData(
-	ctx context.Context,
-	student *auth.AuthUser,
-	asgs []map[string]any,
-	classIDs []string,
-) map[string]any {
-	pool := s.repo.Pool()
-	mistakes := s.queryStudentMistakeSummary(ctx, student.ID)
-
-	// Attendance records for this student
+func (s *AssignmentService) queryStudentAttendanceRecords(ctx context.Context, studentID string) []repository.AttendanceItem {
+	if s.hubHooks != nil && s.hubHooks.queryAttendance != nil {
+		res := s.hubHooks.queryAttendance(ctx, studentID)
+		if res == nil {
+			return make([]repository.AttendanceItem, 0)
+		}
+		return res
+	}
 	attRecords := make([]repository.AttendanceItem, 0)
-	if attRows, err := pool.Query(
+	if attRows, err := s.repo.Pool().Query(
 		ctx,
 		`SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
 		        u.display_name, u.display_name_en
@@ -2522,7 +2759,7 @@ func (s *AssignmentService) buildStudentProgressFromData(
 		 WHERE ar.student_user_id = $1
 		 ORDER BY ar.record_date DESC
 		 LIMIT 100`,
-		student.ID,
+		studentID,
 	); err == nil {
 		for attRows.Next() {
 			var item repository.AttendanceItem
@@ -2535,187 +2772,275 @@ func (s *AssignmentService) buildStudentProgressFromData(
 		}
 		attRows.Close()
 	}
+	return attRecords
+}
 
-	// Anonymous class benchmark score percentages (aggregated quantiles/mean only; zero PII)
+func (s *AssignmentService) queryClassBenchmarkPercents(ctx context.Context, classIDs []string) []float64 {
+	if len(classIDs) == 0 {
+		return make([]float64, 0)
+	}
+	if s.hubHooks != nil && s.hubHooks.queryClassPercents != nil {
+		res := s.hubHooks.queryClassPercents(ctx, classIDs)
+		if res == nil {
+			return make([]float64, 0)
+		}
+		return res
+	}
 	classPercents := make([]float64, 0)
-	if len(classIDs) > 0 {
-		if cRows, err := pool.Query(
-			ctx,
-			`SELECT (s.score / a.max_score) * 100.0
-			 FROM submissions s
-			 JOIN assignments a ON a.id = s.assignment_id
-			 WHERE a.class_id = ANY($1)
-			   AND a.status != 'draft'
-			   AND s.score IS NOT NULL
-			   AND a.max_score > 0
-			 LIMIT 500`,
-			classIDs,
-		); err == nil {
-			for cRows.Next() {
-				var pct float64
-				if cRows.Scan(&pct) == nil {
-					classPercents = append(classPercents, round2(pct))
-				}
+	if cRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT (s.score / a.max_score) * 100.0
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE a.class_id = ANY($1)
+		   AND a.status != 'draft'
+		   AND s.score IS NOT NULL
+		   AND a.max_score > 0
+		 LIMIT 500`,
+		classIDs,
+	); err == nil {
+		for cRows.Next() {
+			var pct float64
+			if cRows.Scan(&pct) == nil {
+				classPercents = append(classPercents, round2(pct))
 			}
-			cRows.Close()
 		}
+		cRows.Close()
 	}
-
-	return BuildStudentProgressPayload(asgs, mistakes, attRecords, classPercents)
+	return classPercents
 }
 
-func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
-	asgs, err := s.ListStudentAssignments(ctx, student)
-	if err != nil {
-		return nil, err
+func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, classIDs []string) []repository.TimetableSlot {
+	if len(classIDs) == 0 {
+		return make([]repository.TimetableSlot, 0)
 	}
-	classes, _ := s.classRepo.ListClassesForUser(ctx, student)
-	classIDs := make([]string, 0, len(classes))
-	for _, c := range classes {
-		classIDs = append(classIDs, c.ID)
+	if s.hubHooks != nil && s.hubHooks.listTimetable != nil {
+		res := s.hubHooks.listTimetable(ctx, classIDs)
+		if res == nil {
+			return make([]repository.TimetableSlot, 0)
+		}
+		return res
 	}
-	return s.buildStudentProgressFromData(ctx, student, asgs, classIDs), nil
-}
-
-func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
-	pool := s.repo.Pool()
-	now := time.Now().UTC()
-
-	classes, _ := s.classRepo.ListClassesForUser(ctx, student)
-	if classes == nil {
-		classes = make([]repository.SchoolClassSummary, 0)
-	}
-	classIDs := make([]string, 0, len(classes))
-	for _, c := range classes {
-		classIDs = append(classIDs, c.ID)
-	}
-
-	asgs, _ := s.ListStudentAssignments(ctx, student)
-	if asgs == nil {
-		asgs = make([]map[string]any, 0)
-	}
-	anns, _ := s.commRepo.ListAnnouncements(ctx, student, "")
-	if anns == nil {
-		anns = make([]repository.AnnouncementItem, 0)
-	}
-
-	// Timetable slots for enrolled classes (direct read query on class_timetable_slots, bounded)
 	timetable := make([]repository.TimetableSlot, 0)
-	if len(classIDs) > 0 {
-		if ttRows, err := pool.Query(
-			ctx,
-			`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
-			        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note, ts.created_at, ts.updated_at,
-			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
-			        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
-			 FROM class_timetable_slots ts
-			 LEFT JOIN grades_classes gc ON gc.id = ts.class_id
-			 LEFT JOIN users u ON u.id = ts.teacher_user_id
-			 WHERE ts.class_id = ANY($1)
-			 ORDER BY ts.start_time ASC
-			 LIMIT 100`,
-			classIDs,
-		); err == nil {
-			for ttRows.Next() {
-				var (
-					slot      repository.TimetableSlot
-					createdAt time.Time
-					updatedAt time.Time
-				)
-				if ttRows.Scan(
-					&slot.ID, &slot.ClassID, &slot.TeacherUserID, &slot.DayOfWeek, &slot.PeriodLabel,
-					&slot.StartTime, &slot.EndTime, &slot.Subject, &slot.Room, &slot.Note, &createdAt, &updatedAt,
-					&slot.ClassName, &slot.ClassNameEn, &slot.TeacherName, &slot.TeacherNameEn,
-				) == nil {
-					slot.CreatedAt = repository.FormatISO(createdAt)
-					slot.UpdatedAt = repository.FormatISO(updatedAt)
-					timetable = append(timetable, slot)
-				}
+	if ttRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
+		        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note, ts.created_at, ts.updated_at,
+		        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+		        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
+		 FROM class_timetable_slots ts
+		 LEFT JOIN grades_classes gc ON gc.id = ts.class_id
+		 LEFT JOIN users u ON u.id = ts.teacher_user_id
+		 WHERE ts.class_id = ANY($1)
+		 ORDER BY ts.start_time ASC
+		 LIMIT 100`,
+		classIDs,
+	); err == nil {
+		for ttRows.Next() {
+			var (
+				slot      repository.TimetableSlot
+				createdAt time.Time
+				updatedAt time.Time
+			)
+			if ttRows.Scan(
+				&slot.ID, &slot.ClassID, &slot.TeacherUserID, &slot.DayOfWeek, &slot.PeriodLabel,
+				&slot.StartTime, &slot.EndTime, &slot.Subject, &slot.Room, &slot.Note, &createdAt, &updatedAt,
+				&slot.ClassName, &slot.ClassNameEn, &slot.TeacherName, &slot.TeacherNameEn,
+			) == nil {
+				slot.CreatedAt = repository.FormatISO(createdAt)
+				slot.UpdatedAt = repository.FormatISO(updatedAt)
+				timetable = append(timetable, slot)
 			}
-			ttRows.Close()
 		}
+		ttRows.Close()
 	}
+	return timetable
+}
 
-	// Lesson materials from lesson_plans for enrolled classes (bounded)
+func (s *AssignmentService) queryStudentLessonMaterials(ctx context.Context, classIDs []string) []map[string]any {
+	if len(classIDs) == 0 {
+		return make([]map[string]any, 0)
+	}
+	if s.hubHooks != nil && s.hubHooks.listMaterials != nil {
+		res := s.hubHooks.listMaterials(ctx, classIDs)
+		if res == nil {
+			return make([]map[string]any, 0)
+		}
+		return res
+	}
 	materials := make([]map[string]any, 0)
-	if len(classIDs) > 0 {
-		if lpRows, err := pool.Query(
-			ctx,
-			`SELECT lp.id, COALESCE(lp.class_id, ''), COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
-			        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
-			        lp.stage, lp.grade_level, lp.subject, lp.topic, lp.duration_minutes,
-			        lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
-			        lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at
-			 FROM lesson_plans lp
-			 LEFT JOIN grades_classes gc ON gc.id = lp.class_id
-			 LEFT JOIN users u ON u.id = lp.teacher_user_id
-			 WHERE lp.class_id = ANY($1)
-			 ORDER BY lp.updated_at DESC
-			 LIMIT 30`,
-			classIDs,
-		); err == nil {
-			for lpRows.Next() {
-				var (
-					id, cid, cname, cnameEn, tname, tnameEn string
-					stage, subj, topic, notes               string
-					gradeLevel, duration                    int
-					objJSON, kpJSON, dpJSON, exJSON, attJSON string
-					updatedAt                               time.Time
-				)
-				if lpRows.Scan(
-					&id, &cid, &cname, &cnameEn, &tname, &tnameEn,
-					&stage, &gradeLevel, &subj, &topic, &duration,
-					&objJSON, &kpJSON, &dpJSON, &exJSON, &attJSON, &notes, &updatedAt,
-				) == nil {
-					var objectives, keyPoints, difficultPoints, attachmentKeys []string
-					var exercises []map[string]any
+	if lpRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT lp.id, COALESCE(lp.class_id, ''), COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+		        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+		        lp.stage, lp.grade_level, lp.subject, lp.topic, lp.duration_minutes,
+		        lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+		        lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at
+		 FROM lesson_plans lp
+		 LEFT JOIN grades_classes gc ON gc.id = lp.class_id
+		 LEFT JOIN users u ON u.id = lp.teacher_user_id
+		 WHERE lp.class_id = ANY($1)
+		 ORDER BY lp.updated_at DESC
+		 LIMIT 30`,
+		classIDs,
+	); err == nil {
+		for lpRows.Next() {
+			var (
+				id, cid, cname, cnameEn, tname, tnameEn  string
+				stage, subj, topic, notes                string
+				gradeLevel, duration                     int
+				objJSON, kpJSON, dpJSON, exJSON, attJSON string
+				updatedAt                                time.Time
+			)
+			if lpRows.Scan(
+				&id, &cid, &cname, &cnameEn, &tname, &tnameEn,
+				&stage, &gradeLevel, &subj, &topic, &duration,
+				&objJSON, &kpJSON, &dpJSON, &exJSON, &attJSON, &notes, &updatedAt,
+			) == nil {
+				objectives := []string{}
+				if !isTrivialJSONArray(objJSON) {
 					_ = json.Unmarshal([]byte(objJSON), &objectives)
-					_ = json.Unmarshal([]byte(kpJSON), &keyPoints)
-					_ = json.Unmarshal([]byte(dpJSON), &difficultPoints)
-					_ = json.Unmarshal([]byte(exJSON), &exercises)
-					_ = json.Unmarshal([]byte(attJSON), &attachmentKeys)
 					if objectives == nil {
 						objectives = []string{}
 					}
+				}
+				keyPoints := []string{}
+				if !isTrivialJSONArray(kpJSON) {
+					_ = json.Unmarshal([]byte(kpJSON), &keyPoints)
 					if keyPoints == nil {
 						keyPoints = []string{}
 					}
+				}
+				difficultPoints := []string{}
+				if !isTrivialJSONArray(dpJSON) {
+					_ = json.Unmarshal([]byte(dpJSON), &difficultPoints)
 					if difficultPoints == nil {
 						difficultPoints = []string{}
 					}
+				}
+				exercises := []map[string]any{}
+				if !isTrivialJSONArray(exJSON) {
+					_ = json.Unmarshal([]byte(exJSON), &exercises)
 					if exercises == nil {
 						exercises = []map[string]any{}
 					}
+				}
+				attachmentKeys := []string{}
+				if !isTrivialJSONArray(attJSON) {
+					_ = json.Unmarshal([]byte(attJSON), &attachmentKeys)
 					if attachmentKeys == nil {
 						attachmentKeys = []string{}
 					}
-					materials = append(materials, map[string]any{
-						"id":                      id,
-						"classId":                 cid,
-						"className":               cname,
-						"classNameEn":             cnameEn,
-						"teacherName":             tname,
-						"teacherNameEn":           tnameEn,
-						"stage":                   stage,
-						"gradeLevel":              gradeLevel,
-						"subject":                 subj,
-						"topic":                   topic,
-						"durationMinutes":         duration,
-						"objectives":              objectives,
-						"keyPoints":               keyPoints,
-						"difficultPoints":         difficultPoints,
-						"differentiatedExercises": exercises,
-						"attachmentKeys":          attachmentKeys,
-						"notes":                   notes,
-						"updatedAt":               repository.FormatISO(updatedAt),
-					})
 				}
+				materials = append(materials, map[string]any{
+					"id":                      id,
+					"classId":                 cid,
+					"className":               cname,
+					"classNameEn":             cnameEn,
+					"teacherName":             tname,
+					"teacherNameEn":           tnameEn,
+					"stage":                   stage,
+					"gradeLevel":              gradeLevel,
+					"subject":                 subj,
+					"topic":                   topic,
+					"durationMinutes":         duration,
+					"objectives":              objectives,
+					"keyPoints":               keyPoints,
+					"difficultPoints":         difficultPoints,
+					"differentiatedExercises": exercises,
+					"attachmentKeys":          attachmentKeys,
+					"notes":                   notes,
+					"updatedAt":               repository.FormatISO(updatedAt),
+				})
 			}
-			lpRows.Close()
 		}
+		lpRows.Close()
 	}
+	return materials
+}
 
-	// Storage materials (r2Materials)
+func (s *AssignmentService) queryStudentActiveStudyDates(ctx context.Context, studentID string, since time.Time) map[string]struct{} {
+	if s.hubHooks != nil && s.hubHooks.queryActiveDates != nil {
+		res := s.hubHooks.queryActiveDates(ctx, studentID, since)
+		if res == nil {
+			return make(map[string]struct{})
+		}
+		return res
+	}
+	activeDateSet := make(map[string]struct{})
+	if actRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT DISTINCT TO_CHAR(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_str
+		 FROM (
+		   SELECT submitted_at AS ts FROM submissions
+		    WHERE student_user_id = $1 AND submitted_at IS NOT NULL AND submitted_at >= $2
+		   UNION ALL
+		   SELECT reviewed_at AS ts FROM mistake_review_logs
+		    WHERE student_user_id = $1 AND reviewed_at >= $2
+		   UNION ALL
+		   SELECT COALESCE(completed_at, created_at) AS ts FROM student_practice_sessions
+		    WHERE student_user_id = $1 AND COALESCE(completed_at, created_at) >= $2
+		   UNION ALL
+		   SELECT updated_at AS ts FROM student_chapter_progress
+		    WHERE student_user_id = $1 AND status != 'not_started' AND updated_at >= $2
+		 ) AS activity_events
+		 ORDER BY day_str DESC
+		 LIMIT 65`,
+		studentID, since,
+	); err == nil {
+		for actRows.Next() {
+			var dayStr string
+			if actRows.Scan(&dayStr) == nil && dayStr != "" {
+				activeDateSet[dayStr] = struct{}{}
+			}
+		}
+		actRows.Close()
+	}
+	return activeDateSet
+}
+
+func (s *AssignmentService) queryStudentReviewedMistakesToday(ctx context.Context, studentID string, todayStartUTC time.Time) int {
+	if s.hubHooks != nil && s.hubHooks.queryReviewedToday != nil {
+		return s.hubHooks.queryReviewedToday(ctx, studentID, todayStartUTC)
+	}
+	reviewedMistakesToday := 0
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM mistake_review_logs WHERE student_user_id = $1 AND reviewed_at >= $2`,
+		studentID, todayStartUTC,
+	).Scan(&reviewedMistakesToday)
+	return reviewedMistakesToday
+}
+
+func (s *AssignmentService) listClassesForHub(ctx context.Context, student *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+	if s.hubHooks != nil && s.hubHooks.listClasses != nil {
+		return s.hubHooks.listClasses(ctx, student)
+	}
+	return s.classRepo.ListClassesForUser(ctx, student)
+}
+
+func (s *AssignmentService) listAssignmentsForHub(ctx context.Context, student *auth.AuthUser) ([]map[string]any, error) {
+	if s.hubHooks != nil && s.hubHooks.listAssignments != nil {
+		return s.hubHooks.listAssignments(ctx, student)
+	}
+	return s.ListStudentAssignments(ctx, student)
+}
+
+func (s *AssignmentService) listAnnouncementsForHub(ctx context.Context, student *auth.AuthUser) ([]repository.AnnouncementItem, error) {
+	if s.hubHooks != nil && s.hubHooks.listAnnouncements != nil {
+		return s.hubHooks.listAnnouncements(ctx, student, "")
+	}
+	return s.commRepo.ListAnnouncements(ctx, student, "")
+}
+
+func (s *AssignmentService) listR2MaterialsForHub(ctx context.Context) []storage.ObjectSummary {
+	if s.hubHooks != nil && s.hubHooks.listR2Materials != nil {
+		res := s.hubHooks.listR2Materials(ctx)
+		if res == nil {
+			return make([]storage.ObjectSummary, 0)
+		}
+		return res
+	}
 	r2Materials := make([]storage.ObjectSummary, 0)
 	if s.store != nil {
 		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
@@ -2725,9 +3050,134 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 			r2Materials = items
 		}
 	}
+	return r2Materials
+}
 
-	// Mistakes summary & full progress
-	prog := s.buildStudentProgressFromData(ctx, student, asgs, classIDs)
+func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
+	var (
+		summaries     []studentAssignmentScoreSummary
+		mistakes      StudentMistakeSummaryInput
+		attRecords    []repository.AttendanceItem
+		classPercents []float64
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() error {
+		var err error
+		summaries, err = s.listStudentAssignmentScoreSummaries(gctx, student.ID)
+		return err
+	})
+	g.Go(func() error {
+		classes, err := s.listClassesForHub(gctx, student)
+		if err != nil || len(classes) == 0 {
+			classPercents = make([]float64, 0)
+			return nil
+		}
+		classIDs := make([]string, 0, len(classes))
+		for _, c := range classes {
+			classIDs = append(classIDs, c.ID)
+		}
+		classPercents = s.queryClassBenchmarkPercents(gctx, classIDs)
+		return nil
+	})
+	g.Go(func() error {
+		mistakes = s.queryStudentMistakeSummary(gctx, student.ID)
+		return nil
+	})
+	g.Go(func() error {
+		attRecords = s.queryStudentAttendanceRecords(gctx, student.ID)
+		return nil
+	})
+
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	return computeStudentProgressFromSummaries(summaries, mistakes, attRecords, classPercents), nil
+}
+
+func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
+	now := time.Now().UTC()
+	since60d := now.AddDate(0, 0, -60)
+	todayStartUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+
+	var (
+		classes               = make([]repository.SchoolClassSummary, 0)
+		asgs                  = make([]map[string]any, 0)
+		anns                  = make([]repository.AnnouncementItem, 0)
+		timetable             = make([]repository.TimetableSlot, 0)
+		materials             = make([]map[string]any, 0)
+		r2Materials           = make([]storage.ObjectSummary, 0)
+		mistakes              StudentMistakeSummaryInput
+		attRecords            = make([]repository.AttendanceItem, 0)
+		classPercents         = make([]float64, 0)
+		activeDateSet         = make(map[string]struct{})
+		reviewedMistakesToday int
+	)
+
+	var g errgroup.Group
+	g.Go(func() error {
+		if fetched, err := s.listClassesForHub(ctx, student); err == nil && fetched != nil {
+			classes = fetched
+		}
+		if len(classes) == 0 {
+			return nil
+		}
+		classIDs := make([]string, 0, len(classes))
+		for _, c := range classes {
+			classIDs = append(classIDs, c.ID)
+		}
+		var classGroup errgroup.Group
+		classGroup.Go(func() error {
+			timetable = s.queryStudentTimetableSlots(ctx, classIDs)
+			return nil
+		})
+		classGroup.Go(func() error {
+			materials = s.queryStudentLessonMaterials(ctx, classIDs)
+			return nil
+		})
+		classGroup.Go(func() error {
+			classPercents = s.queryClassBenchmarkPercents(ctx, classIDs)
+			return nil
+		})
+		_ = classGroup.Wait()
+		return nil
+	})
+	g.Go(func() error {
+		if fetched, err := s.listAssignmentsForHub(ctx, student); err == nil && fetched != nil {
+			asgs = fetched
+		}
+		return nil
+	})
+	g.Go(func() error {
+		if fetched, err := s.listAnnouncementsForHub(ctx, student); err == nil && fetched != nil {
+			anns = fetched
+		}
+		return nil
+	})
+	g.Go(func() error {
+		r2Materials = s.listR2MaterialsForHub(ctx)
+		return nil
+	})
+	g.Go(func() error {
+		mistakes = s.queryStudentMistakeSummary(ctx, student.ID)
+		return nil
+	})
+	g.Go(func() error {
+		attRecords = s.queryStudentAttendanceRecords(ctx, student.ID)
+		return nil
+	})
+	g.Go(func() error {
+		activeDateSet = s.queryStudentActiveStudyDates(ctx, student.ID, since60d)
+		return nil
+	})
+	g.Go(func() error {
+		reviewedMistakesToday = s.queryStudentReviewedMistakesToday(ctx, student.ID, todayStartUTC)
+		return nil
+	})
+	_ = g.Wait()
+
+	// Reuse the single ListStudentAssignments result to compute progress in memory.
+	prog := computeStudentProgressFromAssignments(asgs, mistakes, attRecords, classPercents)
 	mistakesSummary := map[string]any{
 		"total":      0,
 		"totalCount": 0,
@@ -2754,38 +3204,6 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		}
 	}
 
-	// Multi-source 60-day active study dates (zero new tables, single UNION query)
-	since60d := now.AddDate(0, 0, -60)
-	activeDateSet := make(map[string]struct{})
-	if actRows, err := pool.Query(
-		ctx,
-		`SELECT DISTINCT TO_CHAR(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_str
-		 FROM (
-		   SELECT submitted_at AS ts FROM submissions
-		    WHERE student_user_id = $1 AND submitted_at IS NOT NULL AND submitted_at >= $2
-		   UNION ALL
-		   SELECT reviewed_at AS ts FROM mistake_review_logs
-		    WHERE student_user_id = $1 AND reviewed_at >= $2
-		   UNION ALL
-		   SELECT COALESCE(completed_at, created_at) AS ts FROM student_practice_sessions
-		    WHERE student_user_id = $1 AND COALESCE(completed_at, created_at) >= $2
-		   UNION ALL
-		   SELECT updated_at AS ts FROM student_chapter_progress
-		    WHERE student_user_id = $1 AND status != 'not_started' AND updated_at >= $2
-		 ) AS activity_events
-		 ORDER BY day_str DESC
-		 LIMIT 65`,
-		student.ID, since60d,
-	); err == nil {
-		for actRows.Next() {
-			var dayStr string
-			if actRows.Scan(&dayStr) == nil && dayStr != "" {
-				activeDateSet[dayStr] = struct{}{}
-			}
-		}
-		actRows.Close()
-	}
-
 	activeDates := make([]string, 0, len(activeDateSet))
 	for d := range activeDateSet {
 		activeDates = append(activeDates, d)
@@ -2793,15 +3211,6 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	sort.Sort(sort.Reverse(sort.StringSlice(activeDates)))
 
 	streakDays, checkedInToday := ComputeStudyStreak(activeDateSet, now)
-
-	todayStartUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	reviewedMistakesToday := 0
-	_ = pool.QueryRow(
-		ctx,
-		`SELECT COUNT(*) FROM mistake_review_logs WHERE student_user_id = $1 AND reviewed_at >= $2`,
-		student.ID, todayStartUTC,
-	).Scan(&reviewedMistakesToday)
-
 	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, now)
 
 	return map[string]any{
