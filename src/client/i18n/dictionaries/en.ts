@@ -12,10 +12,9 @@ export const en: TranslationDictionary = {
     highlightParent: "Real-Time Insights",
   },
   theme: {
-    label: "Appearance Mode",
-    light: "Light Mode",
-    eyecare: "Eye-Care Warm",
-    dark: "Dark Mode",
+    label: "Appearance",
+    light: "Day",
+    dark: "Dark",
   },
   locale: {
     label: "Language",

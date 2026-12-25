@@ -12,10 +12,9 @@ export const zhCN: TranslationDictionary = {
     highlightParent: "家长实时学情",
   },
   theme: {
-    label: "外观模式切换",
-    light: "浅色模式",
-    eyecare: "护眼暖光",
-    dark: "深色模式",
+    label: "外观模式",
+    light: "日间",
+    dark: "暗夜",
   },
   locale: {
     label: "语言",

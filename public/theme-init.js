@@ -1,7 +1,11 @@
 (function () {
   try {
-    var t = localStorage.getItem("trieduos.theme");
-    if (t !== "light" && t !== "eyecare" && t !== "dark") {
+    var raw = localStorage.getItem("trieduos.theme");
+    var t = raw ? String(raw).trim().toLowerCase() : "";
+    if (t === "eyecare" || t === "eye-care") {
+      t = "light";
+      localStorage.setItem("trieduos.theme", "light");
+    } else if (t !== "light" && t !== "dark") {
       t =
         window.matchMedia &&
         window.matchMedia("(prefers-color-scheme: dark)").matches

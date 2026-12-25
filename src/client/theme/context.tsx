@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 
-export type AppearanceTheme = "light" | "eyecare" | "dark";
+export type AppearanceTheme = "light" | "dark";
 
 const STORAGE_KEY = "trieduos.theme";
 
@@ -11,11 +11,29 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
+export function normalizeStoredTheme(raw: string | null | undefined): AppearanceTheme | null {
+  if (!raw) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "dark") return "dark";
+  if (normalized === "light" || normalized === "eyecare" || normalized === "eye-care") {
+    return "light";
+  }
+  return null;
+}
+
 function detectInitialTheme(): AppearanceTheme {
   if (typeof window === "undefined") return "light";
   const saved = window.localStorage.getItem(STORAGE_KEY);
-  if (saved === "light" || saved === "eyecare" || saved === "dark") {
-    return saved;
+  const normalized = normalizeStoredTheme(saved);
+  if (normalized) {
+    if (saved !== normalized) {
+      try {
+        window.localStorage.setItem(STORAGE_KEY, normalized);
+      } catch {
+        // Ignore storage write errors in restricted environments
+      }
+    }
+    return normalized;
   }
   if (window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
     return "dark";

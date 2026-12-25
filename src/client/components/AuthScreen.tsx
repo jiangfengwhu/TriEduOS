@@ -256,11 +256,9 @@ export function AuthScreen({
     id: AppearanceTheme;
     title: string;
     icon: typeof Sun;
-    activeClass: string;
   }> = [
-    { id: "light", title: t.theme.light, icon: Sun, activeClass: "text-[var(--tone-warning-ink)]" },
-    { id: "eyecare", title: t.theme.eyecare, icon: Eye, activeClass: "text-[var(--tone-warning-ink)]" },
-    { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-[var(--tone-info-ink)]" },
+    { id: "light", title: t.theme.light, icon: Sun },
+    { id: "dark", title: t.theme.dark, icon: Moon },
   ];
 
   const roleSegmentOptions: Array<{
@@ -283,25 +281,25 @@ export function AuthScreen({
       role: "teacher",
       label: t.auth.demoTeacherBtn,
       icon: School,
-      badgeTone: "bg-indigo-600 text-white",
+      badgeTone: "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
     },
     {
       role: "student",
       label: t.auth.demoStudentBtn,
       icon: GraduationCap,
-      badgeTone: "bg-emerald-700 text-white",
+      badgeTone: "border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]",
     },
     {
       role: "parent",
       label: t.auth.demoParentBtn,
       icon: HeartHandshake,
-      badgeTone: "bg-amber-800 text-white",
+      badgeTone: "border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]",
     },
   ];
 
   const renderUtilityControls = (compact = false) => (
     <div className="flex shrink-0 items-center gap-2">
-      {/* 3-State Appearance Toggle */}
+      {/* 2-State Day / Dark Appearance Toggle */}
       <div
         role="group"
         aria-label={t.theme.label}
@@ -312,7 +310,7 @@ export function AuthScreen({
             : "border-[var(--surface-border)] bg-[var(--surface-muted)]",
         )}
       >
-        {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
+        {themeOptions.map(({ id, title, icon: Icon }) => {
           const active = theme === id;
           return (
             <button
@@ -323,17 +321,19 @@ export function AuthScreen({
               aria-label={title}
               aria-pressed={active}
               className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                "inline-flex h-7 items-center justify-center gap-1 rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+                compact ? "w-7" : "px-2.5 text-xs font-medium",
                 active
                   ? compact
-                    ? "bg-indigo-600 text-white shadow-xs"
-                    : cn("bg-[var(--surface-card)] shadow-xs", activeClass)
+                    ? "bg-zinc-100/15 text-zinc-50"
+                    : "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
                   : compact
-                    ? "text-[var(--auth-obsidian-secondary)] hover:text-white"
-                    : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                    ? "text-[var(--auth-obsidian-secondary)] hover:text-zinc-50"
+                    : "border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
               )}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              {!compact && <span>{title}</span>}
             </button>
           );
         })}
@@ -345,7 +345,7 @@ export function AuthScreen({
           "inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1.5 text-xs whitespace-nowrap",
           compact
             ? "auth-obsidian-badge"
-            : "border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs",
+            : "border-[var(--surface-border)] bg-[var(--surface-card)]",
         )}
         aria-label={t.locale.label}
       >
@@ -362,10 +362,10 @@ export function AuthScreen({
             "rounded px-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
             locale === "zh-CN"
               ? compact
-                ? "font-semibold text-white"
+                ? "font-semibold text-zinc-50"
                 : "font-semibold text-[var(--ink-primary)]"
               : compact
-                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-white"
+                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-zinc-50"
                 : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
           )}
         >
@@ -384,10 +384,10 @@ export function AuthScreen({
             "rounded px-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
             locale === "en"
               ? compact
-                ? "font-semibold text-white"
+                ? "font-semibold text-zinc-50"
                 : "font-semibold text-[var(--ink-primary)]"
               : compact
-                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-white"
+                ? "font-medium text-[var(--auth-obsidian-secondary)] hover:text-zinc-50"
                 : "font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
           )}
         >
@@ -410,7 +410,7 @@ export function AuthScreen({
         <div className="auth-obsidian-aurora" aria-hidden="true" />
         <div className="relative z-10 flex h-16 items-center justify-between gap-2 px-4">
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="auth-indigo-btn flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/12 bg-zinc-100/[0.06] text-zinc-100">
               <GraduationCap className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -432,274 +432,298 @@ export function AuthScreen({
       </header>
 
       {/* =====================================================================
-       * Desktop Left Panel: Deep Obsidian (#07090F) Brand & 3 Floating Cards
+       * Desktop Left Panel: Matte Obsidian (#09090B) & Aligned 1+2 Bento Preview
        * =================================================================== */}
       <aside
         data-active-role={activeVisualRole}
-        className="auth-obsidian-stage relative hidden flex-col justify-between p-10 lg:col-span-6 lg:flex xl:col-span-7 xl:p-12"
+        className="auth-obsidian-stage relative hidden flex-col border-r border-[var(--auth-obsidian-border)] px-10 py-8 lg:col-span-6 lg:flex xl:col-span-7 xl:px-14 xl:py-10"
       >
-        {/* Subtle Aurora + Animated Micro-Grid + Dot Texture */}
+        {/* Subtle Top Spotlight + Micro-Grid + Dot Texture */}
         <div className="auth-obsidian-aurora" aria-hidden="true" />
         <AnimatedGridPattern
-          width={44}
-          height={44}
-          maxOpacity={0.18}
-          className="text-[var(--auth-obsidian-grid)] [mask-image:radial-gradient(620px_circle_at_40%_45%,white,transparent)]"
+          width={48}
+          height={48}
+          maxOpacity={0.09}
+          className="text-[var(--auth-obsidian-grid)] [mask-image:radial-gradient(640px_circle_at_50%_38%,white,transparent)]"
         />
         <DotPattern
-          width={22}
-          height={22}
-          cr={0.9}
-          className="text-[var(--auth-obsidian-dots)] opacity-55 [mask-image:radial-gradient(560px_circle_at_30%_25%,white,transparent)]"
+          width={24}
+          height={24}
+          cr={0.8}
+          className="text-[var(--auth-obsidian-dots)] opacity-45 [mask-image:radial-gradient(540px_circle_at_32%_22%,white,transparent)]"
         />
 
-        {/* Brand Bar */}
-        <div className="relative z-10 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="auth-indigo-btn flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white">
-              <GraduationCap className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-[17px] font-bold tracking-tight text-white">
-                  {t.brand.name}
-                </span>
-                <Badge variant="obsidian">{t.brand.k12Badge}</Badge>
+        <div className="relative z-10 mx-auto flex h-full w-full max-w-[560px] flex-col justify-between">
+          {/* Brand Bar */}
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/12 bg-zinc-100/[0.06] text-zinc-100">
+                <GraduationCap className="h-4.5 w-4.5" />
               </div>
-              <p className="text-xs text-[var(--auth-obsidian-secondary)]">{t.brand.subtitle}</p>
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-[16px] font-semibold tracking-tight text-zinc-50">
+                    {t.brand.name}
+                  </span>
+                  <Badge variant="obsidian" className="text-[10px] font-medium">
+                    {t.brand.k12Badge}
+                  </Badge>
+                </div>
+                <p className="text-xs text-[var(--auth-obsidian-secondary)]">{t.brand.subtitle}</p>
+              </div>
             </div>
+
+            <Badge variant="obsidian" className="gap-2 px-2.5 py-1 text-[11px] font-medium">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
+              <span>{t.brand.engineReadyPill}</span>
+            </Badge>
           </div>
 
-          <Badge variant="obsidian" className="gap-2 px-3 py-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden="true" />
-            <span>{t.brand.engineReadyPill}</span>
-          </Badge>
-        </div>
-
-        {/* Hero Headline & 3 Floating Product Preview Cards */}
-        <div className="relative z-10 my-8 flex flex-col gap-6">
-          <BlurFade delay={0.04} yOffset={6}>
-            <h1 className="max-w-xl text-3xl leading-[1.18] font-bold tracking-tight text-white xl:text-[38px]">
-              {t.auth.welcomeTitle}
-              <br />
-              <span className="text-[var(--auth-obsidian-secondary)]">
-                {t.auth.welcomeTitleLine2}
-              </span>
-            </h1>
-            <p className="mt-3 max-w-lg text-sm leading-relaxed text-[var(--auth-obsidian-secondary)]">
-              {t.auth.welcomeSubtitle}
-            </p>
-          </BlurFade>
-
-          {/* 3 Staggered Floating Glassmorphic Preview Cards */}
-          <div
-            data-testid="auth-trirole-anchor"
-            data-active-role={activeVisualRole}
-            className="mt-1 flex max-w-[580px] flex-col gap-3.5"
-          >
-            {/* Card 1: Teacher AI Lesson Prep */}
-            <BlurFade delay={0.1} yOffset={10}>
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={() => setRole("teacher")}
-                onMouseEnter={() => setPreviewRole("teacher")}
-                onMouseLeave={() => setPreviewRole(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setRole("teacher");
-                  }
-                }}
-                className={cn(
-                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400",
-                  activeVisualRole === "teacher" && "auth-obsidian-card-active",
-                )}
-              >
-                {activeVisualRole === "teacher" && <BorderBeam tone="indigo" duration={7.5} />}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-400/30">
-                      <Sparkles className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">
-                          {t.auth.previewTeacherTitle}
-                        </span>
-                        <span className="auth-obsidian-pill-indigo rounded-full border px-2 py-0.5 text-[10px] font-medium">
-                          {t.auth.previewTeacherTag}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
-                        {t.auth.previewTeacherDetail}
-                      </p>
-                    </div>
-                  </div>
-                  <span className="shrink-0 text-[11px] font-semibold text-indigo-300 tabular-nums">
-                    98%
-                  </span>
-                </div>
-                <div className="mt-3 flex items-center gap-3">
-                  <div className="auth-obsidian-progress-track h-1.5 flex-1 overflow-hidden rounded-full">
-                    <div className="h-full w-4/5 rounded-full bg-gradient-to-r from-indigo-400 to-sky-400" />
-                  </div>
-                  <span className="text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
-                    {t.auth.previewTeacherMetric}
-                  </span>
-                </div>
-              </div>
+          {/* Vertically Centered Brand Narrative + Integrated 1+2 Architectural Bento Preview */}
+          <div className="my-auto py-4">
+            <BlurFade delay={0.04} yOffset={6}>
+              <h1 className="max-w-lg text-[30px] leading-[1.18] font-semibold tracking-tight text-zinc-50 xl:text-[34px]">
+                {t.auth.welcomeTitle}
+                <br />
+                <span className="text-[var(--auth-obsidian-secondary)]">
+                  {t.auth.welcomeTitleLine2}
+                </span>
+              </h1>
+              <p className="mt-2.5 max-w-md text-[13px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
+                {t.auth.welcomeSubtitle}
+              </p>
             </BlurFade>
 
-            {/* Card 2: Student Knowledge Star Map */}
-            <BlurFade delay={0.18} yOffset={10}>
+            {/* Unified 1+2 Architectural Bento Frame */}
+            <BlurFade delay={0.1} yOffset={8}>
               <div
-                role="button"
-                tabIndex={0}
-                onClick={() => setRole("student")}
-                onMouseEnter={() => setPreviewRole("student")}
-                onMouseLeave={() => setPreviewRole(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setRole("student");
-                  }
-                }}
-                className={cn(
-                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 xl:ml-6",
-                  activeVisualRole === "student" && "auth-obsidian-card-active",
-                )}
+                data-testid="auth-trirole-anchor"
+                data-active-role={activeVisualRole}
+                className="auth-bento-shell mt-5 overflow-hidden rounded-2xl"
               >
-                {activeVisualRole === "student" && <BorderBeam tone="emerald" duration={7.5} />}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/30">
-                      <Lightbulb className="h-4 w-4" />
+                {/* Minimal Architectural Header Strip */}
+                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-4 py-2.5">
+                  <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full transition-colors",
+                        activeVisualRole === "teacher" && "bg-zinc-200",
+                        activeVisualRole === "student" && "bg-emerald-400",
+                        activeVisualRole === "parent" && "bg-amber-300",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>{t.brand.name}</span>
+                    <span className="text-[var(--auth-obsidian-muted)]" aria-hidden="true">
+                      /
+                    </span>
+                    <span className="text-zinc-200">{t.roles[activeVisualRole]}</span>
+                  </div>
+                  <span className="font-mono text-[10px] tracking-wider text-[var(--auth-obsidian-muted)] uppercase tabular-nums">
+                    K12 · OS
+                  </span>
+                </div>
+
+                {/* Strictly Aligned 1 + 2 Bento Grid */}
+                <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
+                  {/* Primary Module (Full Width): Teacher AI Lesson Prep */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setRole("teacher")}
+                    onMouseEnter={() => setPreviewRole("teacher")}
+                    onMouseLeave={() => setPreviewRole(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setRole("teacher");
+                      }
+                    }}
+                    className={cn(
+                      "auth-obsidian-card cursor-pointer rounded-xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 sm:col-span-2",
+                      activeVisualRole === "teacher" && "auth-obsidian-card-active",
+                    )}
+                  >
+                    {activeVisualRole === "teacher" && <BorderBeam tone="indigo" duration={9} />}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-3">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-zinc-200">
+                          <Sparkles className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[13px] font-semibold text-zinc-100">
+                              {t.auth.previewTeacherTitle}
+                            </span>
+                            <span className="auth-obsidian-pill-indigo rounded-full border px-2 py-0.5 text-[10px] font-medium">
+                              {t.auth.previewTeacherTag}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs leading-relaxed text-[var(--auth-obsidian-secondary)]">
+                            {t.auth.previewTeacherDetail}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono text-xs font-semibold text-zinc-200 tabular-nums">
+                        98%
+                      </span>
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">
+                    <div className="mt-3.5 flex items-center gap-3">
+                      <div className="auth-obsidian-progress-track h-1 flex-1 overflow-hidden rounded-full">
+                        <div className="h-full w-4/5 rounded-full bg-zinc-300" />
+                      </div>
+                      <span className="shrink-0 text-[11px] font-medium text-[var(--auth-obsidian-secondary)] tabular-nums">
+                        {t.auth.previewTeacherMetric}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Secondary Module Left: Student Knowledge Star Map */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setRole("student")}
+                    onMouseEnter={() => setPreviewRole("student")}
+                    onMouseLeave={() => setPreviewRole(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setRole("student");
+                      }
+                    }}
+                    className={cn(
+                      "auth-obsidian-card flex cursor-pointer flex-col justify-between rounded-xl p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300",
+                      activeVisualRole === "student" && "auth-obsidian-card-active",
+                    )}
+                  >
+                    {activeVisualRole === "student" && <BorderBeam tone="emerald" duration={9} />}
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-emerald-300">
+                          <Lightbulb className="h-3.5 w-3.5" />
+                        </div>
+                        <span className="font-mono text-[11px] font-semibold text-emerald-300 tabular-nums">
+                          14 / 16
+                        </span>
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-semibold text-zinc-100">
                           {t.auth.previewStudentTitle}
                         </span>
-                        <span className="auth-obsidian-pill-emerald rounded-full border px-2 py-0.5 text-[10px] font-medium">
-                          {t.auth.previewStudentTag}
-                        </span>
                       </div>
-                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
                         {t.auth.previewStudentDetail}
                       </p>
-                      <p className="mt-1.5 text-[11px] font-medium text-emerald-300">
+                    </div>
+                    <div className="mt-3 flex items-end justify-between gap-2 border-t border-[var(--auth-obsidian-border)] pt-2.5">
+                      <span className="truncate text-[11px] font-medium text-emerald-300/90 tabular-nums">
                         {t.auth.previewStudentMetric}
-                      </p>
+                      </span>
+                      <svg
+                        viewBox="0 0 72 32"
+                        fill="none"
+                        aria-hidden="true"
+                        className="h-6 w-14 shrink-0 text-emerald-300/80"
+                      >
+                        <path
+                          d="M8 24 L26 10 L46 18 L64 8 M26 10 L38 26 L64 22"
+                          stroke="currentColor"
+                          strokeOpacity="0.4"
+                          strokeWidth="1.2"
+                        />
+                        <circle cx="8" cy="24" r="2.2" fill="currentColor" fillOpacity="0.8" />
+                        <circle cx="26" cy="10" r="2.8" fill="currentColor" />
+                        <circle cx="46" cy="18" r="2.4" fill="currentColor" fillOpacity="0.85" />
+                        <circle cx="64" cy="8" r="2.2" fill="currentColor" fillOpacity="0.85" />
+                        <circle cx="38" cy="26" r="1.8" fill="currentColor" fillOpacity="0.5" />
+                        <circle cx="64" cy="22" r="1.8" fill="currentColor" fillOpacity="0.5" />
+                      </svg>
                     </div>
                   </div>
-                  {/* Mini Knowledge Star Map Constellation SVG */}
-                  <svg
-                    viewBox="0 0 88 52"
-                    fill="none"
-                    aria-hidden="true"
-                    className="h-12 w-20 shrink-0 text-emerald-300"
-                  >
-                    <path
-                      d="M12 36 L34 18 L56 26 L76 12 M34 18 L48 42 L76 34"
-                      stroke="currentColor"
-                      strokeOpacity="0.45"
-                      strokeWidth="1.25"
-                    />
-                    <circle cx="12" cy="36" r="3" fill="currentColor" fillOpacity="0.85" />
-                    <circle cx="34" cy="18" r="4" fill="currentColor" />
-                    <circle cx="56" cy="26" r="3.5" fill="currentColor" fillOpacity="0.9" />
-                    <circle cx="76" cy="12" r="3" fill="currentColor" fillOpacity="0.85" />
-                    <circle cx="48" cy="42" r="2.5" fill="currentColor" fillOpacity="0.55" />
-                    <circle cx="76" cy="34" r="2.5" fill="currentColor" fillOpacity="0.55" />
-                  </svg>
-                </div>
-              </div>
-            </BlurFade>
 
-            {/* Card 3: Parent Growth Weekly Report */}
-            <BlurFade delay={0.26} yOffset={10}>
-              <div
-                role="button"
-                tabIndex={0}
-                onClick={() => setRole("parent")}
-                onMouseEnter={() => setPreviewRole("parent")}
-                onMouseLeave={() => setPreviewRole(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    setRole("parent");
-                  }
-                }}
-                className={cn(
-                  "auth-obsidian-card cursor-pointer rounded-2xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 xl:ml-2",
-                  activeVisualRole === "parent" && "auth-obsidian-card-active",
-                )}
-              >
-                {activeVisualRole === "parent" && <BorderBeam tone="amber" duration={7.5} />}
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30">
-                      <BarChart3 className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-white">
-                          {t.auth.previewParentTitle}
-                        </span>
-                        <span className="auth-obsidian-pill-amber rounded-full border px-2 py-0.5 text-[10px] font-medium">
-                          {t.auth.previewParentTag}
+                  {/* Secondary Module Right: Parent Growth Weekly Report */}
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => setRole("parent")}
+                    onMouseEnter={() => setPreviewRole("parent")}
+                    onMouseLeave={() => setPreviewRole(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setRole("parent");
+                      }
+                    }}
+                    className={cn(
+                      "auth-obsidian-card flex cursor-pointer flex-col justify-between rounded-xl p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300",
+                      activeVisualRole === "parent" && "auth-obsidian-card-active",
+                    )}
+                  >
+                    {activeVisualRole === "parent" && <BorderBeam tone="amber" duration={9} />}
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-amber-300">
+                          <BarChart3 className="h-3.5 w-3.5" />
+                        </div>
+                        <span className="font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                          +18%
                         </span>
                       </div>
-                      <p className="mt-1 text-xs text-[var(--auth-obsidian-secondary)]">
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[13px] font-semibold text-zinc-100">
+                          {t.auth.previewParentTitle}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
                         {t.auth.previewParentDetail}
                       </p>
-                      <p className="mt-1.5 text-[11px] font-medium text-amber-300">
-                        {t.auth.previewParentMetric}
-                      </p>
                     </div>
-                  </div>
-                  {/* Gentle Weekly Focus Sparkline Bars */}
-                  <div className="flex h-11 shrink-0 items-end gap-1.5" aria-hidden="true">
-                    <span className="h-4 w-2 rounded-full bg-amber-400/35" />
-                    <span className="h-6 w-2 rounded-full bg-amber-400/50" />
-                    <span className="h-5 w-2 rounded-full bg-amber-400/60" />
-                    <span className="h-8 w-2 rounded-full bg-amber-400/80" />
-                    <span className="h-10 w-2 rounded-full bg-amber-300" />
+                    <div className="mt-3 flex items-end justify-between gap-2 border-t border-[var(--auth-obsidian-border)] pt-2.5">
+                      <span className="truncate text-[11px] font-medium text-amber-300/90 tabular-nums">
+                        {t.auth.previewParentMetric}
+                      </span>
+                      <div className="flex h-6 shrink-0 items-end gap-1" aria-hidden="true">
+                        <span className="h-2.5 w-1.5 rounded-sm bg-amber-300/30" />
+                        <span className="h-3.5 w-1.5 rounded-sm bg-amber-300/45" />
+                        <span className="h-3 w-1.5 rounded-sm bg-amber-300/55" />
+                        <span className="h-4.5 w-1.5 rounded-sm bg-amber-300/75" />
+                        <span className="h-6 w-1.5 rounded-sm bg-amber-300" />
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
             </BlurFade>
           </div>
-        </div>
 
-        {/* Bottom Value Pillars */}
-        <div className="relative z-10 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[var(--auth-obsidian-secondary)]">
-          <div className="inline-flex items-center gap-1.5">
-            <BookOpen className="h-3.5 w-3.5 text-indigo-300" />
-            <span>{t.brand.highlightTeacher}</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5">
-            <Lightbulb className="h-3.5 w-3.5 text-emerald-300" />
-            <span>{t.brand.highlightStudent}</span>
-          </div>
-          <div className="inline-flex items-center gap-1.5">
-            <BarChart3 className="h-3.5 w-3.5 text-amber-300" />
-            <span>{t.brand.highlightParent}</span>
+          {/* Bottom Value Pillars */}
+          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--auth-obsidian-border)] pt-4 text-xs text-[var(--auth-obsidian-secondary)]">
+            <div className="inline-flex items-center gap-1.5">
+              <BookOpen className="h-3.5 w-3.5 text-zinc-300" />
+              <span>{t.brand.highlightTeacher}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <Lightbulb className="h-3.5 w-3.5 text-emerald-300/85" />
+              <span>{t.brand.highlightStudent}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <BarChart3 className="h-3.5 w-3.5 text-amber-300/85" />
+              <span>{t.brand.highlightParent}</span>
+            </div>
           </div>
         </div>
       </aside>
 
       {/* =====================================================================
-       * Right Panel: High-Craft Floating Login Card
+       * Right Panel: Matte Architectural Login Card
        * =================================================================== */}
-      <main className="k12-auth-canvas flex flex-1 flex-col justify-between px-4 py-5 sm:px-6 lg:col-span-6 lg:px-10 lg:py-8 xl:col-span-5">
+      <main className="k12-auth-canvas flex flex-1 flex-col justify-between px-4 py-5 sm:px-6 lg:col-span-6 lg:px-10 lg:py-8 xl:col-span-5 xl:px-12 xl:py-10">
         {/* Desktop Top Utility Controls */}
         <div className="hidden items-center justify-end lg:flex">
           {renderUtilityControls(false)}
         </div>
 
-        <div className="mx-auto flex w-full max-w-[440px] flex-1 flex-col justify-center py-2 sm:py-4">
+        <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-2 sm:py-4">
           <BlurFade delay={0.05} yOffset={8}>
             <div className="auth-floating-card rounded-2xl p-5 sm:p-7">
               {sessionExpired && (
