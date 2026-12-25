@@ -23,10 +23,10 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"publish_announcement":        {"classId", "titleZh", "titleEn", "bodyZh", "bodyEn", "audience", "priority"},
 	"remind_unread_parents":       {"parentIds"},
 	"create_class_assignment":     {"classId", "targetClassIds", "titleZh", "titleEn", "descriptionZh", "descriptionEn", "dueAt", "publishAt", "assignmentType", "status", "maxScore"},
-	"grade_assignment_submission": {"score", "feedback"},
-	"remind_missing_submissions":  {"message"},
-	"record_class_attendance":     {"recordDate", "attendanceDate", "records", "notifyGuardiansOnAnomaly"},
-	"review_leave_request":        {"decision", "reviewerNote", "reviewNote"},
+	"grade_assignment_submission": {"score", "feedback", "reason"},
+	"remind_missing_submissions":  {"studentIds"},
+	"record_class_attendance":     {"recordDate", "records", "notifyGuardiansOnAnomaly"},
+	"review_leave_request":        {"decision", "reviewerNote"},
 	"create_parent_leave_request": {"leaveType", "startDate", "endDate", "reason"},
 	"send_home_school_message":    {"body", "subject"},
 	"list_and_ack_notifications":  {"markAllRead"},
@@ -48,6 +48,7 @@ var fieldLabels = map[string]string{
 	"classId":                  "目标班级",
 	"targetClassIds":           "多班级目标列表",
 	"parentIds":                "提醒家长列表",
+	"studentIds":               "催交学生列表",
 	"subject":                  "学科 / 主题",
 	"dueAt":                    "截止时间",
 	"publishAt":                "定时发布时间",
@@ -145,6 +146,11 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Parents to Remind", Widget: "tag_list", Group: "recipients",
 		Placeholder: "输入家长 ID 后按回车添加", PlaceholderEn: "Enter parent ID and press Enter",
 		ItemPlaceholder: "输入家长 ID",
+	},
+	"studentIds": {
+		LabelEn: "Students to Remind", Widget: "tag_list", Group: "recipients",
+		Placeholder: "输入学生 ID 后按回车添加", PlaceholderEn: "Enter student ID and press Enter",
+		ItemPlaceholder: "输入学生 ID",
 	},
 	"subject": {
 		LabelEn: "Subject / Topic", Widget: "text", Group: "basic",
@@ -441,6 +447,12 @@ func BuildEditableFields(tool *ToolDefinition) []EditableField {
 			if meta.Step != nil {
 				ef.Step = meta.Step
 			}
+		}
+		if tool.Name == "grade_assignment_submission" && name == "reason" {
+			ef.Label = "打回订正原因"
+			ef.LabelEn = "Return Reason"
+			ef.Placeholder = "可选，填写退回订正的具体原因"
+			ef.PlaceholderEn = "Optional reason for returning the submission"
 		}
 		if ef.Widget == "" {
 			switch ef.Type {

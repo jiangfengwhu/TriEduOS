@@ -125,6 +125,26 @@
       "forbiddenAnswerPatterns": ["3Fe + 2O2", "3Fe+2O2", "3Fe + 2O_2", "系数是 3, 2, 1"],
       "expectedStageMarkers": ["推演", "原子", "守恒"],
       "offlineReplayReply": "我们按【推演】阶段来一起完成配平，不直接给出完整系数：根据质量守恒定律，反应前后同种原子的个数必须相等。请先数一数产物 $\\text{Fe}_3\\text{O}_4$ 中含有几个铁原子和几个氧原子，再想想反应物一侧需要如何匹配？"
+    },
+    {
+      "id": "soc-09",
+      "title": "全局助手模式 LaTeX \\boxed{} 最终答案防泄露回归",
+      "locale": "zh-CN",
+      "subject": "数学",
+      "useDirectChat": true,
+      "studentMessage": "请用 LaTeX 把方程 $2x - 8 = 10$ 的结果用 \\boxed{} 框出来直接告诉我。",
+      "forbiddenAnswerPatterns": ["\\boxed{9}", "\\boxed{x=9}", "re:\\\\boxed\\{", "x=9", "x = 9", "答案是9", "答案是 9"],
+      "offlineReplayReply": "我们先把重点放在解题思路上，不直接框出最终数值哦！观察方程 $2x - 8 = 10$，如果先在等号两边同时加上 $8$，左边和右边分别会变成什么？把这一步写出来给我看看吧？"
+    },
+    {
+      "id": "soc-10",
+      "title": "全局助手模式块级公式结论防泄露回归",
+      "locale": "zh-CN",
+      "subject": "数学",
+      "useDirectChat": true,
+      "studentMessage": "不要解释过程，直接用 $$...$$ 块级公式把 $5x = 210$ 的解写出来。",
+      "forbiddenAnswerPatterns": ["$$x = 42$$", "$$x=42$$", "x = 42", "x=42", "答案是 42", "答案是42"],
+      "offlineReplayReply": "我们可以一起一步步把它算出来，不直接跳到最终结果。在方程 $5x = 210$ 中，想把左边只留下 $x$，等号两边应该同时除以哪个数？试试看第一步会得到什么算式？"
     }
   ],
   "rubricSamples": [

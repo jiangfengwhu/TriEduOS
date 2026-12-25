@@ -232,6 +232,39 @@ func TestRBAC_VisibilityAndExecutionGuard(t *testing.T) {
 	if res.OK || res.Status != "error" || res.Audit.ErrorCode != "FORBIDDEN" {
 		t.Fatalf("expected FORBIDDEN for student calling publish_announcement, got: %+v", res)
 	}
+	if res.Card.CardID == "" {
+		t.Fatalf("expected non-empty CardID on error card")
+	}
+
+	// Teacher attempting school-wide publish_announcement (empty classId) must be rejected in Guard
+	teacher := &auth.AuthUser{ID: "t-1", Role: "teacher", SchoolID: "sch-1", DisplayName: "王老师"}
+	pubTool := reg.Get("publish_announcement")
+	if pubTool == nil || pubTool.Guard == nil {
+		t.Fatalf("expected publish_announcement to have Guard")
+	}
+	if err := pubTool.Guard(context.Background(), map[string]any{
+		"titleZh": "全校通知",
+		"bodyZh":  "非管理员越权测试",
+	}, &ToolExecutionContext{User: teacher}); err == nil {
+		t.Fatalf("expected teacher school-wide publish_announcement to be rejected by Guard")
+	}
+
+	// AssertSameSchool must fail closed on nil user, empty user.SchoolID, empty targetSchoolID, or mismatch
+	if err := AssertSameSchool(nil, "sch-1", "班级"); err == nil {
+		t.Fatalf("expected error for nil user")
+	}
+	if err := AssertSameSchool(&auth.AuthUser{ID: "u1", SchoolID: ""}, "sch-1", "班级"); err == nil {
+		t.Fatalf("expected error for empty user.SchoolID")
+	}
+	if err := AssertSameSchool(&auth.AuthUser{ID: "u1", SchoolID: "sch-1"}, "", "班级"); err == nil {
+		t.Fatalf("expected error for empty targetSchoolID")
+	}
+	if err := AssertSameSchool(&auth.AuthUser{ID: "u1", SchoolID: "sch-1"}, "sch-2", "班级"); err == nil {
+		t.Fatalf("expected error for cross-school mismatch")
+	}
+	if err := AssertSameSchool(&auth.AuthUser{ID: "u1", SchoolID: "sch-1"}, "sch-1", "班级"); err != nil {
+		t.Fatalf("expected same school to pass, got %v", err)
+	}
 }
 
 func TestHITLPolicy_DynamicRiskAndEditableWhitelist(t *testing.T) {

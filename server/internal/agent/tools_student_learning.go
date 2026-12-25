@@ -192,17 +192,22 @@ func listDueMistakesTool() *ToolDefinition {
 			if total > 0 {
 				tone = "warning"
 			}
+			uiArt := BuildPracticeAndMistakePayload("mistake_review", strArg(args, "subject"), "", "", nil, filtered)
 			return ToolHandlerResult{
-				CardType: "mistake_review",
-				Title:    "到期错题复习清单",
-				Summary:  fmt.Sprintf("当前共有 %d 道到期错题待复习（错题本总计 %d 道）。", total, totalBookCount),
+				CardType:      "mistake_review",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         "到期错题复习清单",
+				Summary:       fmt.Sprintf("当前共有 %d 道到期错题待复习（错题本总计 %d 道）。", total, totalBookCount),
 				Metrics: []ResultCardMetric{
 					{Label: "到期错题", Value: total, Tone: tone},
 					{Label: "错题本总数", Value: totalBookCount},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"dueCount":   total,
 					"totalCount": totalBookCount,
@@ -451,11 +456,13 @@ func generateWeakPointPracticeTool() *ToolDefinition {
 			sessTitle := mapStr(resp.Session, "title")
 			rawQs, _ := toAnySlice(resp.Session["questions"])
 			items := make([]ResultCardItem, 0, len(rawQs))
+			structuredQs := make([]map[string]any, 0, len(rawQs))
 			for idx, rq := range rawQs {
 				m, ok := rq.(map[string]any)
 				if !ok {
 					continue
 				}
+				structuredQs = append(structuredQs, m)
 				items = append(items, ResultCardItem{
 					ID:       mapStr(m, "id"),
 					Title:    fmt.Sprintf("第 %d 题 · %s", idx+1, truncateRunes(mapStr(m, "prompt"), 60)),
@@ -464,23 +471,22 @@ func generateWeakPointPracticeTool() *ToolDefinition {
 				})
 			}
 			total := len(items)
+			uiArt := BuildPracticeAndMistakePayload("practice", subject, kp, sessID, structuredQs, nil)
 			return ToolHandlerResult{
-				CardType: "weak_point_practice",
-				Title:    fmt.Sprintf("已生成薄弱点专项练习：%s", sessTitle),
-				Summary:  fmt.Sprintf("已围绕「%s」生成 %d 道变式巩固题，可在错题本/专项练习中直接作答。", kp, total),
+				CardType:      "weak_point_practice",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         fmt.Sprintf("已生成薄弱点专项练习：%s", sessTitle),
+				Summary:       fmt.Sprintf("已围绕「%s」生成 %d 道变式巩固题，可在对话卡片内直接作答并核对解析。", kp, total),
 				Metrics: []ResultCardMetric{
 					{Label: "目标知识点", Value: kp},
 					{Label: "题目数量", Value: total, Unit: "题", Tone: "success"},
 				},
-				Items:      items,
-				TotalCount: &total,
-				Actions: []ResultCardAction{{
-					ID:      "open-mistakes-practice",
-					Label:   "前往错题与专项练习",
-					Kind:    "navigate",
-					Payload: map[string]any{"tab": "mistakes", "practiceId": sessID},
-				}},
-				Data: resp.Session,
+				Items:         items,
+				TotalCount:    &total,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				Data:          resp.Session,
 			}, nil
 		},
 	}

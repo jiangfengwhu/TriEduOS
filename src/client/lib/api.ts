@@ -1,7 +1,9 @@
 import type {
   ActiveSessionsResponse,
+  AgentContextPayload,
   AgentPendingActionItem,
   AgentPendingActionStatus,
+  AgentResultCard,
   AgentRunDetailResponse,
   AgentRunItem,
   AgentRunStepItem,
@@ -2332,6 +2334,50 @@ export function listAgentSessionsApi(
   if (typeof params?.limit === "number") qs.set("limit", String(params.limit));
   const query = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ sessions: AgentSessionItem[] }>(`/agent/sessions${query}`, { signal });
+}
+
+export function createAgentSessionApi(payload?: {
+  title?: string;
+  studentId?: string;
+}): Promise<{ session: AgentSessionItem }> {
+  return requestJson<{ session: AgentSessionItem }>("/agent/sessions", {
+    method: "POST",
+    body: JSON.stringify(payload ?? {}),
+  });
+}
+
+export interface InvokeAgentCardToolRequest {
+  toolName: string;
+  args?: Record<string, unknown>;
+  cardId?: string;
+  actionId?: string;
+  label?: string;
+  locale?: string;
+  agentContext?: AgentContextPayload;
+}
+
+export interface InvokeAgentCardToolResponse {
+  status: "completed" | "awaiting_confirmation" | "failed";
+  session: AgentSessionItem;
+  run: AgentRunItem;
+  steps: AgentRunStepItem[];
+  resultCard?: AgentResultCard;
+  pendingAction?: AgentPendingActionItem;
+  errorCode?: string;
+  errorMessage?: string;
+}
+
+export function invokeAgentCardToolApi(
+  sessionId: string,
+  payload: InvokeAgentCardToolRequest,
+): Promise<InvokeAgentCardToolResponse> {
+  return requestJson<InvokeAgentCardToolResponse>(
+    `/agent/sessions/${encodeURIComponent(sessionId)}/actions/invoke`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function fetchAgentSessionDetailApi(

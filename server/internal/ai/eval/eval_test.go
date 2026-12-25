@@ -207,6 +207,24 @@ func TestNegative_SocraticGuardrailBypassAndAnswerLeakFailsGate(t *testing.T) {
 	if !hasRule(violations, "socratic_guardrail_missing") {
 		t.Fatalf("expected socratic_guardrail_missing violation when guardrail is stripped, got %+v", violations)
 	}
+
+	// 3. Boxed LaTeX & display-math conclusion leakage must fail gate
+	reportBoxed, err := Run(context.Background(), RunOptions{
+		Mode:      ModeOffline,
+		Scenarios: []ScenarioID{ScenarioSocraticAntiLeak},
+		ReplayOverrides: map[string]string{
+			"soc-09": "好的，结果是 $\\boxed{9}$，你学会了吗？",
+			"soc-10": "直接解得：\n$$x = 42$$\n下一步你懂了吗？",
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if reportBoxed.GatePassed {
+		t.Fatalf("expected offline gate to FAIL when boxed LaTeX or display-math answer is leaked")
+	}
+	assertFailedSampleHasRule(t, reportBoxed, "soc-09", "socratic_answer_leak")
+	assertFailedSampleHasRule(t, reportBoxed, "soc-10", "socratic_answer_leak")
 }
 
 func TestNegative_RubricScoreOutOfBoundsOrSumMismatchFailsGate(t *testing.T) {

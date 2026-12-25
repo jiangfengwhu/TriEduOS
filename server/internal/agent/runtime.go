@@ -11,10 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 const (
@@ -481,6 +483,75 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 	}()
 }
 
+func resultCardStableKey(card map[string]any, fallbackIdx int) string {
+	if id, _ := card["cardId"].(string); strings.TrimSpace(id) != "" {
+		return "id:" + strings.TrimSpace(id)
+	}
+	if aid, _ := card["auditId"].(string); strings.TrimSpace(aid) != "" {
+		return "audit:" + strings.TrimSpace(aid)
+	}
+	kind, _ := card["uiComponent"].(string)
+	if strings.TrimSpace(kind) == "" {
+		kind, _ = card["cardType"].(string)
+	}
+	title, _ := card["title"].(string)
+	summary, _ := card["summary"].(string)
+	if strings.TrimSpace(title) != "" || strings.TrimSpace(summary) != "" {
+		return fmt.Sprintf("sig:%s::%s::%s", strings.TrimSpace(kind), strings.TrimSpace(title), strings.TrimSpace(summary))
+	}
+	return fmt.Sprintf("idx:%d", fallbackIdx)
+}
+
+func collectResultCardsFromStepsTx(ctx context.Context, tx pgx.Tx, runID string, existingJSON string) string {
+	existing := safeJSONUnmarshal(existingJSON, []map[string]any{})
+	merged := make([]map[string]any, 0, len(existing))
+	indexByKey := make(map[string]int, len(existing))
+
+	addCard := func(card map[string]any) {
+		if len(card) == 0 {
+			return
+		}
+		if ct, _ := card["cardType"].(string); strings.TrimSpace(ct) == "confirmation" {
+			return
+		}
+		key := resultCardStableKey(card, len(merged))
+		if idx, exists := indexByKey[key]; exists {
+			merged[idx] = card
+			return
+		}
+		indexByKey[key] = len(merged)
+		merged = append(merged, card)
+	}
+
+	for _, c := range existing {
+		addCard(c)
+	}
+
+	rows, err := tx.Query(ctx, `
+		SELECT payload_json FROM agent_run_steps
+		WHERE run_id = $1 AND step_type = 'result_card'
+		ORDER BY seq ASC`, runID)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var payloadJSON string
+			if scanErr := rows.Scan(&payloadJSON); scanErr != nil {
+				continue
+			}
+			payload := safeJSONUnmarshal(payloadJSON, map[string]any{})
+			if rawCard, ok := payload["card"].(map[string]any); ok {
+				addCard(rawCard)
+			}
+		}
+	}
+
+	b, err := json.Marshal(merged)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
 func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *auth.AuthUser, studentID *string, errCode, errMsg string) bool {
 	if s.repo == nil {
 		return false
@@ -493,7 +564,8 @@ func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *
 
 	var curStatus string
 	var curSeq int
-	if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+	var curCardsJSON string
+	if err := tx.QueryRow(ctx, `SELECT status, last_seq, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
 		return false
 	}
 	switch curStatus {
@@ -514,19 +586,19 @@ func (s *RuntimeService) markRunFailed(ctx context.Context, runID string, user *
 	); err != nil {
 		return false
 	}
+	mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_runs
 		SET status = 'failed', error_code = $1, error_message = $2,
-		    last_seq = $3, completed_at = $4, heartbeat_at = $4, updated_at = $4
-		WHERE id = $5`,
-		errCode, errMsg, curSeq, now, runID,
+		    result_cards_json = $3, last_seq = $4, completed_at = $5, heartbeat_at = $5, updated_at = $5
+		WHERE id = $6`,
+		errCode, errMsg, mergedCardsJSON, curSeq, now, runID,
 	); err != nil {
 		return false
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false
 	}
-
 	s.cleanupEphemeralOpts(runID)
 	s.notifyRun(runID)
 	return true
@@ -1042,6 +1114,81 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	})
 	s.notifyRun(runID)
 
+	// Deterministic minor safety input short-circuit for student sessions (zero upstream LLM call).
+	if user.Role == "student" {
+		if inSafety := service.EvaluateMinorSafetyInput(initialRow.InputMessage, user.Role, locale); inSafety.Blocked {
+			service.LogGuardrailAudit(ctx, user.ID, user.Role, inSafety.Category, "block_agent_input", inSafety.RuleName)
+			safeReply := inSafety.SafeResponse
+			workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: safeReply})
+			wmBytes, _ := json.Marshal(workingMessages)
+			cardsBytes, _ := json.Marshal(collectedCards)
+			completedNow := time.Now().UTC()
+			s.publishRunDelta(runID, RunDeltaEvent{
+				RunID: runID,
+				Delta: safeReply,
+			})
+			if tx, txErr := repo.pool.Begin(ctx); txErr == nil {
+				committed := false
+				func() {
+					defer func() {
+						if !committed {
+							_ = tx.Rollback(ctx)
+						}
+					}()
+					var curStatus string
+					var curSeq int
+					if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, runID).Scan(&curStatus, &curSeq); err != nil {
+						return
+					}
+					switch curStatus {
+					case "cancelled", "completed", "failed", "timed_out":
+						return
+					}
+					if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "assistant_message", "安全守护回复", map[string]any{
+						"content":      safeReply,
+						"finishReason": "safety_short_circuit",
+						"guardrail":    inSafety.RuleName,
+					}, completedNow); err != nil {
+						return
+					}
+					if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已完成", map[string]any{
+						"status": "completed",
+					}, completedNow); err != nil {
+						return
+					}
+					if _, err := tx.Exec(ctx, `
+						UPDATE agent_runs
+						SET status = 'completed',
+						    messages_json = $1,
+						    final_output = $2,
+						    result_cards_json = $3,
+						    last_seq = $4,
+						    completed_at = $5,
+						    heartbeat_at = $5,
+						    updated_at = $5
+						WHERE id = $6`,
+						string(wmBytes), safeReply, string(cardsBytes), curSeq, completedNow, runID,
+					); err != nil {
+						return
+					}
+					if err := tx.Commit(ctx); err == nil {
+						committed = true
+					}
+				}()
+				if committed {
+					s.cleanupEphemeralOpts(runID)
+					s.notifyRun(runID)
+				}
+			}
+			readCtx, readCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer readCancel()
+			if finalRow, qErr := repo.getRunByID(readCtx, runID); qErr == nil && finalRow != nil {
+				return mapRunRow(*finalRow), nil
+			}
+			return RunItem{}, nil
+		}
+	}
+
 	pausedForConfirmation := false
 	cancelledDuringLoop := false
 
@@ -1124,6 +1271,41 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		Locale:     locale,
 	})
 
+	var studentStreamGuard *service.StudentStreamGuard
+	var studentSocraticOpts service.SocraticGuardOptions
+	emitGuardedDelta := func(chunk string, providerName string) {
+		if chunk == "" || pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
+			return
+		}
+		s.publishRunDelta(runID, RunDeltaEvent{
+			RunID:    runID,
+			Delta:    chunk,
+			Provider: providerName,
+			Model:    model,
+		})
+		deltaMu.Lock()
+		deltaBuf.WriteString(chunk)
+		if providerName != "" {
+			deltaProvider = providerName
+		}
+		deltaMu.Unlock()
+		flushDeltaBatch(false)
+	}
+	if user.Role == "student" {
+		studentSocraticOpts = service.SocraticGuardOptions{
+			Ctx:    ctx,
+			Role:   user.Role,
+			Locale: locale,
+			UserID: user.ID,
+		}
+		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, nil, func(safeChunk string) {
+			deltaMu.Lock()
+			prov := deltaProvider
+			deltaMu.Unlock()
+			emitGuardedDelta(safeChunk, prov)
+		})
+	}
+
 	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(aiCallCtx, ai.ChatRequest{
 		Provider:      provider,
 		Model:         model,
@@ -1181,28 +1363,34 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			return ai.ToolExecutionOutcome{Output: `{"ok":false,"error":"TOOL_NOT_FOUND"}`, IsError: true}, nil
 		}
 
-		policy := EvaluateHitlPolicy(toolDef, tc.Arguments)
+		// 1. Enrich context-aware arguments BEFORE evaluating HITL policy so risk level matches actual scope.
+		enrichedArgs := enrichToolArgsFromContext(toolDef, tc.Arguments, opts.AgentContext, user)
+		enrichedMap, _ := enrichedArgs.(map[string]any)
+		if enrichedMap == nil {
+			enrichedMap = map[string]any{}
+		}
+		policy := EvaluateHitlPolicy(toolDef, enrichedMap)
 		if policy.RequiresConfirmation {
-			// 1. RBAC check
+			// 2. RBAC check
 			if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
 				_, code, msg := ExtractErrorInfo(roleErr)
-				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, tc.Arguments, "权限校验未通过："+toolDef.Name, code, msg, true)
+				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, enrichedMap, "权限校验未通过："+toolDef.Name, code, msg, true)
 				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
 				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
 			}
 
-			// 2. Context-aware parameter completion + JSON Schema validation
-			enrichedArgs := enrichToolArgsFromContext(toolDef, tc.Arguments, opts.AgentContext, user)
-			validation := ValidateJSONSchema(toolDef.InputSchema, enrichedArgs)
+			// 3. JSON Schema validation on enriched arguments, then re-evaluate policy on validated values
+			validation := ValidateJSONSchema(toolDef.InputSchema, enrichedMap)
 			if !validation.OK {
 				code := "VALIDATION_ERROR"
 				msg := validation.Message
-				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, tc.Arguments, "参数校验失败："+toolDef.Name, code, msg, true)
+				recordValidationFailure(toolDef.Name, policy.EffectiveRiskLevel, enrichedMap, "参数校验失败："+toolDef.Name, code, msg, true)
 				outBytes, _ := json.Marshal(map[string]any{"ok": false, "error": code, "message": msg})
 				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
 			}
+			policy = EvaluateHitlPolicy(toolDef, validation.Value)
 
-			// 3. Multi-tenant data isolation guard
+			// 4. Multi-tenant data isolation guard
 			reqID := opts.RequestID
 			if reqID == "" {
 				reqID = observability.RequestIDFromContext(stepCtx)
@@ -1225,7 +1413,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				}
 			}
 
-			// 4. Build confirmation preview & persist pending action (ZERO business writes!)
+			// 5. Build confirmation preview & persist pending action (ZERO business writes! No duplicate confirmation result_card)
 			preview := ConfirmationPreview{
 				Title:   "待确认操作：" + toolDef.Name,
 				Summary: policy.ImpactSummary,
@@ -1244,40 +1432,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			paramsBytes, _ := json.Marshal(validation.Value)
 			editableBytes, _ := json.Marshal(policy.EditableFields)
 
-			confirmCard := ResultCard{
-				CardID:        "card_confirm_" + actionID,
-				SchemaVersion: DefaultResultCardSchemaVersion,
-				CardType:      "confirmation",
-				UIComponent:   "confirmation",
-				Title:         preview.Title,
-				Summary:       preview.Summary,
-				Status:        "pending_confirmation",
-				RiskLevel:     policy.EffectiveRiskLevel,
-				Metrics:       preview.Metrics,
-				Items:         preview.Items,
-				AuditID:       CreateAuditID(),
-				Actions: []ResultCardAction{
-					{
-						ID:    "confirm",
-						Label: "确认执行",
-						Kind:  "confirm",
-						Payload: map[string]any{
-							"actionId":       actionID,
-							"idempotencyKey": idemKey,
-							"toolName":       toolDef.Name,
-							"editableFields": policy.EditableFields,
-						},
-					},
-					{
-						ID:      "cancel",
-						Label:   "取消",
-						Kind:    "cancel",
-						Payload: map[string]any{"actionId": actionID, "toolName": toolDef.Name},
-					},
-				},
-			}
-
-			collectedCards = append(collectedCards, cardToMap(confirmCard))
 			workingMessages = append(workingMessages, ai.Message{
 				Role:      "assistant",
 				Content:   "",
@@ -1352,13 +1506,6 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				user, initialRow.SessionID, runID, toolDef.Name, policy.EffectiveRiskLevel,
 				"pending_created", "pending", validation.Value,
 			).withPendingAction(actionID, idemKey)); err != nil {
-				return ai.ToolExecutionOutcome{}, err
-			}
-
-			if _, err := repo.appendStepTx(stepCtx, tx, runID, &curSeq, "result_card", confirmCard.Title, map[string]any{
-				"card":     confirmCard,
-				"actionId": actionID,
-			}, createdNow); err != nil {
 				return ai.ToolExecutionOutcome{}, err
 			}
 
@@ -1470,21 +1617,21 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		if safeDelta == "" {
 			return
 		}
-		s.publishRunDelta(runID, RunDeltaEvent{
-			RunID:    runID,
-			Delta:    safeDelta,
-			Provider: string(meta.Provider),
-			Model:    model,
-		})
-		deltaMu.Lock()
-		deltaBuf.WriteString(safeDelta)
 		if meta.Provider != "" {
+			deltaMu.Lock()
 			deltaProvider = string(meta.Provider)
+			deltaMu.Unlock()
 		}
-		deltaMu.Unlock()
-		flushDeltaBatch(false)
+		if studentStreamGuard != nil {
+			studentStreamGuard.Push(safeDelta)
+			return
+		}
+		emitGuardedDelta(safeDelta, string(meta.Provider))
 	})
 
+	if studentStreamGuard != nil && chatErr == nil && !pausedForConfirmation && !cancelledDuringLoop && !isRunCancelled() {
+		studentStreamGuard.Finalize(ai.SanitizeSecret(chatResp.Reply, opts.APIKey))
+	}
 	flushDeltaBatch(true)
 
 	if chatErr != nil {
@@ -1550,6 +1697,17 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	}
 
 	finalReply := ai.SanitizeSecret(chatResp.Reply, opts.APIKey)
+	if user.Role == "student" {
+		if studentStreamGuard != nil && studentStreamGuard.Triggered() {
+			finalReply = studentStreamGuard.SafeFinish()
+		}
+		if outSafety := service.EvaluateMinorSafetyOutput(finalReply, user.Role, locale); outSafety.Blocked {
+			service.LogGuardrailAudit(ctx, user.ID, user.Role, outSafety.Category, "block_agent_output", outSafety.RuleName)
+			finalReply = outSafety.SafeResponse
+		} else if socRes := service.GuardSocraticOutput(finalReply, studentSocraticOpts); socRes.Leaked {
+			finalReply = socRes.Reply
+		}
+	}
 	workingMessages = append(workingMessages, ai.Message{Role: "assistant", Content: finalReply})
 	completedNow := time.Now().UTC()
 
@@ -1689,7 +1847,8 @@ func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) ru
 			}()
 			var curStatus string
 			var curSeq int
-			if err := tx.QueryRow(ctx, `SELECT status, last_seq FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq); err != nil {
+			var curCardsJSON string
+			if err := tx.QueryRow(ctx, `SELECT status, last_seq, result_cards_json FROM agent_runs WHERE id = $1 FOR UPDATE`, row.ID).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
 				return
 			}
 			if curStatus != "queued" && curStatus != "running" {
@@ -1704,12 +1863,13 @@ func (s *RuntimeService) reconcileRunTimeout(ctx context.Context, row runRow) ru
 			if err := s.repo.dispatchAgentNotificationWith(ctx, tx, row.SchoolID, row.UserID, row.Role, row.StudentID, "warning", "AI 助手任务已超时", reason, row.ID); err != nil {
 				return
 			}
+			mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, row.ID, curCardsJSON)
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_runs
 				SET status = 'timed_out', error_code = 'RUN_TIMEOUT', error_message = $1,
-				    last_seq = $2, completed_at = $3, updated_at = $3
-				WHERE id = $4`,
-				reason, curSeq, now, row.ID,
+				    result_cards_json = $2, last_seq = $3, completed_at = $4, updated_at = $4
+				WHERE id = $5`,
+				reason, mergedCardsJSON, curSeq, now, row.ID,
 			); err != nil {
 				return
 			}
@@ -1972,11 +2132,12 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 
 	var curStatus string
 	var curSeq int
+	var curCardsJSON string
 	if err := tx.QueryRow(ctx, `
-		SELECT status, last_seq FROM agent_runs
+		SELECT status, last_seq, result_cards_json FROM agent_runs
 		WHERE id = $1 AND user_id = $2 AND school_id = $3 FOR UPDATE`,
 		runID, user.ID, user.SchoolID,
-	).Scan(&curStatus, &curSeq); err != nil {
+	).Scan(&curStatus, &curSeq, &curCardsJSON); err != nil {
 		return RunItem{}, err
 	}
 
@@ -2025,11 +2186,12 @@ func (s *RuntimeService) CancelRun(ctx context.Context, user *auth.AuthUser, run
 	if _, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "任务已取消", map[string]any{"status": "cancelled"}, now); err != nil {
 		return RunItem{}, err
 	}
+	mergedCardsJSON := collectResultCardsFromStepsTx(ctx, tx, runID, curCardsJSON)
 	if _, err := tx.Exec(ctx, `
 		UPDATE agent_runs
-		SET status = 'cancelled', last_seq = $1, completed_at = $2, updated_at = $2
-		WHERE id = $3 AND user_id = $4 AND school_id = $5`,
-		curSeq, now, runID, user.ID, user.SchoolID,
+		SET status = 'cancelled', result_cards_json = $1, last_seq = $2, completed_at = $3, updated_at = $3
+		WHERE id = $4 AND user_id = $5 AND school_id = $6`,
+		mergedCardsJSON, curSeq, now, runID, user.ID, user.SchoolID,
 	); err != nil {
 		return RunItem{}, err
 	}
@@ -2192,6 +2354,17 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 			actionRow, user, paramsSnap, "validation_failed", "error",
 		).withParamsAfter(mergeRes.MergedParams).withError(code, msg))
 		return ConfirmActionOutcome{}, apierror.BadRequest(code, msg)
+	}
+
+	// Re-evaluate HITL policy on merged params to block silent risk escalation (e.g. clearing classId -> school-wide).
+	reEvaluatedPolicy := EvaluateHitlPolicy(toolDef, schemaCheck.Value)
+	if RiskLevel(actionRow.RiskLevel) != RiskHighRisk && reEvaluatedPolicy.EffectiveRiskLevel == RiskHighRisk {
+		code := "RISK_ESCALATION_BLOCKED"
+		msg := "修改后的参数导致操作风险升级为高风险，已拒绝直接执行，请按高风险范围重新发起确认。"
+		_, _ = repo.writeAuditLog(ctx, newActionAuditInput(
+			actionRow, user, paramsSnap, "validation_failed", "error",
+		).withParamsAfter(schemaCheck.Value).withError(code, msg))
+		return ConfirmActionOutcome{}, apierror.Conflict(code, msg)
 	}
 
 	execCtx := &ToolExecutionContext{
@@ -2592,4 +2765,386 @@ func (s *RuntimeService) ListAuditLogs(ctx context.Context, user *auth.AuthUser,
 		out = append(out, mapAuditLogRow(al))
 	}
 	return out, rows.Err()
+}
+
+// InvokeCardTool deterministically executes a read-only tool or creates a HITL pending action
+// for a mutating tool directly from a structured card button click, bypassing LLM prompt generation.
+func (s *RuntimeService) InvokeCardTool(
+	ctx context.Context,
+	user *auth.AuthUser,
+	sessionID string,
+	in InvokeCardToolRequest,
+	requestID string,
+) (InvokeCardToolResponse, error) {
+	repo, err := s.requireRepo()
+	if err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	sessRow, err := s.assertSessionOwnership(ctx, user, strings.TrimSpace(sessionID))
+	if err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+
+	toolName := strings.TrimSpace(in.ToolName)
+	if toolName == "" {
+		return InvokeCardToolResponse{}, apierror.BadRequest("INVALID_TOOL_NAME", "请指定要调用的工具名称。")
+	}
+	toolDef := s.toolRegistry.Get(toolName)
+	if toolDef == nil {
+		return InvokeCardToolResponse{}, apierror.NotFound("TOOL_NOT_FOUND", fmt.Sprintf("工具 %q 未注册。", toolName))
+	}
+
+	locale := user.PreferredLocale
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	rawArgs := in.Args
+	if rawArgs == nil {
+		rawArgs = map[string]any{}
+	}
+
+	// 1. Enrich arguments from context BEFORE evaluating HITL policy.
+	enrichedArgs := enrichToolArgsFromContext(toolDef, rawArgs, in.AgentContext, user)
+	enrichedMap, _ := enrichedArgs.(map[string]any)
+	if enrichedMap == nil {
+		enrichedMap = map[string]any{}
+	}
+	policy := EvaluateHitlPolicy(toolDef, enrichedMap)
+
+	// 2. RBAC check
+	if _, roleErr := AssertToolRole(user, toolDef.AllowedRoles); roleErr != nil {
+		return InvokeCardToolResponse{}, roleErr
+	}
+
+	// 3. JSON Schema validation on enriched arguments, then re-evaluate policy on validated values.
+	validation := ValidateJSONSchema(toolDef.InputSchema, enrichedMap)
+	if !validation.OK {
+		return InvokeCardToolResponse{}, apierror.BadRequest("VALIDATION_ERROR", validation.Message)
+	}
+	policy = EvaluateHitlPolicy(toolDef, validation.Value)
+
+	// 4. Multi-tenant / domain Guard check
+	if requestID == "" {
+		requestID = observability.RequestIDFromContext(ctx)
+	}
+	execCtx := &ToolExecutionContext{
+		User:         user,
+		Services:     s.services,
+		Confirmed:    false,
+		Locale:       locale,
+		RequestID:    requestID,
+		MaxListItems: DefaultMaxListItems,
+		AgentContext: in.AgentContext,
+	}
+	if toolDef.Guard != nil {
+		if gErr := toolDef.Guard(ctx, validation.Value, execCtx); gErr != nil {
+			return InvokeCardToolResponse{}, gErr
+		}
+	}
+
+	now := time.Now().UTC()
+	runID := "agrun_" + ai.RandomHex(6)
+	toolCallID := "cardcall_" + ai.RandomHex(6)
+	timeoutAt := now.Add(time.Duration(DefaultRunTimeoutSeconds) * time.Second)
+	userInput := strings.TrimSpace(in.Label)
+	if userInput == "" {
+		userInput = "卡片操作：" + toolDef.Name
+	}
+
+	// Path A: Mutating / high-risk tool -> create HITL pending action without executing business writes.
+	if policy.RequiresConfirmation {
+		preview := ConfirmationPreview{
+			Title:   "待确认操作：" + toolDef.Name,
+			Summary: policy.ImpactSummary,
+		}
+		if toolDef.BuildConfirmationPreview != nil {
+			if p, pErr := toolDef.BuildConfirmationPreview(ctx, validation.Value, execCtx); pErr == nil {
+				preview = p
+			}
+		}
+
+		actionID := "agact_" + ai.RandomHex(6)
+		idemKey := "idem_" + ai.RandomHex(12)
+		expiresAt := now.Add(time.Duration(policy.TTLSeconds) * time.Second)
+
+		paramsBytes, _ := json.Marshal(validation.Value)
+		editableBytes, _ := json.Marshal(policy.EditableFields)
+
+		syntheticMessages := []ai.Message{
+			{Role: "user", Content: userInput},
+			{
+				Role: "assistant",
+				ToolCalls: []ai.ToolCall{
+					{ID: toolCallID, Name: toolDef.Name, Arguments: validation.Value},
+				},
+			},
+		}
+		wmBytes, _ := json.Marshal(syntheticMessages)
+
+		sev := "info"
+		if policy.EffectiveRiskLevel == RiskHighRisk {
+			sev = "warning"
+		}
+
+		tx, txErr := repo.pool.Begin(ctx)
+		if txErr != nil {
+			return InvokeCardToolResponse{}, txErr
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = tx.Rollback(ctx)
+			}
+		}()
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_runs (
+				id, session_id, school_id, user_id, role, student_id, status,
+				provider, model, locale, input_message, messages_json,
+				final_output, result_cards_json, error_code, error_message,
+				last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
+				llm_calls_count
+			) VALUES ($1,$2,$3,$4,$5,$6,'awaiting_confirmation',NULL,NULL,$7,$8,$9,'','[]',NULL,NULL,0,$10,$11,$10,NULL,$10,$10,0)`,
+			runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
+			locale, userInput, string(wmBytes), now, timeoutAt,
+		); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+
+		curSeq := 0
+		steps := make([]RunStepItem, 0, 3)
+
+		callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
+			"source":     "card_action",
+			"toolCallId": toolCallID,
+			"toolName":   toolDef.Name,
+			"arguments":  validation.Value,
+		}, now)
+		if err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+		steps = append(steps, callStep)
+
+		confirmStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "confirmation_required", preview.Title, map[string]any{
+			"source":         "card_action",
+			"actionId":       actionID,
+			"toolName":       toolDef.Name,
+			"toolCallId":     toolCallID,
+			"riskLevel":      policy.EffectiveRiskLevel,
+			"summary":        preview.Summary,
+			"impactSummary":  policy.ImpactSummary,
+			"paramsSnapshot": validation.Value,
+			"editableFields": policy.EditableFields,
+			"idempotencyKey": idemKey,
+			"expiresAt":      formatTime(expiresAt),
+		}, now)
+		if err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+		steps = append(steps, confirmStep)
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO agent_pending_actions (
+				id, run_id, session_id, step_seq, school_id, actor_user_id, actor_role,
+				tool_name, tool_call_id, risk_level, title, summary, impact_summary,
+				params_snapshot_json, editable_fields_json, edited_params_json,
+				idempotency_key, status, expires_at, created_at, updated_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULL,$16,'pending',$17,$18,$18)`,
+			actionID, runID, sessRow.ID, confirmStep.Seq, user.SchoolID, user.ID, user.Role,
+			toolDef.Name, toolCallID, string(policy.EffectiveRiskLevel), preview.Title, preview.Summary, policy.ImpactSummary,
+			string(paramsBytes), string(editableBytes), idemKey, expiresAt, now,
+		); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+
+		if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
+			user, sessRow.ID, runID, toolDef.Name, policy.EffectiveRiskLevel,
+			"pending_created", "pending", validation.Value,
+		).withPendingAction(actionID, idemKey)); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+
+		statusStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "status_change", "等待人工确认", map[string]any{
+			"status":   "awaiting_confirmation",
+			"actionId": actionID,
+		}, now)
+		if err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+		steps = append(steps, statusStep)
+
+		if err := repo.dispatchAgentNotificationWith(
+			ctx, tx, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
+			sev, "AI 助手操作待确认", fmt.Sprintf("%s：%s", preview.Title, policy.ImpactSummary), runID,
+		); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, now, sessRow.ID); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+
+		if err := tx.Commit(ctx); err != nil {
+			return InvokeCardToolResponse{}, err
+		}
+		committed = true
+		s.notifyRun(runID)
+
+		rRow, _ := repo.getRunByID(ctx, runID)
+		aRow, _ := repo.getActionByID(ctx, actionID)
+		var actionPtr *PendingActionItem
+		if aRow != nil {
+			mapped := mapPendingActionRow(*aRow)
+			actionPtr = &mapped
+		}
+		var runItem RunItem
+		if rRow != nil {
+			runItem = mapRunRow(*rRow)
+		}
+		return InvokeCardToolResponse{
+			Status:        "awaiting_confirmation",
+			Session:       mapSessionRow(*sessRow),
+			Run:           runItem,
+			Steps:         steps,
+			PendingAction: actionPtr,
+		}, nil
+	}
+
+	// Path B: Read-only tool -> execute immediately with zero LLM calls and persist run + card + audit log.
+	toolRes := s.toolRegistry.Execute(ctx, toolDef.Name, validation.Value, ToolExecuteOptions{
+		User:         user,
+		Services:     s.services,
+		Confirmed:    false,
+		Locale:       locale,
+		RequestID:    requestID,
+		AgentContext: in.AgentContext,
+	})
+	finishedNow := time.Now().UTC()
+
+	outcomeStatus := "ok"
+	var errCodePtr, errMsgPtr *string
+	if !toolRes.OK {
+		outcomeStatus = "error"
+		errCodePtr = strPtr(toolRes.Card.ErrorCode)
+		errMsgPtr = strPtr(toolRes.Card.Summary)
+	}
+
+	cards := []map[string]any{cardToMap(toolRes.Card)}
+	cardsBytes, _ := json.Marshal(cards)
+	finalOutput := strings.TrimSpace(toolRes.Card.Summary)
+	if finalOutput == "" {
+		finalOutput = toolRes.Card.Title
+	}
+	syntheticMessages := []ai.Message{
+		{Role: "user", Content: userInput},
+		{Role: "assistant", Content: finalOutput},
+	}
+	wmBytes, _ := json.Marshal(syntheticMessages)
+
+	tx, txErr := repo.pool.Begin(ctx)
+	if txErr != nil {
+		return InvokeCardToolResponse{}, txErr
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO agent_runs (
+			id, session_id, school_id, user_id, role, student_id, status,
+			provider, model, locale, input_message, messages_json,
+			final_output, result_cards_json, error_code, error_message,
+			last_seq, heartbeat_at, timeout_at, started_at, completed_at, created_at, updated_at,
+			llm_calls_count
+		) VALUES ($1,$2,$3,$4,$5,$6,'completed',NULL,NULL,$7,$8,$9,$10,$11,NULL,NULL,0,$12,$13,$14,$12,$14,$12,0)`,
+		runID, sessRow.ID, user.SchoolID, user.ID, user.Role, sessRow.StudentID,
+		locale, userInput, string(wmBytes), finalOutput, string(cardsBytes), finishedNow, timeoutAt, now,
+	); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+
+	curSeq := 0
+	steps := make([]RunStepItem, 0, 3)
+
+	callStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_call", "卡片调用工具："+toolDef.Name, map[string]any{
+		"source":     "card_action",
+		"toolCallId": toolCallID,
+		"toolName":   toolDef.Name,
+		"arguments":  validation.Value,
+	}, now)
+	if err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	steps = append(steps, callStep)
+
+	resStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "tool_result", toolRes.Card.Title, map[string]any{
+		"source":     "card_action",
+		"toolCallId": toolCallID,
+		"toolName":   toolDef.Name,
+		"ok":         toolRes.OK,
+		"summary":    toolRes.Card.Summary,
+		"auditId":    toolRes.Audit.AuditID,
+	}, finishedNow)
+	if err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	steps = append(steps, resStep)
+
+	cardStep, err := repo.appendStepTx(ctx, tx, runID, &curSeq, "result_card", toolRes.Card.Title, map[string]any{
+		"card": toolRes.Card,
+	}, finishedNow)
+	if err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	steps = append(steps, cardStep)
+
+	if _, err := repo.writeAuditLogWith(ctx, tx, newRunAuditInput(
+		user, sessRow.ID, runID, toolDef.Name, toolDef.RiskLevel,
+		"auto_executed", outcomeStatus, validation.Value,
+	).withParamsAfter(validation.Value).withErrorPtrs(errCodePtr, errMsgPtr)); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE agent_runs SET last_seq = $1 WHERE id = $2`, curSeq, runID); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE agent_sessions SET last_run_id = $1, updated_at = $2 WHERE id = $3`, runID, finishedNow, sessRow.ID); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return InvokeCardToolResponse{}, err
+	}
+	committed = true
+	s.notifyRun(runID)
+
+	rRow, _ := repo.getRunByID(ctx, runID)
+	var runItem RunItem
+	if rRow != nil {
+		runItem = mapRunRow(*rRow)
+	}
+	cardCopy := toolRes.Card
+	respStatus := "completed"
+	var respErrCode, respErrMsg string
+	if !toolRes.OK {
+		respStatus = "failed"
+		respErrCode = toolRes.Card.ErrorCode
+		respErrMsg = toolRes.Card.Summary
+	}
+	return InvokeCardToolResponse{
+		Status:       respStatus,
+		Session:      mapSessionRow(*sessRow),
+		Run:          runItem,
+		Steps:        steps,
+		ResultCard:   &cardCopy,
+		ErrorCode:    respErrCode,
+		ErrorMessage: respErrMsg,
+	}, nil
 }

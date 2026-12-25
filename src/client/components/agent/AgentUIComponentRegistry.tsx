@@ -15,6 +15,7 @@ const LazyKnowledgeGraphMiniCard = lazy(() => import("./cards/KnowledgeGraphMini
 const LazyApprovalAndReminderCard = lazy(() => import("./cards/ApprovalAndReminderCard"));
 const LazyGradebookDistributionCard = lazy(() => import("./cards/GradebookDistributionCard"));
 const LazyPracticeAndMistakeCard = lazy(() => import("./cards/PracticeAndMistakeCard"));
+const LazyAssignmentGradingCard = lazy(() => import("./cards/AssignmentGradingCard"));
 const LazySocraticTutorEntryCard = lazy(() => import("./cards/SocraticTutorEntryCard"));
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
@@ -64,9 +65,26 @@ const gradebookDistributionEntry: AgentUIComponentEntry = {
 };
 
 const practiceAndMistakeEntry: AgentUIComponentEntry = {
-  key: "weak_point_practice",
+  key: "practice_and_mistake_interactive",
   component: LazyPracticeAndMistakeCard,
-  validate: (card) => Boolean(card.title || card.summary || Array.isArray(card.items)),
+  validate: (card) => {
+    if (
+      isPlainObject(card.uiPayload) &&
+      (Array.isArray(card.uiPayload.questions) || Array.isArray(card.uiPayload.mistakes))
+    ) {
+      return true;
+    }
+    return Boolean(card.title || card.summary || Array.isArray(card.items));
+  },
+};
+
+const assignmentGradingEntry: AgentUIComponentEntry = {
+  key: "assignment_grading_list",
+  component: LazyAssignmentGradingCard,
+  validate: (card) => {
+    if (!isPlainObject(card.uiPayload)) return false;
+    return Array.isArray(card.uiPayload.submissions);
+  },
 };
 
 const socraticTutorEntry: AgentUIComponentEntry = {
@@ -81,6 +99,8 @@ const REGISTRY_MAP: Record<string, AgentUIComponentEntry> = {
   knowledge_graph_mini: knowledgeGraphEntry,
   approval_and_reminder_list: approvalAndReminderEntry,
   gradebook_distribution_chart: gradebookDistributionEntry,
+  practice_and_mistake_interactive: practiceAndMistakeEntry,
+  assignment_grading_list: assignmentGradingEntry,
 
   // Backward-compatible cardType aliases
   timetable: timetableEntry,
@@ -90,6 +110,7 @@ const REGISTRY_MAP: Record<string, AgentUIComponentEntry> = {
   weak_point_practice: practiceAndMistakeEntry,
   mistake_review: practiceAndMistakeEntry,
   mistake_created: practiceAndMistakeEntry,
+  submission_list: assignmentGradingEntry,
   socratic_tutor: socraticTutorEntry,
 };
 

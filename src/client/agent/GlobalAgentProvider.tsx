@@ -47,9 +47,11 @@ import {
   cancelAgentRunApi,
   confirmAgentActionApi,
   createAgentRunApi,
+  createAgentSessionApi,
   fetchAgentPendingActionApi,
   fetchAgentRunDetailApi,
   fetchAgentSessionDetailApi,
+  invokeAgentCardToolApi,
   listAgentPendingActionsApi,
   listAgentSessionsApi,
   streamAgentRunEventsApi,
@@ -158,6 +160,48 @@ export function projectResultCardStepIntoRun(
     rawCard as AgentResultCard,
   );
   return { ...run, resultCards: nextCards };
+}
+
+/**
+ * Hydrates `run.resultCards` from persisted `result_card` steps so cards streamed before
+ * failure, timeout, cancellation, or mid-run reload are never lost on REST hydration.
+ */
+export function hydrateRunCards(
+  run: AgentRunItem,
+  steps: readonly AgentRunStepItem[],
+): AgentRunItem {
+  if (!steps || steps.length === 0) return run;
+  let hydrated = run;
+  for (const step of steps) {
+    if (step.stepType === "result_card") {
+      hydrated = projectResultCardStepIntoRun(hydrated, step);
+    }
+  }
+  return hydrated;
+}
+
+/**
+ * Merges an incoming run snapshot with an existing local run while preserving any
+ * locally streamed result cards across both active and terminal transitions.
+ */
+export function mergeUpsertedRun(
+  existing: AgentRunItem | undefined,
+  incoming: AgentRunItem,
+): AgentRunItem {
+  if (!existing) return incoming;
+  if (
+    Array.isArray(existing.resultCards) &&
+    existing.resultCards.length > 0 &&
+    (!Array.isArray(incoming.resultCards) ||
+      incoming.resultCards.length < existing.resultCards.length)
+  ) {
+    let mergedCards = [...existing.resultCards];
+    for (const c of incoming.resultCards ?? []) {
+      mergedCards = mergeResultCardIntoList(mergedCards, c);
+    }
+    return { ...incoming, resultCards: mergedCards };
+  }
+  return incoming;
 }
 
 export interface GlobalAgentActionsContextValue {
@@ -424,24 +468,8 @@ export function GlobalAgentProvider({
       if (idx === -1) {
         next = [...prev, incoming];
       } else {
-        const existing = prev[idx];
-        let mergedRun = incoming;
-        // While active, preserve any locally streamed cards if snapshot hasn't caught up yet
-        if (
-          isRunActiveStatus(incoming.status) &&
-          Array.isArray(existing.resultCards) &&
-          existing.resultCards.length > 0 &&
-          (!Array.isArray(incoming.resultCards) ||
-            incoming.resultCards.length < existing.resultCards.length)
-        ) {
-          let mergedCards = [...existing.resultCards];
-          for (const c of incoming.resultCards ?? []) {
-            mergedCards = mergeResultCardIntoList(mergedCards, c);
-          }
-          mergedRun = { ...incoming, resultCards: mergedCards };
-        }
         next = [...prev];
-        next[idx] = mergedRun;
+        next[idx] = mergeUpsertedRun(prev[idx], incoming);
       }
       runsRef.current = next;
       return next;
@@ -647,7 +675,7 @@ export function GlobalAgentProvider({
                 const effectiveCursor = Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0);
                 const detail = await fetchAgentRunDetailApi(runId, effectiveCursor, controller.signal);
                 if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
-                upsertRun(detail.run);
+                upsertRun(hydrateRunCards(detail.run, detail.steps));
                 mergeSteps(runId, detail.steps);
                 mergeActions(detail.pendingActions);
                 updateLastSeq(runId, detail.lastSeq);
@@ -748,8 +776,6 @@ export function GlobalAgentProvider({
 
           activeSessionIdRef.current = detail.session.id;
           setActiveSessionId(detail.session.id);
-          runsRef.current = detail.runs;
-          setRuns(detail.runs);
 
           const grouped: Record<string, AgentRunStepItem[]> = {};
           const seqMap: Record<string, number> = {};
@@ -758,7 +784,12 @@ export function GlobalAgentProvider({
             grouped[step.runId].push(step);
             seqMap[step.runId] = Math.max(seqMap[step.runId] ?? 0, step.seq);
           }
-          for (const run of detail.runs) {
+          const hydratedRuns = detail.runs.map((run) =>
+            hydrateRunCards(run, grouped[run.id] ?? []),
+          );
+          runsRef.current = hydratedRuns;
+          setRuns(hydratedRuns);
+          for (const run of hydratedRuns) {
             if (typeof run.lastSeq === "number") {
               seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
             }
@@ -769,7 +800,7 @@ export function GlobalAgentProvider({
           mergeActions(detail.pendingActions);
 
           if (shouldStreamBeActive()) {
-            for (const run of detail.runs) {
+            for (const run of hydratedRuns) {
               if (isRunActiveStatus(run.status)) {
                 trackRun(run.id, seqMap[run.id] ?? run.lastSeq);
               }
@@ -994,8 +1025,6 @@ export function GlobalAgentProvider({
         if (scopeKeyRef.current !== capturedScope) return;
         activeSessionIdRef.current = detail.session.id;
         setActiveSessionId(detail.session.id);
-        runsRef.current = detail.runs;
-        setRuns(detail.runs);
 
         const grouped: Record<string, AgentRunStepItem[]> = {};
         const seqMap: Record<string, number> = {};
@@ -1004,7 +1033,12 @@ export function GlobalAgentProvider({
           grouped[step.runId].push(step);
           seqMap[step.runId] = Math.max(seqMap[step.runId] ?? 0, step.seq);
         }
-        for (const run of detail.runs) {
+        const hydratedRuns = detail.runs.map((run) =>
+          hydrateRunCards(run, grouped[run.id] ?? []),
+        );
+        runsRef.current = hydratedRuns;
+        setRuns(hydratedRuns);
+        for (const run of hydratedRuns) {
           if (typeof run.lastSeq === "number") {
             seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
           }
@@ -1014,7 +1048,7 @@ export function GlobalAgentProvider({
         setLastSeqByRunId(seqMap);
         mergeActions(detail.pendingActions);
 
-        for (const run of detail.runs) {
+        for (const run of hydratedRuns) {
           if (isRunActiveStatus(run.status)) {
             trackRun(run.id, seqMap[run.id] ?? run.lastSeq);
           }
@@ -1241,17 +1275,66 @@ export function GlobalAgentProvider({
         }
         case "invokeTool": {
           const toolName = action.toolName?.trim() || "";
+          if (toolName) {
+            try {
+              setError(null);
+              let sessionId = activeSessionIdRef.current;
+              if (!sessionId) {
+                const created = await createAgentSessionApi({
+                  title: action.label || toolName,
+                  studentId:
+                    roleRef.current === "parent" ? selectedChildIdRef.current : undefined,
+                });
+                sessionId = created.session.id;
+                activeSessionIdRef.current = sessionId;
+                setActiveSessionId(sessionId);
+                setSessions((prev) => [
+                  created.session,
+                  ...prev.filter((s) => s.id !== created.session.id),
+                ]);
+              }
+              const res = await invokeAgentCardToolApi(sessionId, {
+                toolName,
+                args: action.toolArgs ?? {},
+                label: action.label,
+                locale: localeRef.current,
+                agentContext: agentContextRef.current,
+              });
+              if (res.session) {
+                setSessions((prev) => [
+                  res.session,
+                  ...prev.filter((s) => s.id !== res.session.id),
+                ]);
+              }
+              if (res.run) {
+                upsertRun(hydrateRunCards(res.run, res.steps ?? []));
+              }
+              if (res.steps && res.steps.length > 0 && res.run) {
+                mergeSteps(res.run.id, res.steps);
+              }
+              if (res.pendingAction) {
+                mergeActions([res.pendingAction]);
+                setFocusedActionId(res.pendingAction.id);
+              }
+              if (res.status === "failed") {
+                const errMsg = res.errorMessage || tRef.current.common.actionFailed;
+                setError(errMsg);
+                return { ok: false, message: errMsg };
+              }
+              return { ok: true, message: action.label || toolName };
+            } catch (err) {
+              const msg = getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed);
+              setError(msg);
+              return { ok: false, message: msg };
+            }
+          }
           const explicitPrompt = action.prompt?.trim() || "";
-          const prompt =
-            explicitPrompt ||
-            (toolName
-              ? `请执行工具 ${toolName}${action.toolArgs ? `，参数：${JSON.stringify(action.toolArgs)}` : ""}。`
-              : action.label || "");
+          const prompt = explicitPrompt || action.label || "";
           if (!prompt) {
             return { ok: false, message: tRef.current.common.actionFailed };
           }
           await sendMessage(prompt);
-          return { ok: true, message: action.label || toolName };
+          return { ok: true, message: action.label || prompt };
         }
         case "navigate": {
           if (
@@ -1326,7 +1409,7 @@ export function GlobalAgentProvider({
           return { ok: false, message: tRef.current.common.actionFailed };
       }
     },
-    [registerContextLayer, sendMessage],
+    [mergeActions, mergeSteps, registerContextLayer, sendMessage, upsertRun],
   );
 
   const executeCardAction = useCallback(
@@ -1425,12 +1508,12 @@ export function GlobalAgentProvider({
           return { ok: true, message: action.label };
         }
         case "invoke_tool": {
-          // Always route tool invocations through the backend Agent runtime so RBAC,
-          // JSON Schema validation, multi-tenant guards, and HITL confirmation apply.
+          // Always route tool invocations through the deterministic backend endpoint when toolName is present
+          // so RBAC, JSON Schema validation, multi-tenant guards, and HITL confirmation apply with zero LLM prompt injection.
           const toolName =
             typeof payload.toolName === "string" ? payload.toolName.trim() : "";
           const explicitPrompt =
-            typeof payload.prompt === "string" && payload.prompt.trim()
+            !toolName && typeof payload.prompt === "string" && payload.prompt.trim()
               ? payload.prompt.trim()
               : "";
           const args =
@@ -1467,7 +1550,9 @@ export function GlobalAgentProvider({
       drawerOpenRef.current = true;
       setDrawerOpen(true);
       if (options?.mode) {
-        setDrawerMode(options.mode);
+        if (options.mode !== "socratic" || roleRef.current === "student") {
+          setDrawerMode(options.mode);
+        }
       }
       if (options?.transientEntity) {
         registerContextLayer("__transient__", {
@@ -1544,7 +1629,7 @@ export function GlobalAgentProvider({
         if (target.runId) {
           setFocusedRunId(target.runId);
           const detail = await fetchAgentRunDetailApi(target.runId, 0);
-          upsertRun(detail.run);
+          upsertRun(hydrateRunCards(detail.run, detail.steps));
           mergeSteps(detail.run.id, detail.steps);
           mergeActions(detail.pendingActions);
           await selectSession(detail.run.sessionId);

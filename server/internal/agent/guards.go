@@ -68,12 +68,18 @@ func AssertToolRole(user *auth.AuthUser, allowedRoles []string) (*auth.AuthUser,
 	)
 }
 
-// AssertSameSchool enforces strict multi-tenant schoolId isolation across all roles.
+// AssertSameSchool enforces strict fail-closed multi-tenant schoolId isolation across all roles.
 func AssertSameSchool(user *auth.AuthUser, targetSchoolID, resourceLabel string) error {
-	if strings.TrimSpace(targetSchoolID) == "" {
-		return nil
+	if user == nil || strings.TrimSpace(user.ID) == "" {
+		return NewGuardError(
+			http.StatusUnauthorized,
+			"UNAUTHORIZED",
+			"Authentication required to verify tenant access",
+		)
 	}
-	if targetSchoolID != user.SchoolID {
+	userSchool := strings.TrimSpace(user.SchoolID)
+	targetSchool := strings.TrimSpace(targetSchoolID)
+	if userSchool == "" || targetSchool == "" || targetSchool != userSchool {
 		return NewGuardError(
 			http.StatusForbidden,
 			"FORBIDDEN",
