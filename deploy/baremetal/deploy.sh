@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# TriEduOS 无 Docker 物理机平滑部署脚本（支持免编译预构建产物发布 & 可选本地构建）
+# TriEduOS 无 Docker 物理机平滑部署脚本（eduos.297782.xyz，支持免编译预构建产物发布 & 可选本地构建）
 #
 # 推荐用法（物理机无需安装 Node.js / Go，由 GitHub Actions 同步产物后调用）：
 #   ./deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server
@@ -9,6 +9,7 @@
 #
 # 可选环境变量覆盖：
 #   APP_DIR=/opt/trieduos
+#   APP_DOMAIN=eduos.297782.xyz
 #   BIN_PATH=/opt/trieduos/trieduos-server
 #   ARTIFACT_BIN=/opt/trieduos/staging/trieduos-server
 #   BUILD_LOCAL=0
@@ -25,6 +26,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEFAULT_APP_DIR="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 APP_DIR="${APP_DIR:-${DEFAULT_APP_DIR}}"
+APP_DOMAIN="${APP_DOMAIN:-eduos.297782.xyz}"
 BIN_PATH="${BIN_PATH:-${APP_DIR}/trieduos-server}"
 ARTIFACT_BIN="${ARTIFACT_BIN:-}"
 BUILD_LOCAL="${BUILD_LOCAL:-0}"
@@ -151,7 +153,7 @@ for attempt in $(seq 1 "${HEALTH_RETRIES}"); do
   if response="$(curl -fsS --max-time 3 "${HEALTH_URL}" 2>/dev/null)"; then
     if [[ "${response}" == *'"db":true'* && "${response}" == *'"storage":true'* ]]; then
       log "健康检查通过（第 ${attempt} 次）：${response}"
-      log "部署完成！"
+      log "部署完成！（站点域名：https://${APP_DOMAIN}）"
       exit 0
     fi
     log "第 ${attempt} 次检查返回非就绪状态：${response}"

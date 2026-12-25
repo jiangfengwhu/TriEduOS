@@ -46,7 +46,7 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 
 	cfg := config.Config{
 		AppEnv:    "test",
-		AppDomain: "297782.xyz",
+		AppDomain: "eduos.297782.xyz",
 		StaticDir: filepath.Join(tmpDir, "static"),
 		JWTSecret: "test-secret",
 	}
@@ -140,7 +140,7 @@ func TestSPAStaticHostingAndHistoryFallback(t *testing.T) {
 	engine := New(Dependencies{
 		Config: config.Config{
 			AppEnv:    "test",
-			AppDomain: "297782.xyz",
+			AppDomain: "eduos.297782.xyz",
 			StaticDir: staticDir,
 			JWTSecret: "test-secret",
 		},
