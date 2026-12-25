@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
@@ -303,6 +304,7 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 }
 
 func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams, onDelta DeltaCallback) (InvocationResult, error) {
+	streamStartedAt := time.Now()
 	endpoint := p.BaseURL
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
 		endpoint = endpoint + "/chat/completions"
@@ -313,7 +315,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		"messages":    serializeOpenAIMessages(p.Messages),
 		"temperature": resolveOpenAITemperature(p.Temperature),
 		"stream":      true,
+		"stream_options": map[string]any{
+			"include_usage": true,
+		},
 	}
+	hasStreamOptions := true
+	streamOptionsDegraded := false
 	if p.MaxTokens > 0 {
 		bodyMap["max_tokens"] = p.MaxTokens
 	}
@@ -340,15 +347,23 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		Retry:        p.Retry,
 	}
 	resp, err := doAIStreamRequest(ctx, streamReqCfg)
-	if err != nil {
-		if hasResponseFormat && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
-			delete(bodyMap, "response_format")
+	if err != nil && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
+		if hasStreamOptions {
+			delete(bodyMap, "stream_options")
+			hasStreamOptions = false
+			streamOptionsDegraded = true
 			streamReqCfg.Body = bodyMap
 			resp, err = doAIStreamRequest(ctx, streamReqCfg)
 		}
-		if err != nil {
-			return InvocationResult{}, err
+		if err != nil && hasResponseFormat && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
+			delete(bodyMap, "response_format")
+			hasResponseFormat = false
+			streamReqCfg.Body = bodyMap
+			resp, err = doAIStreamRequest(ctx, streamReqCfg)
 		}
+	}
+	if err != nil {
+		return InvocationResult{}, err
 	}
 	defer resp.Body.Close()
 
@@ -413,10 +428,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					})
 				}
 				if reply != "" || len(toolCalls) > 0 {
+					var ttftMs int64
 					if reply != "" && len(toolCalls) == 0 {
+						ttftMs = elapsedTTFTMs(streamStartedAt)
 						EmitTextInChunks(ctx, reply, 24, onDelta)
 					}
-					return buildInvocationResult(
+					res := buildInvocationResult(
 						reply,
 						p.Model,
 						p.Messages,
@@ -425,7 +442,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 						parsed.Usage.TotalTokens,
 						toolCalls,
 						mapOpenAIFinishReason(ch.FinishReason, len(toolCalls) > 0),
-					), nil
+					)
+					res.TTFTMs = ttftMs
+					if streamOptionsDegraded {
+						res.IsEstimated = true
+					}
+					return res, nil
 				}
 			}
 		}
@@ -441,6 +463,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
+	var ttftMs int64
 	rawFinishReason := ""
 	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(eventType, data string) error {
 		var chunk struct {
@@ -512,6 +535,9 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 				}
 			}
 			if ch.Delta.Content != "" {
+				if ttftMs == 0 {
+					ttftMs = elapsedTTFTMs(streamStartedAt)
+				}
 				delta := ch.Delta.Content
 				sb.WriteString(delta)
 				if onDelta != nil && len(streamedToolCalls) == 0 {
@@ -557,7 +583,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
 	finishReason := mapOpenAIFinishReason(rawFinishReason, len(toolCalls) > 0)
-	return buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason), nil
+	res := buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason)
+	res.TTFTMs = ttftMs
+	if streamOptionsDegraded {
+		res.IsEstimated = true
+	}
+	return res, nil
 }
 
 // OpenAIProvider implements ProviderAdapter for OpenAI's Chat Completions API.

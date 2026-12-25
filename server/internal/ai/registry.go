@@ -28,6 +28,7 @@ type RegistryOptions struct {
 	CircuitBreaker     *CircuitBreakerConfig
 	FallbackOrder      []ProviderID
 	AnthropicMaxTokens int
+	UsageHook          UsageHook
 }
 
 // Registry manages configured AI provider adapters, fallback routing, circuit breakers, streaming, and tool execution loops.
@@ -42,6 +43,8 @@ type Registry struct {
 	cfg                  config.AIConfig
 	client               *http.Client
 	allowLoopbackForTest bool
+	usageHookMu          sync.RWMutex
+	usageHook            UsageHook
 }
 
 type customEndpointChecker interface {
@@ -143,6 +146,187 @@ func NewRegistryWithOptions(cfg config.AIConfig, client *http.Client, opts Regis
 		cfg:                  cfg,
 		client:               client,
 		allowLoopbackForTest: customClientInjected && !isProductionEnv(),
+		usageHook:            opts.UsageHook,
+	}
+}
+
+// SetUsageHook registers (or replaces) the unified metering callback invoked on every AI call.
+func (r *Registry) SetUsageHook(hook UsageHook) {
+	if r == nil {
+		return
+	}
+	r.usageHookMu.Lock()
+	r.usageHook = hook
+	r.usageHookMu.Unlock()
+}
+
+// HasUsageHook reports whether a UsageHook is currently registered on the Registry.
+func (r *Registry) HasUsageHook() bool {
+	if r == nil {
+		return false
+	}
+	r.usageHookMu.RLock()
+	has := r.usageHook != nil
+	r.usageHookMu.RUnlock()
+	return has
+}
+
+func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, reqAPIKey string) {
+	if r == nil || shouldSkipUsageEmit(ctx) {
+		return
+	}
+	r.usageHookMu.RLock()
+	hook := r.usageHook
+	r.usageHookMu.RUnlock()
+	if hook == nil {
+		return
+	}
+	meta := CallMetaFromContext(ctx)
+	if ev.SchoolID == "" {
+		ev.SchoolID = meta.SchoolID
+	}
+	if ev.UserID == "" {
+		ev.UserID = meta.UserID
+	}
+	if ev.Role == "" {
+		ev.Role = meta.Role
+	}
+	if ev.Endpoint == "" {
+		ev.Endpoint = meta.Endpoint
+	}
+	if ev.AgentRunID == "" {
+		ev.AgentRunID = meta.AgentRunID
+	}
+	if ev.SessionID == "" {
+		ev.SessionID = meta.SessionID
+	}
+	if ev.Title == "" {
+		ev.Title = meta.Title
+	}
+	if ev.Locale == "" {
+		ev.Locale = meta.Locale
+	}
+	if ev.ErrorMessage != "" {
+		ev.ErrorMessage = r.sanitizeErrorText(ev.ErrorMessage, reqAPIKey)
+	}
+	if ev.ErrorCode != "" {
+		ev.ErrorCode = r.sanitizeErrorText(ev.ErrorCode, reqAPIKey)
+	}
+	if ev.CreatedAt.IsZero() {
+		ev.CreatedAt = time.Now().UTC()
+	}
+	if ev.LLMCallsCount <= 0 {
+		ev.LLMCallsCount = 1
+	}
+	defer func() {
+		_ = recover()
+	}()
+	hook(ctx, ev)
+}
+
+func (r *Registry) buildChatUsageEvent(
+	ctx context.Context,
+	defaultEndpoint string,
+	req ChatRequest,
+	resp ChatResponse,
+	callErr error,
+	startedAt time.Time,
+) UsageEvent {
+	meta := CallMetaFromContext(ctx)
+	endpoint := meta.Endpoint
+	if endpoint == "" {
+		endpoint = defaultEndpoint
+	}
+	requested := req.Provider
+	if requested == "" {
+		requested = r.defaultProvider
+	} else if norm, ok := NormalizeProviderID(string(requested)); ok {
+		requested = norm
+	}
+
+	provider := resp.Provider
+	if provider == "" {
+		provider = requested
+	}
+	model := resp.Model
+	if model == "" {
+		model = strings.TrimSpace(req.Model)
+		if model == "" {
+			if adapter := r.providers[provider]; adapter != nil {
+				model = adapter.DefaultModel()
+			}
+		}
+	}
+	sessionID := resp.SessionID
+	if sessionID == "" {
+		sessionID = strings.TrimSpace(req.SessionID)
+	}
+	role := meta.Role
+	if role == "" {
+		role = strings.TrimSpace(req.Role)
+	}
+	if role == "" {
+		role = "student"
+	}
+	locale := meta.Locale
+	if locale == "" {
+		locale = strings.TrimSpace(req.Locale)
+	}
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	status := "success"
+	errCode := ""
+	errMsg := ""
+	if callErr != nil {
+		status = "error"
+		errCode = classifyAIErrorCode(ctx, callErr)
+		errMsg = callErr.Error()
+	} else if resp.UsedFallback {
+		status = "fallback"
+	}
+
+	latencyMs := resp.Usage.LatencyMs
+	if latencyMs <= 0 {
+		latencyMs = maxLatency(startedAt)
+	}
+	llmCalls := resp.Usage.LLMCallsCount
+	if llmCalls <= 0 {
+		llmCalls = 1
+	}
+
+	// Note: When failing over to a backup provider or mock, the caller's BYOK key was not used by the backup.
+	effectiveReqKey := req.APIKey
+	if resp.UsedFallback && provider != requested {
+		effectiveReqKey = ""
+	}
+
+	return UsageEvent{
+		SessionID:         sessionID,
+		SchoolID:          meta.SchoolID,
+		UserID:            meta.UserID,
+		Role:              role,
+		Endpoint:          endpoint,
+		Provider:          provider,
+		RequestedProvider: requested,
+		Model:             model,
+		Locale:            locale,
+		Title:             meta.Title,
+		KeySource:         ResolveKeySource(provider, effectiveReqKey),
+		AgentRunID:        meta.AgentRunID,
+		PromptTokens:      resp.Usage.PromptTokens,
+		CompletionTokens:  resp.Usage.CompletionTokens,
+		TotalTokens:       resp.Usage.TotalTokens,
+		TTFTMs:            resp.Usage.TTFTMs,
+		LatencyMs:         latencyMs,
+		IsEstimated:       resp.Usage.IsEstimated,
+		UsedFallback:      resp.UsedFallback,
+		Status:            status,
+		ErrorCode:         errCode,
+		ErrorMessage:      errMsg,
+		LLMCallsCount:     llmCalls,
+		CreatedAt:         time.Now().UTC(),
 	}
 }
 
@@ -365,7 +549,10 @@ func buildChatResponse(
 			PromptTokens:     res.PromptTokens,
 			CompletionTokens: res.CompletionTokens,
 			TotalTokens:      res.TotalTokens,
+			TTFTMs:           res.TTFTMs,
 			LatencyMs:        latencyMs,
+			IsEstimated:      res.IsEstimated,
+			LLMCallsCount:    1,
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -436,7 +623,13 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 	return candidates
 }
 
-func (r *Registry) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
+func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse, err error) {
+	startedAt := time.Now()
+	defer func() {
+		ev := r.buildChatUsageEvent(ctx, "ai.chat", req, resp, err, startedAt)
+		r.emitUsage(ctx, ev, req.APIKey)
+	}()
+
 	prep, err := r.prepareChatRequest(req)
 	if err != nil {
 		return ChatResponse{}, err
@@ -544,7 +737,13 @@ func (r *Registry) ChatStream(
 	ctx context.Context,
 	req ChatRequest,
 	onDelta func(delta string, meta StreamDeltaMeta),
-) (ChatResponse, error) {
+) (resp ChatResponse, err error) {
+	startedAt := time.Now()
+	defer func() {
+		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, resp, err, startedAt)
+		r.emitUsage(ctx, ev, req.APIKey)
+	}()
+
 	prep, err := r.prepareChatRequest(req)
 	if err != nil {
 		return ChatResponse{}, err
@@ -667,27 +866,70 @@ func (r *Registry) ChatStream(
 }
 
 // TestConnection verifies live connectivity to a specific AI provider.
-func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest) TestConnectionResponse {
+func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest) (out TestConnectionResponse) {
 	startedAt := time.Now()
+	var (
+		promptTokens, completionTokens, totalTokens int
+		isEstimated                                 bool
+		testErr                                     error
+	)
+	defer func() {
+		status := "success"
+		errCode := ""
+		errMsg := ""
+		if !out.OK {
+			status = "error"
+			if testErr != nil {
+				errCode = classifyAIErrorCode(ctx, testErr)
+			} else {
+				errCode = "AI_CONNECTION_FAILED"
+			}
+			errMsg = out.Error
+		}
+		prov := out.Provider
+		if prov == "" {
+			prov = ProviderID(req.Provider)
+		}
+		r.emitUsage(ctx, UsageEvent{
+			Endpoint:          "ai.test",
+			Provider:          prov,
+			RequestedProvider: prov,
+			Model:             out.Model,
+			KeySource:         ResolveKeySource(prov, req.APIKey),
+			PromptTokens:      promptTokens,
+			CompletionTokens:  completionTokens,
+			TotalTokens:       totalTokens,
+			LatencyMs:         out.LatencyMs,
+			IsEstimated:       isEstimated,
+			Status:            status,
+			ErrorCode:         errCode,
+			ErrorMessage:      errMsg,
+			LLMCallsCount:     1,
+			CreatedAt:         time.Now().UTC(),
+		}, req.APIKey)
+	}()
+
 	providerID, ok := NormalizeProviderID(req.Provider)
 	if !ok {
+		testErr = fmt.Errorf("Unknown AI provider: %s", req.Provider)
 		return TestConnectionResponse{
 			OK:        false,
 			Provider:  ProviderID(req.Provider),
 			Model:     req.Model,
 			LatencyMs: maxLatency(startedAt),
-			Error:     fmt.Sprintf("Unknown AI provider: %s", req.Provider),
+			Error:     testErr.Error(),
 		}
 	}
 
 	adapter, exists := r.providers[providerID]
 	if !exists {
+		testErr = fmt.Errorf("Unknown AI provider: %s", providerID)
 		return TestConnectionResponse{
 			OK:        false,
 			Provider:  providerID,
 			Model:     req.Model,
 			LatencyMs: maxLatency(startedAt),
-			Error:     fmt.Sprintf("Unknown AI provider: %s", providerID),
+			Error:     testErr.Error(),
 		}
 	}
 
@@ -697,6 +939,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 	}
 
 	if err := r.validateRequestEndpoint(adapter, req.APIKey, req.BaseURL); err != nil {
+		testErr = err
 		return TestConnectionResponse{
 			OK:        false,
 			Provider:  providerID,
@@ -707,12 +950,13 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 	}
 
 	if !adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL) {
+		testErr = fmt.Errorf(`AI provider "%s" is not configured`, providerID)
 		return TestConnectionResponse{
 			OK:        false,
 			Provider:  providerID,
 			Model:     model,
 			LatencyMs: maxLatency(startedAt),
-			Error:     fmt.Sprintf(`AI provider "%s" is not configured`, providerID),
+			Error:     testErr.Error(),
 		}
 	}
 
@@ -725,6 +969,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		Messages:      []Message{{Role: "user", Content: "Reply with OK."}},
 	})
 	if err != nil {
+		testErr = err
 		return TestConnectionResponse{
 			OK:        false,
 			Provider:  providerID,
@@ -733,6 +978,11 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 			Error:     r.sanitizeErrorText(err.Error(), req.APIKey),
 		}
 	}
+
+	promptTokens = res.PromptTokens
+	completionTokens = res.CompletionTokens
+	totalTokens = res.TotalTokens
+	isEstimated = res.IsEstimated
 
 	msg := res.Reply
 	if len([]rune(msg)) > 120 {
@@ -976,7 +1226,7 @@ func (r *Registry) ChatWithToolsStream(
 	req ChatRequest,
 	executor ToolExecutor,
 	onDelta func(delta string, meta StreamDeltaMeta),
-) (ChatResponse, error) {
+) (finalOut ChatResponse, finalErr error) {
 	if len(req.Tools) == 0 || req.ToolChoice == "none" || executor == nil {
 		if onDelta != nil {
 			return r.ChatStream(ctx, req, onDelta)
@@ -1028,12 +1278,39 @@ func (r *Registry) ChatWithToolsStream(
 
 	var trace []ToolExecutionTraceStep
 	var totalPrompt, totalCompletion, totalTokens int
+	var firstTTFTMs int64
+	var anyEstimated bool
+	var llmCallsCount int
 	lastProvider := requested
 	lastModel := req.Model
 	usedFallback := false
 	fallbackReason := ""
 	forceReactByProvider := make(map[ProviderID]bool)
 	loopDetector := newToolLoopDetector(maxDup)
+
+	defer func() {
+		outForEvent := finalOut
+		if finalErr != nil {
+			outForEvent = ChatResponse{
+				SessionID:         sessionID,
+				Provider:          lastProvider,
+				RequestedProvider: requested,
+				Model:             lastModel,
+				UsedFallback:      usedFallback,
+				Usage: UsageMetrics{
+					PromptTokens:     totalPrompt,
+					CompletionTokens: totalCompletion,
+					TotalTokens:      totalTokens,
+					TTFTMs:           firstTTFTMs,
+					LatencyMs:        maxLatency(startedAt),
+					IsEstimated:      anyEstimated,
+					LLMCallsCount:    llmCallsCount,
+				},
+			}
+		}
+		ev := r.buildChatUsageEvent(ctx, "agent.run", req, outForEvent, finalErr, startedAt)
+		r.emitUsage(ctx, ev, req.APIKey)
+	}()
 
 	for step := 1; step <= maxSteps; step++ {
 		stepReq := req
@@ -1043,6 +1320,7 @@ func (r *Registry) ChatWithToolsStream(
 			stepReq.ToolChoice = "auto"
 		}
 
+		llmCallsCount++
 		stepResp, stepUsedReact, streamedLive, err := r.chatToolStep(ctx, stepReq, forceReactByProvider, onDelta)
 		if err != nil {
 			return ChatResponse{}, err
@@ -1053,6 +1331,12 @@ func (r *Registry) ChatWithToolsStream(
 		totalPrompt += stepResp.Usage.PromptTokens
 		totalCompletion += stepResp.Usage.CompletionTokens
 		totalTokens += stepResp.Usage.TotalTokens
+		if firstTTFTMs == 0 && stepResp.Usage.TTFTMs > 0 {
+			firstTTFTMs = stepResp.Usage.TTFTMs
+		}
+		if stepResp.Usage.IsEstimated {
+			anyEstimated = true
+		}
 		lastProvider = stepResp.Provider
 		lastModel = stepResp.Model
 		if stepResp.UsedFallback {
@@ -1074,16 +1358,22 @@ func (r *Registry) ChatWithToolsStream(
 			stepResp.ToolTrace = trace
 			stepResp.UsedFallback = usedFallback
 			stepResp.FallbackReason = fallbackReason
+			if onDelta != nil && !streamedLive && stepResp.Reply != "" {
+				if firstTTFTMs == 0 {
+					firstTTFTMs = elapsedTTFTMs(startedAt)
+				}
+				EmitTextInChunks(ctx, stepResp.Reply, 24, func(chunk string) {
+					onDelta(chunk, StreamDeltaMeta{Provider: stepResp.Provider})
+				})
+			}
 			stepResp.Usage = UsageMetrics{
 				PromptTokens:     totalPrompt,
 				CompletionTokens: totalCompletion,
 				TotalTokens:      totalTokens,
+				TTFTMs:           firstTTFTMs,
 				LatencyMs:        maxLatency(startedAt),
-			}
-			if onDelta != nil && !streamedLive && stepResp.Reply != "" {
-				EmitTextInChunks(ctx, stepResp.Reply, 24, func(chunk string) {
-					onDelta(chunk, StreamDeltaMeta{Provider: stepResp.Provider})
-				})
+				IsEstimated:      anyEstimated,
+				LLMCallsCount:    llmCallsCount,
 			}
 			return stepResp, nil
 		}
@@ -1105,7 +1395,10 @@ func (r *Registry) ChatWithToolsStream(
 					PromptTokens:     totalPrompt,
 					CompletionTokens: totalCompletion,
 					TotalTokens:      totalTokens,
+					TTFTMs:           firstTTFTMs,
 					LatencyMs:        maxLatency(startedAt),
+					IsEstimated:      anyEstimated,
+					LLMCallsCount:    llmCallsCount,
 				},
 				CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			}, nil
@@ -1142,7 +1435,10 @@ func (r *Registry) ChatWithToolsStream(
 					PromptTokens:     totalPrompt,
 					CompletionTokens: totalCompletion,
 					TotalTokens:      totalTokens,
+					TTFTMs:           firstTTFTMs,
 					LatencyMs:        maxLatency(startedAt),
+					IsEstimated:      anyEstimated,
+					LLMCallsCount:    llmCallsCount,
 				}
 				return stepResp, nil
 			}
@@ -1156,7 +1452,8 @@ func (r *Registry) ChatWithToolsStream(
 		summaryReq.Messages = conv
 		summaryReq.Tools = nil
 		summaryReq.ToolChoice = "none"
-		if finalResp, sumErr := r.ChatStream(ctx, summaryReq, onDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
+		llmCallsCount++
+		if finalResp, sumErr := r.ChatStream(withSkipUsageEmit(ctx), summaryReq, onDelta); sumErr == nil && strings.TrimSpace(finalResp.Reply) != "" {
 			finalResp.SessionID = sessionID
 			finalResp.RequestedProvider = requested
 			finalResp.Reply = r.sanitizeErrorText(finalResp.Reply, req.APIKey)
@@ -1168,11 +1465,20 @@ func (r *Registry) ChatWithToolsStream(
 			if fallbackReason != "" {
 				finalResp.FallbackReason = fallbackReason
 			}
+			if firstTTFTMs == 0 && finalResp.Usage.TTFTMs > 0 {
+				firstTTFTMs = finalResp.Usage.TTFTMs
+			}
+			if finalResp.Usage.IsEstimated {
+				anyEstimated = true
+			}
 			finalResp.Usage = UsageMetrics{
 				PromptTokens:     totalPrompt + finalResp.Usage.PromptTokens,
 				CompletionTokens: totalCompletion + finalResp.Usage.CompletionTokens,
 				TotalTokens:      totalTokens + finalResp.Usage.TotalTokens,
+				TTFTMs:           firstTTFTMs,
 				LatencyMs:        maxLatency(startedAt),
+				IsEstimated:      anyEstimated,
+				LLMCallsCount:    llmCallsCount,
 			}
 			return finalResp, nil
 		}
@@ -1193,7 +1499,10 @@ func (r *Registry) ChatWithToolsStream(
 			PromptTokens:     totalPrompt,
 			CompletionTokens: totalCompletion,
 			TotalTokens:      totalTokens,
+			TTFTMs:           firstTTFTMs,
 			LatencyMs:        maxLatency(startedAt),
+			IsEstimated:      anyEstimated,
+			LLMCallsCount:    llmCallsCount,
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil

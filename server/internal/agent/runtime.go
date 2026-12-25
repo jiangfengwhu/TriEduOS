@@ -18,7 +18,8 @@ import (
 )
 
 const (
-	DefaultMaxConcurrentRuns = 8
+	DefaultMaxConcurrentRuns     = 8
+	DefaultMaxUserConcurrentRuns = 2
 )
 
 type activeRunCancel struct {
@@ -47,6 +48,10 @@ type RuntimeService struct {
 	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
 	eventBus         *runEventBus
 	runSem           chan struct{}
+	maxGlobalRuns    int
+	maxUserRuns      int
+	activeGlobalRuns int
+	activeUserRuns   map[string]int
 }
 
 func NewRuntimeService(
@@ -76,17 +81,93 @@ func NewRuntimeService(
 		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
 		eventBus:         newRunEventBus(),
 		runSem:           make(chan struct{}, DefaultMaxConcurrentRuns),
+		maxGlobalRuns:    DefaultMaxConcurrentRuns,
+		maxUserRuns:      DefaultMaxUserConcurrentRuns,
+		activeUserRuns:   make(map[string]int),
 	}
 }
 
-// SetMaxConcurrentRuns configures the bounded concurrency limit for background ScheduleRun workers.
+// SetMaxConcurrentRuns configures the bounded global concurrency limit for background ScheduleRun workers.
 func (s *RuntimeService) SetMaxConcurrentRuns(limit int) {
 	if limit <= 0 {
 		limit = DefaultMaxConcurrentRuns
 	}
 	s.mu.Lock()
+	s.maxGlobalRuns = limit
 	s.runSem = make(chan struct{}, limit)
 	s.mu.Unlock()
+}
+
+// SetMaxUserConcurrentRuns configures the per-user concurrency limit for background Agent runs.
+func (s *RuntimeService) SetMaxUserConcurrentRuns(limit int) {
+	if limit <= 0 {
+		limit = DefaultMaxUserConcurrentRuns
+	}
+	s.mu.Lock()
+	s.maxUserRuns = limit
+	s.mu.Unlock()
+}
+
+// TryReserveRunSlot atomically checks global and per-user concurrency caps and reserves a worker slot.
+// If either limit is reached, it returns an HTTP 429 apierror without spawning a goroutine.
+func (s *RuntimeService) TryReserveRunSlot(userID string) (func(), error) {
+	uid := strings.TrimSpace(userID)
+	s.mu.Lock()
+	if s.maxGlobalRuns <= 0 {
+		s.maxGlobalRuns = DefaultMaxConcurrentRuns
+	}
+	if s.maxUserRuns <= 0 {
+		s.maxUserRuns = DefaultMaxUserConcurrentRuns
+	}
+	if s.activeUserRuns == nil {
+		s.activeUserRuns = make(map[string]int)
+	}
+	if s.activeGlobalRuns >= s.maxGlobalRuns {
+		s.mu.Unlock()
+		return nil, apierror.TooManyRequests("AGENT_CONCURRENCY_LIMITED", "后台 AI 助手全局并发已满，请稍后再试。")
+	}
+	if uid != "" && s.activeUserRuns[uid] >= s.maxUserRuns {
+		s.mu.Unlock()
+		return nil, apierror.TooManyRequests("AGENT_USER_CONCURRENCY_LIMITED", "您当前同时执行的 AI 助手任务过多，请等待完成后再试。")
+	}
+	s.activeGlobalRuns++
+	if uid != "" {
+		s.activeUserRuns[uid]++
+	}
+	s.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			s.mu.Lock()
+			if s.activeGlobalRuns > 0 {
+				s.activeGlobalRuns--
+			}
+			if uid != "" {
+				if s.activeUserRuns[uid] <= 1 {
+					delete(s.activeUserRuns, uid)
+				} else {
+					s.activeUserRuns[uid]--
+				}
+			}
+			s.mu.Unlock()
+		})
+	}
+	return release, nil
+}
+
+// TryScheduleRun checks global and per-user concurrency limits before scheduling a background Agent run.
+func (s *RuntimeService) TryScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) error {
+	uid := ""
+	if user != nil {
+		uid = user.ID
+	}
+	release, err := s.TryReserveRunSlot(uid)
+	if err != nil {
+		return err
+	}
+	s.ScheduleRunWithSlot(runID, user, opts, release)
+	return nil
 }
 
 func (s *RuntimeService) getEventBus() *runEventBus {
@@ -192,6 +273,12 @@ func (s *RuntimeService) publishRunDelta(runID string, ev RunDeltaEvent) {
 
 // ScheduleRun executes an Agent run in a Go-native background goroutine decoupled from the HTTP request lifecycle.
 func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) {
+	s.ScheduleRunWithSlot(runID, user, opts, nil)
+}
+
+// ScheduleRunWithSlot executes an Agent run in a background goroutine, releasing a pre-reserved
+// concurrency slot (if provided) upon completion.
+func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, opts RunExecutionOptions, releaseSlot func()) {
 	// Store ephemeral provider credentials & structured AgentContext in memory for HITL resumption
 	incomingReqID := strings.TrimSpace(opts.RequestID)
 	s.mu.Lock()
@@ -235,6 +322,9 @@ func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts Run
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		if releaseSlot != nil {
+			defer releaseSlot()
+		}
 
 		sem := s.getRunSem()
 		baseCtx := s.baseCtx
@@ -251,6 +341,34 @@ func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts Run
 			}
 		}
 		defer func() { <-sem }()
+
+		// Track active run counts when ScheduleRun was invoked directly without TryReserveRunSlot.
+		if releaseSlot == nil {
+			uid := strings.TrimSpace(userCopy.ID)
+			s.mu.Lock()
+			if s.activeUserRuns == nil {
+				s.activeUserRuns = make(map[string]int)
+			}
+			s.activeGlobalRuns++
+			if uid != "" {
+				s.activeUserRuns[uid]++
+			}
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				if s.activeGlobalRuns > 0 {
+					s.activeGlobalRuns--
+				}
+				if uid != "" {
+					if s.activeUserRuns[uid] <= 1 {
+						delete(s.activeUserRuns, uid)
+					} else {
+						s.activeUserRuns[uid]--
+					}
+				}
+				s.mu.Unlock()
+			}()
+		}
 
 		runCtx, cancel := context.WithTimeout(baseCtx, time.Duration(DefaultRunTimeoutSeconds+30)*time.Second)
 		if opts.RequestID != "" {
@@ -939,7 +1057,18 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		})
 	}
 
-	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(ctx, ai.ChatRequest{
+	runStartedAt := time.Now()
+	aiCallCtx := ai.WithCallMeta(ctx, ai.CallMeta{
+		SchoolID:   user.SchoolID,
+		UserID:     user.ID,
+		Role:       user.Role,
+		Endpoint:   "agent.run",
+		AgentRunID: runID,
+		SessionID:  initialRow.SessionID,
+		Locale:     locale,
+	})
+
+	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(aiCallCtx, ai.ChatRequest{
 		Provider:      provider,
 		Model:         model,
 		APIKey:        opts.APIKey,
@@ -1303,16 +1432,24 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	flushDeltaBatch(true)
 
 	if chatErr != nil {
+		runLatencyMs := time.Since(runStartedAt).Milliseconds()
+		if runLatencyMs < 1 {
+			runLatencyMs = 1
+		}
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer bgCancel()
+		_, _ = repo.pool.Exec(bgCtx,
+			`UPDATE agent_runs SET latency_ms = latency_ms + $1 WHERE id = $2`,
+			runLatencyMs, runID,
+		)
 		if isRunCancelled() {
-			latest, _ := repo.getRunByID(context.Background(), runID)
+			latest, _ := repo.getRunByID(bgCtx, runID)
 			if latest != nil {
 				return mapRunRow(*latest), nil
 			}
 		}
 		safeMsg := ai.SanitizeSecret(chatErr.Error(), opts.APIKey)
 		errCode := "RUN_EXECUTION_FAILED"
-		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer bgCancel()
 		s.markRunFailed(bgCtx, runID, user, initialRow.StudentID, errCode, safeMsg)
 
 		latest, _ := repo.getRunByID(bgCtx, runID)
@@ -1323,10 +1460,33 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	}
 
 	if pausedForConfirmation || cancelledDuringLoop || isRunCancelled() {
+		runLatencyMs := time.Since(runStartedAt).Milliseconds()
+		if runLatencyMs < 1 {
+			runLatencyMs = 1
+		}
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer bgCancel()
+		_, _ = repo.pool.Exec(bgCtx, `
+			UPDATE agent_runs
+			SET prompt_tokens = prompt_tokens + $1,
+			    completion_tokens = completion_tokens + $2,
+			    total_tokens = total_tokens + $3,
+			    ttft_ms = CASE WHEN ttft_ms = 0 AND $4 > 0 THEN $4 ELSE ttft_ms END,
+			    latency_ms = latency_ms + $5,
+			    llm_calls_count = llm_calls_count + $6
+			WHERE id = $7`,
+			chatResp.Usage.PromptTokens,
+			chatResp.Usage.CompletionTokens,
+			chatResp.Usage.TotalTokens,
+			chatResp.Usage.TTFTMs,
+			runLatencyMs,
+			max(chatResp.Usage.LLMCallsCount, 1),
+			runID,
+		)
 		if cancelledDuringLoop {
 			s.cleanupEphemeralOpts(runID)
 		}
-		latest, _ := repo.getRunByID(context.Background(), runID)
+		latest, _ := repo.getRunByID(bgCtx, runID)
 		if latest != nil {
 			return mapRunRow(*latest), nil
 		}
@@ -1386,6 +1546,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			); err != nil {
 				return
 			}
+			runLatencyMs := time.Since(runStartedAt).Milliseconds()
+			if runLatencyMs < 1 {
+				runLatencyMs = 1
+			}
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_runs
 				SET status = 'completed',
@@ -1395,11 +1559,20 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				    final_output = $4,
 				    result_cards_json = $5,
 				    last_seq = $6,
-				    completed_at = $7,
-				    heartbeat_at = $7,
-				    updated_at = $7
-				WHERE id = $8`,
-				string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq, completedNow, runID,
+				    prompt_tokens = prompt_tokens + $7,
+				    completion_tokens = completion_tokens + $8,
+				    total_tokens = total_tokens + $9,
+				    ttft_ms = CASE WHEN ttft_ms = 0 AND $10 > 0 THEN $10 ELSE ttft_ms END,
+				    latency_ms = latency_ms + $11,
+				    llm_calls_count = llm_calls_count + $12,
+				    completed_at = $13,
+				    heartbeat_at = $13,
+				    updated_at = $13
+				WHERE id = $14`,
+				string(chatResp.Provider), chatResp.Model, string(wmBytes), finalReply, string(cardsBytes), curSeq,
+				chatResp.Usage.PromptTokens, chatResp.Usage.CompletionTokens, chatResp.Usage.TotalTokens,
+				chatResp.Usage.TTFTMs, runLatencyMs, max(chatResp.Usage.LLMCallsCount, 1),
+				completedNow, runID,
 			); err != nil {
 				return
 			}

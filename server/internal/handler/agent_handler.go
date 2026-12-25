@@ -14,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
@@ -67,6 +68,7 @@ type AgentHandler struct {
 	runtime              *agent.RuntimeService
 	streamRuntime        agentStreamRuntime
 	authenticator        *auth.Authenticator
+	governor             *middleware.AIGovernor
 	isProd               bool
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
@@ -80,6 +82,24 @@ func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenti
 		isProd:               isProd,
 		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
 		sseReconcileInterval: defaultAgentSSEReconcileInterval,
+	}
+}
+
+// SetGovernor attaches the multi-dimensional AI quota & concurrency governance middleware.
+func (h *AgentHandler) SetGovernor(gov *middleware.AIGovernor) {
+	if h == nil {
+		return
+	}
+	h.governor = gov
+}
+
+func (h *AgentHandler) governMiddleware(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.Middleware(endpoint)(c)
+			return
+		}
+		c.Next()
 	}
 }
 
@@ -102,8 +122,8 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.DELETE("/sessions/:sessionId", h.archiveSession)
 
 		// Runs & Event Stream (JSON / SSE)
-		g.POST("/runs", h.createRun)
-		g.POST("/sessions/:sessionId/runs", h.createSessionRun)
+		g.POST("/runs", h.governMiddleware("agent.run"), h.createRun)
+		g.POST("/sessions/:sessionId/runs", h.governMiddleware("agent.run"), h.createSessionRun)
 		g.GET("/runs/:runId", h.getRunDetail)
 		g.GET("/runs/:runId/events", h.streamRunEvents)
 		g.POST("/runs/:runId/cancel", h.cancelRun)
@@ -201,8 +221,16 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		in.Provider = string(norm)
 	}
 
+	releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
+	if slotErr != nil {
+		c.Header("Retry-After", "5")
+		apierror.WriteError(c, slotErr, h.isProd)
+		return
+	}
+
 	res, err := h.runtime.CreateRun(c.Request.Context(), user, in)
 	if err != nil {
+		releaseSlot()
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
@@ -211,7 +239,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 	if in.AllowFallback != nil {
 		allowFallback = *in.AllowFallback
 	}
-	h.runtime.ScheduleRun(res.Run.ID, user, agent.RunExecutionOptions{
+	h.runtime.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
 		Provider:      providerID,
 		Model:         strings.TrimSpace(in.Model),
 		APIKey:        strings.TrimSpace(in.APIKey),
@@ -220,7 +248,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
 		RequestID:     observability.RequestIDFromGin(c),
-	})
+	}, releaseSlot)
 
 	c.JSON(http.StatusAccepted, res)
 }

@@ -1,0 +1,291 @@
+package service
+
+import (
+	"context"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+const (
+	defaultMeteringQueueSize    = 512
+	defaultMeteringWriteTimeout = 3 * time.Second
+)
+
+// AIMeteringService provides non-blocking async persistence for ai.UsageEvent records,
+// school-isolated admin cost analytics, and school/role quota policy management.
+type AIMeteringService struct {
+	store repository.AIMeteringStore
+	now   func() time.Time
+
+	queue   chan ai.UsageEvent
+	stopCh  chan struct{}
+	doneCh  chan struct{}
+	closeMu sync.Mutex
+	closed  bool
+}
+
+func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
+	svc := &AIMeteringService{
+		store:  store,
+		now:    func() time.Time { return time.Now().UTC() },
+		queue:  make(chan ai.UsageEvent, defaultMeteringQueueSize),
+		stopCh: make(chan struct{}),
+		doneCh: make(chan struct{}),
+	}
+	go svc.worker()
+	return svc
+}
+
+func (s *AIMeteringService) worker() {
+	defer close(s.doneCh)
+	for {
+		select {
+		case ev, ok := <-s.queue:
+			if !ok {
+				return
+			}
+			s.persistEvent(ev)
+		case <-s.stopCh:
+			for {
+				select {
+				case ev := <-s.queue:
+					s.persistEvent(ev)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *AIMeteringService) persistEvent(ev ai.UsageEvent) {
+	if s == nil || s.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), defaultMeteringWriteTimeout)
+	defer cancel()
+	if err := s.store.RecordUsageEvent(ctx, ev); err != nil {
+		slog.Warn("ai_metering_persist_failed",
+			slog.String("school_id", ev.SchoolID),
+			slog.String("endpoint", ev.Endpoint),
+			slog.String("provider", string(ev.Provider)),
+			slog.String("error", err.Error()),
+		)
+	}
+}
+
+// UsageHook returns an ai.UsageHook suitable for ai.Registry.SetUsageHook.
+// It enqueues events asynchronously without ever blocking or failing the main AI response.
+func (s *AIMeteringService) UsageHook() ai.UsageHook {
+	return func(_ context.Context, ev ai.UsageEvent) {
+		if s == nil || s.store == nil {
+			return
+		}
+		s.closeMu.Lock()
+		closed := s.closed
+		s.closeMu.Unlock()
+		if closed {
+			return
+		}
+		select {
+		case s.queue <- ev:
+		default:
+			slog.Warn("ai_metering_queue_full_dropped",
+				slog.String("school_id", ev.SchoolID),
+				slog.String("endpoint", ev.Endpoint),
+				slog.String("provider", string(ev.Provider)),
+			)
+		}
+	}
+}
+
+// Shutdown drains queued metering events until ctx expires.
+func (s *AIMeteringService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.closeMu.Lock()
+	if !s.closed {
+		s.closed = true
+		close(s.stopCh)
+	}
+	s.closeMu.Unlock()
+	select {
+	case <-s.doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Store exposes the underlying AIMeteringStore for quota governance middleware.
+func (s *AIMeteringService) Store() repository.AIMeteringStore {
+	if s == nil {
+		return nil
+	}
+	return s.store
+}
+
+// ==================== Admin Analytics & Quota Policy APIs ====================
+
+func validateAdminSchoolScope(admin *auth.AuthUser, requestedSchoolID string) (string, error) {
+	if admin == nil || admin.Role != "admin" {
+		return "", apierror.Forbidden("FORBIDDEN", "仅学校管理员可访问 AI 成本与配额管理接口")
+	}
+	adminSchoolID := strings.TrimSpace(admin.SchoolID)
+	if adminSchoolID == "" {
+		return "", apierror.Forbidden("FORBIDDEN", "管理员缺少所属学校范围，无法执行查询")
+	}
+	reqSchool := strings.TrimSpace(requestedSchoolID)
+	if reqSchool != "" && reqSchool != adminSchoolID {
+		return "", apierror.Forbidden("FORBIDDEN", "禁止跨校查询或修改其他学校的 AI 用量与配额策略")
+	}
+	return adminSchoolID, nil
+}
+
+func (s *AIMeteringService) QueryUsageReport(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	filter repository.AIUsageFilter,
+) (*repository.AIUsageReport, error) {
+	schoolID, err := validateAdminSchoolScope(admin, filter.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("AI metering store is not configured")
+	}
+	if filter.From != nil && filter.To != nil && filter.From.After(*filter.To) {
+		return nil, apierror.BadRequest("INVALID_TIME_RANGE", "开始时间不能晚于结束时间")
+	}
+	filter.SchoolID = schoolID
+	return s.store.QueryUsageReport(ctx, filter)
+}
+
+type QuotaPoliciesResponse struct {
+	SchoolID             string                     `json:"schoolId"`
+	TodayPlatformTokens  int64                      `json:"todayPlatformTokens"`
+	Policies             []repository.AIQuotaPolicy `json:"policies"`
+}
+
+func (s *AIMeteringService) ListQuotaPolicies(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestedSchoolID string,
+) (*QuotaPoliciesResponse, error) {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("AI metering store is not configured")
+	}
+	policies, err := s.store.ListQuotaPolicies(ctx, schoolID)
+	if err != nil {
+		return nil, err
+	}
+	if policies == nil {
+		policies = []repository.AIQuotaPolicy{}
+	}
+	todayTokens, err := s.store.GetDailyPlatformTokens(ctx, schoolID, "*", s.now())
+	if err != nil {
+		slog.Warn("ai_quota_today_usage_lookup_failed", slog.String("school_id", schoolID), slog.String("error", err.Error()))
+	}
+	return &QuotaPoliciesResponse{
+		SchoolID:            schoolID,
+		TodayPlatformTokens: todayTokens,
+		Policies:            policies,
+	}, nil
+}
+
+type UpsertQuotaPolicyRequest struct {
+	SchoolID        string `json:"schoolId,omitempty"`
+	Role            string `json:"role"`
+	DailyTokenLimit int64  `json:"dailyTokenLimit"`
+	RPMLimit        int    `json:"rpmLimit"`
+	MaxConcurrent   int    `json:"maxConcurrent"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+}
+
+func (s *AIMeteringService) UpsertQuotaPolicy(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	req UpsertQuotaPolicyRequest,
+) (*repository.AIQuotaPolicy, error) {
+	schoolID, err := validateAdminSchoolScope(admin, req.SchoolID)
+	if err != nil {
+		return nil, err
+	}
+	if s == nil || s.store == nil {
+		return nil, apierror.Internal("AI metering store is not configured")
+	}
+
+	role := strings.TrimSpace(req.Role)
+	if role == "" {
+		role = "*"
+	}
+	switch role {
+	case "*", "teacher", "student", "parent", "admin":
+	default:
+		return nil, apierror.BadRequest("INVALID_ROLE", "配额策略角色仅支持 *、teacher、student、parent、admin")
+	}
+	if req.DailyTokenLimit < 0 {
+		return nil, apierror.BadRequest("INVALID_QUOTA", "每日 Token 配额上限不能为负数（0 表示不限制）")
+	}
+	rpmLimit := req.RPMLimit
+	if rpmLimit == 0 {
+		rpmLimit = 30
+	}
+	if rpmLimit < 1 || rpmLimit > 10000 {
+		return nil, apierror.BadRequest("INVALID_QUOTA", "每分钟请求数（RPM）限制必须在 1 到 10000 之间")
+	}
+	maxConcurrent := req.MaxConcurrent
+	if maxConcurrent == 0 {
+		maxConcurrent = 4
+	}
+	if maxConcurrent < 1 || maxConcurrent > 500 {
+		return nil, apierror.BadRequest("INVALID_QUOTA", "最大并发数必须在 1 到 500 之间")
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+
+	return s.store.UpsertQuotaPolicy(ctx, repository.UpsertAIQuotaPolicyInput{
+		SchoolID:        schoolID,
+		Role:            role,
+		DailyTokenLimit: req.DailyTokenLimit,
+		RPMLimit:        rpmLimit,
+		MaxConcurrent:   maxConcurrent,
+		Enabled:         enabled,
+		UpdatedBy:       admin.ID,
+	})
+}
+
+func (s *AIMeteringService) DeleteQuotaPolicy(
+	ctx context.Context,
+	admin *auth.AuthUser,
+	requestedSchoolID, role string,
+) error {
+	schoolID, err := validateAdminSchoolScope(admin, requestedSchoolID)
+	if err != nil {
+		return err
+	}
+	if s == nil || s.store == nil {
+		return apierror.Internal("AI metering store is not configured")
+	}
+	rl := strings.TrimSpace(role)
+	switch rl {
+	case "*", "teacher", "student", "parent", "admin":
+	default:
+		return apierror.BadRequest("INVALID_ROLE", "配额策略角色仅支持 *、teacher、student、parent、admin")
+	}
+	return s.store.DeleteQuotaPolicy(ctx, schoolID, rl)
+}

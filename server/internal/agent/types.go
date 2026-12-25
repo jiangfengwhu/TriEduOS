@@ -370,8 +370,14 @@ type RunItem struct {
 	ResultCards  []map[string]any `json:"resultCards"`
 	ErrorCode    *string          `json:"errorCode"`
 	ErrorMessage *string          `json:"errorMessage"`
-	LastSeq      int              `json:"lastSeq"`
-	HeartbeatAt  string           `json:"heartbeatAt"`
+	LastSeq          int              `json:"lastSeq"`
+	PromptTokens     int              `json:"promptTokens"`
+	CompletionTokens int              `json:"completionTokens"`
+	TotalTokens      int              `json:"totalTokens"`
+	TTFTMs           int64            `json:"ttftMs"`
+	LatencyMs        int64            `json:"latencyMs"`
+	LLMCallsCount    int              `json:"llmCallsCount"`
+	HeartbeatAt      string           `json:"heartbeatAt"`
 	TimeoutAt    string           `json:"timeoutAt"`
 	StartedAt    *string          `json:"startedAt"`
 	CompletedAt  *string          `json:"completedAt"`

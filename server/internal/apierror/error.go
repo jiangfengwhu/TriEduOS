@@ -229,6 +229,10 @@ func WriteError(c *gin.Context, err error, isProduction bool) {
 // DefaultMaxJSONBodyBytes is the default maximum JSON request body size accepted by BindJSON (1 MiB).
 const DefaultMaxJSONBodyBytes int64 = 1 << 20
 
+// LargePayloadMaxJSONBodyBytes is the elevated maximum JSON request body size for
+// vision/OCR Base64 image upload endpoints (10 MiB).
+const LargePayloadMaxJSONBodyBytes int64 = 10 << 20
+
 // BindJSON decodes the request body into dst with the default 1 MiB body limit,
 // returning 413 PAYLOAD_TOO_LARGE if exceeded or 400 INVALID_JSON on malformed JSON.
 // When optional is true, an empty request body is accepted without error.
@@ -236,9 +240,10 @@ func BindJSON(c *gin.Context, dst any, optional bool) error {
 	return BindJSONWithLimit(c, dst, optional, DefaultMaxJSONBodyBytes)
 }
 
-// BindJSONWithLimit decodes the request body into dst enforcing a hard byte limit.
+// BindJSONWithLimit decodes the request body into dst enforcing a hard byte limit
+// via http.MaxBytesReader so oversized payloads are rejected with HTTP 413 while keeping memory bounded.
 func BindJSONWithLimit(c *gin.Context, dst any, optional bool, maxBytes int64) error {
-	if c.Request == nil || c.Request.Body == nil {
+	if c == nil || c.Request == nil || c.Request.Body == nil {
 		if optional {
 			return nil
 		}
@@ -248,16 +253,24 @@ func BindJSONWithLimit(c *gin.Context, dst any, optional bool, maxBytes int64) e
 		maxBytes = DefaultMaxJSONBodyBytes
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBytes+1))
+	var reader io.Reader
+	if c.Writer != nil {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+		reader = c.Request.Body
+	} else {
+		reader = io.LimitReader(c.Request.Body, maxBytes+1)
+	}
+
+	raw, err := io.ReadAll(reader)
 	if err != nil {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
-			return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("Request body exceeds maximum allowed size of %d bytes", maxBytesErr.Limit))
+			return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("请求体大小超出限制（最大允许 %d 字节）", maxBytesErr.Limit))
 		}
 		return BadRequest("INVALID_JSON", "Request body must be valid JSON")
 	}
 	if int64(len(raw)) > maxBytes {
-		return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("Request body exceeds maximum allowed size of %d bytes", maxBytes))
+		return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("请求体大小超出限制（最大允许 %d 字节）", maxBytes))
 	}
 
 	trimmed := bytes.TrimSpace(raw)

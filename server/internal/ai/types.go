@@ -185,7 +185,10 @@ type UsageMetrics struct {
 	PromptTokens     int   `json:"promptTokens"`
 	CompletionTokens int   `json:"completionTokens"`
 	TotalTokens      int   `json:"totalTokens"`
+	TTFTMs           int64 `json:"ttftMs,omitempty"`
 	LatencyMs        int64 `json:"latencyMs"`
+	IsEstimated      bool  `json:"isEstimated,omitempty"`
+	LLMCallsCount    int   `json:"llmCallsCount,omitempty"`
 }
 
 type ChatResponse struct {
@@ -228,6 +231,8 @@ type InvocationResult struct {
 	PromptTokens      int
 	CompletionTokens  int
 	TotalTokens       int
+	TTFTMs            int64
+	IsEstimated       bool
 	ToolCalls         []ToolCall
 	FinishReason      string
 	UsedReactFallback bool
@@ -352,15 +357,19 @@ func EstimatePromptTokens(messages []Message) int {
 }
 
 func buildInvocationResult(reply, model string, messages []Message, promptTokens, completionTokens, totalTokens int, toolCalls []ToolCall, finishReason string) InvocationResult {
+	isEstimated := false
 	if promptTokens <= 0 {
 		promptTokens = EstimatePromptTokens(messages)
+		isEstimated = true
 	}
 	if completionTokens <= 0 {
 		if reply != "" {
 			completionTokens = EstimateTokens(reply)
+			isEstimated = true
 		} else if len(toolCalls) > 0 {
 			if b, err := json.Marshal(toolCalls); err == nil {
 				completionTokens = EstimateTokens(string(b))
+				isEstimated = true
 			}
 		}
 	}
@@ -373,6 +382,7 @@ func buildInvocationResult(reply, model string, messages []Message, promptTokens
 		PromptTokens:     promptTokens,
 		CompletionTokens: completionTokens,
 		TotalTokens:      totalTokens,
+		IsEstimated:      isEstimated,
 		ToolCalls:        toolCalls,
 		FinishReason:     finishReason,
 	}

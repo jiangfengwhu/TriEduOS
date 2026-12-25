@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // MockAIProvider provides a deterministic, zero-external-dependency local fallback AI engine.
@@ -73,11 +74,22 @@ func (p *MockAIProvider) Chat(_ context.Context, req ChatRequest) (InvocationRes
 }
 
 func (p *MockAIProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
+	streamStartedAt := time.Now()
 	res, err := p.Chat(ctx, req)
 	if err != nil {
 		return InvocationResult{}, err
 	}
-	EmitTextInChunks(ctx, res.Reply, 24, onDelta)
+	var ttftMs int64
+	EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
+		if ttftMs == 0 && chunk != "" {
+			ttftMs = elapsedTTFTMs(streamStartedAt)
+		}
+		if onDelta != nil {
+			onDelta(chunk)
+		}
+	})
+	res.TTFTMs = ttftMs
+	res.IsEstimated = true
 	return res, nil
 }
 

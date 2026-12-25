@@ -15,6 +15,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -34,6 +35,8 @@ type Dependencies struct {
 	OnAgentRuntimeReady   func(*agent.RuntimeService)       // Optional hook to capture RuntimeService for graceful shutdown.
 	ObservabilityStore    repository.ObservabilityStore     // Optional override for observability store testing.
 	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
+	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
+	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
 }
@@ -156,8 +159,23 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 
-	// Phase 3A AI service
+	// Phase 3A AI service & unified metering/quota governance
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
+	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
+	if aiMeteringStore == nil {
+		aiMeteringStore = aiRepo
+	}
+	aiMeteringSvc := service.NewAIMeteringService(aiMeteringStore)
+	if !aiRegistry.HasUsageHook() {
+		aiRegistry.SetUsageHook(aiMeteringSvc.UsageHook())
+	}
+	if deps.OnAIMeteringReady != nil {
+		deps.OnAIMeteringReady(aiMeteringSvc)
+	}
+	aiGovernor := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
+		QuotaProvider: aiMeteringStore,
+		IsProd:        isProd,
+	})
 
 	mailer := deps.Mailer
 	if mailer == nil {
@@ -190,6 +208,8 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
+	aiHandler.SetGovernor(aiGovernor)
+	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
 	// Phase 3B Agent runtime & handler
 	agentRuntime := deps.AgentRuntime
@@ -216,6 +236,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
 	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
+	agentHandler.SetGovernor(aiGovernor)
 	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
 	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
@@ -234,6 +255,7 @@ func New(deps Dependencies) *gin.Engine {
 		mistakeHandler.RegisterRoutes(api)
 		twHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
+		aiAdminHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)
 		obsHandler.RegisterRoutes(api)
 		auditHandler.RegisterRoutes(api)
