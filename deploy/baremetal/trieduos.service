@@ -1,0 +1,43 @@
+[Unit]
+Description=TriEduOS Go + Gin Backend & SPA Server
+Documentation=https://297782.xyz
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=trieduos
+Group=trieduos
+WorkingDirectory=/opt/trieduos
+EnvironmentFile=-/etc/trieduos/trieduos.env
+ExecStart=/opt/trieduos/bin/trieduos-server
+
+# 自动重启策略
+Restart=on-failure
+RestartSec=5s
+StartLimitIntervalSec=60s
+StartLimitBurst=5
+TimeoutStopSec=15s
+
+# 日志输出到 systemd-journald
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=trieduos
+
+# 资源限制
+LimitNOFILE=65536
+
+# 基础安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+ReadWritePaths=/var/lib/trieduos /opt/trieduos/data
+
+[Install]
+WantedBy=multi-user.target

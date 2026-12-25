@@ -1,0 +1,84 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/router"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+func main() {
+	cfg := config.Load()
+
+	if cfg.IsProduction() && cfg.JWTSecret == config.DefaultJWTSecret {
+		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
+	}
+
+	database, err := db.OpenSQLite(cfg.SQLitePath)
+	if err != nil {
+		log.Fatalf("failed to open sqlite database (%s): %v", cfg.SQLitePath, err)
+	}
+	defer func() {
+		if closeErr := database.Close(); closeErr != nil {
+			log.Printf("error closing sqlite database: %v", closeErr)
+		}
+	}()
+
+	migCtx, migCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	migRes, err := db.RunMigrations(migCtx, database, cfg.MigrationsDir)
+	migCancel()
+	if err != nil {
+		log.Fatalf("failed to run database migrations from %s: %v", cfg.MigrationsDir, err)
+	}
+	log.Printf("sqlite migrations ready: total=%d applied=%d skipped=%d", migRes.Total, len(migRes.Applied), len(migRes.Skipped))
+
+	localStore, err := storage.NewLocalStorage(cfg.StorageDir)
+	if err != nil {
+		log.Fatalf("failed to initialize local storage (%s): %v", cfg.StorageDir, err)
+	}
+
+	sessionStore := auth.NewSQLiteSessionStore(database)
+	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
+
+	engine := router.New(router.Dependencies{
+		Config:        cfg,
+		DB:            database,
+		Storage:       localStore,
+		Authenticator: authenticator,
+	})
+
+	srv := &http.Server{
+		Addr:              cfg.ListenAddr,
+		Handler:           engine,
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, static=%s, storage=%s)",
+			cfg.ListenAddr, cfg.AppEnv, cfg.StaticDir, localStore.BaseDir())
+		if serveErr := srv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			log.Fatalf("http server error: %v", serveErr)
+		}
+	}()
+
+	<-ctx.Done()
+	log.Println("shutting down TriEduOS server gracefully...")
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("graceful shutdown failed: %v", err)
+	}
+}

@@ -3,6 +3,9 @@ node_modules/
 
 # Build outputs
 dist/
+bin/
+server/bin/
+data/
 .wrangler/
 public/mathlive/
 public/pdfjs/
