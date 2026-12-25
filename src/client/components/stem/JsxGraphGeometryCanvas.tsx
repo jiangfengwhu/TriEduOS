@@ -6,6 +6,10 @@
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/context";
+import {
+  buildSafeJsxGraphElementAttrs,
+  validateAndSanitizeJsxGraphConfig,
+} from "./jsxGraphSanitizer";
 import type {
   JsxGraphCanvasConfig,
   JsxGraphElementSpec,
@@ -51,16 +55,26 @@ export default function JsxGraphGeometryCanvas({
   const rawId = useId();
   const boardDomId = `jxg-board-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [error, setError] = useState<string | null>(null);
-  const height = Math.min(460, Math.max(240, config.height ?? 320));
+  const validation = useMemo(() => validateAndSanitizeJsxGraphConfig(config), [config]);
+  const sanitizedConfig = validation.ok ? validation.config : null;
+  const validationError = validation.ok ? null : validation.error;
+  const height = Math.min(460, Math.max(240, sanitizedConfig?.height ?? 320));
   const onBoardSnapshotRef = useRef(onBoardSnapshot);
 
   useEffect(() => {
     onBoardSnapshotRef.current = onBoardSnapshot;
   }, [onBoardSnapshot]);
 
-  const configKey = useMemo(() => JSON.stringify(config), [config]);
+  const configKey = useMemo(
+    () => (sanitizedConfig ? JSON.stringify(sanitizedConfig) : ""),
+    [sanitizedConfig],
+  );
 
   useEffect(() => {
+    if (!configKey) {
+      return;
+    }
+
     let cancelled = false;
     let board: JxgBoard | null = null;
     let jxgRef: JxgModule | null = null;
@@ -97,7 +111,7 @@ export default function JsxGraphGeometryCanvas({
         if (cancelled) return;
         const container = document.getElementById(boardDomId);
         if (!container) return;
-        container.innerHTML = "";
+        container.replaceChildren();
 
         jxgRef = JXG;
         board = JXG.JSXGraph.initBoard(boardDomId, {
@@ -107,6 +121,41 @@ export default function JsxGraphGeometryCanvas({
           showCopyright: false,
           showNavigation: true,
           keepaspectratio: true,
+          renderer: "svg",
+          text: {
+            display: "internal",
+            parse: false,
+            useMathJax: false,
+            useKatex: false,
+          },
+          label: {
+            display: "internal",
+            parse: false,
+            useMathJax: false,
+            useKatex: false,
+          },
+          defaultAxes: {
+            x: {
+              ticks: {
+                label: {
+                  display: "internal",
+                  parse: false,
+                  useMathJax: false,
+                  useKatex: false,
+                },
+              },
+            },
+            y: {
+              ticks: {
+                label: {
+                  display: "internal",
+                  parse: false,
+                  useMathJax: false,
+                  useKatex: false,
+                },
+              },
+            },
+          },
         });
 
         const refs = new Map<string, unknown>();
@@ -116,50 +165,126 @@ export default function JsxGraphGeometryCanvas({
             const resolvedParents = el.parents.map((p) =>
               typeof p === "string" && refs.has(p) ? refs.get(p) : p,
             );
-            const created = board.create(el.type, resolvedParents, el.attrs ?? {});
+            const created = board.create(
+              el.type,
+              resolvedParents,
+              buildSafeJsxGraphElementAttrs(el.attrs),
+            );
             if (el.id) refs.set(el.id, created);
           }
         } else if (parsedConfig.preset === "circle-tangent") {
-          const O = board.create("point", [0, 0], { name: "O", fixed: true, color: "#4f46e5" });
-          const R = board.create("point", [2.5, 0], { name: "R", color: "#0ea5e9" });
-          const c = board.create("circle", [O, R], { strokeColor: "#4f46e5", strokeWidth: 2 });
-          const T = board.create("glider", [1.5, 2, c], { name: "T", color: "#e11d48" });
-          const radius = board.create("segment", [O, T], { strokeColor: "#64748b", dash: 2 });
-          board.create("perpendicular", [radius, T], {
-            strokeColor: "#059669",
-            strokeWidth: 2,
-            name: isEn ? "Tangent" : "切线",
-          });
+          const O = board.create(
+            "point",
+            [0, 0],
+            buildSafeJsxGraphElementAttrs({ name: "O", fixed: true, color: "#4f46e5" }),
+          );
+          const R = board.create(
+            "point",
+            [2.5, 0],
+            buildSafeJsxGraphElementAttrs({ name: "R", color: "#0ea5e9" }),
+          );
+          const c = board.create(
+            "circle",
+            [O, R],
+            buildSafeJsxGraphElementAttrs({ strokeColor: "#4f46e5", strokeWidth: 2 }),
+          );
+          const T = board.create(
+            "glider",
+            [1.5, 2, c],
+            buildSafeJsxGraphElementAttrs({ name: "T", color: "#e11d48" }),
+          );
+          const radius = board.create(
+            "segment",
+            [O, T],
+            buildSafeJsxGraphElementAttrs({ strokeColor: "#64748b", dash: 2 }),
+          );
+          board.create(
+            "perpendicular",
+            [radius, T],
+            buildSafeJsxGraphElementAttrs({
+              strokeColor: "#059669",
+              strokeWidth: 2,
+              name: isEn ? "Tangent" : "切线",
+            }),
+          );
         } else if (parsedConfig.preset === "parabola-focus") {
-          const F = board.create("point", [0, 1.5], {
-            name: isEn ? "F (Focus)" : "F(焦点)",
-            color: "#e11d48",
-          });
-          const d1 = board.create("point", [-4, -1.5], { visible: false });
-          const d2 = board.create("point", [4, -1.5], { visible: false });
-          const dir = board.create("line", [d1, d2], {
-            strokeColor: "#64748b",
-            dash: 2,
-            name: isEn ? "Directrix" : "准线",
-          });
-          board.create("parabola", [F, dir], { strokeColor: "#4f46e5", strokeWidth: 2 });
+          const F = board.create(
+            "point",
+            [0, 1.5],
+            buildSafeJsxGraphElementAttrs({
+              name: isEn ? "F (Focus)" : "F(焦点)",
+              color: "#e11d48",
+            }),
+          );
+          const d1 = board.create(
+            "point",
+            [-4, -1.5],
+            buildSafeJsxGraphElementAttrs({ visible: false }),
+          );
+          const d2 = board.create(
+            "point",
+            [4, -1.5],
+            buildSafeJsxGraphElementAttrs({ visible: false }),
+          );
+          const dir = board.create(
+            "line",
+            [d1, d2],
+            buildSafeJsxGraphElementAttrs({
+              strokeColor: "#64748b",
+              dash: 2,
+              name: isEn ? "Directrix" : "准线",
+            }),
+          );
+          board.create(
+            "parabola",
+            [F, dir],
+            buildSafeJsxGraphElementAttrs({ strokeColor: "#4f46e5", strokeWidth: 2 }),
+          );
         } else {
           // Default: Interactive triangle with circumcircle and centroid
-          const A = board.create("point", [-2.5, -1.5], { name: "A", color: "#4f46e5" });
-          const B = board.create("point", [2.8, -1.2], { name: "B", color: "#4f46e5" });
-          const C = board.create("point", [0.4, 2.6], { name: "C", color: "#4f46e5" });
-          board.create("polygon", [A, B, C], {
-            borders: { strokeColor: "#4f46e5", strokeWidth: 2 },
-            fillColor: "#6366f1",
-            fillOpacity: 0.1,
-          });
-          board.create("circumcircle", [A, B, C], {
-            strokeColor: "#059669",
-            strokeWidth: 1.5,
-            dash: 2,
-          });
-          const M = board.create("midpoint", [A, B], { name: "M", color: "#0ea5e9", size: 2 });
-          board.create("segment", [C, M], { strokeColor: "#0ea5e9", dash: 1 });
+          const A = board.create(
+            "point",
+            [-2.5, -1.5],
+            buildSafeJsxGraphElementAttrs({ name: "A", color: "#4f46e5" }),
+          );
+          const B = board.create(
+            "point",
+            [2.8, -1.2],
+            buildSafeJsxGraphElementAttrs({ name: "B", color: "#4f46e5" }),
+          );
+          const C = board.create(
+            "point",
+            [0.4, 2.6],
+            buildSafeJsxGraphElementAttrs({ name: "C", color: "#4f46e5" }),
+          );
+          board.create(
+            "polygon",
+            [A, B, C],
+            buildSafeJsxGraphElementAttrs({
+              borders: { strokeColor: "#4f46e5", strokeWidth: 2 },
+              fillColor: "#6366f1",
+              fillOpacity: 0.1,
+            }),
+          );
+          board.create(
+            "circumcircle",
+            [A, B, C],
+            buildSafeJsxGraphElementAttrs({
+              strokeColor: "#059669",
+              strokeWidth: 1.5,
+              dash: 2,
+            }),
+          );
+          const M = board.create(
+            "midpoint",
+            [A, B],
+            buildSafeJsxGraphElementAttrs({ name: "M", color: "#0ea5e9", size: 2 }),
+          );
+          board.create(
+            "segment",
+            [C, M],
+            buildSafeJsxGraphElementAttrs({ strokeColor: "#0ea5e9", dash: 1 }),
+          );
         }
 
         const mountedBoard = board;
@@ -187,10 +312,12 @@ export default function JsxGraphGeometryCanvas({
       }
       const container = document.getElementById(boardDomId);
       if (container) {
-        container.innerHTML = "";
+        container.replaceChildren();
       }
     };
   }, [boardDomId, configKey, isEn]);
+
+  const displayError = validationError ?? error;
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-success-border)] bg-[var(--surface-card)] shadow-2xs">
@@ -199,15 +326,28 @@ export default function JsxGraphGeometryCanvas({
           <span className="rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
             {isEn ? "Geometry Lab" : "动态几何"}
           </span>
-          <span>{config.title || (isEn ? "Interactive Geometry Board" : "动态平面几何画板")}</span>
+          <span>
+            {sanitizedConfig?.title ||
+              (isEn ? "Interactive Geometry Board" : "动态平面几何画板")}
+          </span>
         </div>
         <span className="text-[11px] text-[var(--ink-secondary)]">
           {isEn ? "Drag vertices to explore geometric properties" : "拖动顶点可实时探究几何性质"}
         </span>
       </div>
 
-      {error ? (
-        <div className="p-4 text-xs text-rose-600">{error}</div>
+      {displayError ? (
+        <div
+          role="alert"
+          className="p-4 text-xs text-[var(--tone-danger-ink)] bg-[var(--tone-danger-bg)]"
+        >
+          <p className="font-semibold">
+            {isEn
+              ? "Geometry board blocked for security"
+              : "几何画布配置未通过安全校验（已安全降级为只读提示）"}
+          </p>
+          <p className="mt-1 opacity-90">{displayError}</p>
+        </div>
       ) : (
         <div
           id={boardDomId}

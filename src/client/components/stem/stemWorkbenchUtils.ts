@@ -31,7 +31,18 @@ export interface MafsCanvasConfig {
 }
 
 export interface JsxGraphElementSpec {
-  type: "point" | "line" | "segment" | "circle" | "polygon" | "angle" | "midpoint" | "perpendicular";
+  type:
+    | "point"
+    | "line"
+    | "segment"
+    | "circle"
+    | "polygon"
+    | "angle"
+    | "midpoint"
+    | "perpendicular"
+    | "glider"
+    | "parabola"
+    | "circumcircle";
   id?: string;
   parents: Array<number | string>;
   attrs?: Record<string, unknown>;

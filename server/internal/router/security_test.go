@@ -1,0 +1,188 @@
+package router
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+func newSecurityTestEngine(t *testing.T, appEnv string, corsOrigins []string) (*httptest.ResponseRecorder, http.Handler) {
+	t.Helper()
+	tmpDir := t.TempDir()
+	staticDir := filepath.Join(tmpDir, "dist", "client")
+	if err := os.MkdirAll(staticDir, 0o750); err != nil {
+		t.Fatalf("mkdir staticDir: %v", err)
+	}
+	indexHTML := "<!doctype html><html><head><script src=\"/theme-init.js\"></script></head><body><div id=\"root\">TriEduOS</div></body></html>"
+	if err := os.WriteFile(filepath.Join(staticDir, "index.html"), []byte(indexHTML), 0o644); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+
+	store, err := storage.NewLocalStorage(filepath.Join(tmpDir, "storage"))
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	engine := New(Dependencies{
+		Config: config.Config{
+			AppEnv:           appEnv,
+			AppDomain:        "eduos.297782.xyz",
+			StaticDir:        staticDir,
+			JWTSecret:        "test-secret",
+			CORSAllowOrigins: corsOrigins,
+		},
+		DBHealth: stubDBHealth{err: nil},
+		Storage:  store,
+	})
+	return httptest.NewRecorder(), engine
+}
+
+func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, route string) {
+	t.Helper()
+
+	csp := w.Header().Get("Content-Security-Policy")
+	if csp == "" {
+		t.Fatalf("%s: expected Content-Security-Policy header to be set", route)
+	}
+	for _, directive := range []string{
+		"default-src 'self'",
+		"script-src 'self'",
+		"object-src 'none'",
+		"base-uri 'self'",
+		"frame-ancestors 'self'",
+	} {
+		if !strings.Contains(csp, directive) {
+			t.Fatalf("%s: expected CSP to contain %q, got %q", route, directive, csp)
+		}
+	}
+	// Ensure script-src does not allow 'unsafe-inline'
+	for _, part := range strings.Split(csp, ";") {
+		trimmed := strings.TrimSpace(part)
+		if strings.HasPrefix(trimmed, "script-src ") && strings.Contains(trimmed, "unsafe-inline") {
+			t.Fatalf("%s: script-src must not allow 'unsafe-inline', got %q", route, trimmed)
+		}
+	}
+
+	if got := w.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("%s: expected X-Content-Type-Options=nosniff, got %q", route, got)
+	}
+	if got := w.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("%s: expected X-Frame-Options=SAMEORIGIN, got %q", route, got)
+	}
+	if got := w.Header().Get("Referrer-Policy"); got != "strict-origin-when-cross-origin" {
+		t.Fatalf("%s: expected Referrer-Policy=strict-origin-when-cross-origin, got %q", route, got)
+	}
+	if got := w.Header().Get("Permissions-Policy"); got == "" || !strings.Contains(got, "camera=()") {
+		t.Fatalf("%s: expected Permissions-Policy restricting sensitive APIs, got %q", route, got)
+	}
+}
+
+func TestSecurityHeadersOnAPIAndSPAEntrypoints(t *testing.T) {
+	_, devEngine := newSecurityTestEngine(t, "development", []string{"https://eduos.297782.xyz"})
+
+	for _, route := range []string{"/api/health", "/", "/teacher/assignments"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		devEngine.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: expected 200, got %d", route, w.Code)
+		}
+		assertBaselineSecurityHeaders(t, w, route)
+		if hsts := w.Header().Get("Strict-Transport-Security"); hsts != "" {
+			t.Fatalf("GET %s (dev HTTP): did not expect HSTS header, got %q", route, hsts)
+		}
+	}
+
+	// Production HTTPS request must include Strict-Transport-Security
+	_, prodEngine := newSecurityTestEngine(t, "production", []string{"https://eduos.297782.xyz"})
+	for _, route := range []string{"/api/health", "/"} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, route, nil)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		prodEngine.ServeHTTP(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("prod HTTPS GET %s: expected 200, got %d", route, w.Code)
+		}
+		assertBaselineSecurityHeaders(t, w, route)
+		if hsts := w.Header().Get("Strict-Transport-Security"); !strings.Contains(hsts, "max-age=") {
+			t.Fatalf("prod HTTPS GET %s: expected Strict-Transport-Security header, got %q", route, hsts)
+		}
+	}
+}
+
+func TestCORSWildcardNeverReflectsOriginOrAllowsCredentials(t *testing.T) {
+	attackerOrigin := "https://attacker.example"
+
+	// 1. Development wildcard '*' must return '*' and NEVER reflect Origin or set Allow-Credentials: true
+	_, devWildcardEngine := newSecurityTestEngine(t, "development", []string{"*"})
+	for _, method := range []string{http.MethodOptions, http.MethodGet} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/health", nil)
+		req.Header.Set("Origin", attackerOrigin)
+		devWildcardEngine.ServeHTTP(w, req)
+
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got == attackerOrigin {
+			t.Fatalf("dev wildcard %s: must NOT reflect attacker Origin %q", method, attackerOrigin)
+		} else if got != "*" {
+			t.Fatalf("dev wildcard %s: expected Access-Control-Allow-Origin='*', got %q", method, got)
+		}
+		if creds := w.Header().Get("Access-Control-Allow-Credentials"); creds != "" {
+			t.Fatalf("dev wildcard %s: must NOT emit Access-Control-Allow-Credentials, got %q", method, creds)
+		}
+	}
+
+	// 2. Production wildcard '*' must be ignored; attacker Origin gets no CORS headers
+	_, prodWildcardEngine := newSecurityTestEngine(t, "production", []string{"*"})
+	for _, method := range []string{http.MethodOptions, http.MethodGet} {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/health", nil)
+		req.Header.Set("Origin", attackerOrigin)
+		prodWildcardEngine.ServeHTTP(w, req)
+
+		if got := w.Header().Get("Access-Control-Allow-Origin"); got != "" {
+			t.Fatalf("prod wildcard %s: expected empty Access-Control-Allow-Origin, got %q", method, got)
+		}
+		if creds := w.Header().Get("Access-Control-Allow-Credentials"); creds != "" {
+			t.Fatalf("prod wildcard %s: expected empty Access-Control-Allow-Credentials, got %q", method, creds)
+		}
+	}
+
+	// 3. Explicit allowlist reflects exact matched Origin with Allow-Credentials: true, and rejects others
+	trustedOrigin := "https://eduos.297782.xyz"
+	_, explicitEngine := newSecurityTestEngine(t, "production", []string{"*", trustedOrigin})
+
+	wTrusted := httptest.NewRecorder()
+	reqTrusted := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqTrusted.Header.Set("Origin", trustedOrigin)
+	explicitEngine.ServeHTTP(wTrusted, reqTrusted)
+
+	if got := wTrusted.Header().Get("Access-Control-Allow-Origin"); got != trustedOrigin {
+		t.Fatalf("explicit trusted origin: expected %q, got %q", trustedOrigin, got)
+	}
+	if got := wTrusted.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Fatalf("explicit trusted origin: expected Allow-Credentials=true, got %q", got)
+	}
+	if got := wTrusted.Header().Get("Vary"); got != "Origin" {
+		t.Fatalf("explicit trusted origin: expected Vary=Origin, got %q", got)
+	}
+
+	wUntrusted := httptest.NewRecorder()
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqUntrusted.Header.Set("Origin", attackerOrigin)
+	explicitEngine.ServeHTTP(wUntrusted, reqUntrusted)
+
+	if got := wUntrusted.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("explicit untrusted origin: expected empty ACAO, got %q", got)
+	}
+	if got := wUntrusted.Header().Get("Access-Control-Allow-Credentials"); got != "" {
+		t.Fatalf("explicit untrusted origin: expected empty ACAC, got %q", got)
+	}
+}
