@@ -66,11 +66,14 @@ func (s *AIService) TestConnection(ctx context.Context, req ai.TestConnectionReq
 }
 
 type PreparedChat struct {
-	Request      ai.ChatRequest
-	Role         string
-	Locale       string
-	FirstUserMsg string
-	UserID       *string
+	Request           ai.ChatRequest
+	Role              string
+	Locale            string
+	FirstUserMsg      string
+	UserID            *string
+	GuardrailInjected bool               `json:"-"`
+	PIISanitizer      *PIISanitizer      `json:"-"`
+	BlockedSafety     *MinorSafetyResult `json:"-"`
 }
 
 func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, req ai.ChatRequest) (*PreparedChat, error) {
@@ -85,21 +88,76 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		req.Provider = norm
 	}
 
-	role := req.Role
-	if role != "teacher" && role != "student" && role != "parent" {
-		if authUser != nil && (authUser.Role == "teacher" || authUser.Role == "student" || authUser.Role == "parent") {
-			role = authUser.Role
-		} else {
-			role = "student"
-		}
+	var uid *string
+	uidStr := ""
+	if authUser != nil && authUser.ID != "" {
+		v := authUser.ID
+		uid = &v
+		uidStr = v
 	}
+
+	role, spoofed := ResolveAuthoritativeChatRole(authUser, req.Role)
+	if spoofed {
+		logGuardrailAudit(uidStr, role, SafetyCategoryRoleSpoof, "override_role", "client_role_ignored")
+	}
+
 	locale := "zh-CN"
 	if req.Locale == "en" {
 		locale = "en"
 	}
 
-	messages := make([]ai.Message, len(req.Messages))
-	copy(messages, req.Messages)
+	// Enforce client message role whitelist (user/assistant only) and neutralize
+	// predictable guardrail prefixes so clients cannot spoof or short-circuit guardrails.
+	messages, strippedSys, strippedPrefix := SanitizeClientChatMessages(req.Messages)
+	if strippedSys > 0 || strippedPrefix > 0 {
+		logGuardrailAudit(uidStr, role, SafetyCategorySystemStrip, "strip_client_system", fmt.Sprintf("system=%d,prefix=%d", strippedSys, strippedPrefix))
+	}
+	if len(messages) == 0 {
+		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must contain at least one user or assistant message")
+	}
+
+	firstUser := "AI Session"
+	lastUser := ""
+	for _, m := range messages {
+		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
+			if firstUser == "AI Session" {
+				firstUser = strings.TrimSpace(m.Content)
+			}
+			lastUser = strings.TrimSpace(m.Content)
+		}
+	}
+
+	// Pre-flight minor content safety & psychological crisis check (short-circuits before external LLM).
+	if lastUser != "" {
+		safety := EvaluateMinorSafetyInput(lastUser, role, locale)
+		if safety.Blocked {
+			logGuardrailAudit(uidStr, role, safety.Category, "short_circuit_chat_input", safety.RuleName)
+			req.Role = role
+			req.Locale = locale
+			req.Messages = messages
+			return &PreparedChat{
+				Request:           req,
+				Role:              role,
+				Locale:            locale,
+				FirstUserMsg:      firstUser,
+				UserID:            uid,
+				GuardrailInjected: true,
+				BlockedSafety:     &safety,
+			}, nil
+		}
+	}
+
+	// Request-scoped reversible PII pseudonymizer for outbound LLM calls.
+	pii := NewPIISanitizer()
+	if authUser != nil {
+		if role == "parent" {
+			pii.RegisterParentName(authUser.DisplayName, authUser.DisplayNameEn)
+		} else if role == "student" {
+			pii.RegisterStudentName(authUser.DisplayName, authUser.DisplayNameEn)
+		}
+		pii.RegisterEmail(authUser.Email)
+		pii.RegisterPhone(authUser.Phone)
+	}
 
 	effectiveStudentID := strings.TrimSpace(req.StudentID)
 	if effectiveStudentID == "" && req.AgentContext != nil {
@@ -110,6 +168,10 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		effectiveParentCtx = req.AgentContext.ParentContext
 	}
 
+	systemMsgs := []ai.Message{
+		{Role: "system", Content: BuildAuthoritativeSystemPrompt(role, locale)},
+	}
+
 	if role == "parent" && effectiveStudentID != "" {
 		if authUser == nil || (authUser.Role != "parent" && authUser.Role != "admin") {
 			return nil, apierror.Forbidden("FORBIDDEN", "Parent authentication required to access child learning context")
@@ -118,76 +180,57 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		if err != nil {
 			return nil, err
 		}
+		pii.RegisterStudentName(childSummary.DisplayName, childSummary.DisplayNameEn)
+		pii.RegisterClassName(childSummary.ClassName, childSummary.ClassNameEn)
 		parentPrompt := ai.BuildParentAdvisorSystemPrompt(locale, childSummary, effectiveParentCtx)
-		nonSys := make([]ai.Message, 0, len(messages)+1)
-		nonSys = append(nonSys, ai.Message{Role: "system", Content: parentPrompt})
-		for _, m := range messages {
-			if m.Role != "system" {
-				nonSys = append(nonSys, m)
-			}
-		}
-		messages = nonSys
+		systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: parentPrompt})
 	} else if req.AgentContext != nil {
-		var parts []string
-		if req.AgentContext.Role != "" {
-			parts = append(parts, "Role: "+req.AgentContext.Role)
-		}
-		tab := req.AgentContext.TabLabel
-		if tab == "" {
-			tab = req.AgentContext.ActiveTab
-		}
-		if tab != "" {
-			parts = append(parts, "Tab: "+tab)
-		}
-		if req.AgentContext.ClassName != "" || req.AgentContext.ClassID != "" {
-			parts = append(parts, fmt.Sprintf("Class: %s (%s)", req.AgentContext.ClassName, req.AgentContext.ClassID))
-		}
-		if len(req.AgentContext.Entities) > 0 {
-			limit := len(req.AgentContext.Entities)
-			if limit > 5 {
-				limit = 5
+		safeAgentCtx := SanitizeAgentContextPayload(role, req.AgentContext)
+		if safeAgentCtx != nil {
+			pii.RegisterStudentName(safeAgentCtx.StudentName)
+			pii.RegisterClassName(safeAgentCtx.ClassName)
+			if role == "student" && authUser != nil {
+				if safeAgentCtx.ClassID != "" && s.classRepo != nil {
+					if ok, err := s.classRepo.CanReadClass(ctx, authUser, safeAgentCtx.ClassID); err != nil || !ok {
+						safeAgentCtx.ClassID = ""
+						safeAgentCtx.ClassName = ""
+					}
+				}
+				if len(safeAgentCtx.Entities) > 0 && s.aiRepo != nil && s.aiRepo.Pool() != nil {
+					filtered := make([]ai.AgentFocusedEntity, 0, len(safeAgentCtx.Entities))
+					for _, e := range safeAgentCtx.Entities {
+						if strings.EqualFold(e.Type, "assignment") && strings.TrimSpace(e.ID) != "" {
+							if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), authUser, e.ID); err != nil {
+								continue
+							}
+						}
+						filtered = append(filtered, e)
+					}
+					safeAgentCtx.Entities = filtered
+				}
 			}
-			var focused []string
-			for _, e := range req.AgentContext.Entities[:limit] {
-				focused = append(focused, e.Type+":"+e.Label)
+			if ctxMsg := BuildSanitizedAgentContextMessage(role, locale, safeAgentCtx); ctxMsg != "" {
+				systemMsgs = append(systemMsgs, ai.Message{Role: "system", Content: ctxMsg})
 			}
-			parts = append(parts, "Focused: "+strings.Join(focused, ", "))
-		}
-		if req.AgentContext.Summary != "" {
-			r := []rune(req.AgentContext.Summary)
-			if len(r) > 300 {
-				r = r[:300]
-			}
-			parts = append(parts, "Summary: "+string(r))
-		}
-		if len(parts) > 0 {
-			messages = append([]ai.Message{{Role: "system", Content: "[Workspace Context] " + strings.Join(parts, " | ")}}, messages...)
 		}
 	}
 
-	firstUser := "AI Session"
-	for _, m := range req.Messages {
-		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
-			firstUser = strings.TrimSpace(m.Content)
-			break
-		}
-	}
-
-	var uid *string
-	if authUser != nil && authUser.ID != "" {
-		v := authUser.ID
-		uid = &v
-	}
+	finalMessages := make([]ai.Message, 0, len(systemMsgs)+len(messages))
+	finalMessages = append(finalMessages, systemMsgs...)
+	finalMessages = append(finalMessages, messages...)
+	finalMessages = pii.MaskMessages(finalMessages)
 
 	req.Role = role
 	req.Locale = locale
-	req.Messages = messages
+	req.Messages = finalMessages
 	return &PreparedChat{
-		Request:      req,
-		Role:         role,
-		Locale:       locale,
-		FirstUserMsg: firstUser,
-		UserID:       uid,
+		Request:           req,
+		Role:              role,
+		Locale:            locale,
+		FirstUserMsg:      firstUser,
+		UserID:            uid,
+		GuardrailInjected: true,
+		PIISanitizer:      pii,
 	}, nil
 }
 
@@ -213,24 +256,69 @@ func (s *AIService) recordChatUsage(ctx context.Context, prep *PreparedChat, res
 }
 
 func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatResponse, error) {
+	if prep.BlockedSafety != nil && prep.BlockedSafety.Blocked {
+		return ai.ChatResponse{
+			Reply:        prep.BlockedSafety.SafeResponse,
+			Provider:     ai.ProviderMock,
+			Model:        "trieduos-safety-guardrail",
+			UsedFallback: false,
+		}, nil
+	}
 	resp, err := s.registry.Chat(ctx, prep.Request)
 	if err != nil {
 		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
 	}
-	s.recordChatUsage(ctx, prep, resp)
+	if prep.PIISanitizer != nil {
+		resp.Reply = prep.PIISanitizer.Restore(resp.Reply)
+	}
+	if safety := EvaluateMinorSafetyOutput(resp.Reply, prep.Role, prep.Locale); safety.Blocked {
+		logGuardrailAudit(derefStr(prep.UserID), prep.Role, safety.Category, "block_chat_output", safety.RuleName)
+		resp.Reply = safety.SafeResponse
+	} else if prep.Role == "student" {
+		soc := GuardSocraticOutput(resp.Reply, SocraticGuardOptions{
+			Role:   prep.Role,
+			Locale: prep.Locale,
+			UserID: derefStr(prep.UserID),
+		})
+		if soc.Leaked {
+			resp.Reply = soc.Reply
+		}
+	}
+	if s.aiRepo != nil {
+		s.recordChatUsage(ctx, prep, resp)
+	}
 	return resp, nil
 }
 
 func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta func(delta string)) (ai.ChatResponse, error) {
-	resp, err := s.registry.ChatStream(ctx, prep.Request, func(delta string, _ ai.StreamDeltaMeta) {
+	if prep.BlockedSafety != nil && prep.BlockedSafety.Blocked {
 		if onDelta != nil {
-			onDelta(delta)
+			onDelta(prep.BlockedSafety.SafeResponse)
 		}
+		return ai.ChatResponse{
+			Reply:        prep.BlockedSafety.SafeResponse,
+			Provider:     ai.ProviderMock,
+			Model:        "trieduos-safety-guardrail",
+			UsedFallback: false,
+		}, nil
+	}
+
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:   prep.Role,
+		Locale: prep.Locale,
+		UserID: derefStr(prep.UserID),
+	}, prep.PIISanitizer, onDelta)
+
+	resp, err := s.registry.ChatStream(ctx, prep.Request, func(delta string, _ ai.StreamDeltaMeta) {
+		guard.Push(delta)
 	})
 	if err != nil {
 		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
 	}
-	s.recordChatUsage(ctx, prep, resp)
+	resp.Reply = guard.Finalize(resp.Reply)
+	if s.aiRepo != nil {
+		s.recordChatUsage(ctx, prep, resp)
+	}
 	return resp, nil
 }
 
@@ -339,17 +427,32 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	}
 	cfg.Locale = locale
 
+	pii := NewPIISanitizer()
+	pii.RegisterStudentName(stuName, subCtx.StudentName, subCtx.StudentNameEn)
+	if DetectPromptInjection(subCtx.Content) {
+		logGuardrailAudit(user.ID, user.Role, SafetyCategoryInjection, "flagged_submission_injection", submissionID)
+	}
+	safeSubmission := pii.Mask(WrapUntrustedStudentSubmission(subCtx.Content, locale))
+	maskedStudentName := pii.Mask(stuName)
+
 	suggestion, err := ai.GenerateSubmissionAIGrade(ctx, s.registry, ai.SubmissionGradeInput{
 		RequestProviderConfig: cfg,
 		AssignmentTitle:       title,
 		AssignmentDescription: desc,
 		MaxScore:              subCtx.MaxScore,
 		Rubric:                subCtx.Rubric,
-		StudentName:           stuName,
-		SubmissionContent:     subCtx.Content,
+		StudentName:           maskedStudentName,
+		SubmissionContent:     safeSubmission,
 	})
 	if err != nil {
 		return ai.AIGradeSuggestion{}, aiBadGatewayError(err, cfg.APIKey)
+	}
+	suggestion = pii.RestoreAIGradeSuggestion(suggestion)
+	if suggestion.SuggestedScore < 0 {
+		suggestion.SuggestedScore = 0
+	}
+	if subCtx.MaxScore > 0 && suggestion.SuggestedScore > subCtx.MaxScore {
+		suggestion.SuggestedScore = subCtx.MaxScore
 	}
 
 	if err := s.aiRepo.SaveSubmissionAIGrade(ctx, submissionID, suggestion); err != nil {
@@ -582,7 +685,11 @@ func ComputeTutorScaffoldStage(messages []repository.TutorMessageItem, studentMs
 		if strings.Contains(lower, "验证") || strings.Contains(lower, "检验") || strings.Contains(lower, "检查") ||
 			strings.Contains(lower, "学会了") || strings.Contains(lower, "懂了") || strings.Contains(lower, "verify") ||
 			strings.Contains(lower, "check my work") {
-			return "verify"
+			// Prevent first-turn stage skipping directly to "verify" before any reasoning history.
+			if userTurns >= 1 {
+				return "verify"
+			}
+			return "understand"
 		}
 		if strings.Contains(lower, "推导") || strings.Contains(lower, "列式") || strings.Contains(lower, "计算") ||
 			strings.Contains(lower, "代入") || strings.Contains(lower, "derive") || strings.Contains(lower, "=") {
@@ -626,6 +733,30 @@ func decorateTutorDetail(detail *repository.TutorSessionDetail) *repository.Tuto
 }
 
 func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUser, in CreateTutorSessionInput) (*repository.TutorSessionDetail, error) {
+	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" && s.classRepo != nil {
+		ok, err := s.classRepo.CanReadClass(ctx, student, strings.TrimSpace(*in.ClassID))
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not enrolled in this class")
+		}
+	}
+	if in.AssignmentID != nil && strings.TrimSpace(*in.AssignmentID) != "" && s.aiRepo != nil {
+		if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), student, *in.AssignmentID); err != nil {
+			return nil, err
+		}
+	}
+	if in.MistakeID != nil && strings.TrimSpace(*in.MistakeID) != "" && s.mistakeRepo != nil {
+		mst, err := s.mistakeRepo.GetMistakeByID(ctx, strings.TrimSpace(*in.MistakeID))
+		if err != nil {
+			return nil, err
+		}
+		if mst.StudentUserID != student.ID && student.Role != "admin" {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not own this mistake entry")
+		}
+	}
+
 	title := strings.TrimSpace(in.Title)
 	subject := strings.TrimSpace(in.Subject)
 	kp := strings.TrimSpace(in.KnowledgePoint)
@@ -725,12 +856,16 @@ type SendTutorMessageResponse struct {
 }
 
 type PreparedTutorTurn struct {
-	SessionID     string
-	Content       string
-	HintLevel     int
-	HintsUsed     int
-	ScaffoldStage string
-	Input         ai.SocraticTutorInput
+	SessionID        string
+	Content          string
+	HintLevel        int
+	HintsUsed        int
+	ScaffoldStage    string
+	Locale           string
+	Input            ai.SocraticTutorInput
+	ReferenceAnswers []string           `json:"-"`
+	PIISanitizer     *PIISanitizer      `json:"-"`
+	BlockedSafety    *MinorSafetyResult `json:"-"`
 }
 
 func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
@@ -747,13 +882,12 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 		return nil, err
 	}
 
-	ctxSummary := s.aiRepo.BuildTutorContextSummaryWithOptions(ctx, student.ID, student.SchoolID, detail.Session, in.AgentContext)
-	history := make([]ai.Message, 0, len(detail.Messages))
-	for _, m := range detail.Messages {
-		history = append(history, ai.Message{Role: m.Role, Content: m.Content})
+	// Re-verify student assignment visibility (must be published and belong to an enrolled class).
+	if detail.Session.AssignmentID != nil && strings.TrimSpace(*detail.Session.AssignmentID) != "" {
+		if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), student, *detail.Session.AssignmentID); err != nil {
+			return nil, err
+		}
 	}
-	hintLevel, hintsUsedAfter := ComputeNextHintLevel(detail.Messages, in.RequestHint)
-	scaffoldStage := ComputeTutorScaffoldStage(detail.Messages, content, in.RequestHint, hintsUsedAfter)
 
 	locale := detail.Session.Locale
 	if in.Locale == "en" {
@@ -763,23 +897,87 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	}
 	in.Locale = locale
 
+	hintLevel, hintsUsedAfter := ComputeNextHintLevel(detail.Messages, in.RequestHint)
+	scaffoldStage := ComputeTutorScaffoldStage(detail.Messages, content, in.RequestHint, hintsUsedAfter)
+
+	// Pre-flight minor safety & psychological crisis check (short-circuits before external LLM).
+	if safety := EvaluateMinorSafetyInput(content, "student", locale); safety.Blocked {
+		logGuardrailAudit(student.ID, "student", safety.Category, "short_circuit_tutor_input", safety.RuleName)
+		return &PreparedTutorTurn{
+			SessionID:     sessionID,
+			Content:       content,
+			HintLevel:     hintLevel,
+			HintsUsed:     hintsUsedAfter,
+			ScaffoldStage: scaffoldStage,
+			Locale:        locale,
+			BlockedSafety: &safety,
+		}, nil
+	}
+
+	// Sanitize live AgentContext and enforce student class/assignment access boundaries.
+	safeAgentCtx := SanitizeAgentContextPayload("student", in.AgentContext)
+	if safeAgentCtx != nil {
+		if safeAgentCtx.ClassID != "" && s.classRepo != nil {
+			if ok, err := s.classRepo.CanReadClass(ctx, student, safeAgentCtx.ClassID); err != nil || !ok {
+				safeAgentCtx.ClassID = ""
+				safeAgentCtx.ClassName = ""
+			}
+		}
+		if len(safeAgentCtx.Entities) > 0 && s.aiRepo.Pool() != nil {
+			filtered := make([]ai.AgentFocusedEntity, 0, len(safeAgentCtx.Entities))
+			for _, e := range safeAgentCtx.Entities {
+				if strings.EqualFold(e.Type, "assignment") && strings.TrimSpace(e.ID) != "" {
+					if err := VerifyStudentAssignmentAccess(ctx, s.aiRepo.Pool(), student, e.ID); err != nil {
+						continue
+					}
+				}
+				filtered = append(filtered, e)
+			}
+			safeAgentCtx.Entities = filtered
+		}
+	}
+
+	rawCtxSummary := s.aiRepo.BuildTutorContextSummaryWithOptions(ctx, student.ID, student.SchoolID, detail.Session, safeAgentCtx)
+	ctxSummary := WrapUntrustedTutorContext(rawCtxSummary, locale)
+
+	// Request-scoped PII pseudonymization before outbound LLM request.
+	pii := NewPIISanitizer()
+	pii.RegisterStudentName(student.DisplayName, student.DisplayNameEn)
+	pii.RegisterEmail(student.Email)
+	pii.RegisterPhone(student.Phone)
+	if safeAgentCtx != nil {
+		pii.RegisterStudentName(safeAgentCtx.StudentName)
+		pii.RegisterClassName(safeAgentCtx.ClassName)
+	}
+
+	history := make([]ai.Message, 0, len(detail.Messages))
+	for _, m := range detail.Messages {
+		history = append(history, ai.Message{Role: m.Role, Content: pii.Mask(m.Content)})
+	}
+
+	// Load reference answers strictly in memory for post-generation anti-leakage verification.
+	refAnswers := LoadTutorReferenceAnswers(ctx, s.aiRepo.Pool(), student.ID, detail.Session)
+
 	displayHint := hintLevel
 	if displayHint < 1 {
 		displayHint = 1
 	}
 
 	return &PreparedTutorTurn{
-		SessionID:     sessionID,
-		Content:       content,
-		HintLevel:     hintLevel,
-		HintsUsed:     hintsUsedAfter,
-		ScaffoldStage: scaffoldStage,
+		SessionID:        sessionID,
+		Content:          content,
+		HintLevel:        hintLevel,
+		HintsUsed:        hintsUsedAfter,
+		ScaffoldStage:    scaffoldStage,
+		Locale:           locale,
+		ReferenceAnswers: refAnswers,
+		PIISanitizer:     pii,
 		Input: ai.SocraticTutorInput{
 			RequestProviderConfig: in.RequestProviderConfig,
 			Subject:               detail.Session.Subject,
-			ContextSummary:        ctxSummary,
+			ContextSummary:        pii.Mask(ctxSummary),
 			History:               history,
-			StudentMessage:        content,
+			StudentMessage:        pii.Mask(content),
 			HintLevel:             displayHint,
 			MaxHintLevel:          MaxTutorHintLevel,
 			RequestHint:           in.RequestHint,
@@ -789,11 +987,51 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 }
 
 func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn) (SendTutorMessageResponse, error) {
+	if turn.BlockedSafety != nil && turn.BlockedSafety.Blocked {
+		reply := turn.BlockedSafety.SafeResponse
+		sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
+		if err != nil {
+			return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+		}
+		return SendTutorMessageResponse{
+			Session:          sess,
+			UserMessage:      uMsg,
+			AssistantMessage: aMsg,
+			ScaffoldStage:    turn.ScaffoldStage,
+			HintsUsed:        turn.HintsUsed,
+			MaxHintLevel:     MaxTutorHintLevel,
+			Provider:         ai.ProviderMock,
+			Model:            "trieduos-safety-guardrail",
+			UsedFallback:     false,
+		}, nil
+	}
+
 	aiRes, err := ai.GenerateSocraticTutorReply(ctx, s.registry, turn.Input)
 	if err != nil {
 		return SendTutorMessageResponse{}, aiBadGatewayError(err, turn.Input.APIKey)
 	}
-	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	reply := aiRes.Reply
+	if turn.PIISanitizer != nil {
+		reply = turn.PIISanitizer.Restore(reply)
+	}
+	if safety := EvaluateMinorSafetyOutput(reply, "student", turn.Locale); safety.Blocked {
+		logGuardrailAudit(student.ID, "student", safety.Category, "block_tutor_output", safety.RuleName)
+		reply = safety.SafeResponse
+	} else {
+		soc := GuardSocraticOutput(reply, SocraticGuardOptions{
+			Role:             "student",
+			Locale:           turn.Locale,
+			ScaffoldStage:    turn.ScaffoldStage,
+			Subject:          turn.Input.Subject,
+			ReferenceAnswers: turn.ReferenceAnswers,
+			UserID:           student.ID,
+		})
+		if soc.Leaked {
+			reply = soc.Reply
+		}
+	}
+
+	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}
@@ -811,11 +1049,46 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 }
 
 func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn, onDelta ai.DeltaCallback) (SendTutorMessageResponse, error) {
-	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, onDelta)
+	if turn.BlockedSafety != nil && turn.BlockedSafety.Blocked {
+		reply := turn.BlockedSafety.SafeResponse
+		if onDelta != nil {
+			onDelta(reply)
+		}
+		sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
+		if err != nil {
+			return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+		}
+		return SendTutorMessageResponse{
+			Session:          sess,
+			UserMessage:      uMsg,
+			AssistantMessage: aMsg,
+			ScaffoldStage:    turn.ScaffoldStage,
+			HintsUsed:        turn.HintsUsed,
+			MaxHintLevel:     MaxTutorHintLevel,
+			Provider:         ai.ProviderMock,
+			Model:            "trieduos-safety-guardrail",
+			UsedFallback:     false,
+		}, nil
+	}
+
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:             "student",
+		Locale:           turn.Locale,
+		ScaffoldStage:    turn.ScaffoldStage,
+		Subject:          turn.Input.Subject,
+		ReferenceAnswers: turn.ReferenceAnswers,
+		UserID:           student.ID,
+	}, turn.PIISanitizer, onDelta)
+
+	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, func(delta string) {
+		guard.Push(delta)
+	})
 	if err != nil {
 		return SendTutorMessageResponse{}, aiBadGatewayError(err, turn.Input.APIKey)
 	}
-	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	guardedReply := guard.Finalize(aiRes.Reply)
+
+	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}
@@ -1002,20 +1275,36 @@ func (s *AIService) SubmitTutorMasteryCheck(
 		}
 	} else {
 		usedAI := false
-		if s.registry != nil && studentAns != "" {
+		if DetectPromptInjection(studentAns) {
+			logGuardrailAudit(student.ID, "student", SafetyCategoryInjection, "fallback_subjective_grading", practiceID)
+		} else if s.registry != nil && studentAns != "" {
+			gradeLocale := in.Locale
+			if gradeLocale != "en" {
+				gradeLocale = "zh-CN"
+			}
+			pii := NewPIISanitizer()
+			pii.RegisterStudentName(student.DisplayName, student.DisplayNameEn)
+			pii.RegisterEmail(student.Email)
+			pii.RegisterPhone(student.Phone)
+			wrappedAns := pii.Mask(WrapUntrustedStudentAnswer(studentAns, gradeLocale))
 			if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(ctx, s.registry, ai.PracticeSubjectiveGradeInput{
 				RequestProviderConfig: in.RequestProviderConfig,
 				Subject:               sess.Subject,
 				QuestionPrompt:        q.Prompt,
 				ReferenceAnswer:       q.ReferenceAnswer,
 				Explanation:           q.Explanation,
-				StudentAnswer:         studentAns,
+				StudentAnswer:         wrappedAns,
 				MaxPoints:             pts,
 			}); aiGraded != nil {
-				isCorrect = aiGraded.IsCorrect
-				earned = aiGraded.EarnedPoints
-				feedback = aiGraded.Feedback
-				usedAI = true
+				// Validate AI grading bounds before trusting BKT mastery write-back.
+				if aiGraded.EarnedPoints >= 0 && aiGraded.EarnedPoints <= pts && !(aiGraded.IsCorrect && aiGraded.EarnedPoints == 0) {
+					isCorrect = aiGraded.IsCorrect
+					earned = aiGraded.EarnedPoints
+					feedback = pii.Restore(aiGraded.Feedback)
+					usedAI = true
+				} else {
+					logGuardrailAudit(student.ID, "student", SafetyCategoryInjection, "invalid_ai_grade_bounds_fallback", practiceID)
+				}
 			}
 		}
 		if !usedAI {
@@ -1230,22 +1519,28 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		},
 	}
 
+	pii := NewPIISanitizer()
+	pii.RegisterStudentName(name, nameEn)
+	pii.RegisterParentName(parent.DisplayName, parent.DisplayNameEn)
+	pii.RegisterClassName(classNames...)
+
 	aiRes, err := ai.GenerateParentWeeklyReport(ctx, s.registry, ai.ParentWeeklyReportInput{
 		RequestProviderConfig: in.RequestProviderConfig,
-		StudentName:           name,
-		StudentNameEn:         nameEn,
-		ClassNames:            classNames,
+		StudentName:           pii.Mask(name),
+		StudentNameEn:         pii.Mask(nameEn),
+		ClassNames:            pii.MaskSlice(classNames),
 		WeekStart:             startDate,
 		WeekEnd:               endDate,
 		Metrics:               metrics,
 		SubjectBreakdown:      curAgg.SubjectBreakdown,
-		RecentGradedNotes:     curAgg.RecentGradedNotes,
+		RecentGradedNotes:     pii.MaskSlice(curAgg.RecentGradedNotes),
 		WeakKnowledgePoints:   curAgg.WeakKnowledgePoints,
-		AttendanceNotes:       curAgg.AttendanceNotes,
+		AttendanceNotes:       pii.MaskSlice(curAgg.AttendanceNotes),
 	})
 	if err != nil {
 		return repository.ParentWeeklyReportItem{}, aiBadGatewayError(err, in.APIKey)
 	}
+	aiRes = pii.RestoreWeeklyReportResult(aiRes)
 	if len(aiRes.ParentActionItems) > 0 {
 		metrics.ParentActionItems = aiRes.ParentActionItems
 	}
@@ -1335,6 +1630,11 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		role = "teacher"
 	}
 
+	pii := NewPIISanitizer()
+	pii.RegisterEmail(user.Email)
+	pii.RegisterPhone(user.Phone)
+	maskedBody := pii.Mask(body)
+
 	aiResp, err := s.registry.Chat(ctx, ai.ChatRequest{
 		Provider:      providerToUse,
 		Model:         in.Model,
@@ -1346,16 +1646,16 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		Messages: []ai.Message{
 			{
 				Role:    "system",
-				Content: fmt.Sprintf("You are a precise K-12 home-school translator. Translate the user's message faithfully into %s. Output ONLY the translated text without explanations or markdown quotes.", targetLangLabel),
+				Content: fmt.Sprintf("You are a precise K-12 home-school translator. Translate the user's message faithfully into %s. Preserve any placeholders like [PHONE_1] or [EMAIL_1] verbatim. Output ONLY the translated text without explanations or markdown quotes.", targetLangLabel),
 			},
-			{Role: "user", Content: body},
+			{Role: "user", Content: maskedBody},
 		},
 	})
 	if err != nil {
 		return TranslateMessageResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 
-	translated := strings.TrimSpace(aiResp.Reply)
+	translated := strings.TrimSpace(pii.Restore(aiResp.Reply))
 	cached[in.TargetLocale] = translated
 	_ = s.aiRepo.UpdateMessageTranslations(ctx, rec.ID, cached)
 

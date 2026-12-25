@@ -14,7 +14,12 @@ import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
 import { WorkspaceSkeleton } from "./components/ui/Skeleton";
 import { I18nProvider, useI18n } from "./i18n/context";
-import { loadClientAISettings, saveClientAISettings } from "./lib/ai-settings";
+import {
+  createDefaultAISettings,
+  loadClientAISettings,
+  saveClientAISettings,
+} from "./lib/ai-settings";
+import { clearSensitiveClientStorage } from "./lib/logout-cleanup";
 import {
   fetchAIProviders,
   fetchCurrentUser,
@@ -426,6 +431,9 @@ function TriEduOSAppInner() {
     } catch {
       // Ignore network errors on logout
     } finally {
+      clearSensitiveClientStorage();
+      setAISettings(createDefaultAISettings());
+      setPendingJoinCode(null);
       setAuthUser(null);
       setDashboard(null);
       setProvidersData(null);
