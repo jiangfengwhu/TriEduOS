@@ -271,6 +271,7 @@ type SubmissionGradeContext struct {
 	SubmissionID            string
 	AssignmentID            string
 	ClassID                 string
+	SchoolID                string
 	AssignmentTitleZh       string
 	AssignmentTitleEn       string
 	AssignmentDescriptionZh string
@@ -286,16 +287,17 @@ func (r *AIRepository) GetSubmissionGradeContext(ctx context.Context, submission
 	var out SubmissionGradeContext
 	var rubricJSON string
 	err := r.pool.QueryRow(ctx,
-		`SELECT s.id, s.assignment_id, a.class_id, a.title_zh, a.title_en,
+		`SELECT s.id, s.assignment_id, a.class_id, gc.school_id, a.title_zh, a.title_en,
 		        a.description_zh, a.description_en, a.max_score, a.rubric_json,
 		        u.display_name, u.display_name_en, s.content
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
+		 JOIN grades_classes gc ON gc.id = a.class_id
 		 JOIN users u ON u.id = s.student_user_id
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
 	).Scan(
-		&out.SubmissionID, &out.AssignmentID, &out.ClassID,
+		&out.SubmissionID, &out.AssignmentID, &out.ClassID, &out.SchoolID,
 		&out.AssignmentTitleZh, &out.AssignmentTitleEn,
 		&out.AssignmentDescriptionZh, &out.AssignmentDescriptionEn,
 		&out.MaxScore, &rubricJSON,
@@ -1642,6 +1644,7 @@ func (r *AIRepository) SaveParentWeeklyReport(
 
 type MessageTranslationRecord struct {
 	ID               string
+	SchoolID         string
 	SenderUserID     string
 	RecipientUserID  string
 	Body             string
@@ -1652,10 +1655,10 @@ type MessageTranslationRecord struct {
 func (r *AIRepository) GetMessageForTranslation(ctx context.Context, messageID string) (*MessageTranslationRecord, error) {
 	var rec MessageTranslationRecord
 	err := r.pool.QueryRow(ctx,
-		`SELECT id, sender_user_id, recipient_user_id, body, recalled_at, translations_json
+		`SELECT id, school_id, sender_user_id, recipient_user_id, body, recalled_at, translations_json
 		 FROM home_school_messages WHERE id = $1 LIMIT 1`,
 		messageID,
-	).Scan(&rec.ID, &rec.SenderUserID, &rec.RecipientUserID, &rec.Body, &rec.RecalledAt, &rec.TranslationsJSON)
+	).Scan(&rec.ID, &rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID, &rec.Body, &rec.RecalledAt, &rec.TranslationsJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apierror.NotFound("NOT_FOUND", "Message not found")
 	}

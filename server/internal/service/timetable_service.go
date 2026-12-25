@@ -157,17 +157,31 @@ func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *a
 	if user == nil {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
+	uniqueIDs := uniqueNonEmptyStrings(classIDs)
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
 	if user.Role == "admin" {
+		if user.SchoolID == "" {
+			return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+		}
+		schoolClassIDs, err := s.ttRepo.ListSchoolClassIDs(ctx, user.SchoolID, uniqueIDs)
+		if err != nil {
+			return err
+		}
+		if len(schoolClassIDs) != len(uniqueIDs) {
+			return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+		}
 		return nil
 	}
 	if user.Role != "teacher" {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
-	ownedIDs, err := s.ttRepo.ListOwnedClassIDs(ctx, user.ID, classIDs)
+	ownedIDs, err := s.ttRepo.ListOwnedClassIDs(ctx, user.ID, uniqueIDs)
 	if err != nil {
 		return err
 	}
-	if len(ownedIDs) != len(classIDs) {
+	if len(ownedIDs) != len(uniqueIDs) {
 		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
 	return nil

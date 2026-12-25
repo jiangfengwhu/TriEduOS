@@ -47,43 +47,130 @@ func (s *TextbookService) GetTextbookDetail(ctx context.Context, id string) (map
 }
 
 func (s *TextbookService) ListBindings(ctx context.Context, user *auth.AuthUser, classID, studentID string) ([]repository.TextbookBinding, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	classID = strings.TrimSpace(classID)
+	studentID = strings.TrimSpace(studentID)
+
 	var classIDs []string
 	if classID != "" {
 		ok, err := s.classRepo.CanReadClass(ctx, user, classID)
-		if err != nil || !ok {
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
 			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
 		}
 		classIDs = []string{classID}
 	} else if studentID != "" {
-		rows, err := s.repo.Pool().Query(ctx, `SELECT class_id FROM class_enrollments WHERE student_user_id = $1`, studentID)
-		if err == nil {
-			for rows.Next() {
-				var cid string
-				if rows.Scan(&cid) == nil {
-					classIDs = append(classIDs, cid)
-				}
-			}
-			rows.Close()
+		allowed, err := s.canReadStudentBindings(ctx, user, studentID)
+		if err != nil {
+			return nil, err
 		}
+		if !allowed {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this student's textbook bindings")
+		}
+		rows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT DISTINCT ce.class_id
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE ce.student_user_id = $1 AND gc.school_id = $2`,
+			studentID, user.SchoolID,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to load student classes")
+		}
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil {
+				classIDs = append(classIDs, cid)
+			}
+		}
+		rows.Close()
 		if len(classIDs) == 0 {
 			return make([]repository.TextbookBinding, 0), nil
 		}
 	} else if user.Role == "student" {
-		rows, err := s.repo.Pool().Query(ctx, `SELECT class_id FROM class_enrollments WHERE student_user_id = $1`, user.ID)
-		if err == nil {
-			for rows.Next() {
-				var cid string
-				if rows.Scan(&cid) == nil {
-					classIDs = append(classIDs, cid)
-				}
-			}
-			rows.Close()
+		rows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT DISTINCT ce.class_id
+			 FROM class_enrollments ce
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE ce.student_user_id = $1 AND gc.school_id = $2`,
+			user.ID, user.SchoolID,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to load student classes")
 		}
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil {
+				classIDs = append(classIDs, cid)
+			}
+		}
+		rows.Close()
+		if len(classIDs) == 0 {
+			return make([]repository.TextbookBinding, 0), nil
+		}
+	} else if user.Role == "parent" {
+		rows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT DISTINCT ce.class_id
+			 FROM parent_student_links psl
+			 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+			 JOIN grades_classes gc ON gc.id = ce.class_id
+			 WHERE psl.parent_user_id = $1 AND gc.school_id = $2`,
+			user.ID, user.SchoolID,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to load bound children classes")
+		}
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil {
+				classIDs = append(classIDs, cid)
+			}
+		}
+		rows.Close()
 		if len(classIDs) == 0 {
 			return make([]repository.TextbookBinding, 0), nil
 		}
 	}
 	return s.repo.ListBindings(ctx, user.SchoolID, classIDs)
+}
+
+func (s *TextbookService) canReadStudentBindings(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error) {
+	if user == nil || studentID == "" {
+		return false, nil
+	}
+	switch user.Role {
+	case "student":
+		return user.ID == studentID, nil
+	case "parent":
+		var id string
+		err := s.repo.Pool().QueryRow(
+			ctx,
+			`SELECT psl.id
+			 FROM parent_student_links psl
+			 JOIN users u ON u.id = psl.student_user_id
+			 WHERE psl.parent_user_id = $1 AND psl.student_user_id = $2 AND u.school_id = $3
+			 LIMIT 1`,
+			user.ID, studentID, user.SchoolID,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, apierror.Internal("Failed to verify parent-student relationship")
+		}
+		return true, nil
+	case "teacher", "admin":
+		return s.classRepo.IsTeacherOfStudent(ctx, user, studentID)
+	default:
+		return false, nil
+	}
 }
 
 type UpsertTextbookBindingInput struct {
@@ -425,8 +512,77 @@ func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUs
 
 // ==================== BYOD Documents & PDF Annotations ====================
 
+// validateDocumentR2Key validates that a BYOD document key strictly belongs to
+// schools/<schoolID>/(textbook-docs|lesson-materials)/... without path traversal.
+func validateDocumentR2Key(schoolID, rawKey string) bool {
+	if schoolID == "" || rawKey == "" || strings.TrimSpace(rawKey) != rawKey {
+		return false
+	}
+	if strings.ContainsRune(rawKey, 0) || strings.Contains(rawKey, "\\") || strings.HasPrefix(rawKey, "/") {
+		return false
+	}
+	parts := strings.Split(rawKey, "/")
+	if len(parts) < 4 || parts[0] != "schools" || parts[1] != schoolID {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, ":") {
+			return false
+		}
+	}
+	cat := storage.Category(parts[2])
+	return cat == storage.CategoryTextbookDocs || cat == storage.CategoryLessonMaterials
+}
+
+func (s *TextbookService) canUserAccessDocument(ctx context.Context, user *auth.AuthUser, doc *repository.TextbookDocumentItem, classReadCache map[string]bool) (bool, error) {
+	if user == nil || doc == nil || doc.SchoolID != user.SchoolID {
+		return false, nil
+	}
+	if user.Role == "admin" || doc.UploaderID == user.ID {
+		return true, nil
+	}
+	if doc.SourceType == "courseware" && (doc.ClassID == nil || strings.TrimSpace(*doc.ClassID) == "") {
+		return user.Role == "teacher", nil
+	}
+	if doc.ClassID == nil || strings.TrimSpace(*doc.ClassID) == "" {
+		return true, nil
+	}
+	cid := strings.TrimSpace(*doc.ClassID)
+	if classReadCache != nil {
+		if cached, ok := classReadCache[cid]; ok {
+			return cached, nil
+		}
+	}
+	allowed, err := s.classRepo.CanReadClass(ctx, user, cid)
+	if err != nil {
+		return false, err
+	}
+	if classReadCache != nil {
+		classReadCache[cid] = allowed
+	}
+	return allowed, nil
+}
+
 func (s *TextbookService) ListDocuments(ctx context.Context, user *auth.AuthUser, textbookID, chapterID, sourceType string, r2Keys []string) ([]repository.TextbookDocumentItem, error) {
-	return s.repo.ListDocuments(ctx, user.SchoolID, textbookID, chapterID, sourceType, r2Keys)
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	docs, err := s.repo.ListDocuments(ctx, user.SchoolID, textbookID, chapterID, sourceType, r2Keys)
+	if err != nil {
+		return nil, err
+	}
+	filtered := make([]repository.TextbookDocumentItem, 0, len(docs))
+	classReadCache := make(map[string]bool)
+	for i := range docs {
+		allowed, err := s.canUserAccessDocument(ctx, user, &docs[i], classReadCache)
+		if err != nil {
+			return nil, err
+		}
+		if allowed {
+			filtered = append(filtered, docs[i])
+		}
+	}
+	return filtered, nil
 }
 
 type ParseDocumentInput struct {
@@ -447,10 +603,29 @@ type ParseDocumentInput struct {
 }
 
 func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *auth.AuthUser, in ParseDocumentInput) (map[string]any, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
 	r2Key := strings.TrimSpace(in.R2Key)
 	if r2Key == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "r2Key is required")
 	}
+	if !validateDocumentR2Key(user.SchoolID, r2Key) {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to register this document key")
+	}
+	var classIDPtr *string
+	if in.ClassID != nil && strings.TrimSpace(*in.ClassID) != "" {
+		cid := strings.TrimSpace(*in.ClassID)
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
+		if err != nil {
+			return nil, err
+		}
+		if !owns {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+		}
+		classIDPtr = &cid
+	}
+
 	filename := strings.TrimSpace(in.Filename)
 	if filename == "" {
 		parts := strings.Split(r2Key, "/")
@@ -535,36 +710,64 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	now := time.Now().UTC()
-	var docID string
-	err = tx.QueryRow(
+	var (
+		docID              string
+		existingSchoolID   string
+		existingUploaderID string
+	)
+	checkErr := tx.QueryRow(
 		ctx,
-		`INSERT INTO textbook_documents (
-		   id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
-		   r2_key, filename, mime_type, file_size, source_type, parse_status,
-		   page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
-		   parse_error, created_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20)
-		 ON CONFLICT (r2_key) DO UPDATE SET
-		   filename = EXCLUDED.filename,
-		   mime_type = EXCLUDED.mime_type,
-		   file_size = EXCLUDED.file_size,
-		   parse_status = EXCLUDED.parse_status,
-		   page_count = EXCLUDED.page_count,
-		   is_scanned = EXCLUDED.is_scanned,
-		   scanned_pages_json = EXCLUDED.scanned_pages_json,
-		   outline_json = EXCLUDED.outline_json,
-		   summary_text = EXCLUDED.summary_text,
-		   word_count = EXCLUDED.word_count,
-		   parse_error = EXCLUDED.parse_error,
-		   updated_at = EXCLUDED.updated_at
-		 RETURNING id`,
-		auth.NewID("doc", 10), user.SchoolID, user.ID, in.ClassID, in.TextbookID, in.ChapterID,
-		r2Key, filename, mimeType, fileSize, sourceType, parseStatus,
-		parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON), parsed.SummaryText, parsed.WordCount,
-		parseError, now,
-	).Scan(&docID)
-	if err != nil {
-		return nil, apierror.Internal("Failed to save document metadata")
+		`SELECT id, school_id, uploader_user_id FROM textbook_documents WHERE r2_key = $1 FOR UPDATE`,
+		r2Key,
+	).Scan(&docID, &existingSchoolID, &existingUploaderID)
+	switch {
+	case checkErr == nil:
+		if existingSchoolID != user.SchoolID || (user.Role != "admin" && existingUploaderID != user.ID) {
+			return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to overwrite this document")
+		}
+		_, err = tx.Exec(
+			ctx,
+			`UPDATE textbook_documents
+			 SET filename = $1,
+			     mime_type = $2,
+			     file_size = $3,
+			     parse_status = $4,
+			     page_count = $5,
+			     is_scanned = $6,
+			     scanned_pages_json = $7,
+			     outline_json = $8,
+			     summary_text = $9,
+			     word_count = $10,
+			     parse_error = $11,
+			     updated_at = $12
+			 WHERE id = $13 AND school_id = $14`,
+			filename, mimeType, fileSize, parseStatus,
+			parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON),
+			parsed.SummaryText, parsed.WordCount, parseError, now, docID, user.SchoolID,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to update document metadata")
+		}
+	case errors.Is(checkErr, pgx.ErrNoRows):
+		err = tx.QueryRow(
+			ctx,
+			`INSERT INTO textbook_documents (
+			   id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
+			   r2_key, filename, mime_type, file_size, source_type, parse_status,
+			   page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
+			   parse_error, created_at, updated_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20)
+			 RETURNING id`,
+			auth.NewID("doc", 10), user.SchoolID, user.ID, classIDPtr, in.TextbookID, in.ChapterID,
+			r2Key, filename, mimeType, fileSize, sourceType, parseStatus,
+			parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON), parsed.SummaryText, parsed.WordCount,
+			parseError, now,
+		).Scan(&docID)
+		if err != nil {
+			return nil, apierror.Internal("Failed to save document metadata")
+		}
+	default:
+		return nil, apierror.Internal("Failed to verify existing document ownership")
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
@@ -597,7 +800,11 @@ func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.Auth
 	if err != nil {
 		return nil, err
 	}
-	if doc.SchoolID != user.SchoolID {
+	allowed, err := s.canUserAccessDocument(ctx, user, doc, nil)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to view this document")
 	}
 	chunks, err := s.repo.ListDocumentChunks(ctx, docID)
@@ -643,7 +850,11 @@ func (s *TextbookService) CreateAnnotation(ctx context.Context, user *auth.AuthU
 	if err != nil {
 		return repository.DocumentAnnotationItem{}, err
 	}
-	if doc.SchoolID != user.SchoolID {
+	allowed, err := s.canUserAccessDocument(ctx, user, doc, nil)
+	if err != nil {
+		return repository.DocumentAnnotationItem{}, err
+	}
+	if !allowed {
 		return repository.DocumentAnnotationItem{}, apierror.Forbidden("FORBIDDEN", "Not authorized to annotate this document")
 	}
 	pn := in.PageNumber

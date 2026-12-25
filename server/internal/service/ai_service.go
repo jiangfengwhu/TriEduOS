@@ -243,7 +243,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return ai.GenerateLessonPlanResponse{}, err
 	}
-	if strings.TrimSpace(in.ClassID) != "" && user.Role != "admin" {
+	if strings.TrimSpace(in.ClassID) != "" {
 		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, strings.TrimSpace(in.ClassID))
 		if err != nil {
 			return ai.GenerateLessonPlanResponse{}, err
@@ -311,14 +311,15 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 	if err != nil {
 		return ai.AIGradeSuggestion{}, err
 	}
-	if user.Role != "admin" {
-		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, subCtx.ClassID)
-		if err != nil {
-			return ai.AIGradeSuggestion{}, err
-		}
-		if !owns {
-			return ai.AIGradeSuggestion{}, apierror.Forbidden("FORBIDDEN", "Not authorized to grade this submission")
-		}
+	if subCtx.SchoolID != "" && subCtx.SchoolID != user.SchoolID {
+		return ai.AIGradeSuggestion{}, apierror.Forbidden("FORBIDDEN", "Not authorized to grade this submission")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, subCtx.ClassID)
+	if err != nil {
+		return ai.AIGradeSuggestion{}, err
+	}
+	if !owns {
+		return ai.AIGradeSuggestion{}, apierror.Forbidden("FORBIDDEN", "Not authorized to grade this submission")
 	}
 
 	locale := "zh-CN"
@@ -1280,6 +1281,9 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 	rec, err := s.aiRepo.GetMessageForTranslation(ctx, messageID)
 	if err != nil {
 		return TranslateMessageResponse{}, err
+	}
+	if rec.SchoolID != user.SchoolID {
+		return TranslateMessageResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized to translate this message")
 	}
 	if rec.SenderUserID != user.ID && rec.RecipientUserID != user.ID && user.Role != "admin" {
 		return TranslateMessageResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized to translate this message")

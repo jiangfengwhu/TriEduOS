@@ -509,17 +509,20 @@ func (s *StorageService) canUserAccessMessageAttachment(ctx context.Context, use
 		}
 	}
 	if msgRow != nil {
+		if msgRow.SchoolID != "" && msgRow.SchoolID != user.SchoolID {
+			return false, nil
+		}
 		if msgRow.RecalledAt != nil {
 			return false, apierror.Gone("MESSAGE_RECALLED", "Attachment is unavailable because the message was recalled")
 		}
-		return user.Role == "admin" || msgRow.SenderUserID == user.ID || msgRow.RecipientUserID == user.ID, nil
+		return (user.Role == "admin" && parsed.SchoolID == user.SchoolID) || msgRow.SenderUserID == user.ID || msgRow.RecipientUserID == user.ID, nil
 	}
-	return user.Role == "admin" || parsed.ScopeID == user.ID, nil
+	return (user.Role == "admin" && parsed.SchoolID == user.SchoolID) || parsed.ScopeID == user.ID, nil
 }
 
 func (s *StorageService) canUserAccessTextbookDoc(ctx context.Context, user *auth.AuthUser, key string, parsed *parsedStorageKey) (bool, error) {
-	if user.Role == "admin" {
-		return parsed.SchoolID == user.SchoolID, nil
+	if parsed.SchoolID != user.SchoolID {
+		return false, nil
 	}
 
 	var doc *repository.TextbookDocumentAuthRecord
@@ -529,6 +532,12 @@ func (s *StorageService) canUserAccessTextbookDoc(ctx context.Context, user *aut
 		if err != nil {
 			return false, err
 		}
+	}
+	if user.Role == "admin" {
+		if doc != nil && doc.SchoolID != user.SchoolID {
+			return false, nil
+		}
+		return true, nil
 	}
 	if doc == nil {
 		return parsed.ScopeID == user.ID, nil

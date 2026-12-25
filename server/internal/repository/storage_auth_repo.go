@@ -24,6 +24,7 @@ type LeaveAttachmentRecord struct {
 }
 
 type MessageAttachmentRecord struct {
+	SchoolID        string
 	SenderUserID    string
 	RecipientUserID string
 	RecalledAt      *time.Time
@@ -90,12 +91,12 @@ func (r *StorageAuthRepository) FindMessageByAttachmentKey(ctx context.Context, 
 	var rec MessageAttachmentRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT sender_user_id, recipient_user_id, recalled_at
+		`SELECT school_id, sender_user_id, recipient_user_id, recalled_at
 		 FROM home_school_messages
 		 WHERE attachment_key = $1
 		 LIMIT 1`,
 		key,
-	).Scan(&rec.SenderUserID, &rec.RecipientUserID, &rec.RecalledAt)
+	).Scan(&rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID, &rec.RecalledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
