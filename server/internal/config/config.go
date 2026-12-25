@@ -33,9 +33,12 @@ const (
 	DefaultMailFromName        = "TriEduOS"
 	DefaultMailSMTPPort        = 587
 	DefaultMailResendBaseURL   = "https://api.resend.com"
-	DefaultMailTimeout         = 8 * time.Second
-	MinMailTimeout             = 5 * time.Second
-	MaxMailTimeout             = 10 * time.Second
+	DefaultMailTimeout            = 8 * time.Second
+	MinMailTimeout                = 5 * time.Second
+	MaxMailTimeout                = 10 * time.Second
+	DefaultObsEventRetentionDays  = 30
+	DefaultObsGroupRetentionDays  = 90
+	DefaultObsCleanupInterval     = 6 * time.Hour
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -103,9 +106,13 @@ type Config struct {
 	StaticDir           string
 	JWTSecret           string
 	SessionCookieName   string
-	CORSAllowOrigins    []string
-	AI                  AIConfig
-	Mail                MailConfig
+	CORSAllowOrigins      []string
+	LogLevel              string
+	ObsEventRetentionDays int
+	ObsGroupRetentionDays int
+	ObsCleanupInterval    time.Duration
+	AI                    AIConfig
+	Mail                  MailConfig
 }
 
 // Load reads configuration from environment variables with sensible defaults.
@@ -178,24 +185,33 @@ func Load() Config {
 		ResendBaseURL: strings.TrimRight(firstNonEmpty(os.Getenv("RESEND_BASE_URL"), DefaultMailResendBaseURL), "/"),
 	}
 
+	logLevel := strings.TrimSpace(os.Getenv("LOG_LEVEL"))
+	obsEventRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_EVENT_RETENTION_DAYS"), int32(DefaultObsEventRetentionDays)))
+	obsGroupRetentionDays := int(parsePositiveInt32(os.Getenv("OBS_GROUP_RETENTION_DAYS"), int32(DefaultObsGroupRetentionDays)))
+	obsCleanupInterval := parsePositiveDuration(os.Getenv("OBS_CLEANUP_INTERVAL"), DefaultObsCleanupInterval)
+
 	return Config{
-		ListenAddr:          listenAddr,
-		AppEnv:              appEnv,
-		AppDomain:           appDomain,
-		DatabaseURL:         databaseURL,
-		DBMaxConns:          dbMaxConns,
-		DBMinConns:          dbMinConns,
-		DBMaxConnLifetime:   dbMaxConnLifetime,
-		DBMaxConnIdleTime:   dbMaxConnIdleTime,
-		DBHealthCheckPeriod: dbHealthCheckPeriod,
-		MigrationsDir:       migrationsDir,
-		StorageDir:          storageDir,
-		StaticDir:           staticDir,
-		JWTSecret:           jwtSecret,
-		SessionCookieName:   sessionCookieName,
-		CORSAllowOrigins:    corsOrigins,
-		AI:                  aiCfg,
-		Mail:                mailCfg,
+		ListenAddr:            listenAddr,
+		AppEnv:                appEnv,
+		AppDomain:             appDomain,
+		DatabaseURL:           databaseURL,
+		DBMaxConns:            dbMaxConns,
+		DBMinConns:            dbMinConns,
+		DBMaxConnLifetime:     dbMaxConnLifetime,
+		DBMaxConnIdleTime:     dbMaxConnIdleTime,
+		DBHealthCheckPeriod:   dbHealthCheckPeriod,
+		MigrationsDir:         migrationsDir,
+		StorageDir:            storageDir,
+		StaticDir:             staticDir,
+		JWTSecret:             jwtSecret,
+		SessionCookieName:     sessionCookieName,
+		CORSAllowOrigins:      corsOrigins,
+		LogLevel:              logLevel,
+		ObsEventRetentionDays: obsEventRetentionDays,
+		ObsGroupRetentionDays: obsGroupRetentionDays,
+		ObsCleanupInterval:    obsCleanupInterval,
+		AI:                    aiCfg,
+		Mail:                  mailCfg,
 	}
 }
 

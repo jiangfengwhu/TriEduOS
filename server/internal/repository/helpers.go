@@ -2,7 +2,7 @@ package repository
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -125,7 +125,9 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 		uniqueUserIDs,
 	)
 	if err != nil {
-		log.Printf("[notifications] preference batch lookup failed: %v", err)
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "notifications_preference_batch_lookup_failed",
+			slog.String("error", err.Error()),
+		)
 	} else {
 		for rows.Next() {
 			var uid string
@@ -229,7 +231,10 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
 			isSilents,
 		); err != nil {
-			log.Printf("[notifications] batch dispatch failed (count=%d): %v", n, err)
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "notifications_batch_dispatch_failed",
+				slog.Int("count", n),
+				slog.String("error", err.Error()),
+			)
 		}
 	}
 }

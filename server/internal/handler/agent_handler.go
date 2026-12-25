@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 type AgentHandler struct {
@@ -156,6 +157,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 		AllowFallback: allowFallback,
 		MaxSteps:      in.MaxSteps,
 		AgentContext:  in.AgentContext,
+		RequestID:     observability.RequestIDFromGin(c),
 	})
 
 	c.JSON(http.StatusAccepted, res)
@@ -347,7 +349,9 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 		return
 	}
 	if outcome.ShouldResumeRun && outcome.Run.ID != "" {
-		h.runtime.ScheduleRun(outcome.Run.ID, user, agent.RunExecutionOptions{})
+		h.runtime.ScheduleRun(outcome.Run.ID, user, agent.RunExecutionOptions{
+			RequestID: observability.RequestIDFromGin(c),
+		})
 	}
 	c.JSON(http.StatusOK, outcome)
 }

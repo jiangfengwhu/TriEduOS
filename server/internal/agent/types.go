@@ -466,6 +466,7 @@ type RunExecutionOptions struct {
 	AllowFallback bool
 	MaxSteps      int
 	AgentContext  *ai.AgentContextPayload
+	RequestID     string
 }
 
 // RunDeltaEvent represents an in-memory real-time text delta pushed directly to active SSE subscribers.

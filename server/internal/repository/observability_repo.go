@@ -1,0 +1,524 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// ObservabilityErrorGroup represents an aggregated error group keyed by fingerprint.
+type ObservabilityErrorGroup struct {
+	ID                string   `json:"id"`
+	Fingerprint       string   `json:"fingerprint"`
+	Source            string   `json:"source"`
+	ErrorType         string   `json:"errorType"`
+	NormalizedMessage string   `json:"normalizedMessage"`
+	SampleMessage     string   `json:"sampleMessage"`
+	SampleStack       string   `json:"sampleStack,omitempty"`
+	Route             string   `json:"route"`
+	ReleaseVersion    string   `json:"releaseVersion"`
+	StatusCode        *int     `json:"statusCode,omitempty"`
+	AffectedRoles     []string `json:"affectedRoles"`
+	OccurrenceCount   int64    `json:"occurrenceCount"`
+	FirstSeenAt       string   `json:"firstSeenAt"`
+	LastSeenAt        string   `json:"lastSeenAt"`
+}
+
+// ObservabilityErrorEvent represents a single sampled occurrence of an error.
+type ObservabilityErrorEvent struct {
+	ID             string         `json:"id"`
+	GroupID        string         `json:"groupId"`
+	EventID        string         `json:"eventId,omitempty"`
+	RequestID      string         `json:"requestId,omitempty"`
+	Source         string         `json:"source"`
+	ErrorType      string         `json:"errorType"`
+	Message        string         `json:"message"`
+	Stack          string         `json:"stack,omitempty"`
+	Route          string         `json:"route"`
+	ReleaseVersion string         `json:"releaseVersion"`
+	Role           string         `json:"role"`
+	HTTPStatus     *int           `json:"httpStatus,omitempty"`
+	Metadata       map[string]any `json:"metadata,omitempty"`
+	CreatedAt      string         `json:"createdAt"`
+}
+
+// RecordErrorInput is the sanitized persistence payload for a single error event.
+type RecordErrorInput struct {
+	Fingerprint       string
+	Source            string
+	ErrorType         string
+	NormalizedMessage string
+	Message           string
+	Stack             string
+	Route             string
+	ReleaseVersion    string
+	Role              string
+	EventID           string
+	RequestID         string
+	HTTPStatus        *int
+	Metadata          map[string]any
+	SampleEvent       bool
+	OccurredAt        time.Time
+}
+
+// ErrorGroupFilter controls admin read-only queries over observability_error_groups.
+type ErrorGroupFilter struct {
+	Source         string
+	ReleaseVersion string
+	Route          string
+	Role           string
+	From           *time.Time
+	To             *time.Time
+	SortBy         string // "last_seen" (default) | "count"
+	Limit          int
+	Offset         int
+}
+
+// ErrorEventFilter controls admin read-only queries over observability_error_events.
+type ErrorEventFilter struct {
+	RequestID      string
+	GroupID        string
+	Source         string
+	ReleaseVersion string
+	Route          string
+	Role           string
+	From           *time.Time
+	To             *time.Time
+	Limit          int
+	Offset         int
+}
+
+// CleanupResult summarizes rows removed in a TTL cleanup run.
+type CleanupResult struct {
+	DeletedEvents int64
+	DeletedGroups int64
+}
+
+// ObservabilityStore defines persistence operations for error aggregation and diagnostics.
+type ObservabilityStore interface {
+	RecordError(ctx context.Context, in RecordErrorInput) (groupID string, err error)
+	ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error)
+	GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error)
+	ListErrorEvents(ctx context.Context, filter ErrorEventFilter) ([]ObservabilityErrorEvent, int64, error)
+	CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (CleanupResult, error)
+}
+
+// ObservabilityRepository implements ObservabilityStore backed by PostgreSQL 16.
+type ObservabilityRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewObservabilityRepository(pool *pgxpool.Pool) *ObservabilityRepository {
+	return &ObservabilityRepository{pool: pool}
+}
+
+func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErrorInput) (string, error) {
+	if r == nil || r.pool == nil {
+		return "", nil
+	}
+	now := in.OccurredAt
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	role := strings.TrimSpace(in.Role)
+	if role == "" {
+		role = "anonymous"
+	}
+
+	groupID := auth.NewID("egrp", 12)
+	var resolvedGroupID string
+	err := r.pool.QueryRow(ctx, `
+		INSERT INTO observability_error_groups (
+			id, fingerprint, source, error_type, normalized_message,
+			sample_message, sample_stack, route, release_version, status_code,
+			affected_roles, occurrence_count, first_seen_at, last_seen_at, created_at, updated_at
+		) VALUES (
+			$1, $2, $3, $4, $5,
+			$6, $7, $8, $9, $10,
+			ARRAY[$11]::text[], 1, $12, $12, $12, $12
+		)
+		ON CONFLICT (fingerprint) DO UPDATE SET
+			occurrence_count = observability_error_groups.occurrence_count + 1,
+			last_seen_at = GREATEST(observability_error_groups.last_seen_at, EXCLUDED.last_seen_at),
+			updated_at = EXCLUDED.updated_at,
+			sample_message = EXCLUDED.sample_message,
+			sample_stack = CASE WHEN EXCLUDED.sample_stack <> '' THEN EXCLUDED.sample_stack ELSE observability_error_groups.sample_stack END,
+			release_version = CASE WHEN EXCLUDED.release_version <> '' THEN EXCLUDED.release_version ELSE observability_error_groups.release_version END,
+			status_code = COALESCE(EXCLUDED.status_code, observability_error_groups.status_code),
+			affected_roles = CASE
+				WHEN $11 = ANY(observability_error_groups.affected_roles) THEN observability_error_groups.affected_roles
+				ELSE array_append(observability_error_groups.affected_roles, $11)
+			END
+		RETURNING id
+	`,
+		groupID,
+		in.Fingerprint,
+		in.Source,
+		in.ErrorType,
+		in.NormalizedMessage,
+		in.Message,
+		in.Stack,
+		in.Route,
+		in.ReleaseVersion,
+		in.HTTPStatus,
+		role,
+		now,
+	).Scan(&resolvedGroupID)
+	if err != nil {
+		return "", err
+	}
+
+	if in.SampleEvent {
+		metaJSON := []byte("{}")
+		if len(in.Metadata) > 0 {
+			if encoded, mErr := json.Marshal(in.Metadata); mErr == nil {
+				metaJSON = encoded
+			}
+		}
+		eventRowID := auth.NewID("eevt", 12)
+		_, err = r.pool.Exec(ctx, `
+			INSERT INTO observability_error_events (
+				id, group_id, event_id, request_id, source, error_type,
+				message, stack, route, release_version, role, http_status, metadata, created_at
+			) VALUES (
+				$1, $2, $3, $4, $5, $6,
+				$7, $8, $9, $10, $11, $12, $13::jsonb, $14
+			)
+		`,
+			eventRowID,
+			resolvedGroupID,
+			in.EventID,
+			in.RequestID,
+			in.Source,
+			in.ErrorType,
+			in.Message,
+			in.Stack,
+			in.Route,
+			in.ReleaseVersion,
+			role,
+			in.HTTPStatus,
+			string(metaJSON),
+			now,
+		)
+		if err != nil {
+			return resolvedGroupID, err
+		}
+	}
+
+	return resolvedGroupID, nil
+}
+
+func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error) {
+	if r == nil || r.pool == nil {
+		return []ObservabilityErrorGroup{}, 0, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := make([]string, 0, 6)
+	args := make([]any, 0, 8)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if s := strings.TrimSpace(filter.Source); s != "" {
+		where = append(where, "source = "+addArg(s))
+	}
+	if rv := strings.TrimSpace(filter.ReleaseVersion); rv != "" {
+		where = append(where, "release_version = "+addArg(rv))
+	}
+	if rt := strings.TrimSpace(filter.Route); rt != "" {
+		where = append(where, "route ILIKE "+addArg("%"+rt+"%"))
+	}
+	if role := strings.TrimSpace(filter.Role); role != "" {
+		where = append(where, addArg(role)+" = ANY(affected_roles)")
+	}
+	if filter.From != nil {
+		where = append(where, "last_seen_at >= "+addArg(*filter.From))
+	}
+	if filter.To != nil {
+		where = append(where, "last_seen_at <= "+addArg(*filter.To))
+	}
+
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM observability_error_groups"+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	orderSQL := " ORDER BY last_seen_at DESC"
+	if strings.EqualFold(strings.TrimSpace(filter.SortBy), "count") {
+		orderSQL = " ORDER BY occurrence_count DESC, last_seen_at DESC"
+	}
+
+	limitPlaceholder := addArg(limit)
+	offsetPlaceholder := addArg(offset)
+	query := `
+		SELECT id, fingerprint, source, error_type, normalized_message,
+		       sample_message, sample_stack, route, release_version, status_code,
+		       affected_roles, occurrence_count, first_seen_at, last_seen_at
+		FROM observability_error_groups` + whereSQL + orderSQL +
+		" LIMIT " + limitPlaceholder + " OFFSET " + offsetPlaceholder
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	groups := make([]ObservabilityErrorGroup, 0, limit)
+	for rows.Next() {
+		var g ObservabilityErrorGroup
+		var firstSeen, lastSeen time.Time
+		if err := rows.Scan(
+			&g.ID,
+			&g.Fingerprint,
+			&g.Source,
+			&g.ErrorType,
+			&g.NormalizedMessage,
+			&g.SampleMessage,
+			&g.SampleStack,
+			&g.Route,
+			&g.ReleaseVersion,
+			&g.StatusCode,
+			&g.AffectedRoles,
+			&g.OccurrenceCount,
+			&firstSeen,
+			&lastSeen,
+		); err != nil {
+			return nil, 0, err
+		}
+		if g.AffectedRoles == nil {
+			g.AffectedRoles = []string{}
+		}
+		g.FirstSeenAt = FormatISO(firstSeen)
+		g.LastSeenAt = FormatISO(lastSeen)
+		groups = append(groups, g)
+	}
+	return groups, total, rows.Err()
+}
+
+func (r *ObservabilityRepository) GetErrorGroupByID(ctx context.Context, groupID string) (*ObservabilityErrorGroup, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	var g ObservabilityErrorGroup
+	var firstSeen, lastSeen time.Time
+	err := r.pool.QueryRow(ctx, `
+		SELECT id, fingerprint, source, error_type, normalized_message,
+		       sample_message, sample_stack, route, release_version, status_code,
+		       affected_roles, occurrence_count, first_seen_at, last_seen_at
+		FROM observability_error_groups
+		WHERE id = $1
+	`, groupID).Scan(
+		&g.ID,
+		&g.Fingerprint,
+		&g.Source,
+		&g.ErrorType,
+		&g.NormalizedMessage,
+		&g.SampleMessage,
+		&g.SampleStack,
+		&g.Route,
+		&g.ReleaseVersion,
+		&g.StatusCode,
+		&g.AffectedRoles,
+		&g.OccurrenceCount,
+		&firstSeen,
+		&lastSeen,
+	)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if g.AffectedRoles == nil {
+		g.AffectedRoles = []string{}
+	}
+	g.FirstSeenAt = FormatISO(firstSeen)
+	g.LastSeenAt = FormatISO(lastSeen)
+	return &g, nil
+}
+
+func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter ErrorEventFilter) ([]ObservabilityErrorEvent, int64, error) {
+	if r == nil || r.pool == nil {
+		return []ObservabilityErrorEvent{}, 0, nil
+	}
+	limit := filter.Limit
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	offset := filter.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	where := make([]string, 0, 8)
+	args := make([]any, 0, 10)
+	addArg := func(v any) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+
+	if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
+		where = append(where, "request_id = "+addArg(reqID))
+	}
+	if gid := strings.TrimSpace(filter.GroupID); gid != "" {
+		where = append(where, "group_id = "+addArg(gid))
+	}
+	if s := strings.TrimSpace(filter.Source); s != "" {
+		where = append(where, "source = "+addArg(s))
+	}
+	if rv := strings.TrimSpace(filter.ReleaseVersion); rv != "" {
+		where = append(where, "release_version = "+addArg(rv))
+	}
+	if rt := strings.TrimSpace(filter.Route); rt != "" {
+		where = append(where, "route ILIKE "+addArg("%"+rt+"%"))
+	}
+	if role := strings.TrimSpace(filter.Role); role != "" {
+		where = append(where, "role = "+addArg(role))
+	}
+	if filter.From != nil {
+		where = append(where, "created_at >= "+addArg(*filter.From))
+	}
+	if filter.To != nil {
+		where = append(where, "created_at <= "+addArg(*filter.To))
+	}
+
+	whereSQL := ""
+	if len(where) > 0 {
+		whereSQL = " WHERE " + strings.Join(where, " AND ")
+	}
+
+	var total int64
+	if err := r.pool.QueryRow(ctx, "SELECT COUNT(*) FROM observability_error_events"+whereSQL, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limitPlaceholder := addArg(limit)
+	offsetPlaceholder := addArg(offset)
+	query := `
+		SELECT id, group_id, event_id, request_id, source, error_type,
+		       message, stack, route, release_version, role, http_status, metadata, created_at
+		FROM observability_error_events` + whereSQL +
+		" ORDER BY created_at DESC LIMIT " + limitPlaceholder + " OFFSET " + offsetPlaceholder
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	events := make([]ObservabilityErrorEvent, 0, limit)
+	for rows.Next() {
+		var ev ObservabilityErrorEvent
+		var metaRaw []byte
+		var createdAt time.Time
+		if err := rows.Scan(
+			&ev.ID,
+			&ev.GroupID,
+			&ev.EventID,
+			&ev.RequestID,
+			&ev.Source,
+			&ev.ErrorType,
+			&ev.Message,
+			&ev.Stack,
+			&ev.Route,
+			&ev.ReleaseVersion,
+			&ev.Role,
+			&ev.HTTPStatus,
+			&metaRaw,
+			&createdAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		if len(metaRaw) > 0 {
+			var m map[string]any
+			if json.Unmarshal(metaRaw, &m) == nil && len(m) > 0 {
+				ev.Metadata = m
+			}
+		}
+		ev.CreatedAt = FormatISO(createdAt)
+		events = append(events, ev)
+	}
+	return events, total, rows.Err()
+}
+
+// CleanupExpired deletes expired error events and stale error groups in bounded batches
+// so cleanup never holds long table locks.
+func (r *ObservabilityRepository) CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (CleanupResult, error) {
+	if r == nil || r.pool == nil {
+		return CleanupResult{}, nil
+	}
+	if batchSize <= 0 || batchSize > 5000 {
+		batchSize = 500
+	}
+
+	var res CleanupResult
+	const maxBatches = 20
+
+	for i := 0; i < maxBatches; i++ {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		tag, err := r.pool.Exec(ctx, `
+			DELETE FROM observability_error_events
+			WHERE id IN (
+				SELECT id FROM observability_error_events
+				WHERE created_at < $1
+				ORDER BY created_at ASC
+				LIMIT $2
+			)
+		`, eventBefore, batchSize)
+		if err != nil {
+			return res, err
+		}
+		deleted := tag.RowsAffected()
+		res.DeletedEvents += deleted
+		if deleted < int64(batchSize) {
+			break
+		}
+	}
+
+	for i := 0; i < maxBatches; i++ {
+		if ctx.Err() != nil {
+			return res, ctx.Err()
+		}
+		tag, err := r.pool.Exec(ctx, `
+			DELETE FROM observability_error_groups
+			WHERE id IN (
+				SELECT id FROM observability_error_groups
+				WHERE last_seen_at < $1
+				ORDER BY last_seen_at ASC
+				LIMIT $2
+			)
+		`, groupBefore, batchSize)
+		if err != nil {
+			return res, err
+		}
+		deleted := tag.RowsAffected()
+		res.DeletedGroups += deleted
+		if deleted < int64(batchSize) {
+			break
+		}
+	}
+
+	return res, nil
+}

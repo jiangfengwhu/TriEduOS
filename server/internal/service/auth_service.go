@@ -2,7 +2,7 @@ package service
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -542,14 +542,13 @@ func (s *AuthService) IssueStudentPasswordResetToken(
 		IssuedAt:        now,
 		ExpiresAt:       expiresAt,
 	}
-	log.Printf(
-		"[AUDIT] event=student_password_reset_token_issued actor_id=%s actor_role=%s school_id=%s target_student_id=%s issued_at=%s expires_at=%s",
-		auditEntry.ActorID,
-		auditEntry.ActorRole,
-		auditEntry.SchoolID,
-		auditEntry.TargetStudentID,
-		repository.FormatISO(auditEntry.IssuedAt),
-		repository.FormatISO(auditEntry.ExpiresAt),
+	slog.Default().LogAttrs(ctx, slog.LevelInfo, "student_password_reset_token_issued",
+		slog.String("actor_id", auditEntry.ActorID),
+		slog.String("actor_role", auditEntry.ActorRole),
+		slog.String("school_id", auditEntry.SchoolID),
+		slog.String("target_student_id", auditEntry.TargetStudentID),
+		slog.String("issued_at", repository.FormatISO(auditEntry.IssuedAt)),
+		slog.String("expires_at", repository.FormatISO(auditEntry.ExpiresAt)),
 	)
 	if s.onResetAudit != nil {
 		s.onResetAudit(auditEntry)

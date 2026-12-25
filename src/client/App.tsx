@@ -28,6 +28,7 @@ import {
   setUnauthorizedHandler,
 } from "./lib/api";
 import { getLocalizedErrorMessage } from "./lib/errors";
+import { setErrorReporterContext } from "./lib/errorReporter";
 import {
   clearInFlightRequests,
   isMessagingTabActiveForRole,
@@ -130,6 +131,17 @@ function TriEduOSAppInner() {
       document.documentElement.dataset.role = role;
     }
   }, [role]);
+
+  // Sync non-sensitive observability context (role, activeTab, route, locale — never PII/tokens)
+  useEffect(() => {
+    setErrorReporterContext({
+      role: authUser ? authUser.role : "anonymous",
+      activeTab,
+      route: typeof window !== "undefined" ? window.location.pathname : "/",
+      locale,
+      authenticated: Boolean(authUser),
+    });
+  }, [authUser, activeTab, locale]);
 
   // Global 401 handler -> open in-place ReAuthModal preserving mounted workspace & drafts
   useEffect(() => {

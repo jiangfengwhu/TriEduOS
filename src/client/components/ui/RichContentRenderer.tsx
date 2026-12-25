@@ -1,4 +1,5 @@
-import { Component, lazy, memo, Suspense, useMemo, type ReactNode } from "react";
+import { Component, type ErrorInfo, lazy, memo, Suspense, useMemo, type ReactNode } from "react";
+import { reportError } from "../../lib/errorReporter";
 
 const LazyRichContentMarkdown = lazy(() => import("./RichContentMarkdown"));
 
@@ -79,6 +80,16 @@ class MarkdownErrorBoundary extends Component<MarkdownBoundaryProps, MarkdownBou
 
   static getDerivedStateFromError(): MarkdownBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    reportError({
+      error,
+      errorType: "MarkdownErrorBoundary",
+      message: error?.message || "Markdown render failed",
+      stack: error?.stack,
+      componentStack: info.componentStack ?? undefined,
+    });
   }
 
   componentDidUpdate(prevProps: MarkdownBoundaryProps) {

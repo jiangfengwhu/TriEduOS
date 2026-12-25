@@ -4,8 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
 type activeRunCancel struct {
@@ -159,13 +161,41 @@ func (s *RuntimeService) publishRunDelta(runID string, ev RunDeltaEvent) {
 // ScheduleRun executes an Agent run in a Go-native background goroutine decoupled from the HTTP request lifecycle.
 func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) {
 	// Store ephemeral provider credentials & structured AgentContext in memory for HITL resumption
+	incomingReqID := strings.TrimSpace(opts.RequestID)
 	s.mu.Lock()
-	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil {
+	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil || incomingReqID != "" {
+		if saved, ok := s.ephemeralOpts[runID]; ok {
+			if opts.APIKey == "" {
+				opts.APIKey = saved.APIKey
+			}
+			if opts.BaseURL == "" {
+				opts.BaseURL = saved.BaseURL
+			}
+			if opts.Provider == "" {
+				opts.Provider = saved.Provider
+			}
+			if opts.Model == "" {
+				opts.Model = saved.Model
+			}
+			if opts.MaxSteps <= 0 {
+				opts.MaxSteps = saved.MaxSteps
+			}
+			if opts.AgentContext == nil {
+				opts.AgentContext = saved.AgentContext
+			}
+			if opts.RequestID == "" {
+				opts.RequestID = saved.RequestID
+			}
+		}
 		s.ephemeralOpts[runID] = opts
 	} else if saved, ok := s.ephemeralOpts[runID]; ok {
 		opts = saved
 	}
 	s.mu.Unlock()
+
+	if incomingReqID != "" {
+		opts.RequestID = incomingReqID
+	}
 
 	// Copy user value to avoid any shared pointer mutation across goroutines
 	userCopy := *user
@@ -174,6 +204,9 @@ func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts Run
 	go func() {
 		defer s.wg.Done()
 		runCtx, cancel := context.WithTimeout(s.baseCtx, time.Duration(DefaultRunTimeoutSeconds+30)*time.Second)
+		if opts.RequestID != "" {
+			runCtx = observability.WithRequestID(runCtx, opts.RequestID)
+		}
 
 		s.mu.Lock()
 		if prev, exists := s.runCancels[runID]; exists {
@@ -195,13 +228,32 @@ func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts Run
 
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[AgentRuntime] recovered panic in background run %s: %v", runID, r)
-				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%v", r))
+				redactedPanic := observability.RedactString(fmt.Sprintf("%v", r), observability.DefaultMaxMsgBytes)
+				redactedStack := observability.RedactStack(debug.Stack(), observability.DefaultMaxStackByte)
+				slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_panic",
+					slog.String("request_id", opts.RequestID),
+					slog.String("trace_id", opts.RequestID),
+					slog.String("run_id", runID),
+					slog.String("user_role", userCopy.Role),
+					slog.String("school_id", userCopy.SchoolID),
+					slog.String("provider", string(opts.Provider)),
+					slog.String("panic", redactedPanic),
+					slog.String("stack", redactedStack),
+				)
+				s.failRunAfterPanic(runID, &userCopy, fmt.Sprintf("后台任务发生内部异常：%s", redactedPanic))
 			}
 		}()
 
 		if _, err := s.ExecuteRun(runCtx, runID, &userCopy, opts); err != nil {
-			log.Printf("[AgentRuntime] background run %s finished with error: %v", runID, err)
+			slog.Default().LogAttrs(runCtx, slog.LevelError, "agent_background_run_failed",
+				slog.String("request_id", opts.RequestID),
+				slog.String("trace_id", opts.RequestID),
+				slog.String("run_id", runID),
+				slog.String("user_role", userCopy.Role),
+				slog.String("school_id", userCopy.SchoolID),
+				slog.String("provider", string(opts.Provider)),
+				slog.String("error", observability.RedactString(err.Error(), observability.DefaultMaxMsgBytes)),
+			)
 		}
 	}()
 }
@@ -955,11 +1007,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			}
 
 			// 3. Multi-tenant data isolation guard
+			reqID := opts.RequestID
+			if reqID == "" {
+				reqID = observability.RequestIDFromContext(stepCtx)
+			}
 			execCtx := &ToolExecutionContext{
 				User:         user,
 				Services:     s.services,
 				Confirmed:    false,
 				Locale:       locale,
+				RequestID:    reqID,
 				MaxListItems: DefaultMaxListItems,
 				AgentContext: opts.AgentContext,
 			}
@@ -1967,6 +2024,7 @@ func (s *RuntimeService) ConfirmAction(ctx context.Context, user *auth.AuthUser,
 		Services:     s.services,
 		Confirmed:    true,
 		Locale:       user.PreferredLocale,
+		RequestID:    observability.RequestIDFromContext(ctx),
 		MaxListItems: DefaultMaxListItems,
 	}
 	if toolDef.Guard != nil {

@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -14,26 +15,33 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/router"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 func main() {
 	cfg := config.Load()
+	logger := observability.InitLogger(cfg.AppEnv, cfg.LogLevel, os.Stdout)
 
 	if cfg.IsProduction() && cfg.JWTSecret == config.DefaultJWTSecret {
-		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
+		logger.Warn("JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
 	}
 
 	mailer := mail.NewMailer(cfg.Mail)
 	if !mailer.IsConfigured() {
 		if cfg.IsProduction() {
-			log.Println("[WARN] Mail service is not configured in production (set MAIL_PROVIDER=smtp|resend and sender credentials); self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED")
+			logger.Warn("mail service is not configured in production; self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED")
 		} else {
-			log.Println("[INFO] Mail service is not configured; self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED until MAIL_PROVIDER is set")
+			logger.Info("mail service is not configured; self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED until MAIL_PROVIDER is set")
 		}
 	} else {
-		log.Printf("mail gateway ready (provider=%s, base_url=%s, timeout=%s)", mailer.Provider(), cfg.ResetPasswordBaseURL(), cfg.Mail.Timeout)
+		logger.Info("mail gateway ready",
+			slog.String("provider", mailer.Provider()),
+			slog.String("base_url", cfg.ResetPasswordBaseURL()),
+			slog.String("timeout", cfg.Mail.Timeout.String()),
+		)
 	}
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -47,7 +55,8 @@ func main() {
 	})
 	initCancel()
 	if err != nil {
-		log.Fatalf("failed to connect to PostgreSQL: %v", err)
+		logger.Error("failed to connect to PostgreSQL", slog.String("error", err.Error()))
+		os.Exit(1)
 	}
 	defer pool.Close()
 
@@ -55,19 +64,33 @@ func main() {
 	migRes, migSource, err := db.RunMigrationsWithEmbeddedFallback(migCtx, pool, cfg.MigrationsDir)
 	migCancel()
 	if err != nil {
-		log.Fatalf("failed to run PostgreSQL migrations from %s: %v", migSource, err)
+		logger.Error("failed to run PostgreSQL migrations",
+			slog.String("source", migSource),
+			slog.String("error", err.Error()),
+		)
+		os.Exit(1)
 	}
-	log.Printf("postgresql migrations ready (source=%s): total=%d applied=%d skipped=%d", migSource, migRes.Total, len(migRes.Applied), len(migRes.Skipped))
+	logger.Info("postgresql migrations ready",
+		slog.String("source", migSource),
+		slog.Int("total", migRes.Total),
+		slog.Int("applied", len(migRes.Applied)),
+		slog.Int("skipped", len(migRes.Skipped)),
+	)
 
 	localStore, err := storage.NewLocalStorage(cfg.StorageDir)
 	if err != nil {
-		log.Fatalf("failed to initialize local storage (%s): %v", cfg.StorageDir, err)
+		logger.Error("failed to initialize local storage",
+			slog.String("storage_dir", cfg.StorageDir),
+			slog.String("error", err.Error()),
+		)
+		os.Exit(1)
 	}
 
 	sessionStore := auth.NewPostgresSessionStore(pool)
 	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
 
 	var agentRuntime *agent.RuntimeService
+	var obsService *service.ObservabilityService
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
@@ -76,6 +99,9 @@ func main() {
 		Mailer:        mailer,
 		OnAgentRuntimeReady: func(rt *agent.RuntimeService) {
 			agentRuntime = rt
+		},
+		OnObservabilityReady: func(obs *service.ObservabilityService) {
+			obsService = obs
 		},
 	})
 
@@ -88,25 +114,44 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if obsService != nil {
+		obsService.StartCleanupLoop(ctx, cfg.ObsCleanupInterval)
+		logger.Info("observability TTL cleanup scheduler started",
+			slog.String("interval", cfg.ObsCleanupInterval.String()),
+			slog.Int("event_retention_days", cfg.ObsEventRetentionDays),
+			slog.Int("group_retention_days", cfg.ObsGroupRetentionDays),
+		)
+	}
+
 	go func() {
-		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, static=%s, storage=%s)",
-			cfg.ListenAddr, cfg.AppEnv, cfg.StaticDir, localStore.BaseDir())
+		logger.Info("TriEduOS Go+Gin server listening",
+			slog.String("listen_addr", cfg.ListenAddr),
+			slog.String("env", cfg.AppEnv),
+			slog.String("static_dir", cfg.StaticDir),
+			slog.String("storage_dir", localStore.BaseDir()),
+		)
 		if serveErr := srv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			log.Fatalf("http server error: %v", serveErr)
+			logger.Error("http server error", slog.String("error", serveErr.Error()))
+			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("shutting down TriEduOS server gracefully...")
+	logger.Info("shutting down TriEduOS server gracefully...")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("graceful shutdown failed: %v", err)
+		logger.Error("graceful shutdown failed", slog.String("error", err.Error()))
 	}
 	if agentRuntime != nil {
 		if err := agentRuntime.Shutdown(shutdownCtx); err != nil {
-			log.Printf("agent runtime graceful shutdown failed: %v", err)
+			logger.Error("agent runtime graceful shutdown failed", slog.String("error", err.Error()))
+		}
+	}
+	if obsService != nil {
+		if err := obsService.Shutdown(shutdownCtx); err != nil {
+			logger.Error("observability service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 	}
 }

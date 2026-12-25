@@ -1,10 +1,63 @@
+import { execSync } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+function stripVendorSourcemaps(): Plugin {
+  return {
+    name: "strip-vendor-sourcemaps",
+    enforce: "pre",
+    load(id) {
+      if (!id.includes("node_modules")) return null;
+      const cleanId = id.split("?")[0];
+      if (!cleanId.endsWith(".js") && !cleanId.endsWith(".mjs") && !cleanId.endsWith(".cjs")) {
+        return null;
+      }
+      try {
+        const code = fs.readFileSync(cleanId, "utf8");
+        if (!code.includes("sourceMappingURL")) return null;
+        return {
+          code: code.replace(/\/\/[#@]\s*sourceMappingURL=.*$/gm, ""),
+          map: { mappings: "" },
+        };
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+function resolveAppRelease(): string {
+  const fromEnv =
+    process.env.VITE_APP_RELEASE?.trim() ||
+    process.env.GITHUB_SHA?.trim().slice(0, 7);
+  if (fromEnv) {
+    return fromEnv;
+  }
+  try {
+    const sha = execSync("git rev-parse --short HEAD", {
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+    if (sha) {
+      return sha;
+    }
+  } catch {
+    // fallback when git metadata is unavailable
+  }
+  return `dev-${new Date().toISOString().slice(0, 10)}`;
+}
+
+const appRelease = resolveAppRelease();
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [stripVendorSourcemaps(), react(), tailwindcss()],
+  define: {
+    __APP_RELEASE__: JSON.stringify(appRelease),
+  },
   resolve: {
     alias: {
       "@shared": path.resolve(__dirname, "src/shared"),
@@ -15,9 +68,10 @@ export default defineConfig({
   build: {
     outDir: "dist/client",
     emptyOutDir: true,
-    sourcemap: false,
+    sourcemap: "hidden",
     rollupOptions: {
       output: {
+        sourcemapExcludeSources: true,
         manualChunks(id) {
           if (!id.includes("node_modules")) return undefined;
           if (
