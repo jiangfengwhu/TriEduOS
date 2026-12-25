@@ -30,7 +30,43 @@ func NewTimetableService(ttRepo *repository.TimetableRepository, classRepo *repo
 type SchoolTimetableFilters struct {
 	ClassID       string
 	TeacherUserID string
+	TeacherName   string
 	Room          string
+}
+
+// ExtractSchoolTimetableFacets extracts deduplicated, lexicographically sorted
+// teacher labels and room names from school timetable slots.
+// Both returned slices are always non-nil so JSON marshals as [] rather than null.
+func ExtractSchoolTimetableFacets(slots []repository.TimetableSlot) (teachers []string, rooms []string) {
+	teacherSet := make(map[string]struct{})
+	roomSet := make(map[string]struct{})
+
+	for _, slot := range slots {
+		teacher := strings.TrimSpace(slot.TeacherName)
+		if teacher == "" {
+			teacher = strings.TrimSpace(slot.TeacherUserID)
+		}
+		if teacher != "" {
+			teacherSet[teacher] = struct{}{}
+		}
+		if room := strings.TrimSpace(slot.Room); room != "" {
+			roomSet[room] = struct{}{}
+		}
+	}
+
+	teachers = make([]string, 0, len(teacherSet))
+	for teacher := range teacherSet {
+		teachers = append(teachers, teacher)
+	}
+	sort.Strings(teachers)
+
+	rooms = make([]string, 0, len(roomSet))
+	for room := range roomSet {
+		rooms = append(rooms, room)
+	}
+	sort.Strings(rooms)
+
+	return teachers, rooms
 }
 
 type CreateTimetableSlotInput struct {
@@ -114,6 +150,29 @@ func (s *TimetableService) ensureTeacherOwnsClass(ctx context.Context, user *aut
 	return nil
 }
 
+func (s *TimetableService) ensureTeacherOwnsClasses(ctx context.Context, user *auth.AuthUser, classIDs []string) error {
+	if len(classIDs) == 0 {
+		return nil
+	}
+	if user == nil {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	if user.Role == "admin" {
+		return nil
+	}
+	if user.Role != "teacher" {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	ownedIDs, err := s.ttRepo.ListOwnedClassIDs(ctx, user.ID, classIDs)
+	if err != nil {
+		return err
+	}
+	if len(ownedIDs) != len(classIDs) {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	return nil
+}
+
 func (s *TimetableService) ListClassTimetable(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.TimetableSlot, error) {
 	allowed, err := s.classRepo.CanReadClass(ctx, user, classID)
 	if err != nil {
@@ -139,6 +198,7 @@ func (s *TimetableService) ListSchoolTimetable(ctx context.Context, user *auth.A
 		user.SchoolID,
 		strings.TrimSpace(filters.ClassID),
 		strings.TrimSpace(filters.TeacherUserID),
+		strings.TrimSpace(filters.TeacherName),
 		strings.TrimSpace(filters.Room),
 	)
 	if err != nil {
@@ -381,10 +441,12 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 		})
 	}
 
+	affectedClassIDs := make([]string, 0, len(affectedSet))
 	for cid := range affectedSet {
-		if err := s.ensureTeacherOwnsClass(ctx, user, cid); err != nil {
-			return nil, err
-		}
+		affectedClassIDs = append(affectedClassIDs, cid)
+	}
+	if err := s.ensureTeacherOwnsClasses(ctx, user, affectedClassIDs); err != nil {
+		return nil, err
 	}
 
 	existingAll, err := s.ListSchoolTimetable(ctx, user, SchoolTimetableFilters{})
@@ -410,20 +472,11 @@ func (s *TimetableService) BulkSaveTimetableSlots(ctx context.Context, user *aut
 		return nil, err
 	}
 
-	refreshed, err := s.ListSchoolTimetable(ctx, user, SchoolTimetableFilters{})
+	savedSlots, err := s.ttRepo.ListSlotsByIDs(ctx, user.SchoolID, insertedIDs)
 	if err != nil {
 		return nil, err
 	}
-	idSet := make(map[string]struct{}, len(insertedIDs))
-	for _, id := range insertedIDs {
-		idSet[id] = struct{}{}
-	}
-	savedSlots := make([]repository.TimetableSlot, 0, len(insertedIDs))
-	for _, slot := range refreshed {
-		if _, ok := idSet[slot.ID]; ok {
-			savedSlots = append(savedSlots, slot)
-		}
-	}
+	sortTimetableSlots(savedSlots)
 
 	return &TimetableBulkSaveResponse{
 		SavedCount: len(insertedIDs),

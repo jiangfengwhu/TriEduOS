@@ -1072,6 +1072,8 @@ export interface TranslationDictionary {
     viewByRoom: string;
     selectTeacherView: string;
     selectRoomView: string;
+    emptyTeacherView: string;
+    emptyRoomView: string;
     conflictDetectedTitle: string;
     conflictClassOverlap: string;
     conflictTeacherOverlap: string;
@@ -1088,12 +1090,26 @@ export interface TranslationDictionary {
     autoScheduleSubtitle: string;
     autoScheduleClassCount: string;
     autoSchedulePeriodsPerDay: string;
+    autoScheduleConfigTitle: string;
+    autoScheduleConfigHint: string;
+    autoScheduleColClass: string;
+    autoScheduleColSubject: string;
+    autoScheduleColTeacher: string;
+    autoScheduleColRoom: string;
+    autoScheduleColWeeklyPeriods: string;
+    autoScheduleSubjectPlaceholder: string;
+    autoScheduleRoomPlaceholder: string;
+    autoScheduleSelectAtLeastOne: string;
     autoScheduleRunBtn: string;
     autoScheduleRunning: string;
     autoSchedulePhaseConstruct: string;
     autoSchedulePhaseOptimize: string;
     autoScheduleHardScore: string;
     autoScheduleSoftScore: string;
+    autoScheduleConflictCount: string;
+    autoScheduleBalanceGood: string;
+    autoScheduleBalanceFair: string;
+    autoScheduleTotalSlots: string;
     autoScheduleElapsed: string;
     autoScheduleSaveToDb: string;
     autoScheduleSaving: string;
@@ -1101,6 +1117,19 @@ export interface TranslationDictionary {
     autoScheduleZeroConflictBadge: string;
     yalpsQuotaBtn: string;
     yalpsQuotaResult: string;
+    quotaStatusOptimal: string;
+    quotaStatusFeasible: string;
+    quotaStatusInfeasible: string;
+    bulkConfirmTitle: string;
+    bulkConfirmSubtitleAuto: string;
+    bulkConfirmSubtitleCsv: string;
+    bulkConfirmAffectedClasses: string;
+    bulkConfirmExistingSlots: string;
+    bulkConfirmIncomingSlots: string;
+    bulkConfirmTotalSummary: string;
+    bulkConfirmConflictOk: string;
+    bulkConfirmConflictWarn: string;
+    bulkConfirmActionBtn: string;
   };
   loop9: {
     // 1. Leave requests & attendance auto-sync
