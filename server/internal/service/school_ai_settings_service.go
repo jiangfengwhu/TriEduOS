@@ -1,8 +1,10 @@
 package service
 
 import (
+	"container/list"
 	"context"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -11,6 +13,18 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
+
+const (
+	defaultSchoolAIConfigCacheTTL  = 30 * time.Second
+	defaultSchoolAIConfigCacheSize = 2048
+)
+
+type schoolAIConfigCacheEntry struct {
+	schoolID  string
+	cfg       *ai.SchoolAIConfig // nil 表示负缓存（未配置或未启用）
+	expiresAt time.Time
+	elem      *list.Element
+}
 
 // SchoolAISettingsView 是面向前端返回的学校级 AI 配置脱敏视图（严禁包含明文或密文 API Key）。
 type SchoolAISettingsView struct {
@@ -65,6 +79,13 @@ type SchoolAISettingsService struct {
 	cipher   *ai.SecretCipher
 	registry *ai.Registry
 	isProd   bool
+
+	cacheMu     sync.Mutex
+	configCache map[string]*schoolAIConfigCacheEntry
+	configLRU   *list.List
+	cacheTTL    time.Duration
+	cacheMax    int
+	now         func() time.Time
 }
 
 // NewSchoolAISettingsService 构造学校级 AI 配置服务。
@@ -75,11 +96,118 @@ func NewSchoolAISettingsService(
 	isProd bool,
 ) *SchoolAISettingsService {
 	return &SchoolAISettingsService{
-		store:    store,
-		cipher:   cipher,
-		registry: registry,
-		isProd:   isProd,
+		store:       store,
+		cipher:      cipher,
+		registry:    registry,
+		isProd:      isProd,
+		configCache: make(map[string]*schoolAIConfigCacheEntry),
+		configLRU:   list.New(),
+		cacheTTL:    defaultSchoolAIConfigCacheTTL,
+		cacheMax:    defaultSchoolAIConfigCacheSize,
+		now:         func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// InvalidateSchoolAIConfigCache 主动失效指定学校的进程内 AI 配置缓存。
+func (s *SchoolAISettingsService) InvalidateSchoolAIConfigCache(schoolID string) {
+	if s == nil {
+		return
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return
+	}
+	s.cacheMu.Lock()
+	if entry, ok := s.configCache[sid]; ok {
+		if s.configLRU != nil && entry.elem != nil {
+			s.configLRU.Remove(entry.elem)
+		}
+		delete(s.configCache, sid)
+	}
+	s.cacheMu.Unlock()
+}
+
+func (s *SchoolAISettingsService) nowUTC() time.Time {
+	if s != nil && s.now != nil {
+		return s.now()
+	}
+	return time.Now().UTC()
+}
+
+func (s *SchoolAISettingsService) getCachedSchoolConfig(schoolID string, now time.Time) (*ai.SchoolAIConfig, bool) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.configCache == nil {
+		return nil, false
+	}
+	entry, ok := s.configCache[schoolID]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		if s.configLRU != nil && entry.elem != nil {
+			s.configLRU.Remove(entry.elem)
+		}
+		delete(s.configCache, schoolID)
+		return nil, false
+	}
+	if s.configLRU != nil && entry.elem != nil {
+		s.configLRU.MoveToFront(entry.elem)
+	}
+	if entry.cfg == nil {
+		return nil, true
+	}
+	cp := *entry.cfg
+	return &cp, true
+}
+
+func (s *SchoolAISettingsService) setCachedSchoolConfig(schoolID string, cfg *ai.SchoolAIConfig, now time.Time) {
+	ttl := s.cacheTTL
+	if ttl <= 0 {
+		ttl = defaultSchoolAIConfigCacheTTL
+	}
+	maxItems := s.cacheMax
+	if maxItems <= 0 {
+		maxItems = defaultSchoolAIConfigCacheSize
+	}
+	var stored *ai.SchoolAIConfig
+	if cfg != nil {
+		cp := *cfg
+		stored = &cp
+	}
+
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.configCache == nil {
+		s.configCache = make(map[string]*schoolAIConfigCacheEntry)
+	}
+	if s.configLRU == nil {
+		s.configLRU = list.New()
+	}
+	if existing, ok := s.configCache[schoolID]; ok {
+		existing.cfg = stored
+		existing.expiresAt = now.Add(ttl)
+		if existing.elem != nil {
+			s.configLRU.MoveToFront(existing.elem)
+		}
+		return
+	}
+	for len(s.configCache) >= maxItems {
+		back := s.configLRU.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*schoolAIConfigCacheEntry)
+		s.configLRU.Remove(back)
+		delete(s.configCache, oldest.schoolID)
+	}
+	entry := &schoolAIConfigCacheEntry{
+		schoolID:  schoolID,
+		cfg:       stored,
+		expiresAt: now.Add(ttl),
+	}
+	entry.elem = s.configLRU.PushFront(entry)
+	s.configCache[schoolID] = entry
 }
 
 func requireSchoolConfigManager(user *auth.AuthUser) (string, error) {
@@ -275,6 +403,7 @@ func (s *SchoolAISettingsService) UpsertSchoolSettings(
 	if err != nil {
 		return SchoolAISettingsView{}, apierror.Internal("保存学校级 AI 配置失败。")
 	}
+	s.InvalidateSchoolAIConfigCache(schoolID)
 	return s.toView(schoolID, saved), nil
 }
 
@@ -290,6 +419,7 @@ func (s *SchoolAISettingsService) DeleteSchoolSettings(ctx context.Context, user
 	if err := s.store.DeleteBySchoolID(ctx, schoolID); err != nil {
 		return apierror.Internal("清除学校级 AI 配置失败。")
 	}
+	s.InvalidateSchoolAIConfigCache(schoolID)
 	return nil
 }
 
@@ -367,6 +497,7 @@ func (s *SchoolAISettingsService) TestSchoolSettings(
 }
 
 // ResolveSchoolAIConfig 实现 ai.SchoolAIConfigResolver，供 ai.Registry 按学校租户解析已启用的加密配置。
+// 内部使用短 TTL 进程内缓存（含负缓存支持），在配置写入/删除时主动失效。
 func (s *SchoolAISettingsService) ResolveSchoolAIConfig(ctx context.Context, schoolID string) (*ai.SchoolAIConfig, error) {
 	if s == nil || s.store == nil || s.cipher == nil {
 		return nil, nil
@@ -375,29 +506,45 @@ func (s *SchoolAISettingsService) ResolveSchoolAIConfig(ctx context.Context, sch
 	if sid == "" {
 		return nil, nil
 	}
+	now := s.nowUTC()
+	if cached, hit := s.getCachedSchoolConfig(sid, now); hit {
+		return cached, nil
+	}
+
 	rec, err := s.store.GetBySchoolID(ctx, sid)
-	if err != nil || rec == nil || !rec.IsEnabled || strings.TrimSpace(rec.EncryptedAPIKey) == "" {
+	if err != nil {
 		return nil, err
+	}
+	if rec == nil || !rec.IsEnabled || strings.TrimSpace(rec.EncryptedAPIKey) == "" {
+		s.setCachedSchoolConfig(sid, nil, now)
+		return nil, nil
 	}
 	providerID, ok := ai.NormalizeProviderID(rec.Provider)
 	if !ok || providerID == ai.ProviderMock {
+		s.setCachedSchoolConfig(sid, nil, now)
 		return nil, nil
 	}
 	plainKey, err := s.cipher.Decrypt(rec.EncryptedAPIKey)
-	if err != nil || strings.TrimSpace(plainKey) == "" {
+	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(plainKey) == "" {
+		s.setCachedSchoolConfig(sid, nil, now)
+		return nil, nil
 	}
 	model := strings.TrimSpace(rec.Model)
 	if model == "" {
 		model = defaultModelForProvider(providerID)
 	}
-	return &ai.SchoolAIConfig{
+	resolved := &ai.SchoolAIConfig{
 		SchoolID: sid,
 		Provider: providerID,
 		BaseURL:  strings.TrimSpace(rec.BaseURL),
 		Model:    model,
 		APIKey:   plainKey,
-	}, nil
+	}
+	s.setCachedSchoolConfig(sid, resolved, now)
+	return resolved, nil
 }
 
 // GetPublicStatus 返回实时 AI 服务状态摘要（登录态严格隔离至当前学校，匿名态仅返回脱敏摘要）。

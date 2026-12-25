@@ -1,6 +1,7 @@
 package service
 
 import (
+	"container/list"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,6 +18,7 @@ import (
 
 const (
 	defaultObsQueueSize           = 256
+	defaultObsBackendBatchSize    = 32
 	defaultObsWriteTimeout        = 2 * time.Second
 	defaultObsEventRetentionDays  = 30
 	defaultObsGroupRetentionDays  = 90
@@ -27,6 +29,7 @@ const (
 	defaultObsSamplingInterval    = 10
 	defaultObsSamplingMaxPerWin   = 20
 	defaultObsSamplerMaxKeys      = 10000
+	defaultObsSamplerLazyEvicts   = 4
 )
 
 var (
@@ -64,9 +67,11 @@ type ErrorGroupDetailResponse struct {
 }
 
 type sampleWindowState struct {
+	key         string
 	windowStart time.Time
 	seen        int
 	sampled     int
+	elem        *list.Element
 }
 
 type eventSampler struct {
@@ -77,7 +82,7 @@ type eventSampler struct {
 	maxPerWindow int
 	maxKeys      int
 	entries      map[string]*sampleWindowState
-	lastSweep    time.Time
+	lru          *list.List
 }
 
 func newEventSampler(window time.Duration, burst, interval, maxPerWindow int) *eventSampler {
@@ -103,11 +108,13 @@ func newEventSampler(window time.Duration, burst, interval, maxPerWindow int) *e
 		maxPerWindow: maxPerWindow,
 		maxKeys:      defaultObsSamplerMaxKeys,
 		entries:      make(map[string]*sampleWindowState),
+		lru:          list.New(),
 	}
 }
 
 // ShouldSample returns true if this occurrence should persist a full event row in
 // observability_error_events. Non-sampled occurrences still increment group occurrence_count.
+// Uses an O(1) LRU doubly-linked list for bounded lazy expiration and full-capacity eviction.
 func (es *eventSampler) ShouldSample(key string, now time.Time) bool {
 	if es == nil || key == "" {
 		return true
@@ -115,43 +122,70 @@ func (es *eventSampler) ShouldSample(key string, now time.Time) bool {
 	es.mu.Lock()
 	defer es.mu.Unlock()
 
-	if now.Sub(es.lastSweep) >= es.window || len(es.entries) >= es.maxKeys {
-		for k, st := range es.entries {
-			if now.Sub(st.windowStart) >= es.window {
-				delete(es.entries, k)
-			}
+	if es.lru == nil {
+		es.lru = list.New()
+	}
+
+	// O(1) bounded lazy eviction of expired entries from LRU tail.
+	for range defaultObsSamplerLazyEvicts {
+		back := es.lru.Back()
+		if back == nil {
+			break
 		}
-		es.lastSweep = now
+		oldest := back.Value.(*sampleWindowState)
+		if now.Sub(oldest.windowStart) < es.window {
+			break
+		}
+		es.lru.Remove(back)
+		delete(es.entries, oldest.key)
 	}
 
 	st, ok := es.entries[key]
-	if !ok || now.Sub(st.windowStart) >= es.window {
-		if !ok && len(es.entries) >= es.maxKeys {
-			// Hard cap: skip storing new sampler state and sample conservatively (avoid unbounded map growth)
+	if ok {
+		if st.elem != nil {
+			es.lru.MoveToFront(st.elem)
+		}
+		if now.Sub(st.windowStart) >= es.window {
+			st.windowStart = now
+			st.seen = 1
+			st.sampled = 1
+			return true
+		}
+		st.seen++
+		if st.sampled >= es.maxPerWindow {
 			return false
 		}
-		st = &sampleWindowState{
-			windowStart: now,
-			seen:        1,
-			sampled:     1,
+		if st.seen <= es.burst {
+			st.sampled++
+			return true
 		}
-		es.entries[key] = st
-		return true
-	}
-
-	st.seen++
-	if st.sampled >= es.maxPerWindow {
+		if (st.seen-es.burst)%es.interval == 0 {
+			st.sampled++
+			return true
+		}
 		return false
 	}
-	if st.seen <= es.burst {
-		st.sampled++
-		return true
+
+	// O(1) LRU eviction when at capacity so maxKeys is strictly enforced without O(N) scanning.
+	for len(es.entries) >= es.maxKeys {
+		back := es.lru.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*sampleWindowState)
+		es.lru.Remove(back)
+		delete(es.entries, oldest.key)
 	}
-	if (st.seen-es.burst)%es.interval == 0 {
-		st.sampled++
-		return true
+
+	st = &sampleWindowState{
+		key:         key,
+		windowStart: now,
+		seen:        1,
+		sampled:     1,
 	}
-	return false
+	st.elem = es.lru.PushFront(st)
+	es.entries[key] = st
+	return true
 }
 
 // ObservabilityService coordinates error redaction, fingerprinting, rate limiting,
@@ -235,30 +269,66 @@ func NewObservabilityService(store repository.ObservabilityStore, opts Observabi
 	return svc
 }
 
+func (s *ObservabilityService) flushBackendBatch(batch []repository.RecordErrorInput, timeout time.Duration) {
+	if len(batch) == 0 || s.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if batchStore, ok := s.store.(repository.ObservabilityBatchStore); ok && len(batch) > 1 {
+		if _, err := batchStore.RecordErrorBatch(ctx, batch); err != nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_batch_record_failed",
+				slog.Int("batch_size", len(batch)),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+		}
+		return
+	}
+	for _, item := range batch {
+		if _, err := s.store.RecordError(ctx, item); err != nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_record_failed",
+				slog.String("fingerprint", item.Fingerprint),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+		}
+	}
+}
+
 func (s *ObservabilityService) backendWorker() {
 	defer s.wg.Done()
+	batch := make([]repository.RecordErrorInput, 0, defaultObsBackendBatchSize)
 	for {
 		select {
 		case item := <-s.backendCh:
-			ctx, cancel := context.WithTimeout(context.Background(), defaultObsWriteTimeout)
-			if _, err := s.store.RecordError(ctx, item); err != nil {
-				slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_backend_record_failed",
-					slog.String("fingerprint", item.Fingerprint),
-					slog.String("error", observability.RedactString(err.Error(), 256)),
-				)
-			}
-			cancel()
-		case <-s.stopCh:
-			// Drain remaining queued items best-effort within a tight budget
-			for {
+			batch = append(batch[:0], item)
+			// Opportunistically drain immediately queued items to amortize DB writes under bursts.
+			for len(batch) < defaultObsBackendBatchSize {
 				select {
-				case item := <-s.backendCh:
-					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-					_, _ = s.store.RecordError(ctx, item)
-					cancel()
+				case next := <-s.backendCh:
+					batch = append(batch, next)
 				default:
+					goto flushNow
+				}
+			}
+		flushNow:
+			s.flushBackendBatch(batch, defaultObsWriteTimeout)
+		case <-s.stopCh:
+			// Drain remaining queued items best-effort in batches within a tight budget.
+			for {
+				batch = batch[:0]
+				for len(batch) < defaultObsBackendBatchSize {
+					select {
+					case item := <-s.backendCh:
+						batch = append(batch, item)
+					default:
+						goto drainBatch
+					}
+				}
+			drainBatch:
+				if len(batch) == 0 {
 					return
 				}
+				s.flushBackendBatch(batch, time.Second)
 			}
 		}
 	}
@@ -395,6 +465,7 @@ func (s *ObservabilityService) IngestClientErrors(
 	safeRole := normalizeRoleCategory(role)
 	safeSchoolID := strings.TrimSpace(schoolID)
 	res := ClientIngestResult{RequestID: requestID}
+	batch := make([]repository.RecordErrorInput, 0, len(events))
 
 	for _, ev := range events {
 		errType := strings.TrimSpace(ev.ErrorType)
@@ -441,38 +512,62 @@ func (s *ObservabilityService) IngestClientErrors(
 			evReqID = requestID
 		}
 
-		if s.store != nil {
-			occurredAt := s.now()
-			sampleEvent := s.sampler.ShouldSample("frontend:"+safeSchoolID+":"+fp, occurredAt)
-			writeCtx, cancel := context.WithTimeout(ctx, defaultObsWriteTimeout)
-			_, err := s.store.RecordError(writeCtx, repository.RecordErrorInput{
-				SchoolID:          safeSchoolID,
-				Fingerprint:       fp,
-				Source:            "frontend",
-				ErrorType:         observability.TruncateUTF8(errType, 128),
-				NormalizedMessage: normMsg,
-				Message:           msg,
-				Stack:             stack,
-				Route:             route,
-				ReleaseVersion:    observability.TruncateUTF8(strings.TrimSpace(ev.ReleaseVersion), 64),
-				Role:              safeRole,
-				EventID:           observability.TruncateUTF8(strings.TrimSpace(ev.EventID), 64),
-				RequestID:         evReqID,
-				HTTPStatus:        ev.HTTPStatus,
-				Metadata:          meta,
-				SampleEvent:       sampleEvent,
-				OccurredAt:        occurredAt,
-			})
-			cancel()
-			if err != nil {
-				slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_failed",
-					slog.String("request_id", requestID),
-					slog.String("fingerprint", fp),
-					slog.String("error", observability.RedactString(err.Error(), 256)),
-				)
-				res.Dropped++
-				continue
-			}
+		occurredAt := s.now()
+		sampleEvent := s.sampler.ShouldSample("frontend:"+safeSchoolID+":"+fp, occurredAt)
+		batch = append(batch, repository.RecordErrorInput{
+			SchoolID:          safeSchoolID,
+			Fingerprint:       fp,
+			Source:            "frontend",
+			ErrorType:         observability.TruncateUTF8(errType, 128),
+			NormalizedMessage: normMsg,
+			Message:           msg,
+			Stack:             stack,
+			Route:             route,
+			ReleaseVersion:    observability.TruncateUTF8(strings.TrimSpace(ev.ReleaseVersion), 64),
+			Role:              safeRole,
+			EventID:           observability.TruncateUTF8(strings.TrimSpace(ev.EventID), 64),
+			RequestID:         evReqID,
+			HTTPStatus:        ev.HTTPStatus,
+			Metadata:          meta,
+			SampleEvent:       sampleEvent,
+			OccurredAt:        occurredAt,
+		})
+	}
+
+	if len(batch) == 0 {
+		return res, nil
+	}
+	if s.store == nil {
+		res.Accepted += len(batch)
+		return res, nil
+	}
+
+	writeCtx, cancel := context.WithTimeout(ctx, defaultObsWriteTimeout)
+	defer cancel()
+
+	if batchStore, ok := s.store.(repository.ObservabilityBatchStore); ok {
+		if _, err := batchStore.RecordErrorBatch(writeCtx, batch); err != nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_batch_failed",
+				slog.String("request_id", requestID),
+				slog.Int("batch_size", len(batch)),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+			res.Dropped += len(batch)
+			return res, nil
+		}
+		res.Accepted += len(batch)
+		return res, nil
+	}
+
+	for _, item := range batch {
+		if _, err := s.store.RecordError(writeCtx, item); err != nil {
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "observability_client_ingest_failed",
+				slog.String("request_id", requestID),
+				slog.String("fingerprint", item.Fingerprint),
+				slog.String("error", observability.RedactString(err.Error(), 256)),
+			)
+			res.Dropped++
+			continue
 		}
 		res.Accepted++
 	}

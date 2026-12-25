@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,23 +23,26 @@ const (
 	// to prevent memory exhaustion under random IP or email flooding.
 	DefaultMaxRateLimitEntries = 10000
 	defaultPeekBodyLimitBytes  = 64 << 10 // 64 KiB for peeking JSON target key
+	maxLazyStaleEvictions      = 4
 )
 
 type rateLimitBucket struct {
+	key        string
 	timestamps []time.Time
 	lastSeen   time.Time
+	elem       *list.Element
 }
 
 // BoundedRateLimiter is a concurrency-safe, fixed-capacity sliding-window rate limiter
-// with automatic stale-entry eviction and hard-cap oldest-entry eviction.
+// with O(1) LRU stale-entry and oldest-entry eviction.
 type BoundedRateLimiter struct {
 	mu          sync.Mutex
 	maxRequests int
 	window      time.Duration
 	maxEntries  int
 	buckets     map[string]*rateLimitBucket
+	lru         *list.List
 	now         func() time.Time
-	lastCleanup time.Time
 }
 
 // NewBoundedRateLimiter creates a sliding-window limiter allowing at most maxRequests
@@ -53,14 +57,13 @@ func NewBoundedRateLimiter(maxRequests int, window time.Duration, maxEntries int
 	if maxEntries <= 0 {
 		maxEntries = DefaultMaxRateLimitEntries
 	}
-	now := time.Now().UTC()
 	return &BoundedRateLimiter{
 		maxRequests: maxRequests,
 		window:      window,
 		maxEntries:  maxEntries,
 		buckets:     make(map[string]*rateLimitBucket),
+		lru:         list.New(),
 		now:         func() time.Time { return time.Now().UTC() },
-		lastCleanup: now,
 	}
 }
 
@@ -71,7 +74,6 @@ func (rl *BoundedRateLimiter) SetClock(fn func() time.Time) {
 	}
 	rl.mu.Lock()
 	rl.now = fn
-	rl.lastCleanup = fn()
 	rl.mu.Unlock()
 }
 
@@ -82,7 +84,7 @@ func (rl *BoundedRateLimiter) Reset() {
 	}
 	rl.mu.Lock()
 	rl.buckets = make(map[string]*rateLimitBucket)
-	rl.lastCleanup = rl.now()
+	rl.lru = list.New()
 	rl.mu.Unlock()
 }
 
@@ -113,24 +115,44 @@ func (rl *BoundedRateLimiter) Allow(key string) (bool, time.Duration) {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
 
-	if now.Sub(rl.lastCleanup) >= rl.window || len(rl.buckets) > rl.maxEntries {
-		rl.evictStaleLocked(cutoff)
-		rl.lastCleanup = now
+	if rl.lru == nil {
+		rl.lru = list.New()
+	}
+
+	// O(1) bounded tail expiration: LRU tail always holds the oldest lastSeen entry.
+	for range maxLazyStaleEvictions {
+		back := rl.lru.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*rateLimitBucket)
+		if oldest.lastSeen.After(cutoff) {
+			break
+		}
+		rl.lru.Remove(back)
+		delete(rl.buckets, oldest.key)
 	}
 
 	b, exists := rl.buckets[k]
 	if !exists {
-		if len(rl.buckets) >= rl.maxEntries {
-			rl.evictStaleLocked(cutoff)
-		}
-		if len(rl.buckets) >= rl.maxEntries {
-			rl.evictOldestLocked()
+		for len(rl.buckets) >= rl.maxEntries {
+			back := rl.lru.Back()
+			if back == nil {
+				break
+			}
+			oldest := back.Value.(*rateLimitBucket)
+			rl.lru.Remove(back)
+			delete(rl.buckets, oldest.key)
 		}
 		b = &rateLimitBucket{
+			key:        k,
 			timestamps: make([]time.Time, 0, min(rl.maxRequests, 16)),
 			lastSeen:   now,
 		}
+		b.elem = rl.lru.PushFront(b)
 		rl.buckets[k] = b
+	} else if b.elem != nil {
+		rl.lru.MoveToFront(b.elem)
 	}
 
 	// Prune timestamps outside the active window.
@@ -150,30 +172,6 @@ func (rl *BoundedRateLimiter) Allow(key string) (bool, time.Duration) {
 
 	b.timestamps = append(b.timestamps, now)
 	return true, 0
-}
-
-func (rl *BoundedRateLimiter) evictStaleLocked(cutoff time.Time) {
-	for k, b := range rl.buckets {
-		if !b.lastSeen.After(cutoff) {
-			delete(rl.buckets, k)
-		}
-	}
-}
-
-func (rl *BoundedRateLimiter) evictOldestLocked() {
-	var oldestKey string
-	var oldestTime time.Time
-	first := true
-	for k, b := range rl.buckets {
-		if first || b.lastSeen.Before(oldestTime) {
-			oldestKey = k
-			oldestTime = b.lastSeen
-			first = false
-		}
-	}
-	if !first {
-		delete(rl.buckets, oldestKey)
-	}
 }
 
 // TargetKeyFunc extracts an optional secondary rate-limit dimension (e.g. email, user ID, token hash)

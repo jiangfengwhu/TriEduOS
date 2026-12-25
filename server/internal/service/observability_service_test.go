@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,4 +319,97 @@ type panicMeteringStore struct {
 
 func (p *panicMeteringStore) RecordUsageEvent(_ context.Context, _ ai.UsageEvent) error {
 	panic("simulated metering store panic")
+}
+
+type batchCountingObsStore struct {
+	*memObservabilityStore
+	singleCalls atomic.Int32
+	batchCalls  atomic.Int32
+}
+
+func (b *batchCountingObsStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (string, error) {
+	b.singleCalls.Add(1)
+	return b.memObservabilityStore.RecordError(ctx, in)
+}
+
+func (b *batchCountingObsStore) RecordErrorBatch(ctx context.Context, inputs []repository.RecordErrorInput) ([]string, error) {
+	b.batchCalls.Add(1)
+	ids := make([]string, len(inputs))
+	for i, in := range inputs {
+		gid, err := b.memObservabilityStore.RecordError(ctx, in)
+		if err != nil {
+			return ids, err
+		}
+		ids[i] = gid
+	}
+	return ids, nil
+}
+
+func TestObservabilityServiceIngestClientErrorsUsesBatchStore(t *testing.T) {
+	store := &batchCountingObsStore{memObservabilityStore: newMemObservabilityStore()}
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		IPPerMinute:          1000,
+		FPPerMinute:          1000,
+		SamplingWindow:       time.Minute,
+		SamplingBurst:        2,
+		SamplingInterval:     10,
+		SamplingMaxPerWindow: 5,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	payloads := make([]ClientErrorPayload, 0, 15)
+	for i := range 15 {
+		payloads = append(payloads, ClientErrorPayload{
+			EventID:   fmt.Sprintf("evt_%d", i),
+			ErrorType: "TypeError",
+			Message:   fmt.Sprintf("Cannot read property foo on item %d", i%3),
+			Route:     "/student/hub",
+		})
+	}
+
+	res, err := svc.IngestClientErrors(context.Background(), "10.0.0.1", "student", "sch_batch", "req-batch-1", payloads)
+	if err != nil {
+		t.Fatalf("IngestClientErrors failed: %v", err)
+	}
+	if res.Accepted != 15 || res.Dropped != 0 {
+		t.Fatalf("expected accepted=15 dropped=0, got %+v", res)
+	}
+	if store.batchCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 RecordErrorBatch call for 15 events, got %d", store.batchCalls.Load())
+	}
+	if store.singleCalls.Load() != 0 {
+		t.Fatalf("expected 0 single RecordError calls when batch store is supported, got %d", store.singleCalls.Load())
+	}
+}
+
+func TestEventSamplerFullCapacityO1LRUEvictionAndConcurrency(t *testing.T) {
+	es := newEventSampler(time.Minute, 3, 10, 10)
+	es.maxKeys = 32
+	baseNow := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+
+	// Flood 200 distinct active keys concurrently within the same window
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 50 {
+				key := fmt.Sprintf("frontend:sch1:fp_%d_%d", id, i)
+				_ = es.ShouldSample(key, baseNow.Add(time.Duration(i)*time.Millisecond))
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	es.mu.Lock()
+	mapLen := len(es.entries)
+	lruLen := es.lru.Len()
+	es.mu.Unlock()
+
+	if mapLen > es.maxKeys {
+		t.Fatalf("expected eventSampler entries <= %d, got %d", es.maxKeys, mapLen)
+	}
+	if mapLen != lruLen {
+		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
+	}
 }

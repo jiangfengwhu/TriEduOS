@@ -267,3 +267,142 @@ func TestSchoolAISettingsService_TestConnectionWithStoredEncryptedKey(t *testing
 		t.Fatalf("expected LastTestStatus=ok and non-nil LastTestedAt, got %+v", view)
 	}
 }
+
+type countingSchoolAIStore struct {
+	*memorySchoolAIStore
+	mu       sync.Mutex
+	getCalls int
+}
+
+func (c *countingSchoolAIStore) GetBySchoolID(ctx context.Context, schoolID string) (*repository.SchoolAISettingsRecord, error) {
+	c.mu.Lock()
+	c.getCalls++
+	c.mu.Unlock()
+	return c.memorySchoolAIStore.GetBySchoolID(ctx, schoolID)
+}
+
+func (c *countingSchoolAIStore) GetCalls() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.getCalls
+}
+
+func TestSchoolAISettingsService_ResolveCacheHitNegativeTTLExpiryAndInvalidation(t *testing.T) {
+	base := newMemorySchoolAIStore()
+	store := &countingSchoolAIStore{memorySchoolAIStore: base}
+	cipher := ai.NewSecretCipher("cache-test-key", "jwt")
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
+	svc := NewSchoolAISettingsService(store, cipher, reg, false)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	svc.cacheTTL = 30 * time.Second
+
+	teacher := &auth.AuthUser{ID: "usr_t_cache", SchoolID: "sch_cache", Role: "teacher"}
+
+	// 1. Negative cache: unconfigured school hits store once, then serves nil from cache
+	cfg, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || cfg != nil {
+		t.Fatalf("expected nil config for unconfigured school, got cfg=%+v err=%v", cfg, err)
+	}
+	cfg, err = svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || cfg != nil {
+		t.Fatalf("expected cached nil config, got cfg=%+v err=%v", cfg, err)
+	}
+	if store.GetCalls() != 1 {
+		t.Fatalf("expected 1 store call with negative caching, got %d", store.GetCalls())
+	}
+
+	// 2. Upsert invalidates negative cache immediately
+	_, err = svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		APIKey:    "sk-cached-school-key-0001",
+		IsEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertSchoolSettings failed: %v", err)
+	}
+	callsAfterUpsert := store.GetCalls()
+
+	// 3. First resolve after upsert loads from store; second hits cache
+	resolved1, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || resolved1 == nil || resolved1.APIKey != "sk-cached-school-key-0001" {
+		t.Fatalf("expected resolved config after upsert, got %+v err=%v", resolved1, err)
+	}
+	// Mutating returned copy must not affect cached entry
+	resolved1.APIKey = "mutated"
+
+	resolved2, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || resolved2 == nil || resolved2.APIKey != "sk-cached-school-key-0001" {
+		t.Fatalf("expected unmutated cached config, got %+v err=%v", resolved2, err)
+	}
+	if store.GetCalls() != callsAfterUpsert+1 {
+		t.Fatalf("expected exactly 1 store read after upsert (second hit cache), got %d -> %d", callsAfterUpsert, store.GetCalls())
+	}
+
+	// 4. Advance clock past TTL -> cache expires and reloads from store
+	clockMu.Lock()
+	now = now.Add(31 * time.Second)
+	clockMu.Unlock()
+
+	resolved3, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || resolved3 == nil || resolved3.APIKey != "sk-cached-school-key-0001" {
+		t.Fatalf("expected reload after TTL expiry, got %+v err=%v", resolved3, err)
+	}
+	if store.GetCalls() != callsAfterUpsert+2 {
+		t.Fatalf("expected store reload after TTL expiry, got %d", store.GetCalls())
+	}
+
+	// 5. DeleteSchoolSettings invalidates cache immediately
+	if err := svc.DeleteSchoolSettings(context.Background(), teacher); err != nil {
+		t.Fatalf("DeleteSchoolSettings failed: %v", err)
+	}
+	resolved4, err := svc.ResolveSchoolAIConfig(context.Background(), "sch_cache")
+	if err != nil || resolved4 != nil {
+		t.Fatalf("expected nil config immediately after delete, got %+v err=%v", resolved4, err)
+	}
+}
+
+func TestSchoolAISettingsService_ResolveCacheConcurrentSafety(t *testing.T) {
+	base := newMemorySchoolAIStore()
+	cipher := ai.NewSecretCipher("concurrent-cache-key", "jwt")
+	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "openai"}, nil)
+	svc := NewSchoolAISettingsService(base, cipher, reg, false)
+	teacher := &auth.AuthUser{ID: "usr_t_conc", SchoolID: "sch_conc", Role: "teacher"}
+
+	_, err := svc.UpsertSchoolSettings(context.Background(), teacher, UpsertSchoolAISettingsInput{
+		Provider:  "openai",
+		Model:     "gpt-4o-mini",
+		APIKey:    "sk-concurrent-key-9999",
+		IsEnabled: true,
+	})
+	if err != nil {
+		t.Fatalf("initial UpsertSchoolSettings failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for g := range 12 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 30 {
+				if id == 0 && i%10 == 0 {
+					svc.InvalidateSchoolAIConfigCache("sch_conc")
+					continue
+				}
+				cfg, rErr := svc.ResolveSchoolAIConfig(context.Background(), "sch_conc")
+				if rErr != nil || cfg == nil || cfg.APIKey != "sk-concurrent-key-9999" {
+					t.Errorf("unexpected concurrent resolve result: cfg=%+v err=%v", cfg, rErr)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+}
