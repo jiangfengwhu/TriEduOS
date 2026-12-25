@@ -465,6 +465,7 @@ func (r *SearchRepository) searchAssignments(
 			WHERE gc.school_id = $1
 			  AND ce.student_user_id = $2
 			  AND a.status != 'draft'
+			  AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $2)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
 			    OR a.title_en ILIKE $3 ESCAPE '\'
@@ -485,6 +486,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN assignments a ON a.class_id = gc.id
 			WHERE psl.parent_user_id = $2
 			  AND a.status != 'draft'
+			  AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? psl.student_user_id)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
 			    OR a.title_en ILIKE $3 ESCAPE '\'

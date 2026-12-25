@@ -37,6 +37,7 @@ type Dependencies struct {
 	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
 	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
+	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -169,6 +170,9 @@ func New(deps Dependencies) *gin.Engine {
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
 	asgSvc.SetAuditService(auditSvc)
+	if deps.OnAssignmentReady != nil {
+		deps.OnAssignmentReady(asgSvc)
+	}
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 
 	// Wave 1 teacher workflows service

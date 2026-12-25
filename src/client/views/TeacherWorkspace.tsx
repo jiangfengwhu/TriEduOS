@@ -766,6 +766,9 @@ export function TeacherWorkspace({
   }
 
   function handleConvertLessonPlanToAssignment(draft: LessonPlanToAssignmentDraft) {
+    if (draft.targetClassId) {
+      setSelectedClassId(draft.targetClassId);
+    }
     setLessonPlanAssignmentDraft(draft);
     setGradingSubtab("assignments");
     onChangeTab?.("grading");

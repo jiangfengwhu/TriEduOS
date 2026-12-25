@@ -1,0 +1,550 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+const (
+	defaultAutoRemindInterval = 1 * time.Minute
+	defaultAutoRemindBudget   = 30 * time.Second
+)
+
+// AutoRemindRunResult summarizes a single pass of the background assignment auto-reminder loop.
+type AutoRemindRunResult struct {
+	ScannedAssignments int
+	ClaimedAssignments int
+	RemindedStudents   int
+	RemindedParents    int
+}
+
+func parseTargetIDsJSON(raw string) []string {
+	if isTrivialJSONArray(raw) {
+		return []string{}
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil || ids == nil {
+		return []string{}
+	}
+	return dedupeTrimmedIDs(ids)
+}
+
+func isAssignmentVisibleToStudent(targetStudentIDsJSON, studentID string) bool {
+	targets := parseTargetIDsJSON(targetStudentIDsJSON)
+	if len(targets) == 0 {
+		return true
+	}
+	sid := strings.TrimSpace(studentID)
+	if sid == "" {
+		return false
+	}
+	for _, tid := range targets {
+		if tid == sid {
+			return true
+		}
+	}
+	return false
+}
+
+func isAssignmentVisibleToAnyStudent(targetStudentIDsJSON string, studentIDs []string) bool {
+	targets := parseTargetIDsJSON(targetStudentIDsJSON)
+	if len(targets) == 0 {
+		return true
+	}
+	targetSet := make(map[string]struct{}, len(targets))
+	for _, tid := range targets {
+		targetSet[tid] = struct{}{}
+	}
+	for _, sid := range studentIDs {
+		if _, ok := targetSet[strings.TrimSpace(sid)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAndNormalizeLatePolicy(rawPolicy string, windowMinutes, deductPercent int) (string, int, int, error) {
+	policy := strings.ToLower(strings.TrimSpace(rawPolicy))
+	if policy == "" {
+		policy = "allow"
+	}
+	switch policy {
+	case "allow":
+		return "allow", 0, 0, nil
+	case "block":
+		return "block", 0, 0, nil
+	case "window":
+		if windowMinutes <= 0 || windowMinutes > 60*24*30 {
+			return "", 0, 0, apierror.BadRequest("VALIDATION_ERROR", "lateWindowMinutes must be between 1 and 43200 when latePolicy is 'window'")
+		}
+		return "window", windowMinutes, 0, nil
+	case "deduct":
+		if deductPercent <= 0 || deductPercent > 100 {
+			return "", 0, 0, apierror.BadRequest("VALIDATION_ERROR", "lateDeductPercent must be between 1 and 100 when latePolicy is 'deduct'")
+		}
+		return "deduct", 0, deductPercent, nil
+	default:
+		return "", 0, 0, apierror.BadRequest("VALIDATION_ERROR", "Invalid latePolicy; must be allow, block, window, or deduct")
+	}
+}
+
+func normalizeAutoRemindBeforeMinutes(val *int) (*int, error) {
+	if val == nil || *val == 0 {
+		return nil, nil
+	}
+	if *val < 5 || *val > 60*24*14 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "autoRemindBeforeMinutes must be between 5 and 20160")
+	}
+	v := *val
+	return &v, nil
+}
+
+func evaluateLateSubmissionPolicy(rec repository.AssignmentRecord, now time.Time) (bool, error) {
+	if !now.After(rec.DueAt) {
+		return false, nil
+	}
+	policy := strings.ToLower(strings.TrimSpace(rec.LatePolicy))
+	if policy == "" {
+		policy = "allow"
+	}
+	switch policy {
+	case "block":
+		return true, apierror.BadRequest("LATE_SUBMISSION_BLOCKED", "This assignment does not accept late submissions after the deadline")
+	case "window":
+		graceDeadline := rec.DueAt.Add(time.Duration(rec.LateWindowMinutes) * time.Minute)
+		if now.After(graceDeadline) {
+			return true, apierror.BadRequest("LATE_WINDOW_EXPIRED", "The late submission grace window for this assignment has expired")
+		}
+		return true, nil
+	case "deduct", "allow":
+		return true, nil
+	default:
+		return true, nil
+	}
+}
+
+func computeLatePenalty(rawScore float64, rec repository.AssignmentRecord, isLate bool) (float64, float64) {
+	if !isLate || strings.ToLower(strings.TrimSpace(rec.LatePolicy)) != "deduct" || rec.LateDeductPercent <= 0 {
+		return rawScore, 0
+	}
+	penalty := math.Round(rawScore*float64(rec.LateDeductPercent)/100.0*10) / 10
+	if penalty < 0 {
+		penalty = 0
+	}
+	finalScore := math.Round((rawScore-penalty)*10) / 10
+	if finalScore < 0 {
+		finalScore = 0
+	}
+	return finalScore, penalty
+}
+
+// resolveAssignmentTargetsForClass resolves the union of targetGroupIds and targetStudentIds
+// for a given class. When both inputs are empty, it returns empty slices (whole-class assignment).
+func (s *AssignmentService) resolveAssignmentTargetsForClass(
+	ctx context.Context,
+	classID string,
+	targetGroupIDs []string,
+	targetStudentIDs []string,
+) (resolvedStudentIDs []string, normalizedGroupIDs []string, err error) {
+	normGroups := dedupeTrimmedIDs(targetGroupIDs)
+	normStudents := dedupeTrimmedIDs(targetStudentIDs)
+	if len(normGroups) == 0 && len(normStudents) == 0 {
+		return []string{}, []string{}, nil
+	}
+
+	union := make([]string, 0, len(normStudents))
+	seen := make(map[string]struct{}, len(normStudents))
+
+	if len(normGroups) > 0 {
+		groups, err := s.classRepo.ListStudyGroupsByIDs(ctx, classID, normGroups)
+		if err != nil {
+			return nil, nil, apierror.Internal("Failed to resolve target study groups")
+		}
+		if len(groups) != len(normGroups) {
+			return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "One or more target study groups do not belong to this class")
+		}
+		for _, g := range groups {
+			for _, sid := range g.StudentIDs {
+				sid = strings.TrimSpace(sid)
+				if sid == "" {
+					continue
+				}
+				if _, ok := seen[sid]; !ok {
+					seen[sid] = struct{}{}
+					union = append(union, sid)
+				}
+			}
+		}
+	}
+
+	for _, sid := range normStudents {
+		if _, ok := seen[sid]; !ok {
+			seen[sid] = struct{}{}
+			union = append(union, sid)
+		}
+	}
+
+	if len(union) == 0 {
+		return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "Targeted assignment must resolve to at least one enrolled student")
+	}
+
+	invalid, err := s.classRepo.FindInvalidClassStudentIDs(ctx, classID, union)
+	if err != nil {
+		return nil, nil, apierror.Internal("Failed to validate targeted students")
+	}
+	if len(invalid) > 0 {
+		return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "One or more targeted students are not enrolled in this class")
+	}
+
+	return union, normGroups, nil
+}
+
+// listParentLinkedStudentsInClass returns the student IDs linked to a parent who are enrolled in classID.
+func (s *AssignmentService) listParentLinkedStudentsInClass(ctx context.Context, parentID, classID string) ([]string, error) {
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT psl.student_user_id
+		 FROM parent_student_links psl
+		 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+		 WHERE psl.parent_user_id = $1 AND ce.class_id = $2`,
+		parentID, classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var sid string
+		if rows.Scan(&sid) == nil {
+			out = append(out, sid)
+		}
+	}
+	return out, rows.Err()
+}
+
+// GetAssignmentDetail returns assignment details with strict targeting visibility checks.
+func (s *AssignmentService) GetAssignmentDetail(ctx context.Context, user *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	canRead, err := s.classRepo.CanReadClass(ctx, user, rec.ClassID)
+	if err != nil || !canRead {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this assignment")
+	}
+	if user.Role == "student" {
+		if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
+			return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+		}
+		if !isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, user.ID) {
+			return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
+		}
+	} else if user.Role == "parent" {
+		if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
+			return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+		}
+		childIDs, err := s.listParentLinkedStudentsInClass(ctx, user.ID, rec.ClassID)
+		if err != nil || !isAssignmentVisibleToAnyStudent(rec.TargetStudentIDsJSON, childIDs) {
+			return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to your linked student")
+		}
+	}
+
+	subStatus := ""
+	if user.Role == "student" {
+		_ = s.repo.Pool().QueryRow(
+			ctx,
+			`SELECT status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+			assignmentID, user.ID,
+		).Scan(&subStatus)
+	}
+	return s.formatAssignmentForUser(*rec, user, subStatus), nil
+}
+
+// dispatchAssignmentReminderNotifications writes dual-channel in-app notifications
+// to both missing students (role='student') and their linked parents (role='parent' with child_student_id).
+func (s *AssignmentService) dispatchAssignmentReminderNotifications(
+	ctx context.Context,
+	schoolID string,
+	assignmentID string,
+	titleZh string,
+	titleEn string,
+	missingStudentIDs []string,
+	isAuto bool,
+) (remindedStudents int, remindedParents int, skippedWithoutParent int) {
+	if len(missingStudentIDs) == 0 {
+		return 0, 0, 0
+	}
+	displayTitleEn := strings.TrimSpace(titleEn)
+	if displayTitleEn == "" {
+		displayTitleEn = titleZh
+	}
+
+	// Fetch linked parents and student display names in one query
+	parentLinksByStudent := make(map[string][]string, len(missingStudentIDs))
+	studentNameByID := make(map[string]struct{ zh, en string }, len(missingStudentIDs))
+
+	nameRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT id, display_name, display_name_en FROM users WHERE id = ANY($1)`,
+		missingStudentIDs,
+	)
+	if err == nil {
+		for nameRows.Next() {
+			var uid, nzh, nen string
+			if nameRows.Scan(&uid, &nzh, &nen) == nil {
+				if strings.TrimSpace(nen) == "" {
+					nen = nzh
+				}
+				studentNameByID[uid] = struct{ zh, en string }{zh: nzh, en: nen}
+			}
+		}
+		nameRows.Close()
+	}
+
+	linkRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT student_user_id, parent_user_id
+		 FROM parent_student_links
+		 WHERE student_user_id = ANY($1)`,
+		missingStudentIDs,
+	)
+	if err == nil {
+		for linkRows.Next() {
+			var sid, pid string
+			if linkRows.Scan(&sid, &pid) == nil {
+				parentLinksByStudent[sid] = append(parentLinksByStudent[sid], pid)
+			}
+		}
+		linkRows.Close()
+	}
+
+	aid := assignmentID
+	notifs := make([]repository.NotificationInput, 0, len(missingStudentIDs)*2)
+	for _, sid := range missingStudentIDs {
+		studentTitleZh := "作业催交提醒：" + titleZh
+		studentTitleEn := "Assignment Reminder: " + displayTitleEn
+		studentBodyZh := "老师提醒您尽快完成并提交作业《" + titleZh + "》。"
+		studentBodyEn := "Your teacher reminds you to complete and submit \"" + displayTitleEn + "\"."
+		if isAuto {
+			studentTitleZh = "作业即将截止提醒：" + titleZh
+			studentTitleEn = "Upcoming Deadline Reminder: " + displayTitleEn
+			studentBodyZh = "作业《" + titleZh + "》即将截止，请抓紧时间完成并提交。"
+			studentBodyEn = "Assignment \"" + displayTitleEn + "\" is due soon. Please complete and submit it on time."
+		}
+
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID:       schoolID,
+			UserID:         sid,
+			Role:           "student",
+			Category:       "assignment",
+			Severity:       "warning",
+			Title:          studentTitleZh,
+			TitleEn:        studentTitleEn,
+			Body:           studentBodyZh,
+			BodyEn:         studentBodyEn,
+			TargetView:     "assignments",
+			TargetEntityID: &aid,
+		})
+		remindedStudents++
+
+		parents := parentLinksByStudent[sid]
+		if len(parents) == 0 {
+			skippedWithoutParent++
+			continue
+		}
+		stuName := studentNameByID[sid]
+		if stuName.zh == "" {
+			stuName.zh = "孩子"
+			stuName.en = "Your child"
+		}
+		for _, pid := range parents {
+			childID := sid
+			parentTitleZh := fmt.Sprintf("作业催交提醒（%s）：%s", stuName.zh, titleZh)
+			parentTitleEn := fmt.Sprintf("Assignment Reminder (%s): %s", stuName.en, displayTitleEn)
+			parentBodyZh := fmt.Sprintf("老师提醒：%s 尚未提交作业《%s》，请协助督促按时完成。", stuName.zh, titleZh)
+			parentBodyEn := fmt.Sprintf("Reminder: %s has not yet submitted \"%s\". Please help follow up.", stuName.en, displayTitleEn)
+			if isAuto {
+				parentTitleZh = fmt.Sprintf("作业临期提醒（%s）：%s", stuName.zh, titleZh)
+				parentTitleEn = fmt.Sprintf("Upcoming Deadline (%s): %s", stuName.en, displayTitleEn)
+				parentBodyZh = fmt.Sprintf("作业《%s》即将截止，%s 尚未提交，请及时关注并提醒孩子完成。", titleZh, stuName.zh)
+				parentBodyEn = fmt.Sprintf("\"%s\" is due soon and %s has not submitted yet. Please check in.", displayTitleEn, stuName.en)
+			}
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID:       schoolID,
+				UserID:         pid,
+				Role:           "parent",
+				Category:       "assignment",
+				Severity:       "warning",
+				Title:          parentTitleZh,
+				TitleEn:        parentTitleEn,
+				Body:           parentBodyZh,
+				BodyEn:         parentBodyEn,
+				TargetView:     "overview",
+				TargetEntityID: &aid,
+				ChildStudentID: &childID,
+			})
+			remindedParents++
+		}
+	}
+
+	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+	return remindedStudents, remindedParents, skippedWithoutParent
+}
+
+// RunAutoRemindOnce scans published assignments that have entered their auto_remind_before_minutes window,
+// atomically claims each assignment via conditional UPDATE (WHERE auto_reminded_at IS NULL) to guarantee
+// concurrency/multi-instance idempotency, and sends dual-channel notifications to missing target students & parents.
+func (s *AssignmentService) RunAutoRemindOnce(ctx context.Context) (AutoRemindRunResult, error) {
+	var res AutoRemindRunResult
+	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+		return res, nil
+	}
+
+	type candidate struct {
+		id                   string
+		classID              string
+		schoolID             string
+		titleZh              string
+		titleEn              string
+		targetStudentIDsJSON string
+	}
+
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT a.id, a.class_id, gc.school_id, a.title_zh, a.title_en, a.target_student_ids_json
+		 FROM assignments a
+		 JOIN grades_classes gc ON gc.id = a.class_id
+		 WHERE a.status = 'published'
+		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		   AND a.auto_remind_before_minutes IS NOT NULL
+		   AND a.auto_remind_before_minutes > 0
+		   AND a.auto_reminded_at IS NULL
+		   AND a.due_at > NOW()
+		   AND a.due_at <= NOW() + (a.auto_remind_before_minutes * INTERVAL '1 minute')
+		 ORDER BY a.due_at ASC
+		 LIMIT 100`,
+	)
+	if err != nil {
+		return res, err
+	}
+	candidates := make([]candidate, 0)
+	for rows.Next() {
+		var c candidate
+		if rows.Scan(&c.id, &c.classID, &c.schoolID, &c.titleZh, &c.titleEn, &c.targetStudentIDsJSON) == nil {
+			candidates = append(candidates, c)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return res, err
+	}
+	res.ScannedAssignments = len(candidates)
+
+	for _, c := range candidates {
+		// Atomic conditional claim guarantees at-most-once execution across concurrent workers/instances.
+		tag, err := s.repo.Pool().Exec(
+			ctx,
+			`UPDATE assignments
+			 SET auto_reminded_at = NOW()
+			 WHERE id = $1 AND auto_reminded_at IS NULL`,
+			c.id,
+		)
+		if err != nil || tag.RowsAffected() != 1 {
+			continue
+		}
+		res.ClaimedAssignments++
+
+		missingRows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT ce.student_user_id
+			 FROM class_enrollments ce
+			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = ce.student_user_id
+			 WHERE ce.class_id = $2 AND (s.id IS NULL OR s.status IN ('pending', 'returned'))`,
+			c.id, c.classID,
+		)
+		if err != nil {
+			continue
+		}
+		missingIDs := make([]string, 0)
+		for missingRows.Next() {
+			var sid string
+			if missingRows.Scan(&sid) == nil && isAssignmentVisibleToStudent(c.targetStudentIDsJSON, sid) {
+				missingIDs = append(missingIDs, sid)
+			}
+		}
+		missingRows.Close()
+
+		remStu, remPar, _ := s.dispatchAssignmentReminderNotifications(
+			ctx, c.schoolID, c.id, c.titleZh, c.titleEn, missingIDs, true,
+		)
+		res.RemindedStudents += remStu
+		res.RemindedParents += remPar
+	}
+
+	if res.ClaimedAssignments > 0 {
+		slog.InfoContext(ctx, "assignment_auto_remind_completed",
+			slog.Int("claimed_assignments", res.ClaimedAssignments),
+			slog.Int("reminded_students", res.RemindedStudents),
+			slog.Int("reminded_parents", res.RemindedParents),
+		)
+	}
+	return res, nil
+}
+
+// StartAutoRemindLoop launches a periodic background ticker for upcoming assignment deadline reminders,
+// bound to ctx's lifecycle for graceful shutdown.
+func (s *AssignmentService) StartAutoRemindLoop(ctx context.Context, interval time.Duration) {
+	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultAutoRemindInterval
+	}
+	s.bgWg.Add(1)
+	observability.SafeGo(ctx, "assignment_auto_remind_loop", nil, func() {
+		defer s.bgWg.Done()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runCtx, cancel := context.WithTimeout(ctx, defaultAutoRemindBudget)
+				if _, err := s.RunAutoRemindOnce(runCtx); err != nil && ctx.Err() == nil {
+					slog.WarnContext(ctx, "assignment_auto_remind_tick_failed", slog.String("error", err.Error()))
+				}
+				cancel()
+			}
+		}
+	})
+}
+
+// Shutdown waits for background loops owned by AssignmentService to exit cleanly.
+func (s *AssignmentService) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

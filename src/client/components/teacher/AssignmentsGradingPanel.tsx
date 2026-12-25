@@ -35,8 +35,11 @@ import type {
   AIGradeSuggestion,
   AssignmentCategory,
   AssignmentItem,
+  AssignmentLatePolicy,
   AssignmentQuestion,
   AssignmentRubricItem,
+  ClassStudentSummary,
+  ClassStudyGroup,
   ClientAISettings,
   LessonPlanToAssignmentDraft,
   QuestionScoreItem,
@@ -64,14 +67,25 @@ import {
   gradeSubmission,
   listAssignmentSubmissions,
   listClassAssignments,
+  listClassStudents,
+  listClassStudyGroups,
   listCommentTemplatesApi,
   remindMissingSubmissions,
   requestAIGradeSuggestion,
   returnSubmissionForRevision,
   updateAssignment,
 } from "../../lib/api";
+import {
+  defaultDueDateTimeInput,
+  formatRemindMissingSummary,
+  getDeadlinePresetValue,
+  isoUtcToLocalDateTimeInput,
+  localDateTimeInputToIsoUtc,
+  matchStudyGroupsForLayer,
+} from "../../lib/assignment-deadline";
 import { CommentBankModal } from "./CommentBankModal";
 import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
+import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
@@ -163,15 +177,6 @@ function getAssignmentCategoryLabel(cat: AssignmentCategory | undefined, zh: boo
 
 type SubmissionFilter = "all" | "pending" | "missing" | "returned" | "graded" | "late";
 
-function defaultDueDateString(daysAhead = 3): string {
-  const target = new Date();
-  target.setDate(target.getDate() + daysAhead);
-  const y = target.getFullYear();
-  const m = String(target.getMonth() + 1).padStart(2, "0");
-  const d = String(target.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
 function getFileExtension(key: string): string {
   const base = key.split("/").pop() ?? key;
   const idx = base.lastIndexOf(".");
@@ -236,10 +241,28 @@ export function AssignmentsGradingPanel({
   const [descriptionEn, setDescriptionEn] = useState("");
   const [showBilingualFields, setShowBilingualFields] = useState(false);
   const autoFilledAiTopicRef = useRef("");
-  const [dueDate, setDueDate] = useState(() => defaultDueDateString(3));
+  const [dueDateTime, setDueDateTime] = useState(() => defaultDueDateTimeInput(3));
   const [publishAtInput, setPublishAtInput] = useState("");
   const [timeLimitMinutesInput, setTimeLimitMinutesInput] = useState<string>("");
   const [targetClassIds, setTargetClassIds] = useState<string[]>([]);
+  const [classStudents, setClassStudents] = useState<ClassStudentSummary[]>([]);
+  const [studyGroups, setStudyGroups] = useState<ClassStudyGroup[]>([]);
+  const [studyGroupsDrawerOpen, setStudyGroupsDrawerOpen] = useState(false);
+  const [targetMode, setTargetMode] = useState<"all" | "groups" | "students">("all");
+  const [selectedTargetGroupIds, setSelectedTargetGroupIds] = useState<string[]>([]);
+  const [selectedTargetStudentIds, setSelectedTargetStudentIds] = useState<string[]>([]);
+  const [lockedTargetStudent, setLockedTargetStudent] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [pendingLayerFilter, setPendingLayerFilter] = useState<
+    "foundation" | "standard" | "challenge" | null
+  >(null);
+  const [layerAutoMatchBanner, setLayerAutoMatchBanner] = useState<string | null>(null);
+  const [latePolicy, setLatePolicy] = useState<AssignmentLatePolicy>("allow");
+  const [lateWindowMinutes, setLateWindowMinutes] = useState<number>(60);
+  const [lateDeductPercent, setLateDeductPercent] = useState<number>(10);
+  const [autoRemindBeforeMinutes, setAutoRemindBeforeMinutes] = useState<string>("");
   const [maxScore, setMaxScore] = useState(100);
   const [attachmentKey, setAttachmentKey] = useState<string>("");
   const [questions, setQuestions] = useState<AssignmentQuestion[]>([]);
@@ -320,7 +343,7 @@ export function AssignmentsGradingPanel({
       titleEn,
       descriptionZh,
       descriptionEn,
-      dueDate,
+      dueDateTime,
       publishAtInput,
       targetClassIds,
       maxScore,
@@ -334,7 +357,7 @@ export function AssignmentsGradingPanel({
       setTitleEn(snap.titleEn);
       setDescriptionZh(snap.descriptionZh);
       setDescriptionEn(snap.descriptionEn);
-      setDueDate(snap.dueDate);
+      setDueDateTime(snap.dueDateTime);
       setPublishAtInput(snap.publishAtInput);
       setTargetClassIds(snap.targetClassIds);
       setMaxScore(snap.maxScore);
@@ -365,10 +388,14 @@ export function AssignmentsGradingPanel({
         setShowBilingualFields(true);
       }
       if (typeof values.dueAt === "string" && values.dueAt.trim()) {
-        setDueDate(values.dueAt.trim().slice(0, 10));
+        setDueDateTime(
+          isoUtcToLocalDateTimeInput(values.dueAt.trim()) || defaultDueDateTimeInput(3),
+        );
       }
       if (typeof values.publishAt === "string" && values.publishAt.trim()) {
-        setPublishAtInput(values.publishAt.trim().slice(0, 16));
+        setPublishAtInput(
+          isoUtcToLocalDateTimeInput(values.publishAt.trim()) || values.publishAt.trim().slice(0, 16),
+        );
       }
       if (
         values.assignmentType === "homework" ||
@@ -474,9 +501,20 @@ export function AssignmentsGradingPanel({
     setDescriptionEn("");
     setShowBilingualFields(false);
     autoFilledAiTopicRef.current = "";
-    setDueDate(defaultDueDateString(3));
+    setDueDateTime(defaultDueDateTimeInput(3));
     setPublishAtInput("");
+    setTimeLimitMinutesInput("");
     setTargetClassIds([]);
+    setTargetMode("all");
+    setSelectedTargetGroupIds([]);
+    setSelectedTargetStudentIds([]);
+    setLockedTargetStudent(null);
+    setPendingLayerFilter(null);
+    setLayerAutoMatchBanner(null);
+    setLatePolicy("allow");
+    setLateWindowMinutes(60);
+    setLateDeductPercent(10);
+    setAutoRemindBeforeMinutes("");
     setMaxScore(100);
     setAttachmentKey("");
     setQuestions([]);
@@ -545,6 +583,12 @@ export function AssignmentsGradingPanel({
         }
       }
       resetForm();
+      if (
+        lessonPlanDraft.targetClassId &&
+        classes.some((c) => c.id === lessonPlanDraft.targetClassId)
+      ) {
+        setSelectedClassId(lessonPlanDraft.targetClassId);
+      }
       setTitleZh(lessonPlanDraft.titleZh);
       setTitleEn(lessonPlanDraft.titleEn || lessonPlanDraft.titleZh);
       setDescriptionZh(lessonPlanDraft.descriptionZh || "");
@@ -557,6 +601,30 @@ export function AssignmentsGradingPanel({
         setQuestions(lessonPlanDraft.questions);
         const totalPts = lessonPlanDraft.questions.reduce((s, q) => s + (q.points || 0), 0);
         if (totalPts > 0) setMaxScore(totalPts);
+      }
+      if (lessonPlanDraft.targetStudentIds && lessonPlanDraft.targetStudentIds.length > 0) {
+        setTargetMode("students");
+        setSelectedTargetStudentIds([...lessonPlanDraft.targetStudentIds]);
+        setLockedTargetStudent(lessonPlanDraft.lockedTargetStudent ?? null);
+      } else if (lessonPlanDraft.layerFilter && lessonPlanDraft.layerFilter !== "all") {
+        const matched = matchStudyGroupsForLayer(studyGroups, lessonPlanDraft.layerFilter);
+        if (matched.length > 0) {
+          setTargetMode("groups");
+          setSelectedTargetGroupIds(matched);
+          const tierLabel =
+            lessonPlanDraft.layerFilter === "foundation"
+              ? t.assignmentPolicy.tierFoundation
+              : lessonPlanDraft.layerFilter === "standard"
+                ? t.assignmentPolicy.tierStandard
+                : t.assignmentPolicy.tierChallenge;
+          setLayerAutoMatchBanner(
+            t.assignmentPolicy.targetingLayerAutoMatched
+              .replace("{tier}", tierLabel)
+              .replace("{count}", String(matched.length)),
+          );
+        } else {
+          setPendingLayerFilter(lessonPlanDraft.layerFilter);
+        }
       }
       setDrawerOpen(true);
       onConsumeLessonPlanDraft?.();
@@ -709,12 +777,45 @@ export function AssignmentsGradingPanel({
   );
 
   useEffect(() => {
-    if (!selectedClassId) return;
+    if (!selectedClassId) {
+      setClassStudents([]);
+      setStudyGroups([]);
+      return;
+    }
     const controller = new AbortController();
     void loadAssignments(selectedClassId, controller.signal);
+    Promise.all([
+      listClassStudents(selectedClassId).catch(() => ({ students: [] })),
+      listClassStudyGroups(selectedClassId, controller.signal).catch(() => ({ studyGroups: [] })),
+    ]).then(([stuRes, grpRes]) => {
+      if (controller.signal.aborted) return;
+      setClassStudents(stuRes.students || []);
+      setStudyGroups(grpRes.studyGroups || []);
+    });
     setActionError(null);
     return () => controller.abort();
   }, [selectedClassId, loadAssignments]);
+
+  useEffect(() => {
+    if (!pendingLayerFilter || studyGroups.length === 0) return;
+    const matched = matchStudyGroupsForLayer(studyGroups, pendingLayerFilter);
+    if (matched.length > 0) {
+      setTargetMode("groups");
+      setSelectedTargetGroupIds(matched);
+      const tierLabel =
+        pendingLayerFilter === "foundation"
+          ? t.assignmentPolicy.tierFoundation
+          : pendingLayerFilter === "standard"
+            ? t.assignmentPolicy.tierStandard
+            : t.assignmentPolicy.tierChallenge;
+      setLayerAutoMatchBanner(
+        t.assignmentPolicy.targetingLayerAutoMatched
+          .replace("{tier}", tierLabel)
+          .replace("{count}", String(matched.length)),
+      );
+    }
+    setPendingLayerFilter(null);
+  }, [pendingLayerFilter, studyGroups, t.assignmentPolicy]);
 
   function startEditAssignment(asg: AssignmentItem) {
     setEditingId(asg.id);
@@ -725,9 +826,35 @@ export function AssignmentsGradingPanel({
     setDescriptionEn(asg.descriptionEn ?? "");
     setShowBilingualFields(false);
     autoFilledAiTopicRef.current = "";
-    setDueDate(asg.dueAt.slice(0, 10));
-    setPublishAtInput(asg.publishAt ? asg.publishAt.slice(0, 16) : "");
+    setDueDateTime(isoUtcToLocalDateTimeInput(asg.dueAt) || defaultDueDateTimeInput(3));
+    setPublishAtInput(isoUtcToLocalDateTimeInput(asg.publishAt));
     setTargetClassIds([]);
+    const grpIds = asg.targetGroupIds ?? [];
+    const stuIds = asg.targetStudentIds ?? [];
+    if (grpIds.length > 0) {
+      setTargetMode("groups");
+      setSelectedTargetGroupIds(grpIds);
+      setSelectedTargetStudentIds([]);
+    } else if (stuIds.length > 0) {
+      setTargetMode("students");
+      setSelectedTargetGroupIds([]);
+      setSelectedTargetStudentIds(stuIds);
+    } else {
+      setTargetMode("all");
+      setSelectedTargetGroupIds([]);
+      setSelectedTargetStudentIds([]);
+    }
+    setLockedTargetStudent(null);
+    setPendingLayerFilter(null);
+    setLayerAutoMatchBanner(null);
+    setLatePolicy(asg.latePolicy ?? "allow");
+    setLateWindowMinutes(asg.lateWindowMinutes && asg.lateWindowMinutes > 0 ? asg.lateWindowMinutes : 60);
+    setLateDeductPercent(asg.lateDeductPercent && asg.lateDeductPercent > 0 ? asg.lateDeductPercent : 10);
+    setAutoRemindBeforeMinutes(
+      asg.autoRemindBeforeMinutes && asg.autoRemindBeforeMinutes > 0
+        ? String(asg.autoRemindBeforeMinutes)
+        : "",
+    );
     setMaxScore(asg.maxScore);
     setAttachmentKey(asg.attachmentKey ?? "");
     setQuestions(asg.questions ?? []);
@@ -802,15 +929,22 @@ export function AssignmentsGradingPanel({
         .map((s) => s.trim())
         .filter(Boolean);
       const publishAtIso = publishAtInput.trim()
-        ? new Date(publishAtInput.trim()).toISOString()
+        ? localDateTimeInputToIsoUtc(publishAtInput)
         : null;
+      const dueAtIso = localDateTimeInputToIsoUtc(dueDateTime);
       const parsedTimeLimit =
         timeLimitMinutesInput.trim() && Number(timeLimitMinutesInput) > 0
           ? Math.round(Number(timeLimitMinutesInput))
           : null;
+      const parsedAutoRemind =
+        autoRemindBeforeMinutes.trim() && Number(autoRemindBeforeMinutes) > 0
+          ? Math.round(Number(autoRemindBeforeMinutes))
+          : null;
+      const resolvedTargetGroupIds = targetMode === "groups" ? selectedTargetGroupIds : [];
+      const resolvedTargetStudentIds = targetMode === "students" ? selectedTargetStudentIds : [];
       const commonPayload = {
         assignmentType,
-        dueAt: `${dueDate}T12:00:00Z`,
+        dueAt: dueAtIso,
         publishAt: publishAtIso,
         timeLimitMinutes: parsedTimeLimit,
         maxScore,
@@ -821,6 +955,13 @@ export function AssignmentsGradingPanel({
         knowledgePoints: parsedKnowledgePoints,
         questions,
         rubric,
+        targetGroupIds: resolvedTargetGroupIds,
+        targetStudentIds: resolvedTargetStudentIds,
+        latePolicy,
+        lateWindowMinutes: latePolicy === "window" ? Math.max(1, Math.round(lateWindowMinutes)) : 0,
+        lateDeductPercent:
+          latePolicy === "deduct" ? Math.max(1, Math.min(100, Math.round(lateDeductPercent))) : 0,
+        autoRemindBeforeMinutes: parsedAutoRemind,
       };
       if (editingId) {
         const updatePayload = {
@@ -834,7 +975,8 @@ export function AssignmentsGradingPanel({
         };
         await updateAssignment(editingId, updatePayload);
       } else {
-        const extraClassIds = targetClassIds.filter((cid) => cid !== selectedClassId);
+        const extraClassIds =
+          targetMode === "all" ? targetClassIds.filter((cid) => cid !== selectedClassId) : [];
         await createClassAssignment(selectedClassId, {
           ...commonPayload,
           titleZh: trimmedZh || undefined,
@@ -917,15 +1059,12 @@ export function AssignmentsGradingPanel({
     setGradeNotice(null);
     try {
       const res = await remindMissingSubmissions(activeAssignment.id);
-      if (res.remindedStudents === 0 && res.alreadyRemindedCount === 0) {
-        setGradeNotice(t.loop7.remindMissingNone);
-      } else {
-        setGradeNotice(
-          t.loop7.remindMissingSuccess
-            .replace("{reminded}", String(res.remindedStudents))
-            .replace("{skipped}", String(res.alreadyRemindedCount)),
-        );
-      }
+      setGradeNotice(
+        formatRemindMissingSummary(res, {
+          none: t.loop7.remindMissingNone,
+          dualSuccess: t.assignmentPolicy.remindMissingDualSuccess,
+        }),
+      );
     } catch (err) {
       setActionError(getLocalizedErrorMessage(err, t));
     } finally {
@@ -1203,7 +1342,7 @@ export function AssignmentsGradingPanel({
       if (subFilter === "missing" && !isUnsubmittedSubmission(sub)) return false;
       if (subFilter === "returned" && sub.status !== "returned") return false;
       if (subFilter === "graded" && sub.status !== "graded") return false;
-      if (subFilter === "late" && sub.status !== "late") return false;
+      if (subFilter === "late" && sub.status !== "late" && !sub.isLate) return false;
       if (!q) return true;
       return (
         sub.studentName.toLowerCase().includes(q) ||
@@ -1550,7 +1689,7 @@ export function AssignmentsGradingPanel({
   );
 
   const lateCount = useMemo(
-    () => submissions.filter((s) => s.status === "late").length,
+    () => submissions.filter((s) => s.status === "late" || Boolean(s.isLate)).length,
     [submissions],
   );
 
@@ -1680,17 +1819,32 @@ export function AssignmentsGradingPanel({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            resetForm();
-            setDrawerOpen(true);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>{t.teacher.asgNewDrawerBtn}</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {selectedClassId && (
+            <button
+              type="button"
+              onClick={() => setStudyGroupsDrawerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/50 hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              <Users className="h-3.5 w-3.5" />
+              <span>
+                {t.assignmentPolicy.manageStudyGroupsBtn}
+                {studyGroups.length > 0 ? ` (${studyGroups.length})` : ""}
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              resetForm();
+              setDrawerOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-2xs transition hover:bg-[var(--role-primary-hover)]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>{t.teacher.asgNewDrawerBtn}</span>
+          </button>
+        </div>
       </div>
 
       {loadError && (
@@ -1756,6 +1910,15 @@ export function AssignmentsGradingPanel({
                           <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
                             <Clock className="h-2.5 w-2.5" />
                             {t.loop7.scheduledBadge}
+                          </span>
+                        )}
+                        {asg.targetStudentIds && asg.targetStudentIds.length > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                            <Users className="h-2.5 w-2.5" />
+                            {t.assignmentPolicy.targetingBadge.replace(
+                              "{count}",
+                              String(asg.targetStudentIds.length),
+                            )}
                           </span>
                         )}
                       </div>
@@ -2263,23 +2426,30 @@ export function AssignmentsGradingPanel({
                         <span className="truncate text-xs font-semibold text-slate-900">
                           {pick(sub.studentName, sub.studentNameEn)}
                         </span>
-                        {sub.status === "graded" && sub.score !== null ? (
-                          <span className="shrink-0 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
-                            {sub.score}/{activeAssignment.maxScore}
-                          </span>
-                        ) : sub.status === "late" ? (
-                          <span className="shrink-0 rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                            {t.common.submissionLate}
-                          </span>
-                        ) : isPendingVirtual ? (
-                          <span className="shrink-0 rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-                            {t.common.submissionPending}
-                          </span>
-                        ) : (
-                          <span className="shrink-0 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                            {t.common.submissionSubmitted}
-                          </span>
-                        )}
+                        <div className="flex shrink-0 items-center gap-1">
+                          {(sub.isLate || sub.status === "late") && sub.status === "graded" && (
+                            <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              {t.assignmentPolicy.lateBadge}
+                            </span>
+                          )}
+                          {sub.status === "graded" && sub.score !== null ? (
+                            <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[11px] font-bold text-emerald-700 tabular-nums">
+                              {sub.score}/{activeAssignment.maxScore}
+                            </span>
+                          ) : sub.status === "late" ? (
+                            <span className="rounded-md bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                              {t.common.submissionLate}
+                            </span>
+                          ) : isPendingVirtual ? (
+                            <span className="rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                              {t.common.submissionPending}
+                            </span>
+                          ) : (
+                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                              {t.common.submissionSubmitted}
+                            </span>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-1 flex items-center justify-between gap-2 text-[10px] text-slate-400">
                         <span className="truncate">
@@ -2327,9 +2497,17 @@ export function AssignmentsGradingPanel({
                           <h4 className="text-base font-bold text-slate-900">
                             {pick(sub.studentName, sub.studentNameEn)}
                           </h4>
-                          {sub.status === "late" && (
+                          {(sub.status === "late" || sub.isLate) && (
                             <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700">
-                              {t.common.submissionLate}
+                              {t.assignmentPolicy.lateBadge}
+                            </span>
+                          )}
+                          {sub.latePenaltyApplied !== undefined && sub.latePenaltyApplied > 0 && (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 tabular-nums">
+                              {t.assignmentPolicy.latePenaltyBadge.replace(
+                                "{percent}",
+                                String(sub.latePenaltyApplied),
+                              )}
                             </span>
                           )}
                           {sub.status === "graded" && (
@@ -3255,11 +3433,32 @@ export function AssignmentsGradingPanel({
                       {t.teacher.asgDueDateLabel}
                     </label>
                     <input
-                      type="date"
-                      value={dueDate}
-                      onChange={(e) => setDueDate(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                      type="datetime-local"
+                      value={dueDateTime}
+                      onChange={(e) => setDueDateTime(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      <span className="text-[10px] text-slate-400">
+                        {t.assignmentPolicy.deadlinePresetsLabel}:
+                      </span>
+                      {(
+                        [
+                          ["tonight2130", t.assignmentPolicy.presetTonight2130],
+                          ["tomorrow2000", t.assignmentPolicy.presetTomorrow2000],
+                          ["weekend2000", t.assignmentPolicy.presetWeekend2000],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setDueDateTime(getDeadlinePresetValue(key))}
+                          className="rounded-md border border-slate-200 bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-slate-600 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600">
@@ -3269,7 +3468,7 @@ export function AssignmentsGradingPanel({
                       type="datetime-local"
                       value={publishAtInput}
                       onChange={(e) => setPublishAtInput(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
                     <p className="mt-0.5 text-[10px] text-slate-400">{t.loop7.publishAtHint}</p>
                   </div>
@@ -3284,8 +3483,224 @@ export function AssignmentsGradingPanel({
                       placeholder={locale === "en" ? "Optional" : "留空表示不限时"}
                       value={timeLimitMinutesInput}
                       onChange={(e) => setTimeLimitMinutesInput(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
+                  </div>
+                </div>
+
+                {/* Audience Targeting (Whole Class / Study Groups / Specific Students) */}
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-700">
+                      {t.assignmentPolicy.targetingLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setStudyGroupsDrawerOpen(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <Users className="h-3 w-3" />
+                      <span>{t.assignmentPolicy.manageStudyGroupsBtn}</span>
+                    </button>
+                  </div>
+
+                  {lockedTargetStudent ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">
+                      <span className="font-medium">
+                        {t.assignmentPolicy.targetingLockedBanner.replace(
+                          "{name}",
+                          lockedTargetStudent.name,
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLockedTargetStudent(null)}
+                        className="rounded-md border border-sky-300 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      >
+                        {t.assignmentPolicy.targetingUnlockBtn}
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ["all", t.assignmentPolicy.targetingAll],
+                            ["groups", t.assignmentPolicy.targetingGroups],
+                            ["students", t.assignmentPolicy.targetingStudents],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              setTargetMode(mode);
+                              setLayerAutoMatchBanner(null);
+                            }}
+                            className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                              targetMode === mode
+                                ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                : "border-slate-200 bg-[var(--surface-card)] text-slate-600 hover:bg-slate-100"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {layerAutoMatchBanner && (
+                        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800">
+                          {layerAutoMatchBanner}
+                        </div>
+                      )}
+
+                      {targetMode === "groups" && (
+                        <div className="space-y-1.5">
+                          {studyGroups.length === 0 ? (
+                            <p className="text-[11px] text-slate-500">
+                              {t.assignmentPolicy.targetingNoGroupsHint}
+                            </p>
+                          ) : (
+                            <div className="flex flex-wrap gap-1.5">
+                              {studyGroups.map((grp) => {
+                                const checked = selectedTargetGroupIds.includes(grp.id);
+                                return (
+                                  <button
+                                    key={grp.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedTargetGroupIds((prev) =>
+                                        prev.includes(grp.id)
+                                          ? prev.filter((id) => id !== grp.id)
+                                          : [...prev, grp.id],
+                                      )
+                                    }
+                                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                                      checked
+                                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                        : "border-slate-200 bg-[var(--surface-card)] text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    <span>{grp.name}</span>
+                                    <span className="text-[10px] opacity-75 tabular-nums">
+                                      ({grp.studentIds.length})
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {targetMode === "students" && (
+                        <div className="space-y-1.5">
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {t.assignmentPolicy.targetingSelectedCount.replace(
+                              "{count}",
+                              String(selectedTargetStudentIds.length),
+                            )}
+                          </div>
+                          <div className="flex max-h-36 flex-wrap gap-1.5 overflow-y-auto rounded-lg border border-slate-200 bg-[var(--surface-card)] p-2">
+                            {classStudents.length === 0 ? (
+                              <span className="text-[11px] text-slate-400">
+                                {t.assignmentPolicy.groupEmptyMembers}
+                              </span>
+                            ) : (
+                              classStudents.map((stu) => {
+                                const checked = selectedTargetStudentIds.includes(stu.studentId);
+                                return (
+                                  <button
+                                    key={stu.studentId}
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedTargetStudentIds((prev) =>
+                                        prev.includes(stu.studentId)
+                                          ? prev.filter((id) => id !== stu.studentId)
+                                          : [...prev, stu.studentId],
+                                      )
+                                    }
+                                    className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                                      checked
+                                        ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {pick(stu.displayName, stu.displayNameEn)}
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Late Submission Policy & Auto-Remind Before Deadline */}
+                <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2">
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      {t.assignmentPolicy.latePolicyLabel}
+                    </label>
+                    <select
+                      value={latePolicy}
+                      onChange={(e) => setLatePolicy(e.target.value as AssignmentLatePolicy)}
+                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <option value="allow">{t.assignmentPolicy.latePolicyAllow}</option>
+                      <option value="block">{t.assignmentPolicy.latePolicyBlock}</option>
+                      <option value="window">{t.assignmentPolicy.latePolicyWindow}</option>
+                      <option value="deduct">{t.assignmentPolicy.latePolicyDeduct}</option>
+                    </select>
+                    {latePolicy === "window" && (
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                          {t.assignmentPolicy.lateWindowMinutesLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={43200}
+                          value={lateWindowMinutes}
+                          onChange={(e) => setLateWindowMinutes(Number(e.target.value) || 60)}
+                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        />
+                      </div>
+                    )}
+                    {latePolicy === "deduct" && (
+                      <div>
+                        <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                          {t.assignmentPolicy.lateDeductPercentLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          value={lateDeductPercent}
+                          onChange={(e) => setLateDeductPercent(Number(e.target.value) || 10)}
+                          className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      {t.assignmentPolicy.autoRemindLabel}
+                    </label>
+                    <select
+                      value={autoRemindBeforeMinutes}
+                      onChange={(e) => setAutoRemindBeforeMinutes(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-[var(--surface-card)] px-3 py-2 text-xs font-medium focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <option value="">{t.assignmentPolicy.autoRemindOff}</option>
+                      <option value="60">{t.assignmentPolicy.autoRemind1h}</option>
+                      <option value="120">{t.assignmentPolicy.autoRemind2h}</option>
+                      <option value="360">{t.assignmentPolicy.autoRemind6h}</option>
+                      <option value="1440">{t.assignmentPolicy.autoRemind24h}</option>
+                    </select>
                   </div>
                 </div>
 
@@ -3307,7 +3722,7 @@ export function AssignmentsGradingPanel({
                   </select>
                 </div>
 
-                {!editingId && classes.length > 1 && (
+                {!editingId && targetMode === "all" && classes.length > 1 && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                     <p className="text-xs font-semibold text-slate-700">
                       {t.loop7.multiClassLabel}
@@ -4046,6 +4461,16 @@ export function AssignmentsGradingPanel({
         templates={commentTemplates}
         onClose={() => setCommentBankOpen(false)}
         onTemplatesChange={setCommentTemplates}
+      />
+
+      <StudyGroupsDrawer
+        open={studyGroupsDrawerOpen}
+        classId={selectedClassId}
+        className={selectedClass ? pick(selectedClass.className, selectedClass.classNameEn) : ""}
+        students={classStudents}
+        groups={studyGroups}
+        onClose={() => setStudyGroupsDrawerOpen(false)}
+        onGroupsChange={setStudyGroups}
       />
     </div>
   );

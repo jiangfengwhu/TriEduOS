@@ -168,27 +168,34 @@ func (r *AssignmentRepository) GetLessonPlanByID(ctx context.Context, id string)
 // ==================== Assignments & Submissions ====================
 
 type AssignmentRecord struct {
-	ID               string
-	CourseID         string
-	ClassID          string
-	TeacherUserID    string
-	TitleZh          string
-	TitleEn          string
-	DescriptionZh    string
-	DescriptionEn    string
-	AttachmentKey    *string
-	DueAt            time.Time
-	PublishAt        *time.Time
-	MaxScore         int
-	Status           string
-	AssignmentType   string
-	QuestionsJSON    string
-	RubricJSON       string
-	TextbookID       *string
-	ChapterID        *string
-	KnowledgePtsJSON string
-	TimeLimitMinutes *int
-	CreatedAt        time.Time
+	ID                      string
+	CourseID                string
+	ClassID                 string
+	TeacherUserID           string
+	TitleZh                 string
+	TitleEn                 string
+	DescriptionZh           string
+	DescriptionEn           string
+	AttachmentKey           *string
+	DueAt                   time.Time
+	PublishAt               *time.Time
+	MaxScore                int
+	Status                  string
+	AssignmentType          string
+	QuestionsJSON           string
+	RubricJSON              string
+	TextbookID              *string
+	ChapterID               *string
+	KnowledgePtsJSON        string
+	TimeLimitMinutes        *int
+	TargetStudentIDsJSON    string
+	TargetGroupIDsJSON      string
+	LatePolicy              string
+	LateWindowMinutes       int
+	LateDeductPercent       int
+	AutoRemindBeforeMinutes *int
+	AutoRemindedAt          *time.Time
+	CreatedAt               time.Time
 }
 
 func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string) (*AssignmentRecord, error) {
@@ -201,14 +208,20 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		`SELECT id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
 		        attachment_key, due_at, publish_at, max_score, status, assignment_type,
 		        questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-		        time_limit_minutes, created_at
+		        time_limit_minutes,
+		        target_student_ids_json, target_group_ids_json, late_policy,
+		        late_window_minutes, late_deduct_percent, auto_remind_before_minutes, auto_reminded_at,
+		        created_at
 		 FROM assignments WHERE id = $1 LIMIT 1`,
 		id,
 	).Scan(
 		&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
 		&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 		&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
-		&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+		&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
+		&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
+		&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+		&a.CreatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -229,17 +242,20 @@ func (r *AssignmentRepository) EnsureCourseForClass(ctx context.Context, classID
 	if err == nil && courseID != "" {
 		return courseID, nil
 	}
-	var subj string
-	_ = r.pool.QueryRow(ctx, `SELECT subject FROM grades_classes WHERE id = $1 LIMIT 1`, classID).Scan(&subj)
+	var subj, stage string
+	_ = r.pool.QueryRow(ctx, `SELECT subject, stage FROM grades_classes WHERE id = $1 LIMIT 1`, classID).Scan(&subj, &stage)
 	if subj == "" {
 		subj = "综合课程"
+	}
+	if stage != "elementary" && stage != "middle" && stage != "high" {
+		stage = "middle"
 	}
 	courseID = auth.NewID("crs", 10)
 	_, err = r.pool.Exec(
 		ctx,
-		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, description, created_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, $6, '', NOW())`,
-		courseID, schoolID, classID, teacherID, "AUTO-"+courseID[4:8], subj,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage, created_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $6, $7, NOW())`,
+		courseID, schoolID, classID, teacherID, "AUTO-"+courseID[4:8], subj, stage,
 	)
 	if err != nil {
 		return "", apierror.Internal("Failed to ensure default course for class")

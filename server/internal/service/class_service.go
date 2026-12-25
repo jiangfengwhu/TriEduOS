@@ -581,3 +581,143 @@ func parseISO8601(raw string) (time.Time, error) {
 	}
 	return time.Parse(time.RFC3339, raw)
 }
+
+// ==================== Class Study Groups ====================
+
+type StudyGroupInput struct {
+	Name        string   `json:"name"`
+	Tier        string   `json:"tier"`
+	Description string   `json:"description"`
+	StudentIDs  []string `json:"studentIds"`
+}
+
+func normalizeStudyGroupTier(raw string) (string, bool) {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	if t == "" {
+		return "custom", true
+	}
+	switch t {
+	case "foundation", "standard", "challenge", "custom":
+		return t, true
+	default:
+		return "", false
+	}
+}
+
+func dedupeTrimmedIDs(ids []string) []string {
+	out := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func (s *ClassService) ListClassStudyGroups(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassStudyGroup, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	return s.classRepo.ListClassStudyGroups(ctx, user.SchoolID, classID)
+}
+
+func (s *ClassService) CreateClassStudyGroup(ctx context.Context, user *auth.AuthUser, classID string, input StudyGroupInput) (*repository.ClassStudyGroup, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	name := strings.TrimSpace(input.Name)
+	if name == "" || len([]rune(name)) > 60 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Study group name must be between 1 and 60 characters")
+	}
+	tier, ok := normalizeStudyGroupTier(input.Tier)
+	if !ok {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Invalid study group tier; must be foundation, standard, challenge, or custom")
+	}
+	desc := strings.TrimSpace(input.Description)
+	studentIDs := dedupeTrimmedIDs(input.StudentIDs)
+	if len(studentIDs) > 0 {
+		invalid, err := s.classRepo.FindInvalidClassStudentIDs(ctx, classID, studentIDs)
+		if err != nil {
+			return nil, apierror.Internal("Failed to validate study group members")
+		}
+		if len(invalid) > 0 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Some students are not enrolled in this class")
+		}
+	}
+	group, err := s.classRepo.CreateClassStudyGroup(ctx, user.SchoolID, classID, name, tier, desc, studentIDs, user.ID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to create study group")
+	}
+	return group, nil
+}
+
+func (s *ClassService) UpdateClassStudyGroup(ctx context.Context, user *auth.AuthUser, classID, groupID string, input StudyGroupInput) (*repository.ClassStudyGroup, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	existing, err := s.classRepo.GetClassStudyGroupByID(ctx, user.SchoolID, classID, groupID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load study group")
+	}
+	if existing == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Study group not found")
+	}
+	name := existing.Name
+	if strings.TrimSpace(input.Name) != "" {
+		name = strings.TrimSpace(input.Name)
+		if len([]rune(name)) > 60 {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Study group name must be at most 60 characters")
+		}
+	}
+	tier := existing.Tier
+	if strings.TrimSpace(input.Tier) != "" {
+		var ok bool
+		tier, ok = normalizeStudyGroupTier(input.Tier)
+		if !ok {
+			return nil, apierror.BadRequest("VALIDATION_ERROR", "Invalid study group tier; must be foundation, standard, challenge, or custom")
+		}
+	}
+	desc := strings.TrimSpace(input.Description)
+	studentIDs := existing.StudentIDs
+	if input.StudentIDs != nil {
+		studentIDs = dedupeTrimmedIDs(input.StudentIDs)
+		if len(studentIDs) > 0 {
+			invalid, err := s.classRepo.FindInvalidClassStudentIDs(ctx, classID, studentIDs)
+			if err != nil {
+				return nil, apierror.Internal("Failed to validate study group members")
+			}
+			if len(invalid) > 0 {
+				return nil, apierror.BadRequest("VALIDATION_ERROR", "Some students are not enrolled in this class")
+			}
+		}
+	}
+	updated, err := s.classRepo.UpdateClassStudyGroup(ctx, user.SchoolID, classID, groupID, name, tier, desc, studentIDs)
+	if err != nil {
+		return nil, apierror.Internal("Failed to update study group")
+	}
+	if updated == nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Study group not found")
+	}
+	return updated, nil
+}
+
+func (s *ClassService) DeleteClassStudyGroup(ctx context.Context, user *auth.AuthUser, classID, groupID string) error {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return err
+	}
+	deleted, err := s.classRepo.DeleteClassStudyGroup(ctx, user.SchoolID, classID, groupID)
+	if err != nil {
+		return apierror.Internal("Failed to delete study group")
+	}
+	if !deleted {
+		return apierror.NotFound("NOT_FOUND", "Study group not found")
+	}
+	return nil
+}
+

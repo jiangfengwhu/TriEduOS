@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,7 @@ type AssignmentService struct {
 	store     storage.Store
 	auditSvc  *AuditService
 	hubHooks  *studentHubHooks
+	bgWg      sync.WaitGroup
 }
 
 func (s *AssignmentService) SetAuditService(auditSvc *AuditService) {
@@ -389,31 +391,44 @@ func (s *AssignmentService) formatAssignmentForUser(
 	}
 	now := time.Now().UTC()
 	isScheduled := a.PublishAt != nil && a.PublishAt.After(now)
+	targetStudentIDs := parseTargetIDsJSON(a.TargetStudentIDsJSON)
+	targetGroupIDs := parseTargetIDsJSON(a.TargetGroupIDsJSON)
+	latePolicy := strings.TrimSpace(a.LatePolicy)
+	if latePolicy == "" {
+		latePolicy = "allow"
+	}
 
 	return map[string]any{
-		"id":               a.ID,
-		"courseId":         a.CourseID,
-		"classId":          a.ClassID,
-		"teacherUserId":    a.TeacherUserID,
-		"titleZh":          a.TitleZh,
-		"titleEn":          a.TitleEn,
-		"descriptionZh":    a.DescriptionZh,
-		"descriptionEn":    a.DescriptionEn,
-		"attachmentKey":    a.AttachmentKey,
-		"dueAt":            repository.FormatISO(a.DueAt),
-		"publishAt":        repository.FormatISOPtr(a.PublishAt),
-		"isScheduled":      isScheduled,
-		"maxScore":         a.MaxScore,
-		"status":           a.Status,
-		"assignmentType":   a.AssignmentType,
-		"questions":        questions,
-		"rubric":           rubric,
-		"textbookId":       a.TextbookID,
-		"chapterId":        a.ChapterID,
-		"knowledgePoints":  kps,
-		"timeLimitMinutes": a.TimeLimitMinutes,
-		"serverNow":        repository.FormatISO(now),
-		"createdAt":        repository.FormatISO(a.CreatedAt),
+		"id":                      a.ID,
+		"courseId":                a.CourseID,
+		"classId":                 a.ClassID,
+		"teacherUserId":           a.TeacherUserID,
+		"titleZh":                 a.TitleZh,
+		"titleEn":                 a.TitleEn,
+		"descriptionZh":           a.DescriptionZh,
+		"descriptionEn":           a.DescriptionEn,
+		"attachmentKey":           a.AttachmentKey,
+		"dueAt":                   repository.FormatISO(a.DueAt),
+		"publishAt":               repository.FormatISOPtr(a.PublishAt),
+		"isScheduled":             isScheduled,
+		"maxScore":                a.MaxScore,
+		"status":                  a.Status,
+		"assignmentType":          a.AssignmentType,
+		"questions":               questions,
+		"rubric":                  rubric,
+		"textbookId":              a.TextbookID,
+		"chapterId":               a.ChapterID,
+		"knowledgePoints":         kps,
+		"timeLimitMinutes":        a.TimeLimitMinutes,
+		"targetStudentIds":        targetStudentIDs,
+		"targetGroupIds":          targetGroupIDs,
+		"latePolicy":              latePolicy,
+		"lateWindowMinutes":       a.LateWindowMinutes,
+		"lateDeductPercent":       a.LateDeductPercent,
+		"autoRemindBeforeMinutes": a.AutoRemindBeforeMinutes,
+		"autoRemindedAt":          repository.FormatISOPtr(a.AutoRemindedAt),
+		"serverNow":               repository.FormatISO(now),
+		"createdAt":               repository.FormatISO(a.CreatedAt),
 	}
 }
 
@@ -432,7 +447,10 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en, a.description_zh, a.description_en,
 			       a.attachment_key, a.due_at, a.publish_at, a.max_score, a.status, a.assignment_type,
 			       a.questions_json, a.rubric_json, a.textbook_id, a.chapter_id, a.knowledge_points_json,
-			       a.time_limit_minutes, a.created_at
+			       a.time_limit_minutes,
+			       a.target_student_ids_json, a.target_group_ids_json, a.late_policy,
+			       a.late_window_minutes, a.late_deduct_percent, a.auto_remind_before_minutes, a.auto_reminded_at,
+			       a.created_at
 			FROM assignments a
 			WHERE a.class_id = $1%s
 			ORDER BY a.due_at DESC, a.created_at DESC
@@ -441,8 +459,12 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		sub_counts AS (
 			SELECT sub.assignment_id, COUNT(*) AS submitted_count
 			FROM submissions sub
-			WHERE sub.assignment_id IN (SELECT id FROM scoped_assignments)
-			  AND sub.status IN ('submitted', 'graded', 'late')
+			JOIN scoped_assignments sa ON sa.id = sub.assignment_id
+			WHERE sub.status IN ('submitted', 'graded', 'late')
+			  AND (
+			    sa.target_student_ids_json = '[]'
+			    OR sa.target_student_ids_json::jsonb ? sub.student_user_id
+			  )
 			GROUP BY sub.assignment_id
 		),
 		enr_counts AS (
@@ -454,7 +476,10 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		SELECT sa.id, sa.course_id, sa.class_id, sa.teacher_user_id, sa.title_zh, sa.title_en, sa.description_zh, sa.description_en,
 		       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status, sa.assignment_type,
 		       sa.questions_json, sa.rubric_json, sa.textbook_id, sa.chapter_id, sa.knowledge_points_json,
-		       sa.time_limit_minutes, sa.created_at,
+		       sa.time_limit_minutes,
+		       sa.target_student_ids_json, sa.target_group_ids_json, sa.late_policy,
+		       sa.late_window_minutes, sa.late_deduct_percent, sa.auto_remind_before_minutes, sa.auto_reminded_at,
+		       sa.created_at,
 		       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
 		       COALESCE(enr_counts.total_students, 0) AS total_students,
 		       sc.name_zh AS course_name_zh,
@@ -494,7 +519,10 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
 			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
-			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
+			&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
+			&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+			&a.CreatedAt,
 			&row.submittedCount, &row.totalStudents,
 			&row.courseNameZh, &row.courseNameEn,
 			&row.textbookTitle, &row.textbookTitleEn,
@@ -504,6 +532,29 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 		}
 	}
 	rows.Close()
+
+	// Enforce targeting isolation for student and parent roles
+	if user.Role == "student" {
+		filtered := make([]classAssignmentListRow, 0, len(records))
+		for _, r := range records {
+			if isAssignmentVisibleToStudent(r.record.TargetStudentIDsJSON, user.ID) {
+				filtered = append(filtered, r)
+			}
+		}
+		records = filtered
+	} else if user.Role == "parent" {
+		childIDs, err := s.listParentLinkedStudentsInClass(ctx, user.ID, classID)
+		if err != nil {
+			return nil, apierror.Internal("Failed to resolve linked students")
+		}
+		filtered := make([]classAssignmentListRow, 0, len(records))
+		for _, r := range records {
+			if isAssignmentVisibleToAnyStudent(r.record.TargetStudentIDsJSON, childIDs) {
+				filtered = append(filtered, r)
+			}
+		}
+		records = filtered
+	}
 
 	// If student, fetch their submission statuses for accurate answerKey stripping
 	subStatusByAsg := make(map[string]string)
@@ -531,8 +582,12 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 	out := make([]map[string]any, 0, len(records))
 	for _, rec := range records {
 		item := s.formatAssignmentForUser(rec.record, user, subStatusByAsg[rec.record.ID])
+		totalStudents := rec.totalStudents
+		if targets := parseTargetIDsJSON(rec.record.TargetStudentIDsJSON); len(targets) > 0 {
+			totalStudents = len(targets)
+		}
 		item["submittedCount"] = rec.submittedCount
-		item["totalStudents"] = rec.totalStudents
+		item["totalStudents"] = totalStudents
 		item["courseNameZh"] = rec.courseNameZh
 		item["courseNameEn"] = rec.courseNameEn
 		item["textbookTitle"] = rec.textbookTitle
@@ -545,24 +600,30 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 }
 
 type CreateAssignmentInput struct {
-	CourseID         string               `json:"courseId"`
-	TitleZh          string               `json:"titleZh"`
-	TitleEn          string               `json:"titleEn"`
-	DescriptionZh    string               `json:"descriptionZh"`
-	DescriptionEn    string               `json:"descriptionEn"`
-	AttachmentKey    *string              `json:"attachmentKey"`
-	DueAt            string               `json:"dueAt"`
-	PublishAt        *string              `json:"publishAt"`
-	MaxScore         int                  `json:"maxScore"`
-	Status           string               `json:"status"`
-	AssignmentType   string               `json:"assignmentType"`
-	Questions        []AssignmentQuestion `json:"questions"`
-	Rubric           []map[string]any     `json:"rubric"`
-	TextbookID       *string              `json:"textbookId"`
-	ChapterID        *string              `json:"chapterId"`
-	KnowledgePoints  []string             `json:"knowledgePoints"`
-	TimeLimitMinutes *int                 `json:"timeLimitMinutes"`
-	TargetClassIDs   []string             `json:"targetClassIds"`
+	CourseID                string               `json:"courseId"`
+	TitleZh                 string               `json:"titleZh"`
+	TitleEn                 string               `json:"titleEn"`
+	DescriptionZh           string               `json:"descriptionZh"`
+	DescriptionEn           string               `json:"descriptionEn"`
+	AttachmentKey           *string              `json:"attachmentKey"`
+	DueAt                   string               `json:"dueAt"`
+	PublishAt               *string              `json:"publishAt"`
+	MaxScore                int                  `json:"maxScore"`
+	Status                  string               `json:"status"`
+	AssignmentType          string               `json:"assignmentType"`
+	Questions               []AssignmentQuestion `json:"questions"`
+	Rubric                  []map[string]any     `json:"rubric"`
+	TextbookID              *string              `json:"textbookId"`
+	ChapterID               *string              `json:"chapterId"`
+	KnowledgePoints         []string             `json:"knowledgePoints"`
+	TimeLimitMinutes        *int                 `json:"timeLimitMinutes"`
+	TargetClassIDs          []string             `json:"targetClassIds"`
+	TargetStudentIDs        []string             `json:"targetStudentIds"`
+	TargetGroupIDs          []string             `json:"targetGroupIds"`
+	LatePolicy              string               `json:"latePolicy"`
+	LateWindowMinutes       int                  `json:"lateWindowMinutes"`
+	LateDeductPercent       int                  `json:"lateDeductPercent"`
+	AutoRemindBeforeMinutes *int                 `json:"autoRemindBeforeMinutes"`
 }
 
 func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *auth.AuthUser, classID string, in CreateAssignmentInput) (map[string]any, []map[string]any, error) {
@@ -593,6 +654,16 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 	if IsValidAssessmentCategory(in.AssignmentType) {
 		asgType = in.AssignmentType
 	}
+	latePolicy, lateWindowMin, lateDeductPct, err := validateAndNormalizeLatePolicy(
+		in.LatePolicy, in.LateWindowMinutes, in.LateDeductPercent,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+	autoRemindMin, err := normalizeAutoRemindBeforeMinutes(in.AutoRemindBeforeMinutes)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	targetIDs := []string{classID}
 	seen := map[string]struct{}{classID: {}}
@@ -611,6 +682,13 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		if err != nil || !owns {
 			return nil, nil, apierror.Forbidden("FORBIDDEN", "You do not manage class "+cid)
 		}
+	}
+
+	primaryTargetStudents, primaryTargetGroups, err := s.resolveAssignmentTargetsForClass(
+		ctx, classID, in.TargetGroupIDs, in.TargetStudentIDs,
+	)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	qsJSON, _ := json.Marshal(in.Questions)
@@ -636,6 +714,23 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 				return nil, nil, err
 			}
 		}
+		var classTargetStudents, classTargetGroups []string
+		if i == 0 {
+			classTargetStudents = primaryTargetStudents
+			classTargetGroups = primaryTargetGroups
+		} else {
+			classTargetStudents = []string{}
+			classTargetGroups = []string{}
+		}
+		tStuJSON, _ := json.Marshal(classTargetStudents)
+		if string(tStuJSON) == "null" {
+			tStuJSON = []byte("[]")
+		}
+		tGrpJSON, _ := json.Marshal(classTargetGroups)
+		if string(tGrpJSON) == "null" {
+			tGrpJSON = []byte("[]")
+		}
+
 		id := auth.NewID("asg", 10)
 		now := time.Now().UTC()
 		_, err := s.repo.Pool().Exec(
@@ -644,12 +739,18 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
 			   attachment_key, due_at, publish_at, max_score, status, assignment_type,
 			   questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-			   time_limit_minutes, created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+			   time_limit_minutes,
+			   target_student_ids_json, target_group_ids_json, late_policy,
+			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
+			   created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
 			in.AttachmentKey, dueAt, publishAt, maxScore, status, asgType,
 			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
-			in.TimeLimitMinutes, now,
+			in.TimeLimitMinutes,
+			string(tStuJSON), string(tGrpJSON), latePolicy,
+			lateWindowMin, lateDeductPct, autoRemindMin,
+			now,
 		)
 		if err != nil {
 			return nil, nil, apierror.Internal("Failed to create assignment")
@@ -660,34 +761,40 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		}
 		createdList = append(createdList, s.formatAssignmentForUser(*rec, user, ""))
 
-		// Notify students when published immediately
+		// Notify target students (or whole class if untargeted) when published immediately
 		if status == "published" && (publishAt == nil || !publishAt.After(now)) {
-			s.notifyClassNewAssignment(ctx, user, cid, id, titleZh)
+			s.notifyClassNewAssignment(ctx, user, cid, id, titleZh, classTargetStudents)
 		}
 	}
 
 	return createdList[0], createdList, nil
 }
 
-func (s *AssignmentService) notifyClassNewAssignment(ctx context.Context, teacher *auth.AuthUser, classID, assignmentID, titleZh string) {
-	rows, err := s.repo.Pool().Query(ctx, `SELECT student_user_id FROM class_enrollments WHERE class_id = $1`, classID)
-	if err != nil {
-		return
-	}
-	defer rows.Close()
-	notifs := make([]repository.NotificationInput, 0)
-	for rows.Next() {
-		var sid string
-		if rows.Scan(&sid) == nil {
-			aid := assignmentID
-			notifs = append(notifs, repository.NotificationInput{
-				SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
-				Category: "assignment", Severity: "info",
-				Title: "新作业发布：" + titleZh, TitleEn: "New Assignment: " + titleZh,
-				Body: "请及时查看并按时提交作业。", BodyEn: "Please review and submit your assignment on time.",
-				TargetView: "assignments", TargetEntityID: &aid,
-			})
+func (s *AssignmentService) notifyClassNewAssignment(ctx context.Context, teacher *auth.AuthUser, classID, assignmentID, titleZh string, targetStudentIDs []string) {
+	recipientIDs := targetStudentIDs
+	if len(recipientIDs) == 0 {
+		rows, err := s.repo.Pool().Query(ctx, `SELECT student_user_id FROM class_enrollments WHERE class_id = $1`, classID)
+		if err != nil {
+			return
 		}
+		defer rows.Close()
+		for rows.Next() {
+			var sid string
+			if rows.Scan(&sid) == nil {
+				recipientIDs = append(recipientIDs, sid)
+			}
+		}
+	}
+	notifs := make([]repository.NotificationInput, 0, len(recipientIDs))
+	for _, sid := range recipientIDs {
+		aid := assignmentID
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
+			Category: "assignment", Severity: "info",
+			Title: "新作业发布：" + titleZh, TitleEn: "New Assignment: " + titleZh,
+			Body: "请及时查看并按时提交作业。", BodyEn: "Please review and submit your assignment on time.",
+			TargetView: "assignments", TargetEntityID: &aid,
+		})
 	}
 	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
 }
@@ -761,6 +868,44 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 	if in.TimeLimitMinutes != nil {
 		timeLimit = in.TimeLimitMinutes
 	}
+	targetStudentsJSON := rec.TargetStudentIDsJSON
+	targetGroupsJSON := rec.TargetGroupIDsJSON
+	if in.TargetStudentIDs != nil || in.TargetGroupIDs != nil {
+		resolvedStudents, normGroups, err := s.resolveAssignmentTargetsForClass(
+			ctx, rec.ClassID, in.TargetGroupIDs, in.TargetStudentIDs,
+		)
+		if err != nil {
+			return nil, err
+		}
+		bStu, _ := json.Marshal(resolvedStudents)
+		bGrp, _ := json.Marshal(normGroups)
+		targetStudentsJSON = string(bStu)
+		targetGroupsJSON = string(bGrp)
+	}
+	latePolicy := rec.LatePolicy
+	lateWindowMin := rec.LateWindowMinutes
+	lateDeductPct := rec.LateDeductPercent
+	if strings.TrimSpace(in.LatePolicy) != "" {
+		lp, lw, ld, err := validateAndNormalizeLatePolicy(in.LatePolicy, in.LateWindowMinutes, in.LateDeductPercent)
+		if err != nil {
+			return nil, err
+		}
+		latePolicy, lateWindowMin, lateDeductPct = lp, lw, ld
+	}
+	autoRemindMin := rec.AutoRemindBeforeMinutes
+	resetAutoReminded := !dueAt.Equal(rec.DueAt)
+	if in.AutoRemindBeforeMinutes != nil {
+		normRemind, err := normalizeAutoRemindBeforeMinutes(in.AutoRemindBeforeMinutes)
+		if err != nil {
+			return nil, err
+		}
+		autoRemindMin = normRemind
+		resetAutoReminded = true
+	}
+	autoRemindedAt := rec.AutoRemindedAt
+	if resetAutoReminded {
+		autoRemindedAt = nil
+	}
 
 	_, err = s.repo.Pool().Exec(
 		ctx,
@@ -768,10 +913,16 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 		   title_zh = $1, title_en = $2, description_zh = $3, description_en = $4,
 		   attachment_key = $5, due_at = $6, publish_at = $7, max_score = $8,
 		   status = $9, assignment_type = $10, questions_json = $11, rubric_json = $12,
-		   knowledge_points_json = $13, time_limit_minutes = $14
-		 WHERE id = $15`,
+		   knowledge_points_json = $13, time_limit_minutes = $14,
+		   target_student_ids_json = $15, target_group_ids_json = $16,
+		   late_policy = $17, late_window_minutes = $18, late_deduct_percent = $19,
+		   auto_remind_before_minutes = $20, auto_reminded_at = $21
+		 WHERE id = $22`,
 		titleZh, titleEn, descZh, descEn, attachKey, dueAt, publishAt, maxScore,
-		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit, assignmentID,
+		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit,
+		targetStudentsJSON, targetGroupsJSON,
+		latePolicy, lateWindowMin, lateDeductPct,
+		autoRemindMin, autoRemindedAt, assignmentID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to update assignment")
@@ -876,12 +1027,15 @@ func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.Auth
 			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
 			   attachment_key, due_at, publish_at, max_score, status, assignment_type,
 			   questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
-			   time_limit_minutes, created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, NOW())`,
+			   time_limit_minutes,
+			   target_student_ids_json, target_group_ids_json, late_policy,
+			   late_window_minutes, late_deduct_percent, auto_remind_before_minutes,
+			   created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, '[]', '[]', $21, $22, $23, $24, NOW())`,
 			newID, courseID, cid, user.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
 			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, "published", rec.AssignmentType,
 			rec.QuestionsJSON, rec.RubricJSON, rec.TextbookID, rec.ChapterID, rec.KnowledgePtsJSON,
-			rec.TimeLimitMinutes,
+			rec.TimeLimitMinutes, rec.LatePolicy, rec.LateWindowMinutes, rec.LateDeductPercent, rec.AutoRemindBeforeMinutes,
 		)
 		if err != nil {
 			return nil, apierror.Internal("Failed to clone assignment")
@@ -918,43 +1072,73 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 	missingSet := make(map[string]struct{})
 	for rows.Next() {
 		var sid string
-		if rows.Scan(&sid) == nil {
+		if rows.Scan(&sid) == nil && isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, sid) {
 			missingSet[sid] = struct{}{}
 		}
 	}
 	rows.Close()
 
-	targets := make([]string, 0)
+	candidates := make([]string, 0, len(missingSet))
 	if len(studentIDs) > 0 {
-		for _, sid := range studentIDs {
+		for _, sid := range dedupeTrimmedIDs(studentIDs) {
 			if _, ok := missingSet[sid]; ok {
-				targets = append(targets, sid)
+				candidates = append(candidates, sid)
 			}
 		}
 	} else {
 		for sid := range missingSet {
-			targets = append(targets, sid)
+			candidates = append(candidates, sid)
 		}
 	}
 
-	notifs := make([]repository.NotificationInput, 0, len(targets))
-	aid := assignmentID
-	for _, sid := range targets {
-		notifs = append(notifs, repository.NotificationInput{
-			SchoolID: user.SchoolID, UserID: sid, Role: "student",
-			Category: "assignment", Severity: "warning",
-			Title:      "作业催交提醒：" + rec.TitleZh,
-			TitleEn:    "Assignment Reminder: " + rec.TitleZh,
-			Body:       "老师提醒您尽快完成并提交作业《" + rec.TitleZh + "》。",
-			BodyEn:     "Your teacher reminds you to complete and submit \"" + rec.TitleZh + "\".",
-			TargetView: "assignments", TargetEntityID: &aid,
-		})
+	// Deduplicate reminders sent to the same student for this assignment within the past 12 hours
+	recentlyReminded := make(map[string]struct{})
+	if len(candidates) > 0 {
+		rRows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT DISTINCT user_id
+			 FROM notifications
+			 WHERE target_entity_id = $1
+			   AND role = 'student'
+			   AND category = 'assignment'
+			   AND severity = 'warning'
+			   AND user_id = ANY($2)
+			   AND created_at >= NOW() - INTERVAL '12 hours'`,
+			assignmentID, candidates,
+		)
+		if err == nil {
+			for rRows.Next() {
+				var uid string
+				if rRows.Scan(&uid) == nil {
+					recentlyReminded[uid] = struct{}{}
+				}
+			}
+			rRows.Close()
+		}
 	}
-	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+
+	targets := make([]string, 0, len(candidates))
+	alreadyRemindedCount := 0
+	for _, sid := range candidates {
+		if _, dup := recentlyReminded[sid]; dup {
+			alreadyRemindedCount++
+			continue
+		}
+		targets = append(targets, sid)
+	}
+
+	remindedStudents, remindedParents, skippedWithoutParent := s.dispatchAssignmentReminderNotifications(
+		ctx, user.SchoolID, assignmentID, rec.TitleZh, rec.TitleEn, targets, false,
+	)
 	return map[string]any{
-		"assignmentId":       assignmentID,
-		"remindedCount":      len(targets),
-		"remindedStudentIds": targets,
+		"assignmentId":         assignmentID,
+		"remindedStudents":     remindedStudents,
+		"remindedParents":      remindedParents,
+		"notifiedParents":      remindedParents,
+		"alreadyRemindedCount": alreadyRemindedCount,
+		"skippedWithoutParent": skippedWithoutParent,
+		"remindedCount":        remindedStudents,
+		"remindedStudentIds":   targets,
 	}, nil
 }
 
@@ -986,6 +1170,8 @@ type assignmentSubmissionRowParams struct {
 	RevisionCount      *int
 	StartedAt          *time.Time
 	FlaggedJSON        *string
+	IsLate             *bool
+	LatePenaltyApplied *float64
 }
 
 func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]any {
@@ -1044,6 +1230,17 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		effectiveID = *p.SubmissionID
 	}
 
+	isLate := false
+	if p.IsLate != nil {
+		isLate = *p.IsLate
+	} else if st == "late" {
+		isLate = true
+	}
+	latePenalty := 0.0
+	if p.LatePenaltyApplied != nil {
+		latePenalty = *p.LatePenaltyApplied
+	}
+
 	return map[string]any{
 		"id":                   effectiveID,
 		"assignmentId":         p.AssignmentID,
@@ -1065,6 +1262,8 @@ func buildAssignmentSubmissionItem(p assignmentSubmissionRowParams) map[string]a
 		"autoObjectiveSummary": autoObjSummary,
 		"questionScores":       questionScores,
 		"status":               st,
+		"isLate":               isLate,
+		"latePenaltyApplied":   latePenalty,
 		"submittedAt":          repository.FormatISOPtr(p.SubmittedAt),
 		"gradedAt":             repository.FormatISOPtr(p.GradedAt),
 		"returnedAt":           repository.FormatISOPtr(p.ReturnedAt),
@@ -1096,22 +1295,47 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 
 	safeLimit, safeOffset := normalizeSubmissionPagination(limit, offset)
 
-	rows, err := s.repo.Pool().Query(
-		ctx,
-		`SELECT u.id, u.display_name, u.display_name_en, u.email,
-		        s.id, s.content, s.attachment_key, s.answers_json, s.score, s.feedback,
-		        s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
-		        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
-		        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
-		        s.revision_count, s.started_at, s.flagged_question_ids_json
-		 FROM class_enrollments ce
-		 JOIN users u ON u.id = ce.student_user_id
-		 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
-		 WHERE ce.class_id = $2
-		 ORDER BY u.display_name ASC, u.id ASC
-		 LIMIT $3 OFFSET $4`,
-		assignmentID, rec.ClassID, safeLimit, safeOffset,
+	targetStudentIDs := parseTargetIDsJSON(rec.TargetStudentIDsJSON)
+	var (
+		rows pgx.Rows
 	)
+	if len(targetStudentIDs) > 0 {
+		rows, err = s.repo.Pool().Query(
+			ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.email,
+			        s.id, s.content, s.attachment_key, s.answers_json, s.score, s.feedback,
+			        s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
+			        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
+			        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
+			        s.revision_count, s.started_at, s.flagged_question_ids_json,
+			        s.is_late, s.late_penalty_applied
+			 FROM class_enrollments ce
+			 JOIN users u ON u.id = ce.student_user_id
+			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
+			 WHERE ce.class_id = $2 AND ce.student_user_id = ANY($5)
+			 ORDER BY u.display_name ASC, u.id ASC
+			 LIMIT $3 OFFSET $4`,
+			assignmentID, rec.ClassID, safeLimit, safeOffset, targetStudentIDs,
+		)
+	} else {
+		rows, err = s.repo.Pool().Query(
+			ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.email,
+			        s.id, s.content, s.attachment_key, s.answers_json, s.score, s.feedback,
+			        s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
+			        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
+			        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
+			        s.revision_count, s.started_at, s.flagged_question_ids_json,
+			        s.is_late, s.late_penalty_applied
+			 FROM class_enrollments ce
+			 JOIN users u ON u.id = ce.student_user_id
+			 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
+			 WHERE ce.class_id = $2
+			 ORDER BY u.display_name ASC, u.id ASC
+			 LIMIT $3 OFFSET $4`,
+			assignmentID, rec.ClassID, safeLimit, safeOffset,
+		)
+	}
 	if err != nil {
 		return nil, apierror.Internal("Failed to list submissions")
 	}
@@ -1127,6 +1351,7 @@ func (s *AssignmentService) ListAssignmentSubmissionsPaginated(
 			&p.AutoObjectiveScore, &p.AutoObjSummaryJSON, &p.QuestionScoresJSON,
 			&p.Status, &p.SubmittedAt, &p.GradedAt, &p.ReturnedAt, &p.ReturnReason,
 			&p.RevisionCount, &p.StartedAt, &p.FlaggedJSON,
+			&p.IsLate, &p.LatePenaltyApplied,
 		) != nil {
 			continue
 		}
@@ -1150,6 +1375,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 	}
 	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
 		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+	}
+	if !isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, student.ID) {
+		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
 	}
 
 	now := time.Now().UTC()
@@ -1261,6 +1489,15 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
 		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
 	}
+	if !isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, student.ID) {
+		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
+	}
+
+	now := time.Now().UTC()
+	isLate, lateErr := evaluateLateSubmissionPolicy(*rec, now)
+	if lateErr != nil {
+		return nil, lateErr
+	}
 
 	var existingStatus string
 	var existingRev int
@@ -1304,16 +1541,22 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	// Evaluate objective questions (retaining objective scores even for mixed assignments)
 	evalRes := EvaluateObjectiveQuestions(questions, ansByQID, rec.MaxScore)
 
-	now := time.Now().UTC()
 	nextStatus := "submitted"
-	if now.After(rec.DueAt) {
+	if isLate {
 		nextStatus = "late"
 	}
 	var score *float64
 	var gradedAt *time.Time
 	var feedback *string
+	latePenaltyApplied := 0.0
 	if evalRes.ShouldAutoFinalize {
-		score = evalRes.FinalAutoScore
+		if evalRes.FinalAutoScore != nil {
+			adjusted, penalty := computeLatePenalty(*evalRes.FinalAutoScore, *rec, isLate)
+			score = &adjusted
+			latePenaltyApplied = penalty
+		} else {
+			score = evalRes.FinalAutoScore
+		}
 		gradedAt = &now
 		nextStatus = "graded"
 		feedback = evalRes.FinalAutoFeedback
@@ -1355,8 +1598,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   id, assignment_id, student_user_id, content, attachment_key, answers_json,
 		   flagged_question_ids_json, score, feedback,
 		   auto_objective_score, auto_objective_summary_json, question_scores_json,
-		   status, submitted_at, graded_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		   status, is_late, late_penalty_applied, submitted_at, graded_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   content = EXCLUDED.content,
 		   attachment_key = EXCLUDED.attachment_key,
@@ -1368,13 +1611,15 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   auto_objective_summary_json = EXCLUDED.auto_objective_summary_json,
 		   question_scores_json = EXCLUDED.question_scores_json,
 		   status = EXCLUDED.status,
+		   is_late = EXCLUDED.is_late,
+		   late_penalty_applied = EXCLUDED.late_penalty_applied,
 		   submitted_at = EXCLUDED.submitted_at,
 		   graded_at = EXCLUDED.graded_at
 		 RETURNING id`,
 		auth.NewID("sub", 10), assignmentID, student.ID, strings.TrimSpace(in.Content),
 		in.AttachmentKey, string(ansJSON), string(flagJSON), score, feedback,
 		evalRes.AutoObjectiveScore, autoSummaryJSON, qScoresJSON,
-		nextStatus, now, gradedAt,
+		nextStatus, isLate, latePenaltyApplied, now, gradedAt,
 	).Scan(&subID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to submit assignment")
@@ -1419,6 +1664,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		"autoObjectiveSummary": evalRes.AutoSummary,
 		"questionScores":       evalRes.QuestionScores,
 		"status":               nextStatus,
+		"isLate":               isLate,
+		"latePenaltyApplied":   latePenaltyApplied,
 		"submittedAt":          repository.FormatISO(now),
 		"gradedAt":             repository.FormatISOPtr(gradedAt),
 		"revisionCount":        existingRev,
@@ -1429,6 +1676,9 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
 	if err != nil {
 		return nil, err
+	}
+	if !isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, student.ID) {
+		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not assigned to you")
 	}
 	if rec.Status == "closed" {
 		return nil, apierror.BadRequest("ASSIGNMENT_CLOSED", "Cannot unsubmit a closed assignment")
@@ -2148,6 +2398,8 @@ type StudentAssignmentRowParams struct {
 	AIFeedbackJSON       *string
 	RubricScoresJSON     *string
 	QuestionScoresJSON   *string
+	IsLate               *bool
+	LatePenaltyApplied   *float64
 	ImportedMistakeCount int
 	Now                  time.Time
 }
@@ -2182,6 +2434,18 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["aiSuggestedScore"] = p.AISuggestedScore
 	item["isOverdue"] = st == "pending" && p.Assignment.DueAt.Before(now)
 	item["importedMistakeCount"] = p.ImportedMistakeCount
+	isLate := false
+	if p.IsLate != nil {
+		isLate = *p.IsLate
+	} else if st == "late" {
+		isLate = true
+	}
+	latePenalty := 0.0
+	if p.LatePenaltyApplied != nil {
+		latePenalty = *p.LatePenaltyApplied
+	}
+	item["isLate"] = isLate
+	item["latePenaltyApplied"] = latePenalty
 
 	subContentStr := ""
 	if p.SubContent != nil {
@@ -2241,6 +2505,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 		item["submission"] = map[string]any{
 			"id": p.SubmissionID, "status": st, "score": p.Score, "feedback": p.Feedback,
 			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "answers": answers,
+			"isLate": isLate, "latePenaltyApplied": latePenalty,
 			"submittedAt": repository.FormatISOPtr(p.SubmittedAt), "gradedAt": repository.FormatISOPtr(p.GradedAt),
 		}
 	}
@@ -2253,13 +2518,16 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		`SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en,
 		        a.description_zh, a.description_en, a.attachment_key, a.due_at, a.publish_at,
 		        a.max_score, a.status, a.assignment_type, a.questions_json, a.rubric_json,
-		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes, a.created_at,
+		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes,
+		        a.target_student_ids_json, a.target_group_ids_json, a.late_policy,
+		        a.late_window_minutes, a.late_deduct_percent, a.auto_remind_before_minutes, a.auto_reminded_at,
+		        a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
 		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
-		        s.question_scores_json, COALESCE(sm.mistake_count, 0)
+		        s.question_scores_json, s.is_late, s.late_penalty_applied, COALESCE(sm.mistake_count, 0)
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
@@ -2273,6 +2541,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		 ) sm ON sm.submission_id = s.id
 		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 		 ORDER BY a.due_at ASC LIMIT 100`,
 		student.ID,
 	)
@@ -2289,22 +2558,29 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			cname, cnameEn, courseNameZh, courseNameEn                      string
 			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
 			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON               *string
-			score, aiScore                                                  *float64
+			score, aiScore, latePenalty                                     *float64
 			subAt, gradAt, retAt, startAt                                   *time.Time
 			revCount                                                        *int
+			isLate                                                          *bool
 			importedMistakeCount                                            int
 		)
 		if rows.Scan(
 			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
 			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
-			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes,
+			&a.TargetStudentIDsJSON, &a.TargetGroupIDsJSON, &a.LatePolicy,
+			&a.LateWindowMinutes, &a.LateDeductPercent, &a.AutoRemindBeforeMinutes, &a.AutoRemindedAt,
+			&a.CreatedAt,
 			&cname, &cnameEn, &courseNameZh, &courseNameEn,
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
-			&qScoresJSON, &importedMistakeCount,
+			&qScoresJSON, &isLate, &latePenalty, &importedMistakeCount,
 		) != nil {
+			continue
+		}
+		if !isAssignmentVisibleToStudent(a.TargetStudentIDsJSON, student.ID) {
 			continue
 		}
 		item := s.BuildStudentAssignmentItem(StudentAssignmentRowParams{
@@ -2332,6 +2608,8 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			AIFeedbackJSON:       aiFBJSON,
 			RubricScoresJSON:     rubScoresJSON,
 			QuestionScoresJSON:   qScoresJSON,
+			IsLate:               isLate,
+			LatePenaltyApplied:   latePenalty,
 			ImportedMistakeCount: importedMistakeCount,
 			Now:                  now,
 		})
@@ -2931,6 +3209,7 @@ func (s *AssignmentService) listStudentAssignmentScoreSummaries(ctx context.Cont
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
 		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 		 ORDER BY a.due_at ASC LIMIT 100`,
 		studentID,
 	)
@@ -4212,6 +4491,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					SELECT a.id, a.course_id, a.class_id, a.title_zh, a.title_en,
 					       a.description_zh, a.description_en, a.assignment_type,
 					       a.attachment_key, a.due_at, a.publish_at, a.max_score, a.status,
+					       a.target_student_ids_json,
 					       sc.name_zh AS course_name_zh, sc.name_en AS course_name_en
 					FROM assignments a
 					JOIN subjects_courses sc ON sc.id = a.course_id
@@ -4222,8 +4502,12 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				sub_counts AS (
 					SELECT sub.assignment_id, COUNT(*) AS submitted_count
 					FROM submissions sub
-					WHERE sub.assignment_id IN (SELECT id FROM scoped_assignments)
-					  AND sub.status IN ('submitted', 'graded', 'late')
+					JOIN scoped_assignments sa ON sa.id = sub.assignment_id
+					WHERE sub.status IN ('submitted', 'graded', 'late')
+					  AND (
+					    sa.target_student_ids_json = '[]'
+					    OR sa.target_student_ids_json::jsonb ? sub.student_user_id
+					  )
 					GROUP BY sub.assignment_id
 				),
 				enr_counts AS (
@@ -4235,6 +4519,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 				SELECT sa.id, sa.course_id, sa.class_id, sa.course_name_zh, sa.course_name_en,
 				       sa.title_zh, sa.title_en, sa.description_zh, sa.description_en, sa.assignment_type,
 				       sa.attachment_key, sa.due_at, sa.publish_at, sa.max_score, sa.status,
+				       sa.target_student_ids_json,
 				       s.status AS submission_status, s.score, s.feedback,
 				       COALESCE(sub_counts.submitted_count, 0) AS submitted_count,
 				       COALESCE(enr_counts.enrolled_count, 0) AS enrolled_count
@@ -4270,7 +4555,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		case hasScopedClasses:
 			aRows, aErr = pool.Query(
 				phase2Ctx,
-				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2)", 3),
+				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2) AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $3)", 3),
 				scopedClassIDs, now, targetStudentID,
 			)
 		}
@@ -4278,16 +4563,18 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			localAssignments := make([]WorkspaceAssignmentItem, 0)
 			for aRows.Next() {
 				var (
-					item          WorkspaceAssignmentItem
-					dueAt         time.Time
-					publishAt     *time.Time
-					subStatus     *string
-					enrolledCount int
+					item                 WorkspaceAssignmentItem
+					dueAt                time.Time
+					publishAt            *time.Time
+					targetStudentIDsJSON string
+					subStatus            *string
+					enrolledCount        int
 				)
 				if aRows.Scan(
 					&item.ID, &item.CourseID, &item.ClassID, &item.CourseNameZh, &item.CourseNameEn,
 					&item.TitleZh, &item.TitleEn, &item.DescriptionZh, &item.DescriptionEn, &item.AssignmentType,
 					&item.AttachmentKey, &dueAt, &publishAt, &item.MaxScore, &item.Status,
+					&targetStudentIDsJSON,
 					&subStatus, &item.Score, &item.Feedback, &item.SubmittedCount, &enrolledCount,
 				) == nil {
 					item.DueAt = repository.FormatISO(dueAt)
@@ -4298,7 +4585,11 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					} else {
 						item.SubmissionStatus = "pending"
 					}
-					item.TotalStudents = max(enrolledCount, item.SubmittedCount)
+					expectedTotal := enrolledCount
+					if targets := parseTargetIDsJSON(targetStudentIDsJSON); len(targets) > 0 {
+						expectedTotal = len(targets)
+					}
+					item.TotalStudents = max(expectedTotal, item.SubmittedCount)
 					localAssignments = append(localAssignments, item)
 				}
 			}

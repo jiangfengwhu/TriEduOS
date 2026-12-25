@@ -38,8 +38,10 @@ import type {
   ClassInviteCodeInfo,
   ClassStudentPreInvite,
   ClassStudentSummary,
+  ClassStudyGroup,
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
+  StudyGroupUpsertRequest,
   ConfirmAgentActionRequest,
   ConfirmAgentActionResponse,
   CreateAgentRunRequest,
@@ -1253,6 +1255,53 @@ export function listClassAssignments(
   return requestJson<{ assignments: AssignmentItem[] }>(
     `/classes/${encodeURIComponent(classId)}/assignments`,
     { signal },
+  );
+}
+
+export function listClassStudyGroups(
+  classId: string,
+  signal?: AbortSignal,
+): Promise<{ studyGroups: ClassStudyGroup[] }> {
+  return requestJson<{ studyGroups: ClassStudyGroup[] }>(
+    `/classes/${encodeURIComponent(classId)}/study-groups`,
+    { signal },
+  );
+}
+
+export function createClassStudyGroup(
+  classId: string,
+  payload: StudyGroupUpsertRequest,
+): Promise<{ studyGroup: ClassStudyGroup }> {
+  return requestJson<{ studyGroup: ClassStudyGroup }>(
+    `/classes/${encodeURIComponent(classId)}/study-groups`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function updateClassStudyGroup(
+  classId: string,
+  groupId: string,
+  payload: StudyGroupUpsertRequest,
+): Promise<{ studyGroup: ClassStudyGroup }> {
+  return requestJson<{ studyGroup: ClassStudyGroup }>(
+    `/classes/${encodeURIComponent(classId)}/study-groups/${encodeURIComponent(groupId)}`,
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteClassStudyGroup(
+  classId: string,
+  groupId: string,
+): Promise<{ deleted: boolean; classId: string; groupId: string }> {
+  return requestJson<{ deleted: boolean; classId: string; groupId: string }>(
+    `/classes/${encodeURIComponent(classId)}/study-groups/${encodeURIComponent(groupId)}`,
+    { method: "DELETE" },
   );
 }
 
