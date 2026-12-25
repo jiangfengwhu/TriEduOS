@@ -1428,6 +1428,23 @@ export interface SubmitTutorMasteryCheckResponse {
   bktUpdate?: BKTUpdateResult;
 }
 
+export interface StudentDailyGoalSummary {
+  completed: number;
+  total: number;
+  completedAssignmentsToday: number;
+  reviewedMistakesToday: number;
+  dueAssignmentsToday: number;
+  returnedAssignments: number;
+  dueMistakesToday: number;
+}
+
+export interface StudentDailyActivitySummary {
+  streakDays: number;
+  checkedInToday: boolean;
+  activeDates: string[];
+  dailyGoal: StudentDailyGoalSummary;
+}
+
 export interface StudentHubResponse {
   enrolledClasses: SchoolClassSummary[];
   assignments: StudentAssignmentDetail[];
@@ -1437,11 +1454,13 @@ export interface StudentHubResponse {
   announcements: AnnouncementItem[];
   mistakesSummary: {
     total: number;
+    totalCount?: number;
     unmastered: number;
     reviewing: number;
     mastered: number;
     dueCount?: number;
   };
+  dailyActivity?: StudentDailyActivitySummary;
 }
 
 export interface SubjectMasteryItem {
@@ -1480,11 +1499,16 @@ export interface StudentProgressResponse {
   overview: {
     totalAssignments: number;
     completedAssignments: number;
+    completedCount?: number;
     gradedAssignments: number;
     pendingAssignments: number;
+    pendingCount?: number;
+    returnedAssignments?: number;
+    returnedCount?: number;
     overdueAssignments: number;
     completionRate: number;
     averageScorePercent: number | null;
+    avgScore?: number | null;
     overallMasteryPercent: number;
   };
   subjectMastery: SubjectMasteryItem[];

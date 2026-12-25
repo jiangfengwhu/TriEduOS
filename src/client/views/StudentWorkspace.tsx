@@ -22,6 +22,10 @@ import { InlineErrorAlert } from "../components/ui/InlineErrorAlert";
 import { useI18n } from "../i18n/context";
 import { fetchStudentHub, joinClassByCode } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import {
+  computeStudentTaskCounts,
+  deriveStudentMotivationalStats,
+} from "../lib/student-daily-flow";
 import { isAbortError } from "../lib/useAsyncResource";
 
 interface StudentWorkspaceProps {
@@ -50,6 +54,9 @@ export function StudentWorkspace({
   const [hubError, setHubError] = useState<string | null>(null);
   const [tutorLaunchContext, setTutorLaunchContext] = useState<TutorLaunchContext | null>(null);
   const [targetAssignmentId, setTargetAssignmentId] = useState<string | null>(null);
+  const [targetMistakeViewMode, setTargetMistakeViewMode] = useState<"all" | "due" | undefined>(
+    undefined,
+  );
   const [joinCodeInput, setJoinCodeInput] = useState<string>(pendingJoinCode ?? "");
   const [joiningByLink, setJoiningByLink] = useState(false);
   const [joinLinkNotice, setJoinLinkNotice] = useState<string | null>(null);
@@ -151,12 +158,19 @@ export function StudentWorkspace({
     onChangeTab?.("homework");
   }
 
+  function handleOpenDueMistakes() {
+    setTargetMistakeViewMode("due");
+    onChangeTab?.("mistakes");
+  }
+
   const assignments = useMemo(() => hub?.assignments ?? [], [hub]);
+  const taskCounts = useMemo(() => computeStudentTaskCounts(assignments), [assignments]);
 
   const studentAgentContext = useMemo(() => {
     const entities: AgentFocusedEntity[] = [];
     const focusedAsg =
       (targetAssignmentId ? assignments.find((a) => a.id === targetAssignmentId) : undefined) ??
+      assignments.find((a) => a.submissionStatus === "returned") ??
       assignments.find((a) => a.submissionStatus === "pending") ??
       assignments[0];
     if (focusedAsg) {
@@ -169,55 +183,22 @@ export function StudentWorkspace({
     }
     return {
       entities,
-      summary: `当前待完成作业 ${assignments.filter((a) => a.submissionStatus === "pending").length} 项`,
+      summary: `当前待处理作业 ${taskCounts.pendingCount} 项`,
     };
-  }, [assignments, pick, targetAssignmentId]);
+  }, [assignments, pick, targetAssignmentId, taskCounts.pendingCount]);
 
   useAgentContextBridge("student-workspace", studentAgentContext);
-  const pendingCount = hub
-    ? assignments.filter((a) => a.submissionStatus === "pending").length
-    : dashboard.stats.secondaryCount;
-  const completedCount = hub
-    ? assignments.filter((a) => a.submissionStatus !== "pending").length
-    : dashboard.stats.quaternaryCount;
+  const pendingCount = hub ? taskCounts.pendingCount : dashboard.stats.secondaryCount;
 
-  // Derive motivational metrics from existing hub + dashboard data (no destructive schema needed)
-  const motivational = useMemo(() => {
-    const totalGoal = Math.max(1, Math.min(5, assignments.length || 3));
-    const doneGoal = Math.min(totalGoal, completedCount);
-    const ratio = totalGoal > 0 ? doneGoal / totalGoal : 0;
-
-    // Derive active study days from attendance & submissions with warm baseline >= 1
-    const activeDates = new Set<string>();
-    for (const att of dashboard.attendance ?? []) {
-      if (att.status === "present" || att.status === "late") {
-        activeDates.add(att.recordDate.slice(0, 10));
-      }
-    }
-    for (const asg of assignments) {
-      if (asg.submittedAt) {
-        activeDates.add(asg.submittedAt.slice(0, 10));
-      }
-    }
-    const streakDays = Math.max(1, activeDates.size + (completedCount > 0 ? 1 : 0));
-
-    // Derive up to 2 lightweight achievement badges
-    const badges: string[] = [];
-    const topGraded = assignments
-      .filter((a) => typeof a.score === "number" && a.maxScore > 0)
-      .sort((a, b) => (b.score ?? 0) / b.maxScore - (a.score ?? 0) / a.maxScore)[0];
-    if (topGraded) {
-      const subjectName = pick(topGraded.courseNameZh, topGraded.courseNameEn)
-        .replace(/（.*?）|\(.*?\)/g, "")
-        .slice(0, 6);
-      if (subjectName) {
-        badges.push(t.student.badgeTopSubject.replace("{subject}", subjectName));
-      }
-    }
-    badges.push(t.student.badgeConsistent);
-
-    return { totalGoal, doneGoal, ratio, streakDays, badges: badges.slice(0, 2) };
-  }, [assignments, completedCount, dashboard.attendance, pick, t.student.badgeConsistent, t.student.badgeTopSubject]);
+  // Real multi-source daily streak and same-day goal progress from backend GetStudentHub
+  const motivational = useMemo(
+    () =>
+      deriveStudentMotivationalStats(hub, assignments, pick, {
+        badgeTopSubject: t.student.badgeTopSubject,
+        badgeConsistent: t.student.badgeConsistent,
+      }),
+    [assignments, hub, pick, t.student.badgeConsistent, t.student.badgeTopSubject],
+  );
 
   const hour = new Date().getHours();
   const greetingPrefix =
@@ -420,7 +401,11 @@ export function StudentWorkspace({
         />
       )}
 
-      <ErrorBoundary key={activeTab} onReset={() => void handleRefreshAll()}>
+      <ErrorBoundary
+        key={activeTab}
+        resetKeys={[locale, activeTab]}
+        onReset={() => void handleRefreshAll()}
+      >
       {activeTab === "overview" && (
         <StudentOverviewPanel
           dashboard={dashboard}
@@ -428,6 +413,7 @@ export function StudentWorkspace({
           loadingHub={loadingHub}
           onRefresh={handleRefreshAll}
           onOpenTab={(tab) => onChangeTab?.(tab)}
+          onOpenDueMistakes={handleOpenDueMistakes}
           onOpenAssignment={handleOpenAssignment}
           onStartTutor={handleStartTutor}
         />
@@ -471,6 +457,8 @@ export function StudentWorkspace({
         <MistakeNotebookPanel
           assignments={assignments}
           aiSettings={aiSettings}
+          initialViewMode={targetMistakeViewMode}
+          onConsumeInitialViewMode={() => setTargetMistakeViewMode(undefined)}
           onRefresh={handleRefreshAll}
           onStartTutor={handleStartTutor}
         />

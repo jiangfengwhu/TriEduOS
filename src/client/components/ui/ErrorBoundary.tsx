@@ -1,11 +1,27 @@
 import { AlertTriangle, RotateCcw } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 
+export function haveResetKeysChanged(
+  prevKeys?: ReadonlyArray<unknown>,
+  nextKeys?: ReadonlyArray<unknown>,
+): boolean {
+  if (!prevKeys && !nextKeys) return false;
+  if (!prevKeys || !nextKeys) return true;
+  if (prevKeys.length !== nextKeys.length) return true;
+  for (let i = 0; i < prevKeys.length; i++) {
+    if (!Object.is(prevKeys[i], nextKeys[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface ErrorBoundaryProps {
   children: ReactNode;
   title?: string;
   description?: string;
   retryLabel?: string;
+  resetKeys?: ReadonlyArray<unknown>;
   onReset?: () => void;
 }
 
@@ -22,6 +38,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override componentDidCatch(error: Error, info: ErrorInfo) {
     console.error("[TriEduOS ErrorBoundary]", error, info.componentStack);
+  }
+
+  override componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && haveResetKeysChanged(prevProps.resetKeys, this.props.resetKeys)) {
+      this.setState({ hasError: false });
+    }
   }
 
   private handleReset = () => {
