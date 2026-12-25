@@ -50,6 +50,12 @@ import {
   resolveNotificationNavigation,
   type NotificationNavigationTarget,
 } from "./lib/notification-router";
+import type { GlobalSearchItem } from "./lib/search-api";
+import {
+  normalizeTabForRole,
+  readCurrentWorkspaceUrl,
+  syncWorkspaceUrl,
+} from "./lib/url-routing";
 import { isAbortError } from "./lib/useAsyncResource";
 import {
   clearWorkspacePrefetch,
@@ -106,8 +112,30 @@ function TriEduOSAppInner() {
   const [reauthRequired, setReauthRequired] = useState<boolean>(false);
   const [sessionRestoredNotice, setSessionRestoredNotice] = useState<boolean>(false);
   const { isOnline, justReconnected } = useNetworkStatus();
-  const [activeTab, setActiveTab] = useState<string>("overview");
-  const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
+  const initialUrlStateRef = useRef(readCurrentWorkspaceUrl());
+  const [activeTab, setActiveTab] = useState<string>(
+    () => initialUrlStateRef.current.tab || "overview",
+  );
+  const [selectedChildId, setSelectedChildId] = useState<string | undefined>(
+    () => initialUrlStateRef.current.childId,
+  );
+  const [activeEntityContext, setActiveEntityContext] = useState<{
+    entityType?: string;
+    entityId?: string;
+    classId?: string;
+    label?: string;
+  } | null>(() => {
+    const init = initialUrlStateRef.current;
+    if (init.entityId || init.classId) {
+      return {
+        entityType: init.entityType,
+        entityId: init.entityId,
+        classId: init.classId,
+      };
+    }
+    return null;
+  });
+  const skipNextUrlPushRef = useRef<boolean>(true);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<LocalizedErrorInfo | null>(null);
@@ -168,6 +196,65 @@ function TriEduOSAppInner() {
       authenticated: Boolean(authUser),
     });
   }, [authUser, activeTab, locale]);
+
+  // 双向同步工作台状态至浏览器 URL（仅在已登录状态下写入，未登录时保留原始深链待登录后恢复）
+  useEffect(() => {
+    if (!authUser) return;
+    const safeTab = normalizeTabForRole(role, activeTab);
+    if (safeTab !== activeTab) {
+      setActiveTab(safeTab);
+      return;
+    }
+    const mode = skipNextUrlPushRef.current ? "replace" : "push";
+    skipNextUrlPushRef.current = false;
+    syncWorkspaceUrl(
+      {
+        role,
+        tab: safeTab,
+        childId: role === "parent" ? selectedChildId : undefined,
+        classId: activeEntityContext?.classId,
+        entityType: activeEntityContext?.entityType,
+        entityId: activeEntityContext?.entityId,
+      },
+      mode,
+    );
+  }, [authUser, role, activeTab, selectedChildId, activeEntityContext]);
+
+  // 监听浏览器前进/后退（popstate），准确还原视图页签、孩子与实体深链上下文
+  useEffect(() => {
+    if (!authUser || typeof window === "undefined") return;
+    function handlePopState() {
+      const parsed = readCurrentWorkspaceUrl();
+      skipNextUrlPushRef.current = true;
+      const nextTab = normalizeTabForRole(role, parsed.tab);
+      setActiveTab(nextTab);
+      if (role === "parent") {
+        setSelectedChildId(parsed.childId);
+      }
+      if (parsed.entityId || parsed.classId) {
+        setActiveEntityContext({
+          entityType: parsed.entityType,
+          entityId: parsed.entityId,
+          classId: parsed.classId,
+        });
+        if (parsed.entityId) {
+          setNotificationFocus({
+            tab: nextTab,
+            targetEntityId: parsed.entityId,
+            childStudentId: role === "parent" ? (parsed.childId ?? null) : null,
+            category: null,
+            seq: Date.now(),
+          });
+        }
+      } else {
+        setActiveEntityContext(null);
+      }
+    }
+    window.addEventListener("popstate", handlePopState);
+    return () => {
+      window.removeEventListener("popstate", handlePopState);
+    };
+  }, [authUser, role]);
 
   // Global 401 handler -> open in-place ReAuthModal preserving mounted workspace & drafts
   useEffect(() => {
@@ -242,6 +329,36 @@ function TriEduOSAppInner() {
       .then((res) => {
         if (res.authenticated && res.user) {
           const targetRole = toWorkspaceRole(res.user.role);
+          const parsedUrl = readCurrentWorkspaceUrl();
+          const roleMatchesUrl = !parsedUrl.roleHint || parsedUrl.roleHint === targetRole;
+          const restoredTab = roleMatchesUrl
+            ? normalizeTabForRole(targetRole, parsedUrl.tab)
+            : "overview";
+          skipNextUrlPushRef.current = true;
+          setActiveTab(restoredTab);
+          if (targetRole === "parent" && roleMatchesUrl && parsedUrl.childId) {
+            setSelectedChildId(parsedUrl.childId);
+          } else {
+            setSelectedChildId(undefined);
+          }
+          if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
+            setActiveEntityContext({
+              entityType: parsedUrl.entityType,
+              entityId: parsedUrl.entityId,
+              classId: parsedUrl.classId,
+            });
+            if (parsedUrl.entityId) {
+              setNotificationFocus({
+                tab: restoredTab,
+                targetEntityId: parsedUrl.entityId,
+                childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
+                category: null,
+                seq: Date.now(),
+              });
+            }
+          } else {
+            setActiveEntityContext(null);
+          }
           void preloadWorkspaceChunk(targetRole);
           if (targetRole === "student") {
             void prefetchStudentHub(res.user.id).catch(() => {
@@ -440,7 +557,7 @@ function TriEduOSAppInner() {
     saveClientAISettings(next);
   }
 
-  function handleAuthenticated(user: AuthUser) {
+  function handleAuthenticated(user: AuthUser, options?: { resetUrl?: boolean }) {
     clearInFlightRequests();
     clearWorkspacePrefetch();
     syncedChildIdRef.current = null;
@@ -455,8 +572,37 @@ function TriEduOSAppInner() {
     setReauthRequired(false);
     setError(null);
     setAuthUser(user);
-    setActiveTab("overview");
-    setSelectedChildId(undefined);
+
+    // 登录后恢复未登录拦截前的深链（若角色匹配）；切换演示角色时重置回总览
+    const parsedUrl = options?.resetUrl ? {} : readCurrentWorkspaceUrl();
+    const roleMatchesUrl =
+      !options?.resetUrl && (!parsedUrl.roleHint || parsedUrl.roleHint === targetRole);
+    const nextTab = roleMatchesUrl
+      ? normalizeTabForRole(targetRole, parsedUrl.tab)
+      : "overview";
+    skipNextUrlPushRef.current = true;
+    setActiveTab(nextTab);
+    setSelectedChildId(
+      targetRole === "parent" && roleMatchesUrl ? parsedUrl.childId : undefined,
+    );
+    if (roleMatchesUrl && (parsedUrl.entityId || parsedUrl.classId)) {
+      setActiveEntityContext({
+        entityType: parsedUrl.entityType,
+        entityId: parsedUrl.entityId,
+        classId: parsedUrl.classId,
+      });
+      if (parsedUrl.entityId) {
+        setNotificationFocus({
+          tab: nextTab,
+          targetEntityId: parsedUrl.entityId,
+          childStudentId: targetRole === "parent" ? (parsedUrl.childId ?? null) : null,
+          category: null,
+          seq: Date.now(),
+        });
+      }
+    } else {
+      setActiveEntityContext(null);
+    }
     setDashboard(null);
   }
 
@@ -486,7 +632,7 @@ function TriEduOSAppInner() {
     setError(null);
     try {
       const res = await loginDemoAccount(nextRole);
-      handleAuthenticated(res.user);
+      handleAuthenticated(res.user, { resetUrl: true });
     } catch (err) {
       setError(getLocalizedErrorInfo(err, t, t.common.actionFailed));
     }
@@ -511,6 +657,7 @@ function TriEduOSAppInner() {
       setProvidersData(null);
       setSelectedChildId(undefined);
       setActiveTab("overview");
+      setActiveEntityContext(null);
       setSessionExpired(false);
       setReauthRequired(false);
       setSessionRestoredNotice(false);
@@ -526,6 +673,40 @@ function TriEduOSAppInner() {
     }
   }
 
+  const handleChangeTab = useCallback((nextTab: string) => {
+    const safeTab = normalizeTabForRole(role, nextTab);
+    setActiveTab(safeTab);
+    setActiveEntityContext(null);
+  }, [role]);
+
+  const handleSelectSearchResult = useCallback(
+    (item: GlobalSearchItem) => {
+      const targetTab = normalizeTabForRole(role, item.targetTab);
+      if (role === "parent" && item.childStudentId) {
+        setSelectedChildId(item.childStudentId);
+      }
+      setActiveTab(targetTab);
+      const displayTitle =
+        locale === "en" && item.titleEn ? item.titleEn : item.title;
+      setActiveEntityContext({
+        entityType: item.entityType,
+        entityId: item.id,
+        classId: item.classId,
+        label: displayTitle,
+      });
+      if (item.id) {
+        setNotificationFocus({
+          tab: targetTab,
+          targetEntityId: item.id,
+          childStudentId: role === "parent" ? (item.childStudentId ?? null) : null,
+          category: null,
+          seq: Date.now(),
+        });
+      }
+    },
+    [role, locale],
+  );
+
   function handleNavigateNotification(
     targetView: string | null,
     childStudentId?: string | null,
@@ -539,6 +720,16 @@ function TriEduOSAppInner() {
     setActiveTab(nav.tab);
     if (nav.targetEntityId || nav.classesSubtab) {
       setNotificationFocus({ ...nav, seq: Date.now() });
+      setActiveEntityContext(
+        nav.targetEntityId
+          ? {
+              entityType: nav.category ?? undefined,
+              entityId: nav.targetEntityId,
+            }
+          : null,
+      );
+    } else {
+      setActiveEntityContext(null);
     }
   }
 
@@ -606,7 +797,7 @@ function TriEduOSAppInner() {
       activeTab={activeTab}
       selectedChildId={selectedChildId}
       aiSettings={aiSettings}
-      onChangeTab={setActiveTab}
+      onChangeTab={handleChangeTab}
       onSelectChild={(studentId) => setSelectedChildId(studentId)}
       onOpenAISettings={() => setAIModalOpen(true)}
     >
@@ -617,7 +808,7 @@ function TriEduOSAppInner() {
         onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
         onSignOut={() => void handleSignOut()}
         activeTab={activeTab}
-        onChangeTab={setActiveTab}
+        onChangeTab={handleChangeTab}
         dashboard={dashboard}
         providersData={providersData}
         aiSettings={aiSettings}
@@ -628,6 +819,13 @@ function TriEduOSAppInner() {
         unreadNotificationCount={unreadNotificationCount}
         onUnreadNotificationCountChange={setUnreadNotificationCount}
         onNavigateNotification={handleNavigateNotification}
+        selectedChildId={selectedChildId}
+        activeEntityLabel={activeEntityContext?.label ?? null}
+        onClearEntityFocus={() => {
+          setActiveEntityContext(null);
+          setNotificationFocus(null);
+        }}
+        onSelectSearchResult={handleSelectSearchResult}
       >
       {sessionRestoredNotice && (
         <div
@@ -691,7 +889,7 @@ function TriEduOSAppInner() {
                 authUserRole={authUser.role}
                 aiSettings={aiSettings}
                 onRefresh={() => loadWorkspace("teacher")}
-                onChangeTab={setActiveTab}
+                onChangeTab={handleChangeTab}
                 onUnreadChange={setUnreadMessageCount}
                 notificationFocus={notificationFocus}
                 onConsumeNotificationFocus={() => setNotificationFocus(null)}
@@ -706,7 +904,7 @@ function TriEduOSAppInner() {
                   invalidateStudentHubPrefetch(authUser.id);
                   return loadWorkspace("student");
                 }}
-                onChangeTab={setActiveTab}
+                onChangeTab={handleChangeTab}
                 pendingJoinCode={pendingJoinCode}
                 onConsumeJoinCode={() => {
                   setPendingJoinCode(null);
@@ -735,7 +933,7 @@ function TriEduOSAppInner() {
                   invalidateParentChildHubPrefetch(authUser.id, targetChildId);
                   return loadWorkspace("parent", targetChildId);
                 }}
-                onChangeTab={setActiveTab}
+                onChangeTab={handleChangeTab}
                 onUnreadChange={setUnreadMessageCount}
                 onChildUnreadChange={handleParentChildUnreadChange}
                 unreadByChild={unreadByChild}

@@ -5,6 +5,7 @@ import {
   Globe,
   GraduationCap,
   HeartHandshake,
+  HelpCircle,
   KeyRound,
   LayoutDashboard,
   Library,
@@ -37,14 +38,17 @@ import {
 } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
+import type { GlobalSearchItem } from "../lib/search-api";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
 import { CommandCenterDialog } from "./CommandCenterDialog";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
+import { isEditableShortcutTarget, ShortcutHelpModal } from "./ShortcutHelpModal";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
 import { Badge } from "./ui/Badge";
 import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { Separator } from "./ui/Separator";
+import { WorkspaceBreadcrumbs } from "./WorkspaceBreadcrumbs";
 
 const LazyGlobalAgentDrawer = lazy(() =>
   import("./agent/GlobalAgentDrawer").then((m) => ({ default: m.GlobalAgentDrawer })),
@@ -78,6 +82,10 @@ interface AppShellProps {
     childStudentId?: string | null,
     item?: NotificationItem,
   ) => void;
+  selectedChildId?: string;
+  activeEntityLabel?: string | null;
+  onClearEntityFocus?: () => void;
+  onSelectSearchResult?: (item: GlobalSearchItem) => void;
   children: ReactNode;
 }
 
@@ -109,6 +117,10 @@ export function AppShell({
   unreadNotificationCount = 0,
   onUnreadNotificationCountChange,
   onNavigateNotification,
+  selectedChildId,
+  activeEntityLabel,
+  onClearEntityFocus,
+  onSelectSearchResult,
   children,
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
@@ -123,6 +135,9 @@ export function AppShell({
   const [commandCenterOpen, setCommandCenterOpen] = useState(false);
   const commandCenterOpenRef = useRef(commandCenterOpen);
   commandCenterOpenRef.current = commandCenterOpen;
+  const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
+  const shortcutHelpOpenRef = useRef(shortcutHelpOpen);
+  shortcutHelpOpenRef.current = shortcutHelpOpen;
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -142,12 +157,16 @@ export function AppShell({
     if (drawerOpen && commandCenterOpen) {
       setCommandCenterOpen(false);
     }
-  }, [drawerOpen, mobileMenuOpen, accountMenuOpen, commandCenterOpen]);
+    if (drawerOpen && shortcutHelpOpen) {
+      setShortcutHelpOpen(false);
+    }
+  }, [drawerOpen, mobileMenuOpen, accountMenuOpen, commandCenterOpen, shortcutHelpOpen]);
 
   // Close menus when switching roles
   useEffect(() => {
     setAccountMenuOpen(false);
     setCommandCenterOpen(false);
+    setShortcutHelpOpen(false);
   }, [role]);
 
   // Keyboard navigation (Escape, ArrowUp/Down, Home/End) & outside-click close for desktop account menu
@@ -218,6 +237,7 @@ export function AppShell({
         e.preventDefault();
         setMobileMenuOpen(false);
         setAccountMenuOpen(false);
+        setShortcutHelpOpen(false);
         setCommandCenterOpen((open) => !open);
         return;
       }
@@ -227,6 +247,7 @@ export function AppShell({
         setMobileMenuOpen(false);
         setAccountMenuOpen(false);
         setCommandCenterOpen(false);
+        setShortcutHelpOpen(false);
         if (drawerOpenRef.current) {
           const textarea = document.querySelector<HTMLTextAreaElement>(
             "#global-agent-drawer textarea:not([disabled])",
@@ -238,7 +259,28 @@ export function AppShell({
         return;
       }
 
-      if (e.key === "Escape" && drawerOpenRef.current && !commandCenterOpenRef.current) {
+      // 非输入态下按 ? 打开或关闭全站快捷键帮助弹窗
+      if (
+        e.key === "?" &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        !isEditableShortcutTarget(e.target)
+      ) {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        setAccountMenuOpen(false);
+        setCommandCenterOpen(false);
+        setShortcutHelpOpen((open) => !open);
+        return;
+      }
+
+      if (
+        e.key === "Escape" &&
+        drawerOpenRef.current &&
+        !commandCenterOpenRef.current &&
+        !shortcutHelpOpenRef.current
+      ) {
         // Respect any higher modal dialog (e.g. ConfirmDialog, AIProviderModal, NotificationPopover)
         const modalDialogs = Array.from(
           document.querySelectorAll<HTMLElement>(
@@ -730,6 +772,24 @@ export function AppShell({
               </kbd>
             </button>
 
+            {/* 快捷键帮助入口按钮 (?) */}
+            <button
+              type="button"
+              data-testid="shortcut-help-trigger"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setAccountMenuOpen(false);
+                setCommandCenterOpen(false);
+                setShortcutHelpOpen(true);
+              }}
+              title={`${t.shortcutHelp.triggerLabel} (?)`}
+              aria-label={`${t.shortcutHelp.triggerLabel} (?)`}
+              aria-keyshortcuts="?"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:inline-flex"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </button>
+
             {agentActions && agentShell && (
               <GlobalAgentFloatingTrigger
                 buttonRef={agentTriggerRef}
@@ -1043,6 +1103,28 @@ export function AppShell({
           tabIndex={-1}
           className="min-w-0 flex-1 pb-16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:pb-12"
         >
+          <WorkspaceBreadcrumbs
+            role={role}
+            activeTab={activeTab}
+            activeTabLabel={
+              navItems.find((item) => item.id === activeTab)?.label ??
+              navItems[0]?.label ??
+              activeTab
+            }
+            contextLabel={
+              activeEntityLabel ??
+              (role === "parent" && selectedChildId && dashboard?.linkedChildren
+                ? (() => {
+                    const matched = dashboard.linkedChildren.find(
+                      (c) => c.studentId === selectedChildId,
+                    );
+                    return matched ? pick(matched.displayName, matched.displayNameEn) : null;
+                  })()
+                : null)
+            }
+            onClearContext={activeEntityLabel ? onClearEntityFocus : undefined}
+            onNavigateTab={onChangeTab}
+          />
           {children}
         </main>
       </div>
@@ -1055,8 +1137,17 @@ export function AppShell({
         activeTab={activeTab}
         navItems={navItems}
         onChangeTab={onChangeTab}
+        onSelectSearchResult={onSelectSearchResult}
         onOpenAIModal={onOpenAIModal}
         onOpenChangePassword={onOpenChangePassword}
+        onOpenShortcutHelp={() => setShortcutHelpOpen(true)}
+      />
+
+      {/* Global ? Keyboard Shortcut Help Modal */}
+      <ShortcutHelpModal
+        open={shortcutHelpOpen}
+        onClose={() => setShortcutHelpOpen(false)}
+        role={role}
       />
 
       {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}

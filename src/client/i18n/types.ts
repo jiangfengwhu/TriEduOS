@@ -1444,6 +1444,46 @@ export interface TranslationDictionary {
     footerNavigateHint: string;
     footerRunHint: string;
     footerCloseHint: string;
+    searchingLabel: string;
+    searchErrorFallback: string;
+    searchEmptyEntities: string;
+    openShortcutHelpAction: string;
+    entityGroups: {
+      class: string;
+      assignment: string;
+      announcement: string;
+      student: string;
+      textbook: string;
+      lesson_plan: string;
+      mistake: string;
+      course: string;
+    };
+  };
+  breadcrumbs: {
+    ariaLabel: string;
+    homeSuffix: string;
+    backToOverview: string;
+    clearContext: string;
+  };
+  shortcutHelp: {
+    triggerLabel: string;
+    title: string;
+    subtitle: string;
+    closeBtn: string;
+    groupSearch: string;
+    groupAgent: string;
+    groupNavigation: string;
+    openCommandCenter: string;
+    navigateList: string;
+    confirmSelection: string;
+    openAiAssistant: string;
+    openShortcutHelp: string;
+    closeOverlay: string;
+    roleTipTitle: string;
+    roleTipTeacher: string;
+    roleTipStudent: string;
+    roleTipParent: string;
+    footerHint: string;
   };
   upload: {
     dropzoneHint: string;
