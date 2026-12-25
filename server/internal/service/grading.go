@@ -22,13 +22,14 @@ type AssignmentQuestion struct {
 
 // QuestionGradeSummary represents dynamically computed per-question grading feedback for graded submissions.
 type QuestionGradeSummary struct {
-	QuestionID    string `json:"questionId"`
-	IsObjective   bool   `json:"isObjective"`
-	IsCorrect     *bool  `json:"isCorrect,omitempty"`
-	EarnedPoints  *int   `json:"earnedPoints,omitempty"`
-	MaxPoints     int    `json:"maxPoints"`
-	StudentAnswer string `json:"studentAnswer"`
-	AnswerKey     string `json:"answerKey,omitempty"`
+	QuestionID    string   `json:"questionId"`
+	IsObjective   bool     `json:"isObjective"`
+	IsCorrect     *bool    `json:"isCorrect,omitempty"`
+	EarnedPoints  *float64 `json:"earnedPoints,omitempty"`
+	MaxPoints     int      `json:"maxPoints"`
+	StudentAnswer string   `json:"studentAnswer"`
+	AnswerKey     string   `json:"answerKey,omitempty"`
+	Comment       string   `json:"comment,omitempty"`
 }
 
 // IsObjectiveAssignmentQuestion reports whether an assignment question can be deterministically auto-graded.
@@ -45,8 +46,12 @@ func IsObjectiveAssignmentQuestion(q AssignmentQuestion) bool {
 }
 
 // BuildQuestionGradeSummaries dynamically computes per-question objective grading results
-// from existing assignment questions and student submission answers (zero schema changes).
-func BuildQuestionGradeSummaries(questions []AssignmentQuestion, answers []map[string]any) []QuestionGradeSummary {
+// and merges teacher-recorded per-question scores & comments from question_scores_json (zero schema changes).
+func BuildQuestionGradeSummaries(
+	questions []AssignmentQuestion,
+	answers []map[string]any,
+	questionScores ...[]QuestionScoreItem,
+) []QuestionGradeSummary {
 	if len(questions) == 0 {
 		return []QuestionGradeSummary{}
 	}
@@ -56,6 +61,15 @@ func BuildQuestionGradeSummaries(questions []AssignmentQuestion, answers []map[s
 		ans, _ := a["answer"].(string)
 		if qid != "" {
 			ansByQID[qid] = ans
+		}
+	}
+	scoreByQID := make(map[string]QuestionScoreItem)
+	for _, list := range questionScores {
+		for _, item := range list {
+			qid := strings.TrimSpace(item.QuestionID)
+			if qid != "" {
+				scoreByQID[qid] = item
+			}
 		}
 	}
 	out := make([]QuestionGradeSummary, 0, len(questions))
@@ -74,12 +88,40 @@ func BuildQuestionGradeSummaries(questions []AssignmentQuestion, answers []map[s
 		}
 		if summary.IsObjective {
 			correct := GradeObjectiveAssignmentQuestion(studentAns, q)
-			earned := 0
+			earned := 0.0
 			if correct {
-				earned = pts
+				earned = float64(pts)
 			}
 			summary.IsCorrect = &correct
 			summary.EarnedPoints = &earned
+		}
+		if recorded, ok := scoreByQID[q.ID]; ok {
+			comment := strings.TrimSpace(recorded.Comment)
+			if comment != "" {
+				summary.Comment = comment
+			}
+			if !summary.IsObjective {
+				earned := math.Round(recorded.Score*100) / 100
+				if earned < 0 {
+					earned = 0
+				}
+				summary.EarnedPoints = &earned
+				if recorded.IsCorrect != nil {
+					v := *recorded.IsCorrect
+					summary.IsCorrect = &v
+				}
+			} else if !recorded.AutoGraded {
+				// Allow teacher manual override score on objective questions if explicitly set
+				earned := math.Round(recorded.Score*100) / 100
+				if earned < 0 {
+					earned = 0
+				}
+				summary.EarnedPoints = &earned
+				if recorded.IsCorrect != nil {
+					v := *recorded.IsCorrect
+					summary.IsCorrect = &v
+				}
+			}
 		}
 		out = append(out, summary)
 	}

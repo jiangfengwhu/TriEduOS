@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   formatStemParameterSummary,
   serializeStemCanvasBlock,
@@ -222,6 +223,15 @@ export default function StemWorkbenchDrawer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (!open || typeof document === "undefined") return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [open]);
+
   const mafsValidations = useMemo(
     () => mafsFunctions.map((fn) => validateMafsExpression(fn.expr, locale)),
     [mafsFunctions, locale],
@@ -318,6 +328,35 @@ export default function StemWorkbenchDrawer({
     return { ...base, elements };
   }, [geoTitle, geoBound, geoAxis, geoGrid, geoMode, geoPoints, geoConnectPolygon, geoShowCircle]);
 
+  const jsxGraphInsertConfig = useMemo<JsxGraphCanvasConfig>(() => {
+    if (geoSnapshotPoints.length === 0) return jsxGraphConfig;
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const byName = new Map<string, [number, number]>();
+    for (const pt of geoSnapshotPoints) {
+      if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+        byName.set(pt.name, [round2(pt.x), round2(pt.y)]);
+      }
+    }
+    if (byName.size === 0) return jsxGraphConfig;
+
+    if (geoMode === "custom" && jsxGraphConfig.elements) {
+      const updatedElements = jsxGraphConfig.elements.map((el) => {
+        if (el.type !== "point") return el;
+        const label = typeof el.attrs?.name === "string" ? el.attrs.name : el.id;
+        const snap = label ? byName.get(label) : undefined;
+        if (!snap) return el;
+        return { ...el, parents: [snap[0], snap[1]] };
+      });
+      return { ...jsxGraphConfig, elements: updatedElements };
+    }
+
+    const presetPoints: Record<string, [number, number]> = {};
+    for (const [name, coords] of byName.entries()) {
+      presetPoints[name] = coords;
+    }
+    return { ...jsxGraphConfig, presetPoints };
+  }, [geoMode, geoSnapshotPoints, jsxGraphConfig]);
+
   const matterConfig = useMemo<MatterPhysicsConfig>(
     () => ({
       title: physTitle.trim() || undefined,
@@ -336,7 +375,7 @@ export default function StemWorkbenchDrawer({
     activeTab === "mafs"
       ? mafsConfig
       : activeTab === "jsxgraph"
-        ? jsxGraphConfig
+        ? jsxGraphInsertConfig
         : matterConfig;
 
   const canInsert = activeTab !== "mafs" || mafsAllValid;
@@ -402,9 +441,9 @@ export default function StemWorkbenchDrawer({
   const inputClass =
     "w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1";
 
-  return (
+  const drawerContent = (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-end bg-slate-900/45 backdrop-blur-[2px] md:items-stretch"
+      className="fixed inset-0 z-[100] flex h-[100dvh] w-screen items-end justify-end bg-slate-900/45 backdrop-blur-[2px] md:items-stretch"
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? "Interactive STEM Canvas Workbench" : "交互式 STEM 学科画板"}
@@ -412,9 +451,9 @@ export default function StemWorkbenchDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xl md:h-full md:max-h-none md:max-w-2xl md:rounded-l-2xl md:rounded-tr-none md:border-l md:border-t-0">
+      <div className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xl md:h-[100dvh] md:max-h-[100dvh] md:max-w-2xl md:rounded-l-2xl md:rounded-tr-none md:border-l md:border-t-0">
         {/* Sticky Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3.5 sm:px-5">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
               <Layers className="h-4 w-4" />
@@ -441,7 +480,7 @@ export default function StemWorkbenchDrawer({
         </div>
 
         {/* Discipline Tabs */}
-        <div className="grid grid-cols-3 gap-1.5 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 sm:px-5">
+        <div className="grid shrink-0 grid-cols-3 gap-1.5 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] p-2 sm:px-5">
           {(
             [
               {
@@ -485,7 +524,7 @@ export default function StemWorkbenchDrawer({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-4 sm:px-5">
           {activeTab === "mafs" && (
             <>
               <div className="space-y-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3.5">
@@ -680,7 +719,10 @@ export default function StemWorkbenchDrawer({
                       <button
                         key={preset.id}
                         type="button"
-                        onClick={() => setGeoMode(preset.id)}
+                        onClick={() => {
+                          setGeoMode(preset.id);
+                          setGeoSnapshotPoints([]);
+                        }}
                         className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition ${
                           geoMode === preset.id
                             ? "border-emerald-500 bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
@@ -991,7 +1033,7 @@ export default function StemWorkbenchDrawer({
         </div>
 
         {/* Sticky Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3 sm:px-5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3 sm:px-5">
           <button
             type="button"
             disabled={!canInsert}
@@ -1024,4 +1066,6 @@ export default function StemWorkbenchDrawer({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(drawerContent, document.body) : drawerContent;
 }

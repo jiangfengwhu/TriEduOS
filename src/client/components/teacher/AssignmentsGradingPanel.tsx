@@ -1985,7 +1985,7 @@ export function AssignmentsGradingPanel({
                                   {ans?.answer ? (
                                     <RichContentRenderer content={ans.answer} compact />
                                   ) : sub.content ? (
-                                    <p className="whitespace-pre-wrap text-slate-700">{sub.content}</p>
+                                    <RichContentRenderer content={sub.content} compact />
                                   ) : (
                                     <span className="italic text-slate-400">
                                       {t.teacher.subNoContent}
@@ -2274,9 +2274,15 @@ export function AssignmentsGradingPanel({
                       <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                         {t.teacher.subStudentAnswerLabel}
                       </p>
-                      <p className="whitespace-pre-wrap text-sm leading-relaxed text-slate-800">
-                        {sub.content || t.teacher.subNoContent}
-                      </p>
+                      {sub.content ? (
+                        <div className="text-sm leading-relaxed text-[var(--ink-primary)]">
+                          <RichContentRenderer content={sub.content} />
+                        </div>
+                      ) : (
+                        <p className="text-sm italic text-[var(--ink-muted)]">
+                          {t.teacher.subNoContent}
+                        </p>
+                      )}
                     </div>
 
                     {/* Structured Quiz Question-by-Question Inspection */}

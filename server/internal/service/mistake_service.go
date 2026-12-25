@@ -593,7 +593,7 @@ type MistakeImportCandidate struct {
 // SelectMistakeImportCandidates filters submission questions for mistake notebook import.
 // - When questionID is specified, imports that specific question (manual single-question import).
 // - When importing a whole paper with structured questions, skips correctly answered objective questions
-//   and keeps wrong objective questions + subjective questions.
+//   and skips subjective questions where teacher-recorded score >= maxPoints.
 // - Only falls back to whole-submission import when the assignment has no structured questions.
 func SelectMistakeImportCandidates(
 	questions []AssignmentQuestion,
@@ -601,6 +601,7 @@ func SelectMistakeImportCandidates(
 	questionID string,
 	titleZh string,
 	content string,
+	questionScores ...[]QuestionScoreItem,
 ) (cands []MistakeImportCandidate, skippedCorrect int) {
 	qid := strings.TrimSpace(questionID)
 	if qid != "" {
@@ -616,6 +617,16 @@ func SelectMistakeImportCandidates(
 		return nil, 0
 	}
 
+	scoreByQID := make(map[string]QuestionScoreItem)
+	for _, list := range questionScores {
+		for _, item := range list {
+			id := strings.TrimSpace(item.QuestionID)
+			if id != "" {
+				scoreByQID[id] = item
+			}
+		}
+	}
+
 	if len(questions) > 0 {
 		cands = make([]MistakeImportCandidate, 0, len(questions))
 		for _, q := range questions {
@@ -623,6 +634,18 @@ func SelectMistakeImportCandidates(
 			if IsObjectiveAssignmentQuestion(q) && GradeObjectiveAssignmentQuestion(sAns, q) {
 				skippedCorrect++
 				continue
+			}
+			if !IsObjectiveAssignmentQuestion(q) {
+				if recorded, ok := scoreByQID[q.ID]; ok {
+					maxPts := recorded.MaxPoints
+					if maxPts <= 0 {
+						maxPts = float64(q.Points)
+					}
+					if maxPts > 0 && recorded.Score >= maxPts {
+						skippedCorrect++
+						continue
+					}
+				}
 			}
 			cands = append(cands, MistakeImportCandidate{
 				QuestionText:  q.Prompt,
@@ -644,6 +667,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 	pool := s.repo.Pool()
 	var (
 		subID, asgID, classID, courseID, titleZh, content, ansJSON, qsJSON string
+		qScoresJSON                                                        *string
 		subjectZh                                                          *string
 		tbID, chID                                                         *string
 	)
@@ -652,24 +676,24 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 		err = pool.QueryRow(
 			ctx,
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
-			        a.questions_json, sc.name_zh, a.textbook_id, a.chapter_id
+			        a.questions_json, s.question_scores_json, sc.name_zh, a.textbook_id, a.chapter_id
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 			 WHERE s.id = $1 AND s.student_user_id = $2 LIMIT 1`,
 			strings.TrimSpace(in.SubmissionID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &subjectZh, &tbID, &chID)
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &qScoresJSON, &subjectZh, &tbID, &chID)
 	} else if strings.TrimSpace(in.AssignmentID) != "" {
 		err = pool.QueryRow(
 			ctx,
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
-			        a.questions_json, sc.name_zh, a.textbook_id, a.chapter_id
+			        a.questions_json, s.question_scores_json, sc.name_zh, a.textbook_id, a.chapter_id
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 LIMIT 1`,
 			strings.TrimSpace(in.AssignmentID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &subjectZh, &tbID, &chID)
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &qScoresJSON, &subjectZh, &tbID, &chID)
 	} else {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "submissionId or assignmentId is required")
 	}
@@ -704,8 +728,12 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			ansByQ[qid] = ans
 		}
 	}
+	var qScores []QuestionScoreItem
+	if qScoresJSON != nil && strings.TrimSpace(*qScoresJSON) != "" {
+		_ = json.Unmarshal([]byte(*qScoresJSON), &qScores)
+	}
 
-	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content)
+	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content, qScores)
 
 	diff := strings.TrimSpace(in.Difficulty)
 	if diff != "easy" && diff != "medium" && diff != "hard" {

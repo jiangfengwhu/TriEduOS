@@ -170,6 +170,20 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
         });
 
         const refs = new Map<string, unknown>();
+        const resolvePresetPoint = (
+          names: string[],
+          fallback: [number, number],
+        ): [number, number] => {
+          const map = parsedConfig.presetPoints;
+          if (!map) return fallback;
+          for (const candidate of names) {
+            const found = map[candidate];
+            if (found && found.length === 2) {
+              return found;
+            }
+          }
+          return fallback;
+        };
 
         if (parsedConfig.elements && parsedConfig.elements.length > 0) {
           for (const el of parsedConfig.elements) {
@@ -186,12 +200,12 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
         } else if (parsedConfig.preset === "circle-tangent") {
           const O = board.create(
             "point",
-            [0, 0],
+            resolvePresetPoint(["O"], [0, 0]),
             buildSafeJsxGraphElementAttrs({ name: "O", fixed: true, color: "#4f46e5" }),
           );
           const R = board.create(
             "point",
-            [2.5, 0],
+            resolvePresetPoint(["R"], [2.5, 0]),
             buildSafeJsxGraphElementAttrs({ name: "R", color: "#0ea5e9" }),
           );
           const c = board.create(
@@ -199,9 +213,10 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
             [O, R],
             buildSafeJsxGraphElementAttrs({ strokeColor: "#4f46e5", strokeWidth: 2 }),
           );
+          const [tx, ty] = resolvePresetPoint(["T"], [1.5, 2]);
           const T = board.create(
             "glider",
-            [1.5, 2, c],
+            [tx, ty, c],
             buildSafeJsxGraphElementAttrs({ name: "T", color: "#e11d48" }),
           );
           const radius = board.create(
@@ -221,7 +236,7 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
         } else if (parsedConfig.preset === "parabola-focus") {
           const F = board.create(
             "point",
-            [0, 1.5],
+            resolvePresetPoint(["F", "F(焦点)", "F (Focus)"], [0, 1.5]),
             buildSafeJsxGraphElementAttrs({
               name: isEn ? "F (Focus)" : "F(焦点)",
               color: "#e11d48",
@@ -255,17 +270,17 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
           // Default: Interactive triangle with circumcircle and centroid
           const A = board.create(
             "point",
-            [-2.5, -1.5],
+            resolvePresetPoint(["A"], [-2.5, -1.5]),
             buildSafeJsxGraphElementAttrs({ name: "A", color: "#4f46e5" }),
           );
           const B = board.create(
             "point",
-            [2.8, -1.2],
+            resolvePresetPoint(["B"], [2.8, -1.2]),
             buildSafeJsxGraphElementAttrs({ name: "B", color: "#4f46e5" }),
           );
           const C = board.create(
             "point",
-            [0.4, 2.6],
+            resolvePresetPoint(["C"], [0.4, 2.6]),
             buildSafeJsxGraphElementAttrs({ name: "C", color: "#4f46e5" }),
           );
           board.create(
@@ -362,7 +377,7 @@ const JsxGraphGeometryCanvas = memo(function JsxGraphGeometryCanvas({
       ) : (
         <div
           id={boardDomId}
-          className="jxgbox w-full bg-white"
+          className="jxgbox w-full bg-[var(--surface-card)]"
           style={{ height }}
         />
       )}
