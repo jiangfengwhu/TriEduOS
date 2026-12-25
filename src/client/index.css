@@ -709,6 +709,8 @@
 }
 
 [data-theme="dark"] .bg-amber-50,
+[data-theme="dark"] .bg-amber-50\/35,
+[data-theme="dark"] .bg-amber-50\/40,
 [data-theme="dark"] .bg-amber-50\/45,
 [data-theme="dark"] .bg-amber-50\/50,
 [data-theme="dark"] .bg-amber-50\/60,
@@ -792,6 +794,7 @@
 }
 
 [data-theme="dark"] .text-amber-900,
+[data-theme="dark"] .text-amber-900\/90,
 [data-theme="dark"] .text-amber-800,
 [data-theme="dark"] .text-amber-700 {
   color: var(--tone-warning-ink);
