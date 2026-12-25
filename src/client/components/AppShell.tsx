@@ -751,7 +751,7 @@ export function AppShell({
       {/* Mobile Overlay Backdrop */}
       {mobileMenuOpen && (
         <div
-          className="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
+          className="k12-backdrop-enter fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-xs lg:hidden"
           aria-hidden="true"
           onClick={() => setMobileMenuOpen(false)}
         />
@@ -769,7 +769,7 @@ export function AppShell({
           aria-label={mobileMenuOpen ? t.roles[role] : undefined}
           className={`${
             mobileMenuOpen
-              ? "fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-[var(--surface-canvas)] p-4 shadow-2xl outline-none"
+              ? "k12-drawer-enter-left fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-[var(--surface-canvas)] p-4 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] lg:animate-none"
               : "hidden"
           } shrink-0 lg:static lg:z-auto lg:block lg:w-72 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
         >
@@ -788,7 +788,11 @@ export function AppShell({
         </aside>
 
         {/* Workspace Content */}
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 pb-16 outline-none sm:pb-12">
+        <main
+          id="main-content"
+          tabIndex={-1}
+          className="min-w-0 flex-1 pb-16 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:pb-12"
+        >
           {children}
         </main>
       </div>

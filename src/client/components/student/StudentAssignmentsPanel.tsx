@@ -34,6 +34,7 @@ import {
 } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
+import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
   importMistakeFromSubmission,
@@ -1391,9 +1392,10 @@ export function StudentAssignmentsPanel({
                             key={`nav-${q.id}`}
                             type="button"
                             onClick={() => {
-                              document
-                                .getElementById(`student-q-${q.id}`)
-                                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                              safeScrollIntoView(document.getElementById(`student-q-${q.id}`), {
+                                behavior: "smooth",
+                                block: "center",
+                              });
                             }}
                             className={`relative flex h-7 w-7 items-center justify-center rounded-lg border text-xs font-bold transition ${
                               qGrade?.isObjective

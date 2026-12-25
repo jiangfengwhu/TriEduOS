@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { safeScrollIntoView } from "../../lib/motion";
 import {
   DEFAULT_PERIOD_TEMPLATES,
   detectTimetableSlotConflicts,
@@ -174,9 +175,10 @@ export function AttendanceTimetablePanel({
     if (!leaveRequests.some((r) => r.id === focusLeaveRequestId)) return;
     setHighlightedLeaveId(focusLeaveRequestId);
     window.setTimeout(() => {
-      document
-        .getElementById(`teacher-leave-${focusLeaveRequestId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      safeScrollIntoView(document.getElementById(`teacher-leave-${focusLeaveRequestId}`), {
+        behavior: "smooth",
+        block: "center",
+      });
     }, 80);
     onConsumeFocusLeaveRequest?.();
   }, [mode, focusLeaveRequestId, leaveRequests, onConsumeFocusLeaveRequest]);
@@ -1899,7 +1901,7 @@ export function AttendanceTimetablePanel({
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder={`classId,dayOfWeek,periodLabel,startTime,endTime,subject,room`}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 outline-none focus:border-indigo-500 focus:bg-[var(--surface-input-focus)]"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
 
               {csvError && <p className="text-xs font-medium text-rose-600">{csvError}</p>}

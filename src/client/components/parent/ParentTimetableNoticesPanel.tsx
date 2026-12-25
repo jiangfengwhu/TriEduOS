@@ -29,6 +29,7 @@ import {
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { LEAVE_ATTACHMENT_ACCEPT, validateAttachmentFile } from "../../lib/messaging-utils";
+import { safeScrollIntoView } from "../../lib/motion";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -126,7 +127,7 @@ export function ParentTimetableNoticesPanel({
     setHighlightedEntityId(focusEntityId);
     const domId = isAnn ? `parent-announcement-${focusEntityId}` : `parent-leave-${focusEntityId}`;
     window.setTimeout(() => {
-      document.getElementById(domId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      safeScrollIntoView(document.getElementById(domId), { behavior: "smooth", block: "center" });
     }, 80);
     onConsumeFocusEntity?.();
   }, [focusEntityId, hub?.announcements, leaveRequests, onConsumeFocusEntity]);
@@ -203,7 +204,7 @@ export function ParentTimetableNoticesPanel({
     if (!autoOpenLeaveModal || !studentId) return;
     setLeaveError(null);
     setLeaveModalOpen(true);
-    leaveSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    safeScrollIntoView(leaveSectionRef.current, { behavior: "smooth", block: "start" });
     onConsumeAutoOpenLeaveModal?.();
   }, [autoOpenLeaveModal, studentId, onConsumeAutoOpenLeaveModal]);
 

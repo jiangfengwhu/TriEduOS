@@ -159,16 +159,22 @@ export function Dialog({
         ? "flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
         : "flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs";
 
+  const panelMotionClass =
+    variant === "drawer" ? "k12-drawer-enter-right" : "k12-modal-enter";
+
+  const focusRingClass =
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-card)]";
+
   const defaultPanelClass =
     variant === "drawer"
-      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl outline-none`
+      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl ${focusRingClass}`
       : variant === "lightbox"
-        ? `relative flex max-h-[92vh] w-full ${maxWidthClassName} flex-col items-center justify-center outline-none`
-        : `flex max-h-[90vh] w-full ${maxWidthClassName} flex-col rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl outline-none`;
+        ? `relative flex max-h-[92vh] w-full ${maxWidthClassName} flex-col items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]`
+        : `flex max-h-[90vh] w-full ${maxWidthClassName} flex-col rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl ${focusRingClass}`;
 
   const dialogNode = (
     <div
-      className={`fixed inset-0 ${zIndexClassName} ${backdropClassName ?? defaultBackdropClass}`}
+      className={`fixed inset-0 ${zIndexClassName} k12-backdrop-enter ${backdropClassName ?? defaultBackdropClass}`}
       role={role}
       aria-modal="true"
       aria-labelledby={labelledBy}
@@ -182,7 +188,7 @@ export function Dialog({
       <div
         ref={panelRef}
         tabIndex={-1}
-        className={panelClassName ?? defaultPanelClass}
+        className={`${panelMotionClass} ${panelClassName ?? defaultPanelClass}`}
       >
         {children}
       </div>

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
+import { safeScrollTo } from "../../lib/motion";
 
 /**
  * Smart auto-scroll hook for AI chat feeds.
@@ -21,22 +22,14 @@ export function useChatScroll(deps: readonly unknown[]) {
     shouldAutoScrollRef.current = true;
     const el = containerRef.current;
     if (!el) return;
-    if (typeof el.scrollTo === "function") {
-      el.scrollTo({ top: el.scrollHeight, behavior });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
+    safeScrollTo(el, { top: el.scrollHeight, behavior });
   }, []);
 
   useEffect(() => {
     if (!shouldAutoScrollRef.current) return;
     const el = containerRef.current;
     if (!el) return;
-    if (typeof el.scrollTo === "function") {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
+    safeScrollTo(el, { top: el.scrollHeight, behavior: "smooth" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps);
 
