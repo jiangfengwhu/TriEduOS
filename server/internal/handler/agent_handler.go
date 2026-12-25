@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -35,13 +34,13 @@ type agentSSEWriter struct {
 }
 
 func newAgentSSEWriter(c *gin.Context) *agentSSEWriter {
-	return &agentSSEWriter{sse: beginSSE(c)}
+	return &agentSSEWriter{sse: beginSSEWithHeartbeat(c, 0)}
 }
 
 func (w *agentSSEWriter) send(event string, payload any) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.sse.c.Request.Context().Err() != nil {
+	if w.sse == nil || w.sse.reqCtx.Err() != nil {
 		return false
 	}
 	w.sse.send(event, payload)
@@ -51,16 +50,17 @@ func (w *agentSSEWriter) send(event string, payload any) bool {
 func (w *agentSSEWriter) sendKeepAlive() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.sse.c.Request.Context().Err() != nil {
+	if w.sse == nil {
 		return false
 	}
-	if _, err := io.WriteString(w.sse.c.Writer, ": keep-alive\n\n"); err != nil {
-		return false
+	return w.sse.sendComment("keep-alive")
+}
+
+func (w *agentSSEWriter) Close() {
+	if w == nil || w.sse == nil {
+		return
 	}
-	if w.sse.flusher != nil {
-		w.sse.flusher.Flush()
-	}
-	return true
+	w.sse.Close()
 }
 
 type AgentHandler struct {
@@ -268,6 +268,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	}
 
 	sse := newAgentSSEWriter(c)
+	defer sse.Close()
 	if !sse.send("snapshot", gin.H{
 		"run":            initial.Run,
 		"pendingActions": initial.PendingActions,
