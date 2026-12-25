@@ -49,7 +49,10 @@ import type {
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { EmptyState } from "../ui/EmptyState";
-import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
+import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
+import { AIFallbackBanner } from "../AIFallbackBanner";
+import { AIProviderModal } from "../AIProviderModal";
 import {
   buildStorageDownloadUrl,
   cloneAssignment,
@@ -246,6 +249,8 @@ export function AssignmentsGradingPanel({
   const [aiTopic, setAiTopic] = useState("");
   const [aiQuestionCount, setAiQuestionCount] = useState(3);
   const [generatingAI, setGeneratingAI] = useState(false);
+  const [aiGenDegradation, setAiGenDegradation] = useState<AIDegradationInfo | null>(null);
+  const [aiConfigModalOpen, setAiConfigModalOpen] = useState(false);
   const [savingAsg, setSavingAsg] = useState(false);
   const [asgNotice, setAsgNotice] = useState<string | null>(null);
   const [asgError, setAsgError] = useState<string | null>(null);
@@ -667,6 +672,7 @@ export function AssignmentsGradingPanel({
       setDescriptionEn(res.descriptionEn || res.descriptionZh);
       setQuestions(res.questions);
       setRubric(res.rubric);
+      setAiGenDegradation(extractAIDegradation(res));
     } catch (err) {
       setAsgError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
@@ -2508,19 +2514,42 @@ export function AssignmentsGradingPanel({
                     {/* AI Grade Suggestion Side-by-Side Comparison Card (Non-Destructive) */}
                     {aiSug && (
                       <div className="space-y-3 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs">
-                        {aiSug.usedFallback && (
-                          <div
-                            role="alert"
-                            data-testid="ai-grade-fallback-banner"
-                            className="flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-medium text-amber-900"
-                          >
-                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                            <span>
-                              {locale === "zh-CN"
-                                ? "当前为 AI 降级参考模板（模型服务不可用或输出未通过结构校验），请勿直接作为最终评分，建议结合学生作答人工核对。"
-                                : "AI fallback template (provider unavailable or output failed schema validation). Please review the student's submission manually before adopting."}
-                            </span>
+                        {(aiSug.usedFallback || aiSug.degraded) && (
+                          <div data-testid="ai-grade-fallback-banner">
+                            <AIFallbackBanner
+                              usedFallback={aiSug.usedFallback}
+                              degraded={aiSug.degraded}
+                              reason={
+                                aiSug.degradeReason ||
+                                (locale === "zh-CN"
+                                  ? "当前为 AI 降级参考模板（模型服务不可用或输出未通过结构校验），请勿直接作为最终评分，建议结合学生作答人工核对。"
+                                  : "AI fallback template (provider unavailable or output failed schema validation). Please review the student's submission manually before adopting.")
+                              }
+                              provider={aiSug.provider}
+                              model={aiSug.model}
+                              canConfigure
+                              onOpenConfig={() => setAiConfigModalOpen(true)}
+                            />
                           </div>
+                        )}
+                        {aiGenDegradation?.degraded && (
+                          <AIFallbackBanner
+                            degraded={aiGenDegradation.degraded}
+                            reason={aiGenDegradation.reason}
+                            provider={aiGenDegradation.provider}
+                            model={aiGenDegradation.model}
+                            canConfigure
+                            onOpenConfig={() => setAiConfigModalOpen(true)}
+                          />
+                        )}
+                        {aiConfigModalOpen && (
+                          <AIProviderModal
+                            open={aiConfigModalOpen}
+                            onClose={() => setAiConfigModalOpen(false)}
+                            providersData={null}
+                            aiSettings={aiSettings}
+                            onSaveSettings={(next) => saveClientAISettings(next)}
+                          />
                         )}
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 font-bold text-indigo-900">

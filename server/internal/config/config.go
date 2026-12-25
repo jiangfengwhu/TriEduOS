@@ -78,8 +78,9 @@ func (m MailConfig) IsConfigured() bool {
 
 // AIConfig holds server-side default credentials and model settings for external AI providers.
 type AIConfig struct {
-	DefaultProvider  string
-	OpenAIAPIKey     string
+	DefaultProvider       string
+	SettingsEncryptionKey string
+	OpenAIAPIKey          string
 	OpenAIBaseURL    string
 	OpenAIModel      string
 	GeminiAPIKey     string
@@ -150,8 +151,9 @@ func Load() Config {
 	}
 
 	aiCfg := AIConfig{
-		DefaultProvider:  firstNonEmpty(os.Getenv("AI_DEFAULT_PROVIDER"), DefaultAIDefaultProvider),
-		OpenAIAPIKey:     strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
+		DefaultProvider:       firstNonEmpty(os.Getenv("AI_DEFAULT_PROVIDER"), DefaultAIDefaultProvider),
+		SettingsEncryptionKey: strings.TrimSpace(os.Getenv("AI_SETTINGS_ENCRYPTION_KEY")),
+		OpenAIAPIKey:          strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),
 		OpenAIBaseURL:    firstNonEmpty(os.Getenv("OPENAI_BASE_URL"), DefaultOpenAIBaseURL),
 		OpenAIModel:      firstNonEmpty(os.Getenv("OPENAI_MODEL"), DefaultOpenAIModel),
 		GeminiAPIKey:     strings.TrimSpace(os.Getenv("GEMINI_API_KEY")),

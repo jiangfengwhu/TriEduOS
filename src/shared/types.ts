@@ -198,6 +198,8 @@ export interface AIChatResponse {
   toolTrace?: AIToolExecutionTraceStep[];
   usedFallback: boolean;
   fallbackReason?: string;
+  degraded?: boolean;
+  degradeReason?: string;
   usage: AIUsageMetrics;
   createdAt: string;
 }
@@ -572,6 +574,8 @@ export interface GenerateLessonPlanResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
 }
 
 export interface CreateLessonPlanRequest {
@@ -659,6 +663,8 @@ export interface GenerateAssignmentAIResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
 }
 
 export interface AIRubricScoreSuggestion {
@@ -679,6 +685,8 @@ export interface AIGradeSuggestion {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
 }
 
 export interface QuestionScoreItem {
@@ -1411,6 +1419,8 @@ export interface SendTutorMessageResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
   scaffoldStage?: TutorScaffoldStage;
   hintsUsed?: number;
   maxHintLevel?: number;
@@ -1423,6 +1433,8 @@ export interface TutorMasteryCheckResponse {
   provider: AIProviderId;
   model: string;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
 }
 
 export interface SubmitTutorMasteryCheckResponse {
@@ -1716,6 +1728,8 @@ export interface ParentWeeklyReportItem {
   aiProvider: string | null;
   aiModel: string | null;
   usedFallback: boolean;
+  degraded?: boolean;
+  degradeReason?: string;
   createdAt: string;
 }
 

@@ -31,6 +31,7 @@ import {
   extractResetTokenFromLocation,
   stripResetTokenFromURL,
 } from "../lib/account-recovery";
+import { type AIStatusResponse, fetchAIStatus } from "../lib/ai-settings-api";
 import {
   getAuthRecoveryStatus,
   loginAccount,
@@ -105,6 +106,8 @@ export function AuthScreen({
   const [warningNotice, setWarningNotice] = useState<string | null>(null);
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
   const [demoLoginEnabled, setDemoLoginEnabled] = useState<boolean>(true);
+  const [aiStatus, setAiStatus] = useState<AIStatusResponse | null>(null);
+  const [aiStatusLoaded, setAiStatusLoaded] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [demoLoading, setDemoLoading] = useState<WorkspaceRole | null>(null);
@@ -182,6 +185,24 @@ export function AuthScreen({
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchAIStatus(controller.signal)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          setAiStatus(res);
+          setAiStatusLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setAiStatus(null);
+          setAiStatusLoaded(true);
+        }
+      });
+    return () => controller.abort();
   }, []);
 
   function switchMode(next: AuthViewMode) {
@@ -609,9 +630,34 @@ export function AuthScreen({
               </div>
             </div>
 
-            <Badge variant="obsidian" className="gap-2 px-2.5 py-1 text-[11px] font-medium">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />
-              <span>{t.brand.engineReadyPill}</span>
+            <Badge
+              variant="obsidian"
+              data-testid="auth-ai-status-badge"
+              title={
+                aiStatus
+                  ? `${aiStatus.provider}${aiStatus.model ? ` · ${aiStatus.model}` : ""}${aiStatus.degradeReason ? ` — ${aiStatus.degradeReason}` : ""}`
+                  : undefined
+              }
+              className="gap-2 px-2.5 py-1 text-[11px] font-medium"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  !aiStatusLoaded
+                    ? "bg-zinc-400"
+                    : aiStatus?.ready && !aiStatus.degraded
+                      ? "bg-emerald-400"
+                      : "bg-amber-400",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {!aiStatusLoaded
+                  ? t.brand.engineCheckingPill
+                  : aiStatus?.ready && !aiStatus.degraded
+                    ? t.brand.engineReadyPill
+                    : t.brand.engineMockPill}
+              </span>
             </Badge>
           </div>
 

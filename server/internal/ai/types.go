@@ -148,6 +148,18 @@ type AgentContextPayload struct {
 	ParentContext *ParentChatContext   `json:"parentContext,omitempty"`
 }
 
+// SchoolAIConfig 表示从数据库解密后的学校级已启用 AI 提供商配置。
+type SchoolAIConfig struct {
+	SchoolID string
+	Provider ProviderID
+	BaseURL  string
+	Model    string
+	APIKey   string
+}
+
+// SchoolAIConfigResolver 根据学校租户 ID 解析已启用的学校级 AI 配置（返回 nil 表示未启用或未配置）。
+type SchoolAIConfigResolver func(ctx context.Context, schoolID string) (*SchoolAIConfig, error)
+
 // RequestProviderConfig represents optional request-level LLM override credentials.
 type RequestProviderConfig struct {
 	Provider string `json:"provider,omitempty"`
@@ -204,6 +216,8 @@ type ChatResponse struct {
 	ToolTrace         []ToolExecutionTraceStep `json:"toolTrace,omitempty"`
 	UsedFallback      bool                     `json:"usedFallback"`
 	FallbackReason    string                   `json:"fallbackReason,omitempty"`
+	Degraded          bool                     `json:"degraded"`
+	DegradeReason     string                   `json:"degradeReason,omitempty"`
 	Usage             UsageMetrics             `json:"usage"`
 	CreatedAt         string                   `json:"createdAt"`
 }

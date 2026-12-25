@@ -555,10 +555,12 @@ type GeneratePracticeRequest struct {
 }
 
 type GeneratePracticeResponse struct {
-	Session      map[string]any `json:"session"`
-	Provider     ai.ProviderID  `json:"provider"`
-	Model        string         `json:"model"`
-	UsedFallback bool           `json:"usedFallback"`
+	Session       map[string]any `json:"session"`
+	Provider      ai.ProviderID  `json:"provider"`
+	Model         string         `json:"model"`
+	UsedFallback  bool           `json:"usedFallback"`
+	Degraded      bool           `json:"degraded"`
+	DegradeReason string         `json:"degradeReason,omitempty"`
 }
 
 func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.AuthUser, mistakeID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
@@ -620,10 +622,12 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 	}
 
 	return GeneratePracticeResponse{
-		Session:      repository.FormatPracticeSessionJSON(*saved),
-		Provider:     gen.Provider,
-		Model:        gen.Model,
-		UsedFallback: gen.UsedFallback,
+		Session:       repository.FormatPracticeSessionJSON(*saved),
+		Provider:      gen.Provider,
+		Model:         gen.Model,
+		UsedFallback:  gen.UsedFallback,
+		Degraded:      gen.UsedFallback,
+		DegradeReason: gen.DegradeReason,
 	}, nil
 }
 
@@ -696,10 +700,12 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 	}
 
 	return GeneratePracticeResponse{
-		Session:      repository.FormatPracticeSessionJSON(*saved),
-		Provider:     gen.Provider,
-		Model:        gen.Model,
-		UsedFallback: gen.UsedFallback,
+		Session:       repository.FormatPracticeSessionJSON(*saved),
+		Provider:      gen.Provider,
+		Model:         gen.Model,
+		UsedFallback:  gen.UsedFallback,
+		Degraded:      gen.UsedFallback,
+		DegradeReason: gen.DegradeReason,
 	}, nil
 }
 
@@ -925,6 +931,8 @@ type SendTutorMessageResponse struct {
 	Provider         ai.ProviderID               `json:"provider"`
 	Model            string                      `json:"model"`
 	UsedFallback     bool                        `json:"usedFallback"`
+	Degraded         bool                        `json:"degraded"`
+	DegradeReason    string                      `json:"degradeReason,omitempty"`
 	FinishReason     string                      `json:"finishReason,omitempty"`
 	Truncated        bool                        `json:"truncated,omitempty"`
 	PartialSaved     bool                        `json:"partialSaved,omitempty"`
@@ -1144,6 +1152,8 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
+		Degraded:         aiRes.UsedFallback,
+		DegradeReason:    aiRes.FallbackReason,
 		FinishReason:     aiRes.FinishReason,
 		Truncated:        aiRes.Truncated,
 	}, nil
@@ -1240,6 +1250,8 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
+		Degraded:         aiRes.UsedFallback,
+		DegradeReason:    aiRes.FallbackReason,
 		FinishReason:     aiRes.FinishReason,
 		Truncated:        aiRes.Truncated,
 	}, nil
@@ -1260,6 +1272,8 @@ type TutorMasteryCheckResponse struct {
 	Provider        ai.ProviderID           `json:"provider"`
 	Model           string                  `json:"model"`
 	UsedFallback    bool                    `json:"usedFallback"`
+	Degraded        bool                    `json:"degraded"`
+	DegradeReason   string                  `json:"degradeReason,omitempty"`
 }
 
 func (s *AIService) GenerateTutorMasteryCheck(
@@ -1355,6 +1369,8 @@ func (s *AIService) GenerateTutorMasteryCheck(
 		Provider:        gen.Provider,
 		Model:           gen.Model,
 		UsedFallback:    gen.UsedFallback,
+		Degraded:        gen.UsedFallback,
+		DegradeReason:   gen.DegradeReason,
 	}, nil
 }
 
