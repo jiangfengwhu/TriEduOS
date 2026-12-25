@@ -10,6 +10,7 @@ import { useI18n } from "../i18n/context";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import { recallMessageApi, translateMessageApi, uploadStorageFile } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { safeScrollTo } from "../lib/motion";
 import {
   isPlaceholderSubject,
   resolveDefaultTranslationTargetLocale,
@@ -416,7 +417,7 @@ export function useHomeSchoolMessaging({
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
     const el = messagesContainerRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    safeScrollTo(el, { top: el.scrollHeight, behavior });
   }, []);
 
   const isNearBottom = useCallback(() => {

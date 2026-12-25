@@ -3760,7 +3760,7 @@ export function AssignmentsGradingPanel({
                 value={returnReasonInput}
                 onChange={(e) => setReturnReasonInput(e.target.value)}
                 placeholder={t.loop7.returnReasonPlaceholder}
-                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 outline-none focus:border-amber-400 focus:ring-2 focus:ring-amber-100"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 p-2.5 text-xs text-slate-800 focus:border-amber-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
 

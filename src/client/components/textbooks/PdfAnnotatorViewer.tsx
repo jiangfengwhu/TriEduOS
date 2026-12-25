@@ -27,6 +27,7 @@ import type {
 } from "../../../shared/types";
 import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
   createDocumentAnnotationApi,
@@ -418,7 +419,7 @@ export default function PdfAnnotatorViewer({
       setPageNumber(ann.pageNumber);
     }
     requestAnimationFrame(() => {
-      cardRefs.current[ann.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      safeScrollIntoView(cardRefs.current[ann.id], { behavior: "smooth", block: "nearest" });
     });
   }
 

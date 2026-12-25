@@ -287,7 +287,7 @@ export function NotificationCenterPopover({
           role="dialog"
           aria-label={l9.notifTitle}
           data-testid="notification-popover"
-          className="fixed top-14 right-3 left-3 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-96"
+          className="k12-popover-enter fixed top-14 right-3 left-3 z-50 flex max-h-[80vh] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] sm:absolute sm:top-full sm:right-0 sm:left-auto sm:mt-2 sm:w-96"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-4 py-3">

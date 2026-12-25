@@ -37,6 +37,7 @@ import {
   updateParentChildRelationshipApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { safeScrollIntoView } from "../lib/motion";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
 import { isAbortError } from "../lib/useAsyncResource";
@@ -361,11 +362,17 @@ export function ParentWorkspace({
       if (activeTab !== "overview") {
         onChangeTab?.("overview");
         window.setTimeout(() => {
-          document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+          safeScrollIntoView(document.getElementById(sectionId), {
+            behavior: "smooth",
+            block: "start",
+          });
         }, 120);
         return;
       }
-      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      safeScrollIntoView(document.getElementById(sectionId), {
+        behavior: "smooth",
+        block: "start",
+      });
     },
     [activeTab, onChangeTab],
   );
@@ -736,6 +743,7 @@ export function ParentWorkspace({
           }
         }}
       >
+      <div className="k12-tab-enter">
       {activeTab === "overview" && (
         <ParentOverviewTimelinePanel
           hub={hub}
@@ -844,6 +852,7 @@ export function ParentWorkspace({
           onRefreshUnread={onRefreshUnread}
         />
       )}
+      </div>
       </ErrorBoundary>
     </div>
   );

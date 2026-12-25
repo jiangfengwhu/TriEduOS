@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { safeScrollIntoView } from "../../lib/motion";
 import type {
   ChapterProgressStatus,
   ClassTextbookBindingItem,
@@ -543,7 +544,7 @@ export function TextbookLibraryPanel({
     setSelectedTextbookId(tbId);
     if (typeof window !== "undefined" && window.innerWidth < 1024) {
       requestAnimationFrame(() => {
-        detailRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        safeScrollIntoView(detailRef.current, { behavior: "smooth", block: "start" });
       });
     }
   }

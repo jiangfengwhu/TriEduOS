@@ -410,6 +410,7 @@ export function StudentWorkspace({
         resetKeys={[locale, activeTab]}
         onReset={() => void handleRefreshAll()}
       >
+      <div className="k12-tab-enter">
       {activeTab === "overview" && (
         <StudentOverviewPanel
           dashboard={dashboard}
@@ -493,6 +494,7 @@ export function StudentWorkspace({
           onStartTutor={handleStartTutor}
         />
       )}
+      </div>
       </ErrorBoundary>
     </div>
   );

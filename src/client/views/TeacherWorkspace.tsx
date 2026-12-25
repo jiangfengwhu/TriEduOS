@@ -56,6 +56,7 @@ import { useConfirm } from "../components/ui/ConfirmDialog";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
 import { CardListSkeleton, Skeleton } from "../components/ui/Skeleton";
 import { useI18n } from "../i18n/context";
+import { safeScrollIntoView } from "../lib/motion";
 import {
   createClass,
   createParentLinkCode,
@@ -594,7 +595,7 @@ export function TeacherWorkspace({
                     const input = document.querySelector<HTMLInputElement>(
                       "#main-content input[type='text']",
                     );
-                    input?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    safeScrollIntoView(input, { behavior: "smooth", block: "center" });
                     input?.focus();
                   }}
                   className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
@@ -641,6 +642,7 @@ export function TeacherWorkspace({
       )}
 
       <ErrorBoundary key={activeTab} onReset={() => void onRefresh()}>
+      <div className="k12-tab-enter">
       {/* Overview */}
       {activeTab === "overview" && (
         <div className="space-y-6">
@@ -1546,6 +1548,7 @@ export function TeacherWorkspace({
           onUnreadChange={onUnreadChange}
         />
       )}
+      </div>
       </ErrorBoundary>
 
       {/* QR Code Classroom Projection Modal */}
