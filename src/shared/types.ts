@@ -6,7 +6,7 @@ export type WorkspaceRole = "teacher" | "student" | "parent";
 
 export type K12Stage = "elementary" | "middle" | "high";
 
-export type AIProviderId = "workers-ai" | "openai" | "gemini" | "anthropic" | "custom" | "mock";
+export type AIProviderId = "openai" | "gemini" | "anthropic" | "custom" | "mock";
 
 export interface AIProviderCapabilities {
   chat: boolean;
@@ -24,7 +24,7 @@ export interface AIProviderStatus {
   configured: boolean;
   healthy: boolean;
   isDefault: boolean;
-  mode: "cloud-binding" | "external-api" | "local-fallback";
+  mode: "external-api" | "local-fallback";
   capabilities: AIProviderCapabilities;
   reason?: string;
 }
@@ -875,7 +875,7 @@ export interface ClassAttendanceResponse {
 
 export interface WorkspaceDashboardResponse {
   role: WorkspaceRole;
-  dataSource: "d1" | "seed-fallback";
+  dataSource: "postgres" | "seed-fallback";
   school: {
     id: string;
     name: string;

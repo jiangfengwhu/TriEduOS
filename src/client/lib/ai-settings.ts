@@ -2,8 +2,15 @@ import type { AIProviderId, ClientAIProviderConfig, ClientAISettings } from "../
 
 const STORAGE_KEY = "trieduos_ai_settings_v1";
 
+const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
+  "openai",
+  "gemini",
+  "anthropic",
+  "custom",
+  "mock",
+]);
+
 export const DEFAULT_PROVIDER_MODELS: Record<Exclude<AIProviderId, "mock">, string> = {
-  "workers-ai": "@cf/meta/llama-3.1-8b-instruct",
   openai: "gpt-4o-mini",
   gemini: "gemini-2.0-flash",
   anthropic: "claude-3-5-sonnet-latest",
@@ -12,9 +19,8 @@ export const DEFAULT_PROVIDER_MODELS: Record<Exclude<AIProviderId, "mock">, stri
 
 export function createDefaultAISettings(): ClientAISettings {
   return {
-    activeProvider: "workers-ai",
+    activeProvider: "openai",
     providers: {
-      "workers-ai": { apiKey: "", model: DEFAULT_PROVIDER_MODELS["workers-ai"], baseUrl: "" },
       openai: { apiKey: "", model: DEFAULT_PROVIDER_MODELS.openai, baseUrl: "" },
       gemini: { apiKey: "", model: DEFAULT_PROVIDER_MODELS.gemini, baseUrl: "" },
       anthropic: { apiKey: "", model: DEFAULT_PROVIDER_MODELS.anthropic, baseUrl: "" },
@@ -46,7 +52,10 @@ export function loadClientAISettings(): ClientAISettings {
         }
       }
     }
-    const activeProvider = parsed.activeProvider ?? defaults.activeProvider;
+    const activeProvider =
+      parsed.activeProvider && VALID_PROVIDERS.has(parsed.activeProvider)
+        ? parsed.activeProvider
+        : defaults.activeProvider;
     return { activeProvider, providers };
   } catch {
     return defaults;
@@ -66,7 +75,7 @@ export function isBrowserConfigured(
   providerId: AIProviderId,
   settings: ClientAISettings,
 ): boolean {
-  if (providerId === "mock" || providerId === "workers-ai") return false;
+  if (providerId === "mock") return false;
   const cfg = settings.providers[providerId];
   if (!cfg) return false;
   if (providerId === "custom") {

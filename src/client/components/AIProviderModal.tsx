@@ -38,7 +38,7 @@ interface AIProviderModalProps {
   onSaveSettings: (next: ClientAISettings) => void;
 }
 
-const EXTERNAL_PROVIDERS: ReadonlyArray<Exclude<AIProviderId, "mock" | "workers-ai">> = [
+const EXTERNAL_PROVIDERS: ReadonlyArray<Exclude<AIProviderId, "mock">> = [
   "openai",
   "gemini",
   "anthropic",
@@ -80,31 +80,21 @@ export function AIProviderModal({
 
   const selectedId = draft.activeProvider;
   const isExternal = EXTERNAL_PROVIDERS.includes(
-    selectedId as Exclude<AIProviderId, "mock" | "workers-ai">,
+    selectedId as Exclude<AIProviderId, "mock">,
   );
   const currentConfig =
     selectedId !== "mock"
-      ? draft.providers[selectedId]
+      ? (draft.providers[selectedId] ?? { apiKey: "", model: "", baseUrl: "" })
       : { apiKey: "", model: "trieduos-k12-dev-mock-v1", baseUrl: "" };
 
   const providersList = providersData?.providers ?? [
-    {
-      id: "workers-ai" as const,
-      name: "Cloudflare Workers AI",
-      model: DEFAULT_PROVIDER_MODELS["workers-ai"],
-      configured: false,
-      healthy: false,
-      isDefault: true,
-      mode: "cloud-binding" as const,
-      capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 8192 },
-    },
     {
       id: "openai" as const,
       name: "OpenAI",
       model: DEFAULT_PROVIDER_MODELS.openai,
       configured: false,
       healthy: false,
-      isDefault: false,
+      isDefault: true,
       mode: "external-api" as const,
       capabilities: { chat: true, streaming: true, systemPrompt: true, maxContextTokens: 128000 },
     },
@@ -150,8 +140,7 @@ export function AIProviderModal({
     },
   ];
 
-  const modeLabel = (mode: "cloud-binding" | "external-api" | "local-fallback") => {
-    if (mode === "cloud-binding") return t.ai.modeCloud;
+  const modeLabel = (mode: "external-api" | "local-fallback") => {
     if (mode === "external-api") return t.ai.modeExternal;
     return t.ai.modeFallback;
   };

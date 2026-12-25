@@ -236,7 +236,7 @@ export function LessonPrepStudio({
     return () => controller.abort();
   }, [loadPlans]);
 
-  // Fetch cached parse status for all available R2 courseware materials
+  // Fetch cached parse status for all available courseware materials
   useEffect(() => {
     const keys = materials.map((m) => m.key).filter(Boolean);
     if (keys.length === 0) return;
@@ -550,7 +550,7 @@ export function LessonPrepStudio({
               : "检测到扫描版 PDF，点击「预览/识别」可调用视觉模型提取正文。";
         }
       } catch {
-        // Non-fatal: raw file is already uploaded to R2
+        // Non-fatal: raw file is already uploaded to object storage
       }
 
       setUploadNotice(statusText);
@@ -1056,7 +1056,7 @@ export function LessonPrepStudio({
               )}
             </div>
 
-            {/* R2 Material Attachments */}
+            {/* Material Attachments */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
               <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
                 <Paperclip className="h-3.5 w-3.5 text-indigo-600" />
@@ -1206,7 +1206,7 @@ export function LessonPrepStudio({
           </form>
         </section>
 
-        {/* Right: Saved Lesson Plans & R2 Upload */}
+        {/* Right: Saved Lesson Plans & Courseware Upload */}
         <div className="space-y-6 xl:col-span-5">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-3 flex items-center gap-2">

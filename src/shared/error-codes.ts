@@ -61,7 +61,7 @@ export const API_ERROR_CODES = [
   "AI_NOT_CONFIGURED",
   "INVALID_MESSAGES",
   "INVALID_PROVIDER",
-  // File upload / R2 storage
+  // File upload / object storage
   "UNSUPPORTED_MEDIA_TYPE",
   "UPLOAD_ERROR",
   "INVALID_FORM_DATA",

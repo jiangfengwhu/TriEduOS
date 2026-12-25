@@ -194,7 +194,7 @@ export default function PdfAnnotatorViewer({
       setDetail(updated);
       setOcrNotice(
         isEn
-          ? `Page ${targetPage} recognized via Vision LLM and cached to D1.`
+          ? `Page ${targetPage} recognized via Vision LLM and cached to database.`
           : `第 ${targetPage} 页已完成视觉模型识别并回写缓存。`,
       );
       onUpdated?.();

@@ -1,23 +1,8 @@
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { en } from "../src/client/i18n/dictionaries/en";
 import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
 import { localizeSubjectName } from "../src/client/lib/subject";
-import { API_ERROR_CODES, API_ERROR_CODE_SET } from "../src/shared/error-codes";
-
-function walkTsFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...walkTsFiles(full));
-    } else if (full.endsWith(".ts") || full.endsWith(".tsx")) {
-      out.push(full);
-    }
-  }
-  return out;
-}
+import { API_ERROR_CODES } from "../src/shared/error-codes";
 
 function collectLeafKeys(obj: Record<string, unknown>, prefix = ""): string[] {
   const keys: string[] = [];
@@ -66,30 +51,14 @@ describe("i18n Dictionaries (zh-CN & en)", () => {
     expect(Object.keys(en.errors).sort()).toEqual(expected);
   });
 
-  it("covers every worker error code literal in API_ERROR_CODES", () => {
-    const workerDir = path.resolve(process.cwd(), "src/worker");
-    const files = walkTsFiles(workerDir);
-    const missing: Array<{ file: string; code: string }> = [];
-    const patterns = [
-      /new (?:AuthServiceError|WorkbenchError)\(\s*\d+\s*,\s*"([A-Z0-9_]+)"/g,
-      /\bcode\s*:\s*"([A-Z][A-Z0-9_]{2,})"/g,
-    ];
-
-    for (const file of files) {
-      const source = fs.readFileSync(file, "utf8");
-      for (const regex of patterns) {
-        regex.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = regex.exec(source)) !== null) {
-          const code = match[1];
-          if (!API_ERROR_CODE_SET.has(code)) {
-            missing.push({ file: path.relative(process.cwd(), file), code });
-          }
-        }
-      }
+  it("keeps student-facing i18n copy free of internal infrastructure jargon (R2, D1, Workers)", () => {
+    const forbidden = /\b(R2|D1|Workers)\b/;
+    for (const [key, value] of Object.entries(zhCN.student)) {
+      expect(value, `zhCN.student.${key} leaked infra jargon`).not.toMatch(forbidden);
     }
-
-    expect(missing).toEqual([]);
+    for (const [key, value] of Object.entries(en.student)) {
+      expect(value, `en.student.${key} leaked infra jargon`).not.toMatch(forbidden);
+    }
   });
 
   it("localizes bilingual and monolingual subject names via localizeSubjectName", () => {

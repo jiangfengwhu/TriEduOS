@@ -1,6 +1,6 @@
 # TriEduOS
 
-**TriEduOS** is an all-in-one, AI-native K12 (小初高: Elementary, Middle, and High School) Education OS unifying school workflows for **Teachers**, **Students**, and **Parents**, engineered for **Cloudflare Workers + D1 + R2 + Workers AI** and deployed to **`297782.xyz`**.
+**TriEduOS** is an all-in-one, AI-native K12 (小初高: Elementary, Middle, and High School) Education OS unifying school workflows for **Teachers**, **Students**, and **Parents**, built on a **React 19 + Vite frontend** and **Go + Gin + PostgreSQL 16** bare-metal architecture, deployed to **`eduos.297782.xyz`**.
 
 ---
 
@@ -8,134 +8,116 @@
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                       React 19 + TypeScript + Tailwind CSS              │
+│                       React 19 + Vite + Tailwind CSS                    │
 │   Unified K12 Shell (Teacher / Student / Parent) · Full zh-CN / en i18n │
 └───────────────────────────────────┬─────────────────────────────────────┘
                                     │ /api/*
 ┌───────────────────────────────────▼─────────────────────────────────────┐
-│                    Cloudflare Worker (Hono API + Static Assets)         │
+│                    Go + Gin API Server + Static Assets                  │
 │                                                                         │
 │  ├── Multi-Provider AI Engine (/api/ai/providers, /api/ai/chat)         │
-│  │     ├── Cloudflare Workers AI (env.AI)                               │
 │  │     ├── OpenAI (OPENAI_API_KEY)                                      │
 │  │     ├── Google Gemini (GEMINI_API_KEY)                               │
 │  │     ├── Anthropic Claude (ANTHROPIC_API_KEY)                         │
+│  │     ├── Custom OpenAI-Compatible Endpoints                           │
 │  │     └── Safe Local/Dev Fallback (mock)                               │
-│  ├── Core K12 Data Layer (Cloudflare D1 / SQLite + Migrations)          │
+│  ├── Core K12 Data Layer (PostgreSQL 16 + server/migrations/)           │
 │  │     schools · grades_classes · users · role_profiles                 │
 │  │     parent_student_links · subjects_courses · assignments            │
 │  │     submissions · attendance_records · announcements                 │
 │  │     home_school_messages · ai_sessions · ai_usage_logs               │
-│  └── Object Storage Service (Cloudflare R2)                             │
+│  └── Local Disk Object Storage (/var/lib/trieduos/storage)              │
 │        schools/{schoolId}/{homework|lesson-materials|avatars}/...       │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Key Capabilities (Phase 0 Foundation)
+## Key Capabilities
 
 1. **Unified K12 Application Shell**:
-   - **Teacher Workspace**: Overview, AI Lesson Prep Copilot + R2 Courseware Library, K12 Classes & Attendance, Assignments & Grading, and Class Admin / Announcements.
-   - **Student Workspace**: Daily Schedule & Overview, Homework & Feedback, Socratic AI Tutor, and Learning Progress.
-   - **Parent Workspace**: Child Progress Insights, Attendance & School Notices, Home-School Communication, and AI Home Support Advisor.
-2. **Full i18n from Day One (`zh-CN` & `en`)**:
+   - **Teacher Workspace**: Overview, AI Lesson Prep Copilot + Courseware Library, K12 Classes & Attendance, Assignments & Grading, and Class Admin / Announcements.
+   - **Student Workspace**: Daily Schedule & Overview, Homework & Feedback, Socratic AI Tutor, Mistake Notebook, and Learning Progress.
+   - **Parent Workspace**: Child Progress Insights, AI Weekly Reports, Attendance & School Notices, and Home-School Communication.
+2. **Full i18n (`zh-CN` & `en`)**:
    - All navigation, role labels, status badges, and copy live in typed dictionaries (`src/client/i18n/dictionaries/`), with `localStorage` persistence and automated key-parity tests.
 3. **Configurable Multi-Provider AI Engine**:
-   - Provider abstraction & registry (`src/worker/ai/`) supporting Cloudflare Workers AI, OpenAI, Google Gemini, and Anthropic Claude, with health/capability reporting and safe local fallback when API keys are omitted.
-4. **D1 K12 Data Model & R2 Storage Layer**:
-   - SQL migrations in `migrations/` plus typed repository (`src/worker/db/repository.ts`), programmatic seed helper (`src/worker/db/seed.ts`), and R2 storage service (`src/worker/storage/r2.ts`).
+   - Supports OpenAI, Google Gemini, Anthropic Claude, Custom OpenAI-compatible endpoints, and a safe local fallback (`mock`) when external API keys are omitted.
+4. **PostgreSQL 16 Data Model & Bare-Metal Storage**:
+   - Embedded and on-disk PostgreSQL 16 SQL migrations in `server/migrations/`, Go + Gin backend in `server/`, and local disk attachment storage (`STORAGE_DIR`).
 
 ---
 
 ## Local Development
 
 ### 1. Prerequisites
-- Node.js 22+
-- npm 10+
+- Node.js 22+ & npm 10+
+- Go 1.24+ (matching `server/go.mod`)
+- PostgreSQL 16
 
-### 2. Install Dependencies
+### 2. Install Frontend Dependencies
 ```bash
 npm install
 ```
 
-### 3. Configure Local Environment Variables (Optional)
+### 3. Configure Local Environment Variables
 ```bash
-cp .dev.vars.example .dev.vars
 cp .env.example .env.local
+cp deploy/baremetal/trieduos.env.example server/.env
 ```
-External AI keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) are optional. When omitted, TriEduOS safely falls back to the built-in K12 dev AI provider.
+Configure `DATABASE_URL` pointing to your local PostgreSQL 16 instance. External AI keys (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`) can also be configured directly in the **AI Provider Settings** modal in the web UI.
 
-### 4. Apply Local D1 Migrations & Seed Data
+### 4. Run Local Dev Servers
+Start the Go + Gin backend on `:8787` (automatically applies PostgreSQL 16 migrations on startup):
 ```bash
-npm run db:migrate:local
+cd server && go run ./cmd/server
 ```
-
-### 5. Run Local Dev Server
-Run both Vite (HMR frontend on `:5173`) and Wrangler (Workers API + local D1/R2 on `:8787`):
+In a separate terminal, start the Vite frontend dev server on `:5173` (proxies `/api/*` to `http://127.0.0.1:8787`):
 ```bash
 npm run dev
-```
-Or preview the full production bundle served directly by Cloudflare Workers:
-```bash
-npm run preview
 ```
 
 ---
 
 ## Verification & Quality Checks
 
+### Frontend & Shared Modules
 ```bash
 npm run lint        # ESLint across src/ and tests/
-npm run typecheck   # Strict TypeScript checks (client, worker, tests)
-npm test            # Vitest unit, API, i18n parity, R2, and SQLite schema tests
-npm run build       # Production Vite client build + Wrangler Worker dry-run bundle
+npm run typecheck   # Strict TypeScript checks (client and tests)
+npm test            # Vitest frontend, i18n parity, STEM, and shared unit tests
+npm run build       # Production Vite client build -> dist/client
+```
+
+### Go + Gin Backend
+```bash
+cd server
+go vet ./...
+go test ./...
 ```
 
 ---
 
-## Deployment to Cloudflare (`297782.xyz`)
+## Bare-Metal Deployment (`eduos.297782.xyz`)
 
-### Automatic Deployment via GitHub Actions (Recommended)
+### Automatic Deployment via GitHub Actions
 
-Pushes to `main` (or manual `workflow_dispatch` runs) trigger `.github/workflows/deploy.yml`, which automatically:
+Pushes to `main` (or manual `workflow_dispatch` runs) trigger `.github/workflows/deploy-baremetal.yml`, which automatically:
 
-1. Runs full quality gates: `npm ci`, `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`.
-2. Ensures the Cloudflare D1 database (`trieduos-db`) and R2 bucket (`trieduos-storage`) exist idempotently.
-3. Resolves the live `database_id` for `trieduos-db` via `wrangler d1 list --json` and patches `wrangler.jsonc` at deploy time if it still contains the placeholder ID.
-4. Applies remote D1 migrations (`npx wrangler d1 migrations apply trieduos-db --remote`).
-5. Deploys the Cloudflare Worker and static frontend assets (`npx wrangler deploy`) to `297782.xyz` and `www.297782.xyz`.
+1. Installs frontend dependencies (`npm ci`) and builds `dist/client` (`npm run build`).
+2. Runs `go vet ./...` and `go test -v -race ./...` against a PostgreSQL 16 service container.
+3. Cross-compiles a static Linux `amd64` Go binary (`dist/trieduos-server`).
+4. Syncs `dist/client`, `server/migrations`, `deploy/baremetal`, and `dist/trieduos-server` to `/opt/trieduos` on the bare-metal host via SSH/rsync.
+5. Atomically swaps the binary, restarts the `systemd` service (`deploy/baremetal/trieduos.service`), and verifies `/api/health`.
 
 **Required GitHub Actions Secrets:**
-- `CLOUDFLARE_API_TOKEN`: Cloudflare API token with Workers Scripts, D1, R2, and Zone/Custom Domain permissions.
-- `CLOUDFLARE_ACCOUNT_ID`: Target Cloudflare Account ID.
+- `BAREMETAL_HOST`: Target bare-metal server hostname or IP.
+- `BAREMETAL_USER`: SSH deployment user.
+- `BAREMETAL_SSH_KEY`: SSH private key for deployment.
+- `BAREMETAL_PORT` (optional): Custom SSH port (defaults to `22`).
 
-> **Tip:** External LLM API keys (OpenAI, Google Gemini, Anthropic Claude, or Custom OpenAI-compatible gateways) can be configured directly in the **AI Provider Settings** modal in the web UI without setting Wrangler secrets manually.
-
-### Manual Deployment
-
-1. Authenticate Wrangler:
-   ```bash
-   npx wrangler login
-   ```
-2. Provision Cloudflare D1 database and R2 bucket:
-   ```bash
-   npx wrangler d1 create trieduos-db
-   npx wrangler r2 bucket create trieduos-storage
-   ```
-   Update `database_id` in `wrangler.jsonc` with the ID returned by `wrangler d1 create`.
-3. Apply remote D1 migrations:
-   ```bash
-   npm run db:migrate:remote
-   ```
-4. (Optional) Configure server-side external AI provider secrets:
-   ```bash
-   npx wrangler secret put OPENAI_API_KEY
-   npx wrangler secret put GEMINI_API_KEY
-   npx wrangler secret put ANTHROPIC_API_KEY
-   ```
-5. Deploy to `297782.xyz`:
-   ```bash
-   npm run deploy
-   ```
-   `wrangler.jsonc` is preconfigured with custom domain routes for `297782.xyz` and `www.297782.xyz`.
+### Bare-Metal Configuration Files
+- `deploy/baremetal/trieduos.env.example`: Environment variables template for `/etc/trieduos/trieduos.env`
+- `deploy/baremetal/trieduos.service`: `systemd` unit file
+- `deploy/baremetal/nginx-trieduos.conf`: Nginx reverse proxy configuration for `eduos.297782.xyz`
+- `deploy/baremetal/deploy.sh`: Atomic release & health-check deployment script

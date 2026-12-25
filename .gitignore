@@ -6,12 +6,10 @@ dist/
 bin/
 server/bin/
 data/
-.wrangler/
 public/mathlive/
 public/pdfjs/
 
 # Local secrets & env
-.dev.vars
 .env
 .env.local
 .env.*.local
