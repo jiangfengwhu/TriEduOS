@@ -1340,5 +1340,13 @@ export const en: TranslationDictionary = {
     backgroundKeptHint: "Conversations and running tasks stay alive when switching tabs or closing the drawer",
     notificationRestoredBanner: "Restored target task from notification",
     emptyStateHint: "Press ⌘K / Ctrl+K anytime to open from any page",
+    streamingLabel: "Streaming response...",
+    reconnectingBanner: "Connection interrupted, reconnecting automatically...",
+    disconnectedBanner: "Live stream disconnected. Reconnect to sync the latest progress.",
+    reconnectBtn: "Reconnect",
+    archiveSessionBtn: "Archive session",
+    aiSettingsShortcut: "Configure AI Engine",
+    hitlTechnicalDetails: "View technical details",
+    hitlDefaultCancelReason: "Cancelled by user in confirmation card",
   },
 };

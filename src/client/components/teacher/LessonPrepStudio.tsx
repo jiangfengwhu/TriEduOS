@@ -20,8 +20,9 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type DragEvent, type SubmitEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   AssignmentQuestion,
   ClientAISettings,
   K12Stage,
@@ -34,6 +35,7 @@ import type {
   StorageObjectSummary,
   TextbookDocumentItem,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -112,6 +114,40 @@ export function LessonPrepStudio({
     classes[0]?.subject || t.common.defaultSubjectMath,
   );
   const [topic, setTopic] = useState<string>("");
+  const lessonPrepAgentContext = useMemo(() => {
+    const activeClass = classes.find((c) => c.id === classId);
+    const entities: AgentFocusedEntity[] = [];
+    if (editingId) {
+      entities.push({
+        type: "lesson_plan",
+        id: editingId,
+        label: topic.trim() || subject,
+        sublabel: subject,
+      });
+    }
+    if (textbookId) {
+      entities.push({
+        type: "textbook",
+        id: textbookId,
+        label: subject,
+      });
+    }
+    if (chapterId) {
+      entities.push({
+        type: "chapter",
+        id: chapterId,
+        label: topic.trim() || chapterId,
+      });
+    }
+    if (!classId && entities.length === 0 && !topic.trim()) return null;
+    return {
+      classId: classId || undefined,
+      className: activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined,
+      entities,
+      summary: topic.trim() ? `${subject} · ${topic.trim()}` : undefined,
+    };
+  }, [classes, classId, editingId, topic, subject, textbookId, chapterId, pick]);
+  useAgentContextBridge("teacher-lesson-prep", lessonPrepAgentContext);
   const [durationMinutes, setDurationMinutes] = useState<number>(45);
   const [notes, setNotes] = useState<string>("");
   const [objectivesText, setObjectivesText] = useState<string>("");

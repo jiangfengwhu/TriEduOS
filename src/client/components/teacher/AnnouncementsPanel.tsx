@@ -13,12 +13,14 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   AnnouncementItem,
   AnnouncementReceiptsResponse,
   SchoolClassSummary,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   buildStorageDownloadUrl,
@@ -85,6 +87,29 @@ export function AnnouncementsPanel({
 
   // Edit Announcement Modal State (non-destructive, preserves receipts)
   const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
+
+  const announcementAgentContext = useMemo(() => {
+    const focusedAnn = receiptModalAnn || editingAnn;
+    const effectiveClassId =
+      focusedAnn?.classId || composeClassId || filterClassId || "";
+    const activeClass = classes.find((c) => c.id === effectiveClassId);
+    const entities: AgentFocusedEntity[] = [];
+    if (focusedAnn) {
+      entities.push({
+        type: "announcement",
+        id: focusedAnn.id,
+        label: pick(focusedAnn.titleZh, focusedAnn.titleEn),
+        sublabel: focusedAnn.priority,
+      });
+    }
+    if (!effectiveClassId && entities.length === 0) return null;
+    return {
+      classId: effectiveClassId || undefined,
+      className: activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined,
+      entities,
+    };
+  }, [classes, receiptModalAnn, editingAnn, composeClassId, filterClassId, pick]);
+  useAgentContextBridge("teacher-announcements", announcementAgentContext);
   const [editTitle, setEditTitle] = useState("");
   const [editBody, setEditBody] = useState("");
   const [editAudience, setEditAudience] = useState<"all" | "teachers" | "students" | "parents">(

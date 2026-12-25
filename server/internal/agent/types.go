@@ -212,6 +212,7 @@ type ToolExecutionContext struct {
 	Locale            string
 	RequestID         string
 	MaxListItems      int
+	AgentContext      *ai.AgentContextPayload
 }
 
 type ToolHandlerResult struct {
@@ -281,6 +282,7 @@ type ToolExecuteOptions struct {
 	Locale            string
 	RequestID         string
 	MaxListItems      int
+	AgentContext      *ai.AgentContextPayload
 	AuditSink         func(ToolAuditRecord)
 }
 
@@ -463,4 +465,13 @@ type RunExecutionOptions struct {
 	BaseURL       string
 	AllowFallback bool
 	MaxSteps      int
+	AgentContext  *ai.AgentContextPayload
+}
+
+// RunDeltaEvent represents an in-memory real-time text delta pushed directly to active SSE subscribers.
+type RunDeltaEvent struct {
+	RunID    string `json:"runId"`
+	Delta    string `json:"delta"`
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }

@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   AIGradeSuggestion,
   AssignmentCategory,
   AssignmentItem,
@@ -45,6 +46,7 @@ import type {
   SubmissionItem,
   TeacherCommentTemplate,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -241,6 +243,44 @@ export function AssignmentsGradingPanel({
   const [activeAssignment, setActiveAssignment] = useState<AssignmentItem | null>(null);
   const [submissions, setSubmissions] = useState<SubmissionItem[]>([]);
   const [selectedSubId, setSelectedSubId] = useState<string | null>(null);
+
+  const gradingAgentContext = useMemo(() => {
+    const activeClass = classes.find((c) => c.id === selectedClassId);
+    const activeSub = selectedSubId ? submissions.find((s) => s.id === selectedSubId) : undefined;
+    const entities: AgentFocusedEntity[] = [];
+    if (activeAssignment) {
+      entities.push({
+        type: "assignment",
+        id: activeAssignment.id,
+        label: pick(activeAssignment.titleZh, activeAssignment.titleEn),
+        sublabel: activeAssignment.dueAt || undefined,
+      });
+    } else if (editingId) {
+      const draftLabel = (titleZh || titleEn).trim() || editingId;
+      entities.push({
+        type: "assignment",
+        id: editingId,
+        label: draftLabel,
+      });
+    }
+    if (activeSub) {
+      entities.push({
+        type: "student",
+        id: activeSub.studentUserId,
+        label: pick(activeSub.studentName, activeSub.studentNameEn),
+        sublabel: activeSub.status,
+      });
+    }
+    if (!selectedClassId && entities.length === 0) return null;
+    return {
+      classId: selectedClassId || undefined,
+      className: activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined,
+      studentId: activeSub?.studentUserId,
+      studentName: activeSub ? pick(activeSub.studentName, activeSub.studentNameEn) : undefined,
+      entities,
+    };
+  }, [classes, selectedClassId, activeAssignment, editingId, titleZh, titleEn, submissions, selectedSubId, pick]);
+  useAgentContextBridge("teacher-assignments-grading", gradingAgentContext);
   const [subFilter, setSubFilter] = useState<SubmissionFilter>("all");
   const [subSearch, setSubSearch] = useState("");
   const [loadingSubs, setLoadingSubs] = useState(false);

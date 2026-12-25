@@ -123,11 +123,15 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
-	status := http.StatusOK
 	if !res.OK {
-		status = http.StatusBadRequest
+		errMsg := strings.TrimSpace(res.Error)
+		if errMsg == "" {
+			errMsg = "AI provider connection test failed"
+		}
+		apierror.WriteError(c, apierror.BadRequest("AI_CONNECTION_FAILED", errMsg), h.isProd)
+		return
 	}
-	c.JSON(status, res)
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *AIHandler) chat(c *gin.Context) {

@@ -1327,5 +1327,13 @@ export const zhCN: TranslationDictionary = {
     backgroundKeptHint: "切换标签页或收起抽屉时，后台任务与对话记录将持续保留",
     notificationRestoredBanner: "已从站内通知恢复目标任务",
     emptyStateHint: "按 ⌘K / Ctrl+K 可在任意页面随时呼出",
+    streamingLabel: "正在实时生成回复...",
+    reconnectingBanner: "连接波动，正在尝试自动重连...",
+    disconnectedBanner: "实时连接已断开，可点击重连同步最新进度。",
+    reconnectBtn: "手动重连",
+    archiveSessionBtn: "归档会话",
+    aiSettingsShortcut: "配置 AI 引擎",
+    hitlTechnicalDetails: "查看技术详情",
+    hitlDefaultCancelReason: "用户在确认卡片中主动取消",
   },
 };

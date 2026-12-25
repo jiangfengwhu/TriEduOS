@@ -32,11 +32,12 @@ type RuntimeService struct {
 	cancelBase context.CancelFunc
 	wg         sync.WaitGroup
 
-	mu              sync.Mutex
-	nextCancelToken uint64
-	runCancels      map[string]activeRunCancel
-	ephemeralOpts   map[string]RunExecutionOptions
-	subscribers     map[string]map[chan struct{}]struct{}
+	mu               sync.Mutex
+	nextCancelToken  uint64
+	runCancels       map[string]activeRunCancel
+	ephemeralOpts    map[string]RunExecutionOptions
+	subscribers      map[string]map[chan struct{}]struct{}
+	deltaSubscribers map[string]map[chan RunDeltaEvent]struct{}
 }
 
 func NewRuntimeService(
@@ -53,15 +54,16 @@ func NewRuntimeService(
 		repo = newRuntimeRepo(services.Pool)
 	}
 	return &RuntimeService{
-		repo:          repo,
-		aiRegistry:    aiRegistry,
-		toolRegistry:  toolRegistry,
-		services:      services,
-		baseCtx:       baseCtx,
-		cancelBase:    cancelBase,
-		runCancels:    make(map[string]activeRunCancel),
-		ephemeralOpts: make(map[string]RunExecutionOptions),
-		subscribers:   make(map[string]map[chan struct{}]struct{}),
+		repo:             repo,
+		aiRegistry:       aiRegistry,
+		toolRegistry:     toolRegistry,
+		services:         services,
+		baseCtx:          baseCtx,
+		cancelBase:       cancelBase,
+		runCancels:       make(map[string]activeRunCancel),
+		ephemeralOpts:    make(map[string]RunExecutionOptions),
+		subscribers:      make(map[string]map[chan struct{}]struct{}),
+		deltaSubscribers: make(map[string]map[chan RunDeltaEvent]struct{}),
 	}
 }
 
@@ -115,11 +117,50 @@ func (s *RuntimeService) notifyRun(runID string) {
 	}
 }
 
+// SubscribeRunDeltas returns a buffered channel receiving real-time in-memory text deltas for an active run.
+// Always call the returned unsubscribe function when the SSE stream closes to prevent channel/memory leaks.
+func (s *RuntimeService) SubscribeRunDeltas(runID string) (<-chan RunDeltaEvent, func()) {
+	ch := make(chan RunDeltaEvent, 64)
+	s.mu.Lock()
+	if s.deltaSubscribers[runID] == nil {
+		s.deltaSubscribers[runID] = make(map[chan RunDeltaEvent]struct{})
+	}
+	s.deltaSubscribers[runID][ch] = struct{}{}
+	s.mu.Unlock()
+
+	unsub := func() {
+		s.mu.Lock()
+		if m, ok := s.deltaSubscribers[runID]; ok {
+			delete(m, ch)
+			if len(m) == 0 {
+				delete(s.deltaSubscribers, runID)
+			}
+		}
+		s.mu.Unlock()
+	}
+	return ch, unsub
+}
+
+func (s *RuntimeService) publishRunDelta(runID string, ev RunDeltaEvent) {
+	if ev.Delta == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.deltaSubscribers[runID] {
+		select {
+		case ch <- ev:
+		default:
+			// Drop if slow consumer buffer is full; final assistant_message / batched DB steps preserve completeness.
+		}
+	}
+}
+
 // ScheduleRun executes an Agent run in a Go-native background goroutine decoupled from the HTTP request lifecycle.
 func (s *RuntimeService) ScheduleRun(runID string, user *auth.AuthUser, opts RunExecutionOptions) {
-	// Store ephemeral provider credentials (e.g. BYOK apiKey/baseUrl) in memory for HITL resumption
+	// Store ephemeral provider credentials & structured AgentContext in memory for HITL resumption
 	s.mu.Lock()
-	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 {
+	if opts.APIKey != "" || opts.BaseURL != "" || opts.Provider != "" || opts.Model != "" || opts.MaxSteps > 0 || opts.AgentContext != nil {
 		s.ephemeralOpts[runID] = opts
 	} else if saved, ok := s.ephemeralOpts[runID]; ok {
 		opts = saved
@@ -764,7 +805,42 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		aiRole = "teacher"
 	}
 
-	chatResp, chatErr := s.aiRegistry.ChatWithTools(ctx, ai.ChatRequest{
+	const (
+		deltaPersistRuneThreshold = 80
+		deltaPersistWindow        = 350 * time.Millisecond
+	)
+	var (
+		deltaMu        sync.Mutex
+		deltaBuf       strings.Builder
+		deltaLastFlush = time.Now()
+		deltaProvider  string
+	)
+	flushDeltaBatch := func(force bool) {
+		deltaMu.Lock()
+		if deltaBuf.Len() == 0 {
+			deltaMu.Unlock()
+			return
+		}
+		if !force && len([]rune(deltaBuf.String())) < deltaPersistRuneThreshold && time.Since(deltaLastFlush) < deltaPersistWindow {
+			deltaMu.Unlock()
+			return
+		}
+		chunk := deltaBuf.String()
+		prov := deltaProvider
+		deltaBuf.Reset()
+		deltaLastFlush = time.Now()
+		deltaMu.Unlock()
+
+		if pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
+			return
+		}
+		_, _ = repo.appendStep(ctx, runID, "assistant_delta", "流式回复片段", map[string]any{
+			"delta":    chunk,
+			"provider": prov,
+		})
+	}
+
+	chatResp, chatErr := s.aiRegistry.ChatWithToolsStream(ctx, ai.ChatRequest{
 		Provider:      provider,
 		Model:         model,
 		APIKey:        opts.APIKey,
@@ -773,6 +849,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		SessionID:     initialRow.SessionID,
 		Role:          aiRole,
 		Locale:        locale,
+		AgentContext:  opts.AgentContext,
 		Messages:      workingMessages,
 		Tools:         aiTools,
 		MaxSteps:      maxSteps,
@@ -849,8 +926,9 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				return ai.ToolExecutionOutcome{Output: string(outBytes), IsError: true}, nil
 			}
 
-			// 2. JSON Schema validation
-			validation := ValidateJSONSchema(toolDef.InputSchema, tc.Arguments)
+			// 2. Context-aware parameter completion + JSON Schema validation
+			enrichedArgs := enrichToolArgsFromContext(toolDef, tc.Arguments, opts.AgentContext, user)
+			validation := ValidateJSONSchema(toolDef.InputSchema, enrichedArgs)
 			if !validation.OK {
 				code := "VALIDATION_ERROR"
 				msg := validation.Message
@@ -883,6 +961,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 				Confirmed:    false,
 				Locale:       locale,
 				MaxListItems: DefaultMaxListItems,
+				AgentContext: opts.AgentContext,
 			}
 			if toolDef.Guard != nil {
 				if gErr := toolDef.Guard(stepCtx, validation.Value, execCtx); gErr != nil {
@@ -1100,10 +1179,11 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 
 		// Read-only tool: auto-execute immediately
 		toolRes := s.toolRegistry.Execute(stepCtx, tc.Name, tc.Arguments, ToolExecuteOptions{
-			User:      user,
-			Services:  s.services,
-			Confirmed: false,
-			Locale:    locale,
+			User:         user,
+			Services:     s.services,
+			Confirmed:    false,
+			Locale:       locale,
+			AgentContext: opts.AgentContext,
 		})
 
 		outcomeStatus := "ok"
@@ -1161,7 +1241,30 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			Output:  toolRes.LLMSummary,
 			IsError: !toolRes.OK,
 		}, nil
+	}, func(delta string, meta ai.StreamDeltaMeta) {
+		if delta == "" || pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
+			return
+		}
+		safeDelta := ai.SanitizeSecret(delta, opts.APIKey)
+		if safeDelta == "" {
+			return
+		}
+		s.publishRunDelta(runID, RunDeltaEvent{
+			RunID:    runID,
+			Delta:    safeDelta,
+			Provider: string(meta.Provider),
+			Model:    model,
+		})
+		deltaMu.Lock()
+		deltaBuf.WriteString(safeDelta)
+		if meta.Provider != "" {
+			deltaProvider = string(meta.Provider)
+		}
+		deltaMu.Unlock()
+		flushDeltaBatch(false)
 	})
+
+	flushDeltaBatch(true)
 
 	if chatErr != nil {
 		if isRunCancelled() {

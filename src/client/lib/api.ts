@@ -192,12 +192,20 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     let details: Record<string, unknown> | undefined;
     try {
       const parsed = JSON.parse(text) as {
-        error?: { code?: string; message?: string; [key: string]: unknown };
+        error?: string | { code?: string; message?: string; [key: string]: unknown };
+        message?: string;
+        code?: string;
       };
-      if (parsed.error?.message) {
+      if (typeof parsed.error === "string" && parsed.error.trim()) {
+        message = parsed.error;
+        code = parsed.code;
+      } else if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
         message = parsed.error.message;
         code = parsed.error.code;
         details = parsed.error;
+      } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+        message = parsed.message;
+        code = parsed.code;
       }
     } catch {
       // keep raw text
@@ -1886,6 +1894,17 @@ export function fetchAgentRunDetailApi(
 
 export interface AgentRunEventStreamHandlers {
   signal?: AbortSignal;
+  onSnapshot?: (snapshot: {
+    run: AgentRunItem;
+    pendingActions?: AgentPendingActionItem[];
+    lastSeq?: number;
+  }) => void;
+  onDelta?: (delta: {
+    runId: string;
+    delta: string;
+    provider?: string;
+    model?: string;
+  }) => void;
   onStep?: (step: AgentRunStepItem) => void;
   onSync?: (sync: {
     run: AgentRunItem;
@@ -1988,7 +2007,41 @@ export async function streamAgentRunEventsApi(
       return;
     }
 
-    if (eventName === "step") {
+    if (eventName === "snapshot") {
+      const snapPayload = parsed as unknown as {
+        run?: AgentRunItem;
+        pendingActions?: AgentPendingActionItem[];
+        lastSeq?: number;
+      };
+      if (snapPayload.run) {
+        latestRun = snapPayload.run;
+        latestStatus = snapPayload.run.status;
+        if (typeof snapPayload.run.lastSeq === "number") {
+          latestSeq = Math.max(latestSeq, snapPayload.run.lastSeq);
+        }
+        if (typeof snapPayload.lastSeq === "number") {
+          latestSeq = Math.max(latestSeq, snapPayload.lastSeq);
+        }
+        if (snapPayload.pendingActions) {
+          latestPendingActions = snapPayload.pendingActions;
+        }
+        handlers.onSnapshot?.({
+          run: snapPayload.run,
+          pendingActions: snapPayload.pendingActions,
+          lastSeq: snapPayload.lastSeq ?? snapPayload.run.lastSeq,
+        });
+      }
+    } else if (eventName === "delta") {
+      const deltaText = typeof parsed.delta === "string" ? parsed.delta : "";
+      if (deltaText) {
+        handlers.onDelta?.({
+          runId: typeof parsed.runId === "string" ? parsed.runId : runId,
+          delta: deltaText,
+          provider: typeof parsed.provider === "string" ? parsed.provider : undefined,
+          model: typeof parsed.model === "string" ? parsed.model : undefined,
+        });
+      }
+    } else if (eventName === "step") {
       const step = parsed as unknown as AgentRunStepItem;
       if (typeof step.seq === "number") {
         latestSeq = Math.max(latestSeq, step.seq);
@@ -2019,8 +2072,18 @@ export async function streamAgentRunEventsApi(
       }
       handlers.onDone?.(donePayload);
     } else if (eventName === "error") {
-      const errObj = parsed.error as { code?: string; message?: string } | undefined;
-      throw new ApiError(502, errObj?.message || "Agent stream error", errObj?.code || "AI_ERROR");
+      const errObj =
+        parsed.error && typeof parsed.error === "object"
+          ? (parsed.error as { code?: string; message?: string })
+          : undefined;
+      const flatMsg = typeof parsed.message === "string" ? parsed.message : undefined;
+      const flatCode = typeof parsed.code === "string" ? parsed.code : undefined;
+      const strErr = typeof parsed.error === "string" ? parsed.error : undefined;
+      throw new ApiError(
+        502,
+        errObj?.message || flatMsg || strErr || "Agent stream error",
+        errObj?.code || flatCode || "AI_ERROR",
+      );
     }
   };
 

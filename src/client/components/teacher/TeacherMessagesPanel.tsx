@@ -18,10 +18,12 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
+  AgentFocusedEntity,
   HomeSchoolContactParent,
   HomeSchoolThreadMessage,
   SchoolClassSummary,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   buildStorageDownloadUrl,
@@ -118,6 +120,46 @@ export function TeacherMessagesPanel({
   const prevMsgCountRef = useRef(0);
 
   const contactKey = (c: HomeSchoolContactParent) => `${c.studentId}::${c.parentId}`;
+
+  // Privacy-safe context bridge: expose only class/student/parent IDs & display names, never private message bodies.
+  const messagesAgentContext = useMemo(() => {
+    const activeContact = selectedKey
+      ? contacts.find((c) => `${c.studentId}::${c.parentId}` === selectedKey)
+      : undefined;
+    const effectiveClassId = activeContact?.classId || selectedClassId || "";
+    const activeClass = classes.find((c) => c.id === effectiveClassId);
+    const entities: AgentFocusedEntity[] = [];
+    if (activeContact) {
+      const studentLabel = pick(activeContact.studentName, activeContact.studentNameEn);
+      const parentLabel = pick(activeContact.parentName, activeContact.parentNameEn);
+      entities.push({
+        type: "message_thread",
+        id: `${activeContact.studentId}::${activeContact.parentId}`,
+        label: `${studentLabel} / ${parentLabel}`,
+        sublabel: activeContact.relationship,
+      });
+      entities.push({
+        type: "student",
+        id: activeContact.studentId,
+        label: studentLabel,
+      });
+    }
+    if (!effectiveClassId && entities.length === 0) return null;
+    return {
+      classId: effectiveClassId || undefined,
+      className: activeClass
+        ? pick(activeClass.className, activeClass.classNameEn)
+        : activeContact
+          ? pick(activeContact.className, activeContact.classNameEn)
+          : undefined,
+      studentId: activeContact?.studentId,
+      studentName: activeContact
+        ? pick(activeContact.studentName, activeContact.studentNameEn)
+        : undefined,
+      entities,
+    };
+  }, [classes, contacts, selectedKey, selectedClassId, pick]);
+  useAgentContextBridge("teacher-messages", messagesAgentContext);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
     const el = messagesContainerRef.current;

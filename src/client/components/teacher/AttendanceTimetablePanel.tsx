@@ -31,6 +31,7 @@ import {
   type AutoScheduleResult,
 } from "../../../shared/timetable-engine";
 import type {
+  AgentFocusedEntity,
   AttendanceItem,
   BulkAttendanceEntry,
   ClassStudentSummary,
@@ -41,6 +42,7 @@ import type {
   TimetableConflict,
   TimetableSlot,
 } from "../../../shared/types";
+import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
   allocateTeacherQuotas,
@@ -113,6 +115,27 @@ export function AttendanceTimetablePanel({
 
   // ---------------- Attendance State ----------------
   const [recordDate, setRecordDate] = useState<string>(todayDateString());
+
+  const attendanceAgentContext = useMemo(() => {
+    const className = activeClass ? pick(activeClass.className, activeClass.classNameEn) : undefined;
+    const entities: AgentFocusedEntity[] = [];
+    if (mode === "attendance" && selectedClassId) {
+      entities.push({
+        type: "attendance",
+        id: `${selectedClassId}:${recordDate}`,
+        label: recordDate,
+        sublabel: className,
+      });
+    }
+    if (!selectedClassId && entities.length === 0) return null;
+    return {
+      classId: selectedClassId || undefined,
+      className,
+      entities,
+      summary: mode === "attendance" ? recordDate : undefined,
+    };
+  }, [mode, selectedClassId, activeClass, recordDate, pick]);
+  useAgentContextBridge("teacher-attendance-timetable", attendanceAgentContext);
   const [historyFromDate, setHistoryFromDate] = useState<string>("");
   const [historyToDate, setHistoryToDate] = useState<string>("");
   const [expandedHistoryDates, setExpandedHistoryDates] = useState<Record<string, boolean>>({});

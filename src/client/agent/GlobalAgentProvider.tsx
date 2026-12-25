@@ -35,6 +35,7 @@ import {
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import {
+  archiveAgentSessionApi,
   cancelAgentActionApi,
   cancelAgentRunApi,
   confirmAgentActionApi,
@@ -50,6 +51,12 @@ import { getLocalizedErrorMessage } from "../lib/errors";
 import { isAbortError } from "../lib/useAsyncResource";
 
 export type GlobalAgentDrawerMode = "agent" | "socratic";
+export type AgentConnectionState =
+  | "idle"
+  | "connecting"
+  | "streaming"
+  | "reconnecting"
+  | "disconnected";
 
 export interface OpenAgentDrawerOptions {
   prompt?: string;
@@ -94,6 +101,8 @@ export interface GlobalAgentContextValue {
   activeSessionId: string | null;
   runs: AgentRunItem[];
   stepsByRunId: Record<string, AgentRunStepItem[]>;
+  streamingDraftByRunId: Record<string, string>;
+  connectionStateByRunId: Record<string, AgentConnectionState>;
   pendingActions: AgentPendingActionItem[];
   runningCount: number;
   pendingActionCount: number;
@@ -120,8 +129,11 @@ export interface GlobalAgentContextValue {
   toggleDrawer: () => void;
   sendMessage: (messageText?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
+  reconnectRun: (runId: string) => void;
   selectSession: (sessionId: string) => Promise<void>;
+  archiveSession: (sessionId: string) => Promise<void>;
   startNewSession: () => void;
+  openAISettings?: () => void;
   confirmAction: (
     actionId: string,
     editedParams?: Record<string, unknown>,
@@ -153,6 +165,7 @@ interface GlobalAgentProviderProps {
   aiSettings: ClientAISettings;
   onChangeTab: (tab: string) => void;
   onSelectChild?: (studentId: string | undefined) => void;
+  onOpenAISettings?: () => void;
   children: ReactNode;
 }
 
@@ -164,6 +177,7 @@ export function GlobalAgentProvider({
   aiSettings,
   onChangeTab,
   onSelectChild,
+  onOpenAISettings,
   children,
 }: GlobalAgentProviderProps) {
   const { locale, t } = useI18n();
@@ -190,6 +204,10 @@ export function GlobalAgentProvider({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [runs, setRuns] = useState<AgentRunItem[]>([]);
   const [stepsByRunId, setStepsByRunId] = useState<Record<string, AgentRunStepItem[]>>({});
+  const [streamingDraftByRunId, setStreamingDraftByRunId] = useState<Record<string, string>>({});
+  const [connectionStateByRunId, setConnectionStateByRunId] = useState<
+    Record<string, AgentConnectionState>
+  >({});
   const [lastSeqByRunId, setLastSeqByRunId] = useState<Record<string, number>>({});
   const [pendingActions, setPendingActions] = useState<AgentPendingActionItem[]>([]);
   const [draftInput, setDraftInput] = useState("");
@@ -246,6 +264,14 @@ export function GlobalAgentProvider({
       next[idx] = incoming;
       return next;
     });
+    if (incoming.finalOutput || !isRunActiveStatus(incoming.status)) {
+      setStreamingDraftByRunId((prev) => {
+        if (!(incoming.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[incoming.id];
+        return next;
+      });
+    }
   }, []);
 
   const mergeSteps = useCallback((runId: string, incomingSteps: AgentRunStepItem[]) => {
@@ -290,23 +316,60 @@ export function GlobalAgentProvider({
       const controller = new AbortController();
       runAbortControllersRef.current.set(runId, controller);
 
+      const setConnState = (state: AgentConnectionState) => {
+        if (scopeKeyRef.current !== capturedScope) return;
+        setConnectionStateByRunId((prev) =>
+          prev[runId] === state ? prev : { ...prev, [runId]: state },
+        );
+      };
+
       const pump = async (cursorSeq: number, attempt: number) => {
         if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+        setConnState(attempt > 0 ? "reconnecting" : "connecting");
         try {
           const result = await streamAgentRunEventsApi(runId, cursorSeq, {
             signal: controller.signal,
+            onSnapshot: (snap) => {
+              if (scopeKeyRef.current !== capturedScope) return;
+              upsertRun(snap.run);
+              if (snap.pendingActions?.length) mergeActions(snap.pendingActions);
+              if (typeof snap.lastSeq === "number") {
+                setLastSeqByRunId((prev) => ({
+                  ...prev,
+                  [runId]: Math.max(prev[runId] ?? 0, snap.lastSeq!),
+                }));
+              }
+              setConnState(isRunActiveStatus(snap.run.status) ? "streaming" : "idle");
+            },
+            onDelta: (ev) => {
+              if (scopeKeyRef.current !== capturedScope) return;
+              setConnState("streaming");
+              setStreamingDraftByRunId((prev) => ({
+                ...prev,
+                [runId]: (prev[runId] ?? "") + ev.delta,
+              }));
+            },
             onStep: (step) => {
               if (scopeKeyRef.current !== capturedScope) return;
+              setConnState("streaming");
               mergeSteps(runId, [step]);
             },
             onSync: (sync) => {
               if (scopeKeyRef.current !== capturedScope) return;
-              if (sync.run) upsertRun(sync.run);
+              if (sync.run) {
+                upsertRun(sync.run);
+                if (!isRunActiveStatus(sync.run.status)) {
+                  setConnState("idle");
+                }
+              }
               if (sync.pendingActions?.length) mergeActions(sync.pendingActions);
               setLastSeqByRunId((prev) => ({
                 ...prev,
                 [runId]: Math.max(prev[runId] ?? 0, sync.lastSeq),
               }));
+            },
+            onDone: () => {
+              setConnState("idle");
             },
           });
 
@@ -315,13 +378,20 @@ export function GlobalAgentProvider({
           const nextSeq = Math.max(cursorSeq, result.lastSeq ?? cursorSeq);
           const status = result.status ?? result.run?.status;
 
-          if (status && isRunActiveStatus(status) && attempt < 40) {
-            const timerId = window.setTimeout(() => {
-              pollTimersRef.current.delete(runId);
-              void pump(nextSeq, attempt + 1);
-            }, 600);
-            pollTimersRef.current.set(runId, timerId);
+          if (status && isRunActiveStatus(status)) {
+            if (attempt < 40) {
+              setConnState("reconnecting");
+              const timerId = window.setTimeout(() => {
+                pollTimersRef.current.delete(runId);
+                void pump(nextSeq, attempt + 1);
+              }, 600);
+              pollTimersRef.current.set(runId, timerId);
+            } else {
+              setConnState("disconnected");
+              runAbortControllersRef.current.delete(runId);
+            }
           } else {
+            setConnState("idle");
             runAbortControllersRef.current.delete(runId);
           }
         } catch (err) {
@@ -329,7 +399,8 @@ export function GlobalAgentProvider({
             return;
           }
           // Fallback to incremental GET /api/agent/runs/:runId?afterSeq=... on transient SSE drop
-          if (attempt < 20) {
+          if (attempt < 15) {
+            setConnState("reconnecting");
             const timerId = window.setTimeout(async () => {
               pollTimersRef.current.delete(runId);
               if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
@@ -342,14 +413,17 @@ export function GlobalAgentProvider({
                 if (isRunActiveStatus(detail.run.status)) {
                   void pump(Math.max(cursorSeq, detail.lastSeq), attempt + 1);
                 } else {
+                  setConnState("idle");
                   runAbortControllersRef.current.delete(runId);
                 }
               } catch {
+                setConnState("disconnected");
                 runAbortControllersRef.current.delete(runId);
               }
             }, 1200);
             pollTimersRef.current.set(runId, timerId);
           } else {
+            setConnState("disconnected");
             runAbortControllersRef.current.delete(runId);
           }
         }
@@ -359,6 +433,13 @@ export function GlobalAgentProvider({
       void pump(startSeq, 0);
     },
     [mergeActions, mergeSteps, upsertRun],
+  );
+
+  const reconnectRun = useCallback(
+    (runId: string) => {
+      trackRun(runId, lastSeqRef.current[runId] ?? 0);
+    },
+    [trackRun],
   );
 
   // Persist current scope snapshot into cache whenever state changes (same identity)
@@ -424,6 +505,8 @@ export function GlobalAgentProvider({
     setActiveSessionId(cached.activeSessionId);
     setRuns(cached.runs);
     setStepsByRunId(cached.stepsByRunId);
+    setStreamingDraftByRunId({});
+    setConnectionStateByRunId({});
     setLastSeqByRunId(cached.lastSeqByRunId);
     setPendingActions(cached.pendingActions);
     setDraftInput(cached.draftInput);
@@ -615,11 +698,32 @@ export function GlobalAgentProvider({
   const startNewSession = useCallback(() => {
     setActiveSessionId(null);
     setRuns([]);
+    setStreamingDraftByRunId({});
+    setConnectionStateByRunId({});
     setFocusedRunId(null);
     setFocusedActionId(null);
     setRestoredNotice(null);
     setError(null);
   }, []);
+
+  const archiveSession = useCallback(
+    async (sessionId: string) => {
+      const capturedScope = scopeKeyRef.current;
+      setError(null);
+      try {
+        await archiveAgentSessionApi(sessionId);
+        if (scopeKeyRef.current !== capturedScope) return;
+        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        if (activeSessionId === sessionId) {
+          startNewSession();
+        }
+      } catch (err) {
+        if (scopeKeyRef.current !== capturedScope) return;
+        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
+      }
+    },
+    [activeSessionId, startNewSession],
+  );
 
   const sendMessage = useCallback(
     async (overrideText?: string) => {
@@ -692,6 +796,18 @@ export function GlobalAgentProvider({
       const ctrl = runAbortControllersRef.current.get(runId);
       ctrl?.abort();
       runAbortControllersRef.current.delete(runId);
+      const timer = pollTimersRef.current.get(runId);
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        pollTimersRef.current.delete(runId);
+      }
+      setConnectionStateByRunId((prev) => ({ ...prev, [runId]: "idle" }));
+      setStreamingDraftByRunId((prev) => {
+        if (!(runId in prev)) return prev;
+        const next = { ...prev };
+        delete next[runId];
+        return next;
+      });
       try {
         const res = await cancelAgentRunApi(runId);
         upsertRun(res.run);
@@ -854,6 +970,8 @@ export function GlobalAgentProvider({
       activeSessionId,
       runs,
       stepsByRunId,
+      streamingDraftByRunId,
+      connectionStateByRunId,
       pendingActions,
       runningCount,
       pendingActionCount,
@@ -879,8 +997,11 @@ export function GlobalAgentProvider({
       toggleDrawer,
       sendMessage,
       cancelRun,
+      reconnectRun,
       selectSession,
+      archiveSession,
       startNewSession,
+      openAISettings: onOpenAISettings,
       confirmAction,
       cancelAction,
       openFromNotification,
@@ -906,6 +1027,8 @@ export function GlobalAgentProvider({
       activeSessionId,
       runs,
       stepsByRunId,
+      streamingDraftByRunId,
+      connectionStateByRunId,
       pendingActions,
       runningCount,
       pendingActionCount,
@@ -929,8 +1052,11 @@ export function GlobalAgentProvider({
       toggleDrawer,
       sendMessage,
       cancelRun,
+      reconnectRun,
       selectSession,
+      archiveSession,
       startNewSession,
+      onOpenAISettings,
       confirmAction,
       cancelAction,
       openFromNotification,

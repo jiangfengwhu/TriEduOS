@@ -270,9 +270,52 @@ func ParseReactResponse(rawText string) ReactParseResult {
 	}
 }
 
+var (
+	ctxClassIDPattern   = regexp.MustCompile(`当前班级:[^\n]*?\(([^()\s]+)\)`)
+	ctxStudentIDPattern = regexp.MustCompile(`当前关联学生:[^\n]*?\(([^()\s]+)\)`)
+)
+
+func extractContextIDs(messages []Message, agentCtx *AgentContextPayload) (classID, studentID string) {
+	if agentCtx != nil {
+		classID = strings.TrimSpace(agentCtx.ClassID)
+		studentID = strings.TrimSpace(agentCtx.StudentID)
+	}
+	if classID != "" && studentID != "" {
+		return classID, studentID
+	}
+	for _, m := range messages {
+		if m.Role != "system" {
+			continue
+		}
+		if classID == "" {
+			if match := ctxClassIDPattern.FindStringSubmatch(m.Content); len(match) >= 2 {
+				classID = strings.TrimSpace(match[1])
+			}
+		}
+		if studentID == "" {
+			if match := ctxStudentIDPattern.FindStringSubmatch(m.Content); len(match) >= 2 {
+				studentID = strings.TrimSpace(match[1])
+			}
+		}
+	}
+	return classID, studentID
+}
+
 // BuildMockReactPlan provides a deterministic ReAct planner for MockAIProvider so local dev
 // and integration tests exercise the exact same tool-calling contract without external API keys.
 func BuildMockReactPlan(messages []Message, tools []ToolDefinition, toolChoice any, locale string) ReactParseResult {
+	return BuildMockReactPlanWithContext(messages, tools, toolChoice, locale, nil)
+}
+
+// BuildMockReactPlanWithContext is like BuildMockReactPlan but also uses structured AgentContextPayload
+// to populate required and conditionally required parameters such as classId and studentId.
+func BuildMockReactPlanWithContext(
+	messages []Message,
+	tools []ToolDefinition,
+	toolChoice any,
+	locale string,
+	agentCtx *AgentContextPayload,
+) ReactParseResult {
 	var toolMsgs []Message
 	for _, m := range messages {
 		if m.Role == "tool" {
@@ -290,17 +333,17 @@ func BuildMockReactPlan(messages []Message, tools []ToolDefinition, toolChoice a
 			if label == "" {
 				label = "tool"
 			}
-			snippet := m.Content
-			if runes := []rune(snippet); len(runes) > 200 {
-				snippet = string(runes[:200])
+			snippet := strings.TrimSpace(m.Content)
+			if runes := []rune(snippet); len(runes) > 220 {
+				snippet = string(runes[:220]) + "…"
 			}
 			summaries = append(summaries, fmt.Sprintf("- %s: %s", label, snippet))
 		}
 		var reply string
 		if locale == "en" {
-			reply = "[TriEduOS Local ReAct Summary]\nCompleted tool execution with the following results:\n" + strings.Join(summaries, "\n")
+			reply = "Here is the summary based on the latest workspace data:\n" + strings.Join(summaries, "\n")
 		} else {
-			reply = "【TriEduOS 本地 ReAct 规划总结】\n已调用工具并汇总结果：\n" + strings.Join(summaries, "\n")
+			reply = "已根据最新工作台数据为您整理如下结果：\n" + strings.Join(summaries, "\n")
 		}
 		return ReactParseResult{
 			Reply:        reply,
@@ -373,13 +416,31 @@ func BuildMockReactPlan(messages []Message, tools []ToolDefinition, toolChoice a
 		}
 	}
 
+	ctxClassID, ctxStudentID := extractContextIDs(messages, agentCtx)
+
 	args := map[string]any{}
 	requiredSet := make(map[string]bool, len(selectedTool.Parameters.Required))
 	for _, r := range selectedTool.Parameters.Required {
 		requiredSet[r] = true
 	}
+
+	// Preferentially populate context-backed parameters even when conditionally required (e.g. classId, studentId).
+	if ctxClassID != "" {
+		if _, ok := selectedTool.Parameters.Properties["classId"]; ok {
+			args["classId"] = ctxClassID
+		}
+	}
+	if ctxStudentID != "" {
+		if _, ok := selectedTool.Parameters.Properties["studentId"]; ok {
+			args["studentId"] = ctxStudentID
+		}
+	}
+
 	for key, schema := range selectedTool.Parameters.Properties {
 		if !requiredSet[key] {
+			continue
+		}
+		if _, alreadyFilled := args[key]; alreadyFilled {
 			continue
 		}
 		propType, _ := schema["type"].(string)
