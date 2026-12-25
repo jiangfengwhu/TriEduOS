@@ -174,6 +174,9 @@ type ChatRequest struct {
 	Tools          []ToolDefinition     `json:"tools,omitempty"`
 	ToolChoice     any                  `json:"toolChoice,omitempty"` // "auto" | "none" | "required" | map{"type":"function","name":"..."}
 	MaxTokens      int                  `json:"maxTokens,omitempty"`
+	Temperature    *float64             `json:"temperature,omitempty"`
+	ResponseFormat string               `json:"responseFormat,omitempty"` // "text" | "json_object" | "json_schema"
+	JSONSchema     map[string]any       `json:"jsonSchema,omitempty"`
 	MaxSteps       int                  `json:"maxSteps,omitempty"`
 	ToolLoopConfig *MultiStepConfig     `json:"toolLoopConfig,omitempty"`
 }
@@ -194,6 +197,7 @@ type ChatResponse struct {
 	Reply             string                   `json:"reply"`
 	ToolCalls         []ToolCall               `json:"toolCalls,omitempty"`
 	FinishReason      string                   `json:"finishReason,omitempty"`
+	Truncated         bool                     `json:"truncated,omitempty"`
 	ToolTrace         []ToolExecutionTraceStep `json:"toolTrace,omitempty"`
 	UsedFallback      bool                     `json:"usedFallback"`
 	FallbackReason    string                   `json:"fallbackReason,omitempty"`
@@ -262,6 +266,8 @@ type ProviderAdapter interface {
 }
 
 func BoolPtr(v bool) *bool { return &v }
+
+func Float64Ptr(v float64) *float64 { return &v }
 
 func RandomHex(bytesLen int) string {
 	b := make([]byte, bytesLen)

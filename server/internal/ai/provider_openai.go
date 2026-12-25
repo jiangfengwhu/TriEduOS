@@ -3,9 +3,11 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
@@ -122,6 +124,8 @@ func mapOpenAIFinishReason(raw string, hasToolCalls bool) string {
 		return "tool_calls"
 	case "length":
 		return "length"
+	case "content_filter":
+		return "content_filter"
 	case "stop":
 		if hasToolCalls {
 			return "tool_calls"
@@ -145,9 +149,44 @@ type openAICompatParams struct {
 	Tools             []ToolDefinition
 	ToolChoice        any
 	MaxTokens         int
+	Temperature       *float64
+	ResponseFormat    string
+	JSONSchema        map[string]any
 	Retry             *RetryPolicy
 	ErrorLabel        string
 	EmptyReplyMessage string
+}
+
+func resolveOpenAITemperature(t *float64) float64 {
+	if t != nil {
+		return *t
+	}
+	return 0.4
+}
+
+func applyOpenAIResponseFormat(bodyMap map[string]any, responseFormat string, jsonSchema map[string]any) bool {
+	switch strings.ToLower(strings.TrimSpace(responseFormat)) {
+	case "json_object":
+		bodyMap["response_format"] = map[string]any{"type": "json_object"}
+		return true
+	case "json_schema":
+		if len(jsonSchema) > 0 {
+			bodyMap["response_format"] = map[string]any{
+				"type":        "json_schema",
+				"json_schema": jsonSchema,
+			}
+			return true
+		}
+		bodyMap["response_format"] = map[string]any{"type": "json_object"}
+		return true
+	default:
+		return false
+	}
+}
+
+func isUpstreamBadRequest(err error) bool {
+	var httpErr *UpstreamHTTPError
+	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest
 }
 
 func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (InvocationResult, error) {
@@ -159,11 +198,12 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 	bodyMap := map[string]any{
 		"model":       p.Model,
 		"messages":    serializeOpenAIMessages(p.Messages),
-		"temperature": 0.4,
+		"temperature": resolveOpenAITemperature(p.Temperature),
 	}
 	if p.MaxTokens > 0 {
 		bodyMap["max_tokens"] = p.MaxTokens
 	}
+	hasResponseFormat := applyOpenAIResponseFormat(bodyMap, p.ResponseFormat, p.JSONSchema)
 	if len(p.Tools) > 0 {
 		bodyMap["tools"] = serializeOpenAITools(p.Tools)
 		if p.ToolChoice != nil {
@@ -197,7 +237,7 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 			TotalTokens      int `json:"total_tokens"`
 		} `json:"usage"`
 	}
-	if err := doAIJSONRequest(ctx, aiHTTPRequest{
+	reqCfg := aiHTTPRequest{
 		Client:       p.Client,
 		Endpoint:     endpoint,
 		Body:         bodyMap,
@@ -206,8 +246,18 @@ func invokeOpenAICompatibleChat(ctx context.Context, p openAICompatParams) (Invo
 		ExtraSecrets: p.ExtraSecrets,
 		ErrorLabel:   p.ErrorLabel,
 		Retry:        p.Retry,
-	}, &parsed); err != nil {
-		return InvocationResult{}, err
+	}
+	if err := doAIJSONRequest(ctx, reqCfg, &parsed); err != nil {
+		// Safe compatibility fallback: some OpenAI-compatible relays reject response_format with HTTP 400.
+		if hasResponseFormat && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
+			delete(bodyMap, "response_format")
+			reqCfg.Body = bodyMap
+			if retryErr := doAIJSONRequest(ctx, reqCfg, &parsed); retryErr != nil {
+				return InvocationResult{}, retryErr
+			}
+		} else {
+			return InvocationResult{}, err
+		}
 	}
 
 	var reply string
@@ -261,18 +311,25 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	bodyMap := map[string]any{
 		"model":       p.Model,
 		"messages":    serializeOpenAIMessages(p.Messages),
-		"temperature": 0.4,
+		"temperature": resolveOpenAITemperature(p.Temperature),
 		"stream":      true,
 	}
 	if p.MaxTokens > 0 {
 		bodyMap["max_tokens"] = p.MaxTokens
+	}
+	hasResponseFormat := applyOpenAIResponseFormat(bodyMap, p.ResponseFormat, p.JSONSchema)
+	if len(p.Tools) > 0 {
+		bodyMap["tools"] = serializeOpenAITools(p.Tools)
+		if p.ToolChoice != nil {
+			bodyMap["tool_choice"] = serializeOpenAIToolChoice(p.ToolChoice)
+		}
 	}
 	var headers map[string]string
 	if p.APIKey != "" {
 		headers = map[string]string{"Authorization": "Bearer " + p.APIKey}
 	}
 
-	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
+	streamReqCfg := aiHTTPRequest{
 		Client:       p.Client,
 		Endpoint:     endpoint,
 		Body:         bodyMap,
@@ -281,11 +338,21 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		ExtraSecrets: p.ExtraSecrets,
 		ErrorLabel:   p.ErrorLabel,
 		Retry:        p.Retry,
-	})
+	}
+	resp, err := doAIStreamRequest(ctx, streamReqCfg)
 	if err != nil {
-		return InvocationResult{}, err
+		if hasResponseFormat && isUpstreamBadRequest(err) && !IsContextLengthExceededError(err) {
+			delete(bodyMap, "response_format")
+			streamReqCfg.Body = bodyMap
+			resp, err = doAIStreamRequest(ctx, streamReqCfg)
+		}
+		if err != nil {
+			return InvocationResult{}, err
+		}
 	}
 	defer resp.Body.Close()
+
+	secrets := collectRequestSecrets(p.APIKey, p.ExtraSecrets)
 
 	// If upstream ignored stream:true and returned application/json, handle gracefully.
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
@@ -295,9 +362,23 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			return InvocationResult{}, err
 		}
 		var parsed struct {
+			Error *struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+				Code    any    `json:"code"`
+			} `json:"error"`
 			Choices []struct {
-				Message struct {
-					Content string `json:"content"`
+				FinishReason string `json:"finish_reason"`
+				Message      struct {
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments any    `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"message"`
 			} `json:"choices"`
 			Usage struct {
@@ -306,25 +387,80 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 				TotalTokens      int `json:"total_tokens"`
 			} `json:"usage"`
 		}
-		if err := json.Unmarshal(rawBody, &parsed); err == nil && len(parsed.Choices) > 0 {
-			reply := strings.TrimSpace(parsed.Choices[0].Message.Content)
-			if reply != "" {
-				EmitTextInChunks(ctx, reply, 24, onDelta)
-				return buildInvocationResult(reply, p.Model, p.Messages, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens, parsed.Usage.TotalTokens, nil, "stop"), nil
+		if err := json.Unmarshal(rawBody, &parsed); err == nil {
+			if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+				return InvocationResult{}, fmt.Errorf("%s: %s", p.ErrorLabel, SanitizeSecrets(parsed.Error.Message, secrets...))
+			}
+			if len(parsed.Choices) > 0 {
+				ch := parsed.Choices[0]
+				reply := strings.TrimSpace(ch.Message.Content)
+				var toolCalls []ToolCall
+				for i, tc := range ch.Message.ToolCalls {
+					name := strings.TrimSpace(tc.Function.Name)
+					if name == "" {
+						continue
+					}
+					args, rawArgs := parseToolCallArgs(tc.Function.Arguments)
+					id := strings.TrimSpace(tc.ID)
+					if id == "" {
+						id = fmt.Sprintf("openai_tc_%d_%s", i, RandomHex(4))
+					}
+					toolCalls = append(toolCalls, ToolCall{
+						ID:           id,
+						Name:         name,
+						Arguments:    args,
+						RawArguments: rawArgs,
+					})
+				}
+				if reply != "" || len(toolCalls) > 0 {
+					if reply != "" && len(toolCalls) == 0 {
+						EmitTextInChunks(ctx, reply, 24, onDelta)
+					}
+					return buildInvocationResult(
+						reply,
+						p.Model,
+						p.Messages,
+						parsed.Usage.PromptTokens,
+						parsed.Usage.CompletionTokens,
+						parsed.Usage.TotalTokens,
+						toolCalls,
+						mapOpenAIFinishReason(ch.FinishReason, len(toolCalls) > 0),
+					), nil
+				}
 			}
 		}
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
 
+	type streamedToolCall struct {
+		id   string
+		name string
+		args strings.Builder
+	}
+	streamedToolCalls := make(map[int]*streamedToolCall)
+
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
-	finishReason := "stop"
-	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(data string) {
+	rawFinishReason := ""
+	err = consumeSSEStream(ctx, resp.Body, p.ErrorLabel+" stream error", func(eventType, data string) error {
 		var chunk struct {
+			Error *struct {
+				Message string `json:"message"`
+				Type    string `json:"type"`
+				Code    any    `json:"code"`
+			} `json:"error"`
 			Choices []struct {
 				FinishReason string `json:"finish_reason"`
 				Delta        struct {
-					Content string `json:"content"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						Index    int    `json:"index"`
+						ID       string `json:"id"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"delta"`
 			} `json:"choices"`
 			Usage *struct {
@@ -334,7 +470,20 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			return
+			if strings.EqualFold(eventType, "error") {
+				return fmt.Errorf("%s stream error: %s", p.ErrorLabel, SanitizeSecrets(data, secrets...))
+			}
+			return nil
+		}
+		if chunk.Error != nil {
+			msg := strings.TrimSpace(chunk.Error.Message)
+			if msg == "" {
+				msg = data
+			}
+			return fmt.Errorf("%s stream error: %s", p.ErrorLabel, SanitizeSecrets(msg, secrets...))
+		}
+		if strings.EqualFold(eventType, "error") {
+			return fmt.Errorf("%s stream error: %s", p.ErrorLabel, SanitizeSecrets(data, secrets...))
 		}
 		if chunk.Usage != nil {
 			promptTokens = chunk.Usage.PromptTokens
@@ -342,27 +491,73 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 			totalTokens = chunk.Usage.TotalTokens
 		}
 		if len(chunk.Choices) > 0 {
-			if chunk.Choices[0].FinishReason != "" {
-				finishReason = mapOpenAIFinishReason(chunk.Choices[0].FinishReason, false)
+			ch := chunk.Choices[0]
+			if ch.FinishReason != "" {
+				rawFinishReason = ch.FinishReason
 			}
-			if chunk.Choices[0].Delta.Content != "" {
-				delta := chunk.Choices[0].Delta.Content
+			for _, tc := range ch.Delta.ToolCalls {
+				entry, ok := streamedToolCalls[tc.Index]
+				if !ok {
+					entry = &streamedToolCall{}
+					streamedToolCalls[tc.Index] = entry
+				}
+				if tc.ID != "" {
+					entry.id = tc.ID
+				}
+				if tc.Function.Name != "" {
+					entry.name += tc.Function.Name
+				}
+				if tc.Function.Arguments != "" {
+					entry.args.WriteString(tc.Function.Arguments)
+				}
+			}
+			if ch.Delta.Content != "" {
+				delta := ch.Delta.Content
 				sb.WriteString(delta)
-				if onDelta != nil {
+				if onDelta != nil && len(streamedToolCalls) == 0 {
 					onDelta(delta)
 				}
 			}
 		}
+		return nil
 	})
 	if err != nil {
 		return InvocationResult{}, err
 	}
 
+	var toolCalls []ToolCall
+	if len(streamedToolCalls) > 0 {
+		indices := make([]int, 0, len(streamedToolCalls))
+		for idx := range streamedToolCalls {
+			indices = append(indices, idx)
+		}
+		sort.Ints(indices)
+		for _, idx := range indices {
+			entry := streamedToolCalls[idx]
+			name := strings.TrimSpace(entry.name)
+			if name == "" {
+				continue
+			}
+			args, rawArgs := parseToolCallArgs(entry.args.String())
+			id := strings.TrimSpace(entry.id)
+			if id == "" {
+				id = fmt.Sprintf("openai_tc_%d_%s", idx, RandomHex(4))
+			}
+			toolCalls = append(toolCalls, ToolCall{
+				ID:           id,
+				Name:         name,
+				Arguments:    args,
+				RawArguments: rawArgs,
+			})
+		}
+	}
+
 	reply := strings.TrimSpace(sb.String())
-	if reply == "" {
+	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
 	}
-	return buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, nil, finishReason), nil
+	finishReason := mapOpenAIFinishReason(rawFinishReason, len(toolCalls) > 0)
+	return buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason), nil
 }
 
 // OpenAIProvider implements ProviderAdapter for OpenAI's Chat Completions API.
@@ -452,6 +647,9 @@ func (p *OpenAIProvider) resolveParams(req ChatRequest) (openAICompatParams, err
 		Tools:             req.Tools,
 		ToolChoice:        req.ToolChoice,
 		MaxTokens:         req.MaxTokens,
+		Temperature:       req.Temperature,
+		ResponseFormat:    req.ResponseFormat,
+		JSONSchema:        req.JSONSchema,
 		Retry:             p.retryPolicy,
 		ErrorLabel:        "OpenAI API error",
 		EmptyReplyMessage: "OpenAI returned an empty completion",
@@ -560,6 +758,9 @@ func (p *CustomOpenAIProvider) resolveParams(req ChatRequest) (openAICompatParam
 		Tools:             req.Tools,
 		ToolChoice:        req.ToolChoice,
 		MaxTokens:         req.MaxTokens,
+		Temperature:       req.Temperature,
+		ResponseFormat:    req.ResponseFormat,
+		JSONSchema:        req.JSONSchema,
 		Retry:             p.retryPolicy,
 		ErrorLabel:        "Custom LLM API error",
 		EmptyReplyMessage: "Custom LLM returned an empty completion",

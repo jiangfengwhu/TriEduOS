@@ -196,8 +196,9 @@ func TestConsumeSSEStream_HeartbeatsLargeLinesAndErrors(t *testing.T) {
 	}, "\n") + "\n"
 
 	var frames []string
-	err := consumeSSEStream(context.Background(), strings.NewReader(streamPayload), "Test stream error", func(data string) {
+	err := consumeSSEStream(context.Background(), strings.NewReader(streamPayload), "Test stream error", func(_ string, data string) error {
 		frames = append(frames, data)
+		return nil
 	})
 	if err != nil {
 		t.Fatalf("consumeSSEStream failed: %v", err)
@@ -208,7 +209,7 @@ func TestConsumeSSEStream_HeartbeatsLargeLinesAndErrors(t *testing.T) {
 
 	// Reader error propagation
 	boom := errors.New("connection reset")
-	err = consumeSSEStream(context.Background(), &failingReader{data: "data: ok\n", err: boom}, "Vendor stream error", func(string) {})
+	err = consumeSSEStream(context.Background(), &failingReader{data: "data: ok\n", err: boom}, "Vendor stream error", func(string, string) error { return nil })
 	if err == nil || !errors.Is(err, boom) || !strings.Contains(err.Error(), "Vendor stream error") {
 		t.Fatalf("expected wrapped reader error, got %v", err)
 	}
@@ -216,7 +217,7 @@ func TestConsumeSSEStream_HeartbeatsLargeLinesAndErrors(t *testing.T) {
 	// Context cancellation propagation
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err = consumeSSEStream(ctx, io.NopCloser(strings.NewReader("data: hello\n")), "Vendor stream error", func(string) {})
+	err = consumeSSEStream(ctx, io.NopCloser(strings.NewReader("data: hello\n")), "Vendor stream error", func(string, string) error { return nil })
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}

@@ -206,9 +206,16 @@ func wantsSSEStream(c *gin.Context, streamFlag bool) bool {
 	return strings.Contains(strings.ToLower(c.GetHeader("Accept")), "text/event-stream")
 }
 
+var sseHeartbeatInterval = 15 * time.Second
+
 type sseWriter struct {
 	c       *gin.Context
 	flusher http.Flusher
+	mu      sync.Mutex
+	seq     int64
+	closed  bool
+	stopCh  chan struct{}
+	doneCh  chan struct{}
 }
 
 func beginSSE(c *gin.Context) *sseWriter {
@@ -222,21 +229,83 @@ func beginSSE(c *gin.Context) *sseWriter {
 	if flusher != nil {
 		flusher.Flush()
 	}
-	return &sseWriter{c: c, flusher: flusher}
+	w := &sseWriter{
+		c:       c,
+		flusher: flusher,
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
+	}
+
+	interval := sseHeartbeatInterval
+	if interval > 0 {
+		go func() {
+			defer close(w.doneCh)
+			ticker := time.NewTicker(interval)
+			defer ticker.Stop()
+			reqCtx := c.Request.Context()
+			for {
+				select {
+				case <-w.stopCh:
+					return
+				case <-reqCtx.Done():
+					return
+				case <-ticker.C:
+					w.sendComment("keep-alive")
+				}
+			}
+		}()
+	} else {
+		close(w.doneCh)
+	}
+	return w
 }
 
 func (w *sseWriter) send(event string, payload any) {
-	if w.c.Request.Context().Err() != nil {
+	if w == nil || w.c.Request.Context().Err() != nil {
 		return
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
-	_, _ = fmt.Fprintf(w.c.Writer, "event: %s\ndata: %s\n\n", event, string(raw))
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.c.Request.Context().Err() != nil {
+		return
+	}
+	w.seq++
+	_, _ = fmt.Fprintf(w.c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", w.seq, event, string(raw))
 	if w.flusher != nil {
 		w.flusher.Flush()
 	}
+}
+
+func (w *sseWriter) sendComment(comment string) {
+	if w == nil || w.c.Request.Context().Err() != nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || w.c.Request.Context().Err() != nil {
+		return
+	}
+	_, _ = fmt.Fprintf(w.c.Writer, ": %s\n\n", comment)
+	if w.flusher != nil {
+		w.flusher.Flush()
+	}
+}
+
+func (w *sseWriter) Close() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if !w.closed {
+		w.closed = true
+		close(w.stopCh)
+	}
+	w.mu.Unlock()
+	<-w.doneCh
 }
 
 // ==================== Core AI Handlers ====================
@@ -299,6 +368,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 
 	if wantsSSEStream(c, in.Stream) {
 		sse := beginSSE(c)
+		defer sse.Close()
 		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
@@ -500,14 +570,20 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 
 	if wantsSSEStream(c, in.Stream) {
 		sse := beginSSE(c)
+		defer sse.Close()
 		resp, err := h.svc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
-			sse.send("error", gin.H{"error": gin.H{
+			errPayload := gin.H{
 				"code":    "AI_ERROR",
 				"message": ai.SanitizeSecret(err.Error(), in.APIKey),
-			}})
+			}
+			var interrupted *service.TutorStreamInterruptedError
+			if errors.As(err, &interrupted) && interrupted != nil && interrupted.PartialSaved {
+				errPayload["partialSaved"] = true
+			}
+			sse.send("error", gin.H{"error": errPayload})
 			return
 		}
 		sse.send("done", resp)

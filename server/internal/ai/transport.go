@@ -33,8 +33,14 @@ const (
 
 // defaultNonStreamTimeout bounds non-streaming AI HTTP requests when the caller context
 // does not already carry a tighter deadline. Streaming requests intentionally omit this
-// hard cap so long-running SSE responses are controlled by ctx and ResponseHeaderTimeout.
+// hard cap so long-running SSE responses are controlled by ctx, ResponseHeaderTimeout,
+// and defaultStreamIdleTimeout between frames.
 var defaultNonStreamTimeout = 90 * time.Second
+
+// defaultStreamIdleTimeout bounds the maximum silence between consecutive SSE lines/frames
+// during streaming responses, preventing indefinite hangs while allowing arbitrarily long
+// streams that continue emitting data.
+var defaultStreamIdleTimeout = 60 * time.Second
 
 // defaultHTTPTransport returns a tuned clone of http.DefaultTransport for external AI API calls,
 // protected with an SSRF-safe DialContext that validates resolved IPs before dialing.
@@ -297,34 +303,139 @@ func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 	return nil, fmt.Errorf("%s: stream connection failed after retries", req.ErrorLabel)
 }
 
-// consumeSSEStream scans SSE lines from r using an enlarged 2 MiB scanner buffer, skipping empty
-// lines, comment/heartbeat lines, non-data frames, and "[DONE]" sentinels, and invokes onData for
-// each non-empty data payload.
-func consumeSSEStream(ctx context.Context, r io.Reader, streamErrLabel string, onData func(data string)) error {
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, sseScannerInitBufBytes), sseScannerMaxBufBytes)
+// consumeSSEStream scans SSE frames from r using an enlarged 2 MiB scanner buffer, skipping
+// empty lines, comment/heartbeat lines (while resetting the idle timeout on any received line),
+// and "[DONE]" sentinels. It tracks `event:` headers and invokes onEvent(eventType, data) for
+// each non-empty data payload. Returning a non-nil error from onEvent immediately aborts the
+// stream and returns that error.
+func consumeSSEStream(
+	ctx context.Context,
+	r io.Reader,
+	streamErrLabel string,
+	onEvent func(eventType, data string) error,
+) error {
+	idleTimeout := defaultStreamIdleTimeout
 
-	for scanner.Scan() {
-		if ctx != nil && ctx.Err() != nil {
+	type scanLine struct {
+		text string
+		ok   bool
+		err  error
+	}
+
+	lineCh := make(chan scanLine, 1)
+	stopScan := make(chan struct{})
+	closeReader := func() {
+		if c, ok := r.(io.Closer); ok {
+			_ = c.Close()
+		}
+	}
+
+	go func() {
+		defer close(lineCh)
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 0, sseScannerInitBufBytes), sseScannerMaxBufBytes)
+		for scanner.Scan() {
+			select {
+			case lineCh <- scanLine{text: scanner.Text(), ok: true}:
+			case <-stopScan:
+				return
+			}
+		}
+		select {
+		case lineCh <- scanLine{ok: false, err: scanner.Err()}:
+		case <-stopScan:
+		}
+	}()
+
+	defer func() {
+		close(stopScan)
+	}()
+
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	resetIdle := func() {
+		if idleTimeout <= 0 {
+			return
+		}
+		if timer == nil {
+			timer = time.NewTimer(idleTimeout)
+			timerCh = timer.C
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(idleTimeout)
+	}
+	if idleTimeout > 0 {
+		resetIdle()
+		defer func() {
+			if timer != nil {
+				timer.Stop()
+			}
+		}()
+	}
+
+	var ctxDone <-chan struct{}
+	if ctx != nil {
+		ctxDone = ctx.Done()
+	}
+
+	currentEvent := ""
+	for {
+		select {
+		case <-ctxDone:
+			closeReader()
 			return ctx.Err()
-		}
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") || !strings.HasPrefix(line, "data:") {
-			continue
-		}
-		data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-		if data == "" || data == "[DONE]" {
-			continue
-		}
-		if onData != nil {
-			onData(data)
+		case <-timerCh:
+			closeReader()
+			return fmt.Errorf("%s: stream idle timeout after %v", streamErrLabel, idleTimeout)
+		case item, open := <-lineCh:
+			if !open {
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return nil
+			}
+			if !item.ok {
+				if ctx != nil && ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if item.err != nil {
+					return fmt.Errorf("%s: %w", streamErrLabel, item.err)
+				}
+				return nil
+			}
+			resetIdle()
+
+			line := strings.TrimSpace(item.text)
+			if line == "" {
+				currentEvent = ""
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if strings.HasPrefix(line, "event:") {
+				currentEvent = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+				continue
+			}
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			data := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			if data == "" || data == "[DONE]" {
+				continue
+			}
+			if onEvent != nil {
+				if err := onEvent(currentEvent, data); err != nil {
+					closeReader()
+					return err
+				}
+			}
 		}
 	}
-	if ctx != nil && ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("%s: %w", streamErrLabel, err)
-	}
-	return nil
 }

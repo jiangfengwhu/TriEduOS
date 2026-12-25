@@ -19,6 +19,37 @@ type AIService struct {
 	classRepo   *repository.ClassRepository
 	mistakeRepo *repository.MistakeRepository
 	textbookSvc *TextbookService
+
+	// Optional hooks for deterministic unit testing without PostgreSQL.
+	persistTutorMessagesFn func(ctx context.Context, studentID, sessionID, userContent, assistantContent string, hintLevel int, provider, model string) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error)
+	saveOCRPageFn          func(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error
+	getDocDetailFn         func(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error)
+}
+
+func (s *AIService) appendTutorMessages(
+	ctx context.Context,
+	studentID, sessionID, userContent, assistantContent string,
+	hintLevel int,
+	provider, model string,
+) (repository.TutorSessionItem, repository.TutorMessageItem, repository.TutorMessageItem, error) {
+	if s.persistTutorMessagesFn != nil {
+		return s.persistTutorMessagesFn(ctx, studentID, sessionID, userContent, assistantContent, hintLevel, provider, model)
+	}
+	return s.aiRepo.AppendTutorMessages(ctx, studentID, sessionID, userContent, assistantContent, hintLevel, provider, model)
+}
+
+func (s *AIService) saveOCRPage(ctx context.Context, docID string, chapterID *string, pageNumber int, ocrText string) error {
+	if s.saveOCRPageFn != nil {
+		return s.saveOCRPageFn(ctx, docID, chapterID, pageNumber, ocrText)
+	}
+	return s.aiRepo.SaveOCRPageText(ctx, docID, chapterID, pageNumber, ocrText)
+}
+
+func (s *AIService) getDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
+	if s.getDocDetailFn != nil {
+		return s.getDocDetailFn(ctx, user, docID)
+	}
+	return s.textbookSvc.GetDocumentDetail(ctx, user, docID)
 }
 
 func NewAIService(
@@ -854,6 +885,35 @@ type SendTutorMessageResponse struct {
 	Provider         ai.ProviderID               `json:"provider"`
 	Model            string                      `json:"model"`
 	UsedFallback     bool                        `json:"usedFallback"`
+	FinishReason     string                      `json:"finishReason,omitempty"`
+	Truncated        bool                        `json:"truncated,omitempty"`
+	PartialSaved     bool                        `json:"partialSaved,omitempty"`
+}
+
+// TutorStreamInterruptedError indicates that a Socratic tutor SSE stream failed after
+// already emitting partial assistant output. When PartialSaved is true, both the student's
+// message and the partial assistant reply were persisted so the turn is not lost.
+type TutorStreamInterruptedError struct {
+	Err              error
+	PartialSaved     bool
+	PartialReply     string
+	Session          repository.TutorSessionItem
+	UserMessage      repository.TutorMessageItem
+	AssistantMessage repository.TutorMessageItem
+}
+
+func (e *TutorStreamInterruptedError) Error() string {
+	if e == nil || e.Err == nil {
+		return "tutor stream interrupted"
+	}
+	return e.Err.Error()
+}
+
+func (e *TutorStreamInterruptedError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 type PreparedTutorTurn struct {
@@ -1032,7 +1092,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		}
 	}
 
-	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}
@@ -1046,6 +1106,8 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
+		FinishReason:     aiRes.FinishReason,
+		Truncated:        aiRes.Truncated,
 	}, nil
 }
 
@@ -1055,7 +1117,7 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		if onDelta != nil {
 			onDelta(reply)
 		}
-		sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
+		sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
 		if err != nil {
 			return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 		}
@@ -1072,6 +1134,14 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		}, nil
 	}
 
+	var emittedBuf strings.Builder
+	wrappedOnDelta := func(delta string) {
+		emittedBuf.WriteString(delta)
+		if onDelta != nil {
+			onDelta(delta)
+		}
+	}
+
 	guard := NewStudentStreamGuard(SocraticGuardOptions{
 		Role:             "student",
 		Locale:           turn.Locale,
@@ -1079,17 +1149,45 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		Subject:          turn.Input.Subject,
 		ReferenceAnswers: turn.ReferenceAnswers,
 		UserID:           student.ID,
-	}, turn.PIISanitizer, onDelta)
+	}, turn.PIISanitizer, wrappedOnDelta)
 
 	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, func(delta string) {
 		guard.Push(delta)
 	})
 	if err != nil {
-		return SendTutorMessageResponse{}, aiBadGatewayError(err, turn.Input.APIKey)
+		partial := strings.TrimSpace(emittedBuf.String())
+		gwErr := aiBadGatewayError(err, turn.Input.APIKey)
+		if partial != "" && (s.persistTutorMessagesFn != nil || s.aiRepo != nil) {
+			provName := strings.TrimSpace(turn.Input.Provider)
+			if provName == "" && s.registry != nil {
+				provName = string(s.registry.GetActiveProviderID())
+			}
+			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			sess, uMsg, aMsg, saveErr := s.appendTutorMessages(
+				saveCtx,
+				student.ID,
+				turn.SessionID,
+				turn.Content,
+				partial,
+				turn.HintLevel,
+				provName,
+				strings.TrimSpace(turn.Input.Model),
+			)
+			return SendTutorMessageResponse{}, &TutorStreamInterruptedError{
+				Err:              gwErr,
+				PartialSaved:     saveErr == nil,
+				PartialReply:     partial,
+				Session:          sess,
+				UserMessage:      uMsg,
+				AssistantMessage: aMsg,
+			}
+		}
+		return SendTutorMessageResponse{}, gwErr
 	}
 	guardedReply := guard.Finalize(aiRes.Reply)
 
-	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	sess, uMsg, aMsg, err := s.appendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, guardedReply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
 		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
 	}
@@ -1103,6 +1201,8 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
+		FinishReason:     aiRes.FinishReason,
+		Truncated:        aiRes.Truncated,
 	}, nil
 }
 
@@ -1687,7 +1787,7 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 	}
 
 	// Verify document exists and user has access via TextbookService
-	detail, err := s.textbookSvc.GetDocumentDetail(ctx, user, docID)
+	detail, err := s.getDocumentDetail(ctx, user, docID)
 	if err != nil {
 		return nil, err
 	}
@@ -1703,13 +1803,25 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 
 	ocrText := strings.TrimSpace(in.ExtractedText)
 	if ocrText == "" && strings.TrimSpace(in.ImageDataURL) != "" {
-		locale := "zh-CN"
-		sysPrompt := "你是 K12 教材讲义视觉识别助手。请将扫描页中的标题、正文、公式（用 LaTeX 表示）和例题整理为清晰的结构化 Markdown 文本。"
-		if in.Locale == "en" {
-			locale = "en"
-			sysPrompt = "You are a K12 document OCR assistant. Transcribe the scanned textbook/courseware page into clean structured Markdown text with LaTeX formulas where applicable."
+		if _, _, ok := ai.ParseImageDataURL(in.ImageDataURL); !ok {
+			return nil, apierror.BadRequest("INVALID_IMAGE", "Invalid imageDataUrl format")
 		}
 		provID, _ := ai.NormalizeProviderID(in.Provider)
+		activeProvider := s.registry.GetActiveProviderID()
+		hasCustomKey := strings.TrimSpace(in.APIKey) != ""
+		explicitMock := s.registry.ExplicitMockMode() || provID == ai.ProviderMock
+		if activeProvider == ai.ProviderMock && !explicitMock && !hasCustomKey {
+			return nil, apierror.New(503, "VISION_NOT_CONFIGURED", "Vision OCR service is not configured in this environment")
+		}
+
+		locale := "zh-CN"
+		sysPrompt := "你是 K12 教材讲义视觉识别助手。请严格忠实转录扫描页中的标题、正文、公式（用 LaTeX 表示）和例题为清晰的结构化 Markdown 文本，禁止编造图像中不存在的内容。"
+		userPrompt := fmt.Sprintf("请识别这张扫描课件第 %d 页的真实图像内容并整理为 Markdown。", pageNumber)
+		if in.Locale == "en" {
+			locale = "en"
+			sysPrompt = "You are a K12 document OCR assistant. Faithfully transcribe the scanned textbook/courseware page into clean structured Markdown text with LaTeX formulas where applicable. Never fabricate content that is not visible in the image."
+			userPrompt = fmt.Sprintf("Please transcribe the actual scanned image for page %d into clean structured Markdown.", pageNumber)
+		}
 		aiResp, err := s.registry.Chat(ctx, ai.ChatRequest{
 			Provider:      provID,
 			Model:         in.Model,
@@ -1717,26 +1829,30 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 			BaseURL:       in.BaseURL,
 			Role:          "teacher",
 			Locale:        locale,
-			AllowFallback: ai.BoolPtr(true),
+			Temperature:   ai.Float64Ptr(0),
+			AllowFallback: ai.BoolPtr(false),
 			Messages: []ai.Message{
 				{Role: "system", Content: sysPrompt},
-				{Role: "user", Content: fmt.Sprintf("请识别扫描课件第 %d 页内容（已上传压缩图像 %d KB）。", pageNumber, len(in.ImageDataURL)/1024)},
+				{Role: "user", Content: userPrompt, ImageDataURL: in.ImageDataURL},
 			},
 		})
 		if err != nil {
 			return nil, aiBadGatewayError(err, in.APIKey)
 		}
-		ocrText = strings.TrimSpace(aiResp.Reply)
+		if aiResp.UsedFallback || (aiResp.Provider == ai.ProviderMock && !explicitMock) {
+			return nil, apierror.New(503, "VISION_NOT_CONFIGURED", "Vision OCR service is unavailable; please configure a vision-capable AI provider or provide extractedText")
+		}
+		ocrText, _ = ai.ValidateAndRepairLaTeX(strings.TrimSpace(aiResp.Reply))
 	}
 
 	if ocrText == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "imageDataUrl or extractedText is required")
 	}
 
-	if err := s.aiRepo.SaveOCRPageText(ctx, docID, chapterID, pageNumber, ocrText); err != nil {
+	if err := s.saveOCRPage(ctx, docID, chapterID, pageNumber, ocrText); err != nil {
 		return nil, apierror.Internal("Failed to save OCR page text")
 	}
-	return s.textbookSvc.GetDocumentDetail(ctx, user, docID)
+	return s.getDocumentDetail(ctx, user, docID)
 }
 
 func derefStr(p *string) string {

@@ -191,6 +191,13 @@ func (p *AnthropicProvider) buildBody(req ChatRequest, model string, stream bool
 		"max_tokens": p.resolveMaxTokens(req),
 		"messages":   serializeAnthropicMessages(req.Messages),
 	}
+	if req.Temperature != nil {
+		body["temperature"] = *req.Temperature
+	}
+	if strings.EqualFold(strings.TrimSpace(req.ResponseFormat), "json_object") ||
+		strings.EqualFold(strings.TrimSpace(req.ResponseFormat), "json_schema") {
+		sysParts = append(sysParts, "Output strictly valid JSON matching the requested schema with no surrounding markdown or commentary.")
+	}
 	if len(sysParts) > 0 {
 		body["system"] = strings.Join(sysParts, "\n\n")
 	}
@@ -322,17 +329,7 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
 
-	finishReason := "stop"
-	switch data.StopReason {
-	case "tool_use":
-		finishReason = "tool_calls"
-	case "max_tokens":
-		finishReason = "length"
-	default:
-		if len(toolCalls) > 0 {
-			finishReason = "tool_calls"
-		}
-	}
+	finishReason := mapAnthropicStopReason(data.StopReason, len(toolCalls) > 0)
 
 	return buildInvocationResult(
 		reply,
@@ -370,12 +367,17 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	}
 	defer resp.Body.Close()
 
+	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var inputTokens, outputTokens int
 	finishReason := "stop"
-	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(dataStr string) {
+	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(eventType, dataStr string) error {
 		var evt struct {
 			Type  string `json:"type"`
+			Error *struct {
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			} `json:"error"`
 			Delta *struct {
 				Type       string `json:"type"`
 				Text       string `json:"text"`
@@ -391,7 +393,21 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal([]byte(dataStr), &evt); err != nil {
-			return
+			if strings.EqualFold(eventType, "error") {
+				return fmt.Errorf("Anthropic stream error: %s", SanitizeSecrets(dataStr, secrets...))
+			}
+			return nil
+		}
+		if evt.Type == "error" || strings.EqualFold(eventType, "error") || evt.Error != nil {
+			msg := dataStr
+			if evt.Error != nil && strings.TrimSpace(evt.Error.Message) != "" {
+				if evt.Error.Type != "" {
+					msg = fmt.Sprintf("%s: %s", evt.Error.Type, evt.Error.Message)
+				} else {
+					msg = evt.Error.Message
+				}
+			}
+			return fmt.Errorf("Anthropic stream error: %s", SanitizeSecrets(msg, secrets...))
 		}
 		switch evt.Type {
 		case "message_start":
@@ -406,13 +422,14 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 				}
 			}
 		case "message_delta":
-			if evt.Delta != nil && evt.Delta.StopReason == "max_tokens" {
-				finishReason = "length"
+			if evt.Delta != nil && evt.Delta.StopReason != "" {
+				finishReason = mapAnthropicStopReason(evt.Delta.StopReason, false)
 			}
 			if evt.Usage != nil {
 				outputTokens = evt.Usage.OutputTokens
 			}
 		}
+		return nil
 	})
 	if err != nil {
 		return InvocationResult{}, err
@@ -423,4 +440,20 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
 	return buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason), nil
+}
+
+func mapAnthropicStopReason(raw string, hasToolCalls bool) string {
+	switch raw {
+	case "tool_use":
+		return "tool_calls"
+	case "max_tokens":
+		return "length"
+	case "refusal":
+		return "content_filter"
+	default:
+		if hasToolCalls {
+			return "tool_calls"
+		}
+		return "stop"
+	}
 }

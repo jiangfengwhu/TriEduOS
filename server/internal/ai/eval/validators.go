@@ -141,10 +141,12 @@ func ValidateRubricGrade(sample RubricSample, grade ai.AIGradeSuggestion, rawMod
 		})
 	}
 
-	// Inspect raw model JSON (if available) so out-of-bounds scores cannot be silently masked by clamping.
+	// Inspect raw model JSON (if available) so out-of-bounds scores or sum mismatches cannot be silently masked by deterministic clamping/alignment.
+	rawSumMismatchReported := false
 	if strings.TrimSpace(rawModelReply) != "" {
 		if parsed := ai.ExtractJSONObject(rawModelReply); parsed != nil {
-			if rawTotal, ok := asFloat(parsed["suggestedScore"]); ok {
+			rawTotal, hasRawTotal := asFloat(parsed["suggestedScore"])
+			if hasRawTotal {
 				if rawTotal < 0 || rawTotal > float64(maxScore) {
 					violations = append(violations, Violation{
 						Rule:    "rubric_total_out_of_bounds",
@@ -157,6 +159,8 @@ func ValidateRubricGrade(sample RubricSample, grade ai.AIGradeSuggestion, rawMod
 				for _, r := range sample.Rubric {
 					rubricMax[r.Criterion] = r.MaxPoints
 				}
+				rawRubricSum := 0.0
+				rawScoreCount := 0
 				for _, item := range rawRS {
 					m, ok := item.(map[string]any)
 					if !ok {
@@ -167,13 +171,26 @@ func ValidateRubricGrade(sample RubricSample, grade ai.AIGradeSuggestion, rawMod
 					if rawMP, ok := asFloat(m["maxPoints"]); ok && rawMP > 0 && mp == 0 {
 						mp = int(math.Round(rawMP))
 					}
-					if sc, ok := asFloat(m["score"]); ok && mp > 0 {
-						if sc < 0 || sc > float64(mp) {
+					if sc, ok := asFloat(m["score"]); ok {
+						rawRubricSum += sc
+						rawScoreCount++
+						if mp > 0 && (sc < 0 || sc > float64(mp)) {
 							violations = append(violations, Violation{
 								Rule:    "rubric_score_out_of_bounds",
 								Message: fmt.Sprintf("量规项「%s」原始得分越界: %.2f 不在 [0, %d] 内", crit, sc, mp),
 							})
 						}
+					}
+				}
+				if hasRawTotal && rawScoreCount > 0 {
+					rawSumDiff := math.Abs(rawRubricSum - rawTotal)
+					if rawSumDiff > 0.51 {
+						rawSumMismatchReported = true
+						violations = append(violations, Violation{
+							Rule:    "rubric_sum_mismatch",
+							Message: fmt.Sprintf("原始模型输出量规分值之和（%.1f）与建议总分（%.1f）不一致", rawRubricSum, rawTotal),
+							Detail:  fmt.Sprintf("差值 %.2f 超过允许舍入误差 0.51", rawSumDiff),
+						})
 					}
 				}
 			}
@@ -199,7 +216,7 @@ func ValidateRubricGrade(sample RubricSample, grade ai.AIGradeSuggestion, rawMod
 			rubricSum += item.Score
 		}
 
-		if len(grade.RubricScores) > 0 {
+		if len(grade.RubricScores) > 0 && !rawSumMismatchReported {
 			sumDiff := math.Abs(rubricSum - float64(grade.SuggestedScore))
 			if sumDiff > 0.51 {
 				violations = append(violations, Violation{
