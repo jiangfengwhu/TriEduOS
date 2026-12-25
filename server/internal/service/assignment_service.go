@@ -1,0 +1,1520 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+type AssignmentService struct {
+	repo      *repository.AssignmentRepository
+	classRepo *repository.ClassRepository
+	commRepo  *repository.CommunicationRepository
+	store     storage.Store
+}
+
+func NewAssignmentService(
+	repo *repository.AssignmentRepository,
+	classRepo *repository.ClassRepository,
+	commRepo *repository.CommunicationRepository,
+	store storage.Store,
+) *AssignmentService {
+	return &AssignmentService{repo: repo, classRepo: classRepo, commRepo: commRepo, store: store}
+}
+
+func parseISOOrDefault(raw string, fallback time.Time) time.Time {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fallback
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC()
+		}
+	}
+	return fallback
+}
+
+func parseISOOptional(raw *string) *time.Time {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return nil
+	}
+	s := strings.TrimSpace(*raw)
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			u := t.UTC()
+			return &u
+		}
+	}
+	return nil
+}
+
+// ==================== Lesson Plans ====================
+
+type LessonPlanInput struct {
+	ClassID                 *string          `json:"classId"`
+	Stage                   string           `json:"stage"`
+	GradeLevel              int              `json:"gradeLevel"`
+	Subject                 string           `json:"subject"`
+	Topic                   string           `json:"topic"`
+	DurationMinutes         int              `json:"durationMinutes"`
+	Objectives              []string         `json:"objectives"`
+	KeyPoints               []string         `json:"keyPoints"`
+	DifficultPoints         []string         `json:"difficultPoints"`
+	TeachingFlow            []map[string]any `json:"teachingFlow"`
+	DifferentiatedExercises []map[string]any `json:"differentiatedExercises"`
+	AttachmentKeys          []string         `json:"attachmentKeys"`
+	Notes                   string           `json:"notes"`
+	TextbookID              *string          `json:"textbookId"`
+	ChapterID               *string          `json:"chapterId"`
+	AIProvider              *string          `json:"aiProvider"`
+	AIModel                 *string          `json:"aiModel"`
+}
+
+func (s *AssignmentService) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.LessonPlanItem, error) {
+	return s.repo.ListLessonPlans(ctx, user, classID)
+}
+
+func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.AuthUser, in LessonPlanInput) (*repository.LessonPlanItem, error) {
+	subj := strings.TrimSpace(in.Subject)
+	topic := strings.TrimSpace(in.Topic)
+	if subj == "" || topic == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "subject and topic are required")
+	}
+	stage := in.Stage
+	if stage != "elementary" && stage != "middle" && stage != "high" {
+		stage = "middle"
+	}
+	grade := in.GradeLevel
+	if grade < 1 || grade > 12 {
+		grade = 8
+	}
+	dur := in.DurationMinutes
+	if dur < 10 || dur > 240 {
+		dur = 45
+	}
+	if in.ClassID != nil && *in.ClassID != "" {
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, *in.ClassID)
+		if err != nil || !owns {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+		}
+	}
+
+	mustJSON := func(v any, def string) string {
+		if v == nil {
+			return def
+		}
+		b, err := json.Marshal(v)
+		if err != nil || string(b) == "null" {
+			return def
+		}
+		return string(b)
+	}
+	id := auth.NewID("lp", 10)
+	now := time.Now().UTC()
+	_, err := s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO lesson_plans (
+		   id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
+		   duration_minutes, objectives_json, key_points_json, difficult_points_json,
+		   teaching_flow_json, differentiated_exercises_json, attachment_keys_json,
+		   notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $21)`,
+		id, user.SchoolID, in.ClassID, user.ID, stage, grade, subj, topic, dur,
+		mustJSON(in.Objectives, "[]"), mustJSON(in.KeyPoints, "[]"), mustJSON(in.DifficultPoints, "[]"),
+		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), mustJSON(in.AttachmentKeys, "[]"),
+		in.Notes, in.TextbookID, in.ChapterID, in.AIProvider, in.AIModel, now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to create lesson plan")
+	}
+	return s.repo.GetLessonPlanByID(ctx, id)
+}
+
+func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.AuthUser, id string, in LessonPlanInput) (*repository.LessonPlanItem, error) {
+	existing, err := s.repo.GetLessonPlanByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if existing.SchoolID != user.SchoolID || (user.Role != "admin" && existing.TeacherUserID != user.ID) {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to update this lesson plan")
+	}
+
+	subj := existing.Subject
+	if strings.TrimSpace(in.Subject) != "" {
+		subj = strings.TrimSpace(in.Subject)
+	}
+	topic := existing.Topic
+	if strings.TrimSpace(in.Topic) != "" {
+		topic = strings.TrimSpace(in.Topic)
+	}
+	stage := existing.Stage
+	if in.Stage == "elementary" || in.Stage == "middle" || in.Stage == "high" {
+		stage = in.Stage
+	}
+	grade := existing.GradeLevel
+	if in.GradeLevel >= 1 && in.GradeLevel <= 12 {
+		grade = in.GradeLevel
+	}
+	dur := existing.DurationMinutes
+	if in.DurationMinutes >= 10 && in.DurationMinutes <= 240 {
+		dur = in.DurationMinutes
+	}
+	classID := existing.ClassID
+	if in.ClassID != nil {
+		classID = in.ClassID
+	}
+	tbID := existing.TextbookID
+	if in.TextbookID != nil {
+		tbID = in.TextbookID
+	}
+	chID := existing.ChapterID
+	if in.ChapterID != nil {
+		chID = in.ChapterID
+	}
+	notes := existing.Notes
+	if in.Notes != "" {
+		notes = in.Notes
+	}
+	pickJSON := func(next any, cur any) string {
+		if next != nil {
+			b, err := json.Marshal(next)
+			if err == nil && string(b) != "null" {
+				return string(b)
+			}
+		}
+		b, _ := json.Marshal(cur)
+		return string(b)
+	}
+
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE lesson_plans SET
+		   class_id = $1, stage = $2, grade_level = $3, subject = $4, topic = $5,
+		   duration_minutes = $6, objectives_json = $7, key_points_json = $8, difficult_points_json = $9,
+		   teaching_flow_json = $10, differentiated_exercises_json = $11, attachment_keys_json = $12,
+		   notes = $13, textbook_id = $14, chapter_id = $15, updated_at = NOW()
+		 WHERE id = $16`,
+		classID, stage, grade, subj, topic, dur,
+		pickJSON(in.Objectives, existing.Objectives),
+		pickJSON(in.KeyPoints, existing.KeyPoints),
+		pickJSON(in.DifficultPoints, existing.DifficultPoints),
+		pickJSON(in.TeachingFlow, existing.TeachingFlow),
+		pickJSON(in.DifferentiatedExercises, existing.DifferentiatedExercises),
+		pickJSON(in.AttachmentKeys, existing.AttachmentKeys),
+		notes, tbID, chID, id,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to update lesson plan")
+	}
+	return s.repo.GetLessonPlanByID(ctx, id)
+}
+
+func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.AuthUser, id string) error {
+	existing, err := s.repo.GetLessonPlanByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if existing.SchoolID != user.SchoolID || (user.Role != "admin" && existing.TeacherUserID != user.ID) {
+		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this lesson plan")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM lesson_plans WHERE id = $1`, id)
+	if err != nil {
+		return apierror.Internal("Failed to delete lesson plan")
+	}
+	return nil
+}
+
+// ==================== Assignments CRUD & Distribution ====================
+
+func (s *AssignmentService) formatAssignmentForUser(
+	a repository.AssignmentRecord,
+	user *auth.AuthUser,
+	submissionStatus string,
+) map[string]any {
+	var questions []AssignmentQuestion
+	_ = json.Unmarshal([]byte(a.QuestionsJSON), &questions)
+	if questions == nil {
+		questions = make([]AssignmentQuestion, 0)
+	}
+	// CRITICAL: Strip answerKey for students whenever submission is not yet graded!
+	if user.Role == "student" {
+		questions = StripAnswerKeysForStudent(questions, submissionStatus == "graded")
+	}
+
+	var rubric []map[string]any
+	_ = json.Unmarshal([]byte(a.RubricJSON), &rubric)
+	if rubric == nil {
+		rubric = make([]map[string]any, 0)
+	}
+	var kps []string
+	_ = json.Unmarshal([]byte(a.KnowledgePtsJSON), &kps)
+	if kps == nil {
+		kps = make([]string, 0)
+	}
+	isScheduled := a.PublishAt != nil && a.PublishAt.After(time.Now().UTC())
+
+	return map[string]any{
+		"id":               a.ID,
+		"courseId":         a.CourseID,
+		"classId":          a.ClassID,
+		"teacherUserId":    a.TeacherUserID,
+		"titleZh":          a.TitleZh,
+		"titleEn":          a.TitleEn,
+		"descriptionZh":    a.DescriptionZh,
+		"descriptionEn":    a.DescriptionEn,
+		"attachmentKey":    a.AttachmentKey,
+		"dueAt":            repository.FormatISO(a.DueAt),
+		"publishAt":        repository.FormatISOPtr(a.PublishAt),
+		"isScheduled":      isScheduled,
+		"maxScore":         a.MaxScore,
+		"status":           a.Status,
+		"assignmentType":   a.AssignmentType,
+		"questions":        questions,
+		"rubric":           rubric,
+		"textbookId":       a.TextbookID,
+		"chapterId":        a.ChapterID,
+		"knowledgePoints":  kps,
+		"timeLimitMinutes": a.TimeLimitMinutes,
+		"createdAt":        repository.FormatISO(a.CreatedAt),
+	}
+}
+
+func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth.AuthUser, classID string) ([]map[string]any, error) {
+	ok, err := s.classRepo.CanReadClass(ctx, user, classID)
+	if err != nil || !ok {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
+	}
+
+	query := `
+		SELECT id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
+		       attachment_key, due_at, publish_at, max_score, status, assignment_type,
+		       questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
+		       time_limit_minutes, created_at
+		FROM assignments
+		WHERE class_id = $1`
+	if user.Role == "student" || user.Role == "parent" {
+		query += ` AND status != 'draft' AND (publish_at IS NULL OR publish_at <= NOW())`
+	}
+	query += ` ORDER BY due_at DESC, created_at DESC LIMIT 100`
+
+	rows, err := s.repo.Pool().Query(ctx, query, classID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list class assignments")
+	}
+	records := make([]repository.AssignmentRecord, 0)
+	for rows.Next() {
+		var a repository.AssignmentRecord
+		if rows.Scan(
+			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
+			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
+			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
+			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+		) == nil {
+			records = append(records, a)
+		}
+	}
+	rows.Close()
+
+	// If student, fetch their submission statuses for accurate answerKey stripping
+	subStatusByAsg := make(map[string]string)
+	if user.Role == "student" && len(records) > 0 {
+		ids := make([]string, len(records))
+		for i, r := range records {
+			ids[i] = r.ID
+		}
+		sRows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT assignment_id, status FROM submissions WHERE student_user_id = $1 AND assignment_id = ANY($2)`,
+			user.ID, ids,
+		)
+		if err == nil {
+			for sRows.Next() {
+				var aid, st string
+				if sRows.Scan(&aid, &st) == nil {
+					subStatusByAsg[aid] = st
+				}
+			}
+			sRows.Close()
+		}
+	}
+
+	out := make([]map[string]any, 0, len(records))
+	for _, rec := range records {
+		out = append(out, s.formatAssignmentForUser(rec, user, subStatusByAsg[rec.ID]))
+	}
+	return out, nil
+}
+
+type CreateAssignmentInput struct {
+	CourseID         string               `json:"courseId"`
+	TitleZh          string               `json:"titleZh"`
+	TitleEn          string               `json:"titleEn"`
+	DescriptionZh    string               `json:"descriptionZh"`
+	DescriptionEn    string               `json:"descriptionEn"`
+	AttachmentKey    *string              `json:"attachmentKey"`
+	DueAt            string               `json:"dueAt"`
+	PublishAt        *string              `json:"publishAt"`
+	MaxScore         int                  `json:"maxScore"`
+	Status           string               `json:"status"`
+	AssignmentType   string               `json:"assignmentType"`
+	Questions        []AssignmentQuestion `json:"questions"`
+	Rubric           []map[string]any     `json:"rubric"`
+	TextbookID       *string              `json:"textbookId"`
+	ChapterID        *string              `json:"chapterId"`
+	KnowledgePoints  []string             `json:"knowledgePoints"`
+	TimeLimitMinutes *int                 `json:"timeLimitMinutes"`
+	TargetClassIDs   []string             `json:"targetClassIds"`
+}
+
+func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *auth.AuthUser, classID string, in CreateAssignmentInput) (map[string]any, []map[string]any, error) {
+	titleZh := strings.TrimSpace(in.TitleZh)
+	if titleZh == "" {
+		return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "titleZh is required")
+	}
+	titleEn := strings.TrimSpace(in.TitleEn)
+	if titleEn == "" {
+		titleEn = titleZh
+	}
+	descZh := strings.TrimSpace(in.DescriptionZh)
+	descEn := strings.TrimSpace(in.DescriptionEn)
+	if descEn == "" {
+		descEn = descZh
+	}
+	dueAt := parseISOOrDefault(in.DueAt, time.Now().UTC().Add(72*time.Hour))
+	publishAt := parseISOOptional(in.PublishAt)
+	maxScore := in.MaxScore
+	if maxScore <= 0 {
+		maxScore = 100
+	}
+	status := in.Status
+	if status != "draft" && status != "published" && status != "closed" {
+		status = "published"
+	}
+	asgType := "homework"
+	if in.AssignmentType == "quiz" {
+		asgType = "quiz"
+	}
+
+	targetIDs := []string{classID}
+	seen := map[string]struct{}{classID: {}}
+	for _, tid := range in.TargetClassIDs {
+		tid = strings.TrimSpace(tid)
+		if tid != "" {
+			if _, ok := seen[tid]; !ok {
+				seen[tid] = struct{}{}
+				targetIDs = append(targetIDs, tid)
+			}
+		}
+	}
+
+	for _, cid := range targetIDs {
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
+		if err != nil || !owns {
+			return nil, nil, apierror.Forbidden("FORBIDDEN", "You do not manage class "+cid)
+		}
+	}
+
+	qsJSON, _ := json.Marshal(in.Questions)
+	if string(qsJSON) == "null" {
+		qsJSON = []byte("[]")
+	}
+	rubJSON, _ := json.Marshal(in.Rubric)
+	if string(rubJSON) == "null" {
+		rubJSON = []byte("[]")
+	}
+	kpJSON, _ := json.Marshal(in.KnowledgePoints)
+	if string(kpJSON) == "null" {
+		kpJSON = []byte("[]")
+	}
+
+	createdList := make([]map[string]any, 0, len(targetIDs))
+	for i, cid := range targetIDs {
+		courseID := strings.TrimSpace(in.CourseID)
+		if courseID == "" || i > 0 {
+			var err error
+			courseID, err = s.repo.EnsureCourseForClass(ctx, cid, user.ID, user.SchoolID)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		id := auth.NewID("asg", 10)
+		now := time.Now().UTC()
+		_, err := s.repo.Pool().Exec(
+			ctx,
+			`INSERT INTO assignments (
+			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
+			   attachment_key, due_at, publish_at, max_score, status, assignment_type,
+			   questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
+			   time_limit_minutes, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+			id, courseID, cid, user.ID, titleZh, titleEn, descZh, descEn,
+			in.AttachmentKey, dueAt, publishAt, maxScore, status, asgType,
+			string(qsJSON), string(rubJSON), in.TextbookID, in.ChapterID, string(kpJSON),
+			in.TimeLimitMinutes, now,
+		)
+		if err != nil {
+			return nil, nil, apierror.Internal("Failed to create assignment")
+		}
+		rec, err := s.repo.GetAssignmentByID(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		createdList = append(createdList, s.formatAssignmentForUser(*rec, user, ""))
+
+		// Notify students when published immediately
+		if status == "published" && (publishAt == nil || !publishAt.After(now)) {
+			s.notifyClassNewAssignment(ctx, user, cid, id, titleZh)
+		}
+	}
+
+	return createdList[0], createdList, nil
+}
+
+func (s *AssignmentService) notifyClassNewAssignment(ctx context.Context, teacher *auth.AuthUser, classID, assignmentID, titleZh string) {
+	rows, err := s.repo.Pool().Query(ctx, `SELECT student_user_id FROM class_enrollments WHERE class_id = $1`, classID)
+	if err != nil {
+		return
+	}
+	defer rows.Close()
+	notifs := make([]repository.NotificationInput, 0)
+	for rows.Next() {
+		var sid string
+		if rows.Scan(&sid) == nil {
+			aid := assignmentID
+			notifs = append(notifs, repository.NotificationInput{
+				SchoolID: teacher.SchoolID, UserID: sid, Role: "student",
+				Category: "assignment", Severity: "info",
+				Title: "新作业发布：" + titleZh, Body: "请及时查看并按时提交作业。",
+				TargetView: "assignments", TargetEntityID: &aid,
+			})
+		}
+	}
+	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+}
+
+func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, in CreateAssignmentInput) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
+	}
+
+	titleZh := rec.TitleZh
+	if strings.TrimSpace(in.TitleZh) != "" {
+		titleZh = strings.TrimSpace(in.TitleZh)
+	}
+	titleEn := rec.TitleEn
+	if strings.TrimSpace(in.TitleEn) != "" {
+		titleEn = strings.TrimSpace(in.TitleEn)
+	}
+	descZh := rec.DescriptionZh
+	if in.DescriptionZh != "" {
+		descZh = strings.TrimSpace(in.DescriptionZh)
+	}
+	descEn := rec.DescriptionEn
+	if in.DescriptionEn != "" {
+		descEn = strings.TrimSpace(in.DescriptionEn)
+	}
+	dueAt := rec.DueAt
+	if strings.TrimSpace(in.DueAt) != "" {
+		dueAt = parseISOOrDefault(in.DueAt, rec.DueAt)
+	}
+	publishAt := rec.PublishAt
+	if in.PublishAt != nil {
+		publishAt = parseISOOptional(in.PublishAt)
+	}
+	maxScore := rec.MaxScore
+	if in.MaxScore > 0 {
+		maxScore = in.MaxScore
+	}
+	status := rec.Status
+	if in.Status == "draft" || in.Status == "published" || in.Status == "closed" {
+		status = in.Status
+	}
+	asgType := rec.AssignmentType
+	if in.AssignmentType == "homework" || in.AssignmentType == "quiz" {
+		asgType = in.AssignmentType
+	}
+	qsJSON := rec.QuestionsJSON
+	if in.Questions != nil {
+		b, _ := json.Marshal(in.Questions)
+		qsJSON = string(b)
+	}
+	rubJSON := rec.RubricJSON
+	if in.Rubric != nil {
+		b, _ := json.Marshal(in.Rubric)
+		rubJSON = string(b)
+	}
+	kpJSON := rec.KnowledgePtsJSON
+	if in.KnowledgePoints != nil {
+		b, _ := json.Marshal(in.KnowledgePoints)
+		kpJSON = string(b)
+	}
+	attachKey := rec.AttachmentKey
+	if in.AttachmentKey != nil {
+		attachKey = in.AttachmentKey
+	}
+	timeLimit := rec.TimeLimitMinutes
+	if in.TimeLimitMinutes != nil {
+		timeLimit = in.TimeLimitMinutes
+	}
+
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE assignments SET
+		   title_zh = $1, title_en = $2, description_zh = $3, description_en = $4,
+		   attachment_key = $5, due_at = $6, publish_at = $7, max_score = $8,
+		   status = $9, assignment_type = $10, questions_json = $11, rubric_json = $12,
+		   knowledge_points_json = $13, time_limit_minutes = $14
+		 WHERE id = $15`,
+		titleZh, titleEn, descZh, descEn, attachKey, dueAt, publishAt, maxScore,
+		status, asgType, qsJSON, rubJSON, kpJSON, timeLimit, assignmentID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to update assignment")
+	}
+	updated, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	return s.formatAssignmentForUser(*updated, user, ""), nil
+}
+
+func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string) error {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM assignments WHERE id = $1`, assignmentID)
+	if err != nil {
+		return apierror.Internal("Failed to delete assignment")
+	}
+	return nil
+}
+
+func (s *AssignmentService) CloneAssignment(ctx context.Context, user *auth.AuthUser, assignmentID string, targetClassIDs []string, dueAtStr string, publishAtStr *string) ([]map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage the source assignment")
+	}
+	if len(targetClassIDs) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "targetClassIds must contain at least one class")
+	}
+	dueAt := rec.DueAt
+	if strings.TrimSpace(dueAtStr) != "" {
+		dueAt = parseISOOrDefault(dueAtStr, rec.DueAt)
+	}
+	publishAt := rec.PublishAt
+	if publishAtStr != nil {
+		publishAt = parseISOOptional(publishAtStr)
+	}
+
+	created := make([]map[string]any, 0, len(targetClassIDs))
+	for _, cid := range targetClassIDs {
+		cid = strings.TrimSpace(cid)
+		if cid == "" {
+			continue
+		}
+		if ok, err := s.classRepo.IsTeacherOfClass(ctx, user, cid); err != nil || !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not manage target class "+cid)
+		}
+		courseID, err := s.repo.EnsureCourseForClass(ctx, cid, user.ID, user.SchoolID)
+		if err != nil {
+			return nil, err
+		}
+		newID := auth.NewID("asg", 10)
+		_, err = s.repo.Pool().Exec(
+			ctx,
+			`INSERT INTO assignments (
+			   id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en,
+			   attachment_key, due_at, publish_at, max_score, status, assignment_type,
+			   questions_json, rubric_json, textbook_id, chapter_id, knowledge_points_json,
+			   time_limit_minutes, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, NOW())`,
+			newID, courseID, cid, user.ID, rec.TitleZh, rec.TitleEn, rec.DescriptionZh, rec.DescriptionEn,
+			rec.AttachmentKey, dueAt, publishAt, rec.MaxScore, "published", rec.AssignmentType,
+			rec.QuestionsJSON, rec.RubricJSON, rec.TextbookID, rec.ChapterID, rec.KnowledgePtsJSON,
+			rec.TimeLimitMinutes,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to clone assignment")
+		}
+		cloned, _ := s.repo.GetAssignmentByID(ctx, newID)
+		if cloned != nil {
+			created = append(created, s.formatAssignmentForUser(*cloned, user, ""))
+		}
+	}
+	return created, nil
+}
+
+func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *auth.AuthUser, assignmentID string, studentIDs []string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
+	}
+
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT ce.student_user_id
+		 FROM class_enrollments ce
+		 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = ce.student_user_id
+		 WHERE ce.class_id = $2 AND (s.id IS NULL OR s.status IN ('pending', 'returned'))`,
+		assignmentID, rec.ClassID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to find missing students")
+	}
+	missingSet := make(map[string]struct{})
+	for rows.Next() {
+		var sid string
+		if rows.Scan(&sid) == nil {
+			missingSet[sid] = struct{}{}
+		}
+	}
+	rows.Close()
+
+	targets := make([]string, 0)
+	if len(studentIDs) > 0 {
+		for _, sid := range studentIDs {
+			if _, ok := missingSet[sid]; ok {
+				targets = append(targets, sid)
+			}
+		}
+	} else {
+		for sid := range missingSet {
+			targets = append(targets, sid)
+		}
+	}
+
+	notifs := make([]repository.NotificationInput, 0, len(targets))
+	aid := assignmentID
+	for _, sid := range targets {
+		notifs = append(notifs, repository.NotificationInput{
+			SchoolID: user.SchoolID, UserID: sid, Role: "student",
+			Category: "assignment", Severity: "warning",
+			Title:      "作业催交提醒：" + rec.TitleZh,
+			Body:       "老师提醒您尽快完成并提交作业《" + rec.TitleZh + "》。",
+			TargetView: "assignments", TargetEntityID: &aid,
+		})
+	}
+	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+	return map[string]any{
+		"assignmentId":       assignmentID,
+		"remindedCount":      len(targets),
+		"remindedStudentIds": targets,
+	}, nil
+}
+
+// ==================== Submissions, Start, Submit, Unsubmit, Grade, Return ====================
+
+func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, rec.ClassID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this assignment")
+	}
+
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT u.id, u.display_name, u.display_name_en, u.email,
+		        s.id, s.content, s.attachment_key, s.answers_json, s.score, s.feedback,
+		        s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
+		        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
+		        s.revision_count, s.started_at, s.flagged_question_ids_json
+		 FROM class_enrollments ce
+		 JOIN users u ON u.id = ce.student_user_id
+		 LEFT JOIN submissions s ON s.assignment_id = $1 AND s.student_user_id = u.id
+		 WHERE ce.class_id = $2
+		 ORDER BY u.display_name ASC`,
+		assignmentID, rec.ClassID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list submissions")
+	}
+	defer rows.Close()
+
+	subs := make([]map[string]any, 0)
+	for rows.Next() {
+		var (
+			uid, uname, unameEn, uemail                          string
+			sid, content, attKey, ansJSON, fb, aiFBJSON, rubJSON *string
+			status, returnReason, flaggedJSON                    *string
+			score, aiScore                                       *float64
+			subAt, gradAt, retAt, startAt                        *time.Time
+			revCount                                             *int
+		)
+		if rows.Scan(
+			&uid, &uname, &unameEn, &uemail,
+			&sid, &content, &attKey, &ansJSON, &score, &fb,
+			&aiScore, &aiFBJSON, &rubJSON,
+			&status, &subAt, &gradAt, &retAt, &returnReason,
+			&revCount, &startAt, &flaggedJSON,
+		) != nil {
+			continue
+		}
+		st := "pending"
+		if status != nil && *status != "" {
+			st = *status
+		}
+		answers := make([]map[string]any, 0)
+		if ansJSON != nil && *ansJSON != "" {
+			_ = json.Unmarshal([]byte(*ansJSON), &answers)
+		}
+		var aiFB any
+		if aiFBJSON != nil && *aiFBJSON != "" {
+			_ = json.Unmarshal([]byte(*aiFBJSON), &aiFB)
+		}
+		var rubScores any
+		if rubJSON != nil && *rubJSON != "" {
+			_ = json.Unmarshal([]byte(*rubJSON), &rubScores)
+		}
+		flagged := make([]string, 0)
+		if flaggedJSON != nil && *flaggedJSON != "" {
+			_ = json.Unmarshal([]byte(*flaggedJSON), &flagged)
+		}
+		rc := 0
+		if revCount != nil {
+			rc = *revCount
+		}
+		cntStr := ""
+		if content != nil {
+			cntStr = *content
+		}
+		subs = append(subs, map[string]any{
+			"id":                 sid,
+			"assignmentId":       assignmentID,
+			"studentId":          uid,
+			"studentName":        uname,
+			"studentNameEn":      unameEn,
+			"studentEmail":       uemail,
+			"content":            cntStr,
+			"attachmentKey":      attKey,
+			"answers":            answers,
+			"score":              score,
+			"feedback":           fb,
+			"aiSuggestedScore":   aiScore,
+			"aiFeedback":         aiFB,
+			"rubricScores":       rubScores,
+			"status":             st,
+			"submittedAt":        repository.FormatISOPtr(subAt),
+			"gradedAt":           repository.FormatISOPtr(gradAt),
+			"returnedAt":         repository.FormatISOPtr(retAt),
+			"returnReason":       returnReason,
+			"revisionCount":      rc,
+			"startedAt":          repository.FormatISOPtr(startAt),
+			"flaggedQuestionIds": flagged,
+		})
+	}
+
+	return map[string]any{
+		"assignment":  s.formatAssignmentForUser(*rec, user, ""),
+		"submissions": subs,
+	}, nil
+}
+
+func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := s.classRepo.CanReadClass(ctx, student, rec.ClassID)
+	if err != nil || !ok {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not enrolled in this class")
+	}
+	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
+		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+	}
+
+	now := time.Now().UTC()
+	var (
+		subID     string
+		startedAt time.Time
+		status    string
+	)
+	err = s.repo.Pool().QueryRow(
+		ctx,
+		`INSERT INTO submissions (id, assignment_id, student_user_id, content, status, started_at)
+		 VALUES ($1, $2, $3, '', 'pending', $4)
+		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
+		   started_at = COALESCE(submissions.started_at, EXCLUDED.started_at)
+		 RETURNING id, COALESCE(started_at, $4), status`,
+		auth.NewID("sub", 10), assignmentID, student.ID, now,
+	).Scan(&subID, &startedAt, &status)
+	if err != nil {
+		return nil, apierror.Internal("Failed to start assignment attempt")
+	}
+
+	var expiresAt *string
+	if rec.TimeLimitMinutes != nil && *rec.TimeLimitMinutes > 0 {
+		exp := repository.FormatISO(startedAt.Add(time.Duration(*rec.TimeLimitMinutes) * time.Minute))
+		expiresAt = &exp
+	}
+	return map[string]any{
+		"submissionId":     subID,
+		"assignmentId":     assignmentID,
+		"startedAt":        repository.FormatISO(startedAt),
+		"expiresAt":        expiresAt,
+		"timeLimitMinutes": rec.TimeLimitMinutes,
+		"status":           status,
+	}, nil
+}
+
+type SubmitAssignmentInput struct {
+	Content            string           `json:"content"`
+	AttachmentKey      *string          `json:"attachmentKey"`
+	Answers            []map[string]any `json:"answers"`
+	FlaggedQuestionIDs []string         `json:"flaggedQuestionIds"`
+}
+
+func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.AuthUser, assignmentID string, in SubmitAssignmentInput) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	ok, err := s.classRepo.CanReadClass(ctx, student, rec.ClassID)
+	if err != nil || !ok {
+		return nil, apierror.Forbidden("FORBIDDEN", "You are not enrolled in this class")
+	}
+	if rec.Status == "closed" {
+		return nil, apierror.BadRequest("ASSIGNMENT_CLOSED", "This assignment is closed")
+	}
+	if rec.Status == "draft" || (rec.PublishAt != nil && rec.PublishAt.After(time.Now().UTC())) {
+		return nil, apierror.Forbidden("FORBIDDEN", "This assignment is not yet published")
+	}
+
+	var existingStatus string
+	var existingRev int
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT status, revision_count FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		assignmentID, student.ID,
+	).Scan(&existingStatus, &existingRev)
+	if existingStatus == "graded" {
+		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be modified unless returned by the teacher")
+	}
+
+	// Parse assignment questions for objective auto-grading
+	var questions []AssignmentQuestion
+	_ = json.Unmarshal([]byte(rec.QuestionsJSON), &questions)
+
+	ansByQID := make(map[string]string)
+	for _, a := range in.Answers {
+		qid, _ := a["questionId"].(string)
+		ans, _ := a["answer"].(string)
+		if qid != "" {
+			ansByQID[qid] = ans
+		}
+	}
+
+	allObjective := len(questions) > 0
+	autoEarned := 0
+	autoPossible := 0
+	for _, q := range questions {
+		isObj := (q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "true_false") && strings.TrimSpace(q.AnswerKey) != ""
+		if !isObj {
+			allObjective = false
+			continue
+		}
+		pts := q.Points
+		if pts <= 0 {
+			pts = 10
+		}
+		autoPossible += pts
+		if GradeObjectiveAssignmentQuestion(ansByQID[q.ID], q) {
+			autoEarned += pts
+		}
+	}
+
+	now := time.Now().UTC()
+	nextStatus := "submitted"
+	if now.After(rec.DueAt) {
+		nextStatus = "late"
+	}
+	var score *float64
+	var gradedAt *time.Time
+	var feedback *string
+	if allObjective && autoPossible > 0 {
+		scaled := math.Round((float64(autoEarned)/float64(autoPossible))*float64(rec.MaxScore)*100) / 100
+		score = &scaled
+		gradedAt = &now
+		nextStatus = "graded"
+		fb := fmt.Sprintf("客观题自动批改完成：%d/%d 分", autoEarned, autoPossible)
+		feedback = &fb
+	}
+
+	ansJSON, _ := json.Marshal(in.Answers)
+	if string(ansJSON) == "null" {
+		ansJSON = []byte("[]")
+	}
+	flagJSON, _ := json.Marshal(in.FlaggedQuestionIDs)
+	if string(flagJSON) == "null" {
+		flagJSON = []byte("[]")
+	}
+
+	var subID string
+	err = s.repo.Pool().QueryRow(
+		ctx,
+		`INSERT INTO submissions (
+		   id, assignment_id, student_user_id, content, attachment_key, answers_json,
+		   flagged_question_ids_json, score, feedback, status, submitted_at, graded_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
+		   content = EXCLUDED.content,
+		   attachment_key = EXCLUDED.attachment_key,
+		   answers_json = EXCLUDED.answers_json,
+		   flagged_question_ids_json = EXCLUDED.flagged_question_ids_json,
+		   score = EXCLUDED.score,
+		   feedback = EXCLUDED.feedback,
+		   status = EXCLUDED.status,
+		   submitted_at = EXCLUDED.submitted_at,
+		   graded_at = EXCLUDED.graded_at
+		 RETURNING id`,
+		auth.NewID("sub", 10), assignmentID, student.ID, strings.TrimSpace(in.Content),
+		in.AttachmentKey, string(ansJSON), string(flagJSON), score, feedback, nextStatus, now, gradedAt,
+	).Scan(&subID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to submit assignment")
+	}
+
+	return map[string]any{
+		"id":            subID,
+		"assignmentId":  assignmentID,
+		"studentId":     student.ID,
+		"content":       strings.TrimSpace(in.Content),
+		"attachmentKey": in.AttachmentKey,
+		"answers":       in.Answers,
+		"score":         score,
+		"feedback":      feedback,
+		"status":        nextStatus,
+		"submittedAt":   repository.FormatISO(now),
+		"gradedAt":      repository.FormatISOPtr(gradedAt),
+		"revisionCount": existingRev,
+	}, nil
+}
+
+func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *auth.AuthUser, assignmentID string) (map[string]any, error) {
+	rec, err := s.repo.GetAssignmentByID(ctx, assignmentID)
+	if err != nil {
+		return nil, err
+	}
+	if rec.Status == "closed" {
+		return nil, apierror.BadRequest("ASSIGNMENT_CLOSED", "Cannot unsubmit a closed assignment")
+	}
+	var subID, status string
+	err = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT id, status FROM submissions WHERE assignment_id = $1 AND student_user_id = $2 LIMIT 1`,
+		assignmentID, student.ID,
+	).Scan(&subID, &status)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
+		}
+		return nil, apierror.Internal("Failed to load submission")
+	}
+	if status == "graded" {
+		return nil, apierror.Conflict("ALREADY_GRADED", "Graded submissions cannot be unsubmitted")
+	}
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE submissions SET status = 'pending', submitted_at = NULL WHERE id = $1`,
+		subID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to unsubmit assignment")
+	}
+	return map[string]any{"id": subID, "assignmentId": assignmentID, "status": "pending"}, nil
+}
+
+type GradeSubmissionInput struct {
+	Score        float64          `json:"score"`
+	Feedback     string           `json:"feedback"`
+	RubricScores []map[string]any `json:"rubricScores"`
+}
+
+func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
+	var (
+		assignmentID, studentID, classID, titleZh string
+		maxScore                                  int
+	)
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh, a.max_score
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE s.id = $1 LIMIT 1`,
+		submissionID,
+	).Scan(&assignmentID, &studentID, &classID, &titleZh, &maxScore)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
+		}
+		return nil, apierror.Internal("Failed to load submission")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	if in.Score < 0 || in.Score > float64(maxScore) {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("score must be between 0 and %d", maxScore))
+	}
+
+	var rubJSON *string
+	if in.RubricScores != nil {
+		b, _ := json.Marshal(in.RubricScores)
+		str := string(b)
+		rubJSON = &str
+	}
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE submissions
+		 SET score = $1, feedback = $2, rubric_scores_json = COALESCE($3, rubric_scores_json),
+		     status = 'graded', graded_at = $4
+		 WHERE id = $5`,
+		in.Score, strings.TrimSpace(in.Feedback), rubJSON, now, submissionID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to grade submission")
+	}
+
+	// Notify student & linked parents
+	subID := submissionID
+	sid := studentID
+	notifs := []repository.NotificationInput{{
+		SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
+		Category: "grade", Severity: "info",
+		Title: fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, in.Score, maxScore),
+		Body:  strings.TrimSpace(in.Feedback), TargetView: "assignments", TargetEntityID: &subID,
+	}}
+	pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
+	if err == nil {
+		for pRows.Next() {
+			var pid string
+			if pRows.Scan(&pid) == nil {
+				notifs = append(notifs, repository.NotificationInput{
+					SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
+					Category: "grade", Severity: "info",
+					Title: fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, in.Score, maxScore),
+					Body:  strings.TrimSpace(in.Feedback), TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+				})
+			}
+		}
+		pRows.Close()
+	}
+	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
+
+	return map[string]any{
+		"id":           submissionID,
+		"assignmentId": assignmentID,
+		"studentId":    studentID,
+		"score":        in.Score,
+		"feedback":     strings.TrimSpace(in.Feedback),
+		"rubricScores": in.RubricScores,
+		"status":       "graded",
+		"gradedAt":     repository.FormatISO(now),
+	}, nil
+}
+
+func (s *AssignmentService) ReturnSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID, reason string) (map[string]any, error) {
+	var assignmentID, studentID, classID, titleZh string
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh
+		 FROM submissions s
+		 JOIN assignments a ON a.id = s.assignment_id
+		 WHERE s.id = $1 LIMIT 1`,
+		submissionID,
+	).Scan(&assignmentID, &studentID, &classID, &titleZh)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
+		}
+		return nil, apierror.Internal("Failed to load submission")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, teacher, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	now := time.Now().UTC()
+	var revCount int
+	err = s.repo.Pool().QueryRow(
+		ctx,
+		`UPDATE submissions
+		 SET status = 'returned', returned_at = $1, return_reason = $2, revision_count = revision_count + 1
+		 WHERE id = $3
+		 RETURNING revision_count`,
+		now, strings.TrimSpace(reason), submissionID,
+	).Scan(&revCount)
+	if err != nil {
+		return nil, apierror.Internal("Failed to return submission")
+	}
+
+	subID := submissionID
+	repository.DispatchNotifications(ctx, s.repo.Pool(), []repository.NotificationInput{{
+		SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
+		Category: "assignment", Severity: "warning",
+		Title: "作业退回订正：" + titleZh,
+		Body:  strings.TrimSpace(reason), TargetView: "assignments", TargetEntityID: &subID,
+	}})
+
+	return map[string]any{
+		"id":            submissionID,
+		"assignmentId":  assignmentID,
+		"studentId":     studentID,
+		"status":        "returned",
+		"returnedAt":    repository.FormatISO(now),
+		"returnReason":  strings.TrimSpace(reason),
+		"revisionCount": revCount,
+	}, nil
+}
+
+// ==================== Class Gradebook ====================
+
+func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.AuthUser, classID string) (map[string]any, error) {
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	if err != nil || !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	// Students
+	students, err := s.classRepo.ListClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	// Published assignments
+	aRows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status
+		 FROM assignments
+		 WHERE class_id = $1 AND status != 'draft'
+		 ORDER BY due_at ASC`,
+		classID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load class assignments for gradebook")
+	}
+	type asgCol struct {
+		ID       string `json:"id"`
+		TitleZh  string `json:"titleZh"`
+		TitleEn  string `json:"titleEn"`
+		Type     string `json:"assignmentType"`
+		MaxScore int    `json:"maxScore"`
+		DueAt    string `json:"dueAt"`
+		Status   string `json:"status"`
+	}
+	asgList := make([]asgCol, 0)
+	asgIDs := make([]string, 0)
+	maxByAsg := make(map[string]int)
+	for aRows.Next() {
+		var c asgCol
+		var due time.Time
+		if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status) == nil {
+			c.DueAt = repository.FormatISO(due)
+			asgList = append(asgList, c)
+			asgIDs = append(asgIDs, c.ID)
+			maxByAsg[c.ID] = c.MaxScore
+		}
+	}
+	aRows.Close()
+
+	// All submissions for these assignments
+	type cellData struct {
+		SubmissionID string   `json:"submissionId"`
+		Status       string   `json:"status"`
+		Score        *float64 `json:"score"`
+	}
+	subMatrix := make(map[string]map[string]cellData) // studentId -> assignmentId -> cell
+	if len(asgIDs) > 0 {
+		sRows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT id, assignment_id, student_user_id, status, score FROM submissions WHERE assignment_id = ANY($1)`,
+			asgIDs,
+		)
+		if err == nil {
+			for sRows.Next() {
+				var sid, aid, uid, st string
+				var sc *float64
+				if sRows.Scan(&sid, &aid, &uid, &st, &sc) == nil {
+					if subMatrix[uid] == nil {
+						subMatrix[uid] = make(map[string]cellData)
+					}
+					subMatrix[uid][aid] = cellData{SubmissionID: sid, Status: st, Score: sc}
+				}
+			}
+			sRows.Close()
+		}
+	}
+
+	studentRows := make([]map[string]any, 0, len(students))
+	avgScores := make([]float64, 0)
+	for _, st := range students {
+		cells := make(map[string]any)
+		percents := make([]float64, 0)
+		submittedCount := 0
+		for _, a := range asgList {
+			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+				cells[a.ID] = c
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+					submittedCount++
+				}
+				if c.Score != nil && a.MaxScore > 0 {
+					percents = append(percents, (*c.Score/float64(a.MaxScore))*100.0)
+				}
+			} else {
+				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
+			}
+		}
+		var avg *float64
+		if len(percents) > 0 {
+			sum := 0.0
+			for _, p := range percents {
+				sum += p
+			}
+			v := math.Round((sum/float64(len(percents)))*100) / 100
+			avg = &v
+			avgScores = append(avgScores, v)
+		}
+		trend := ComputeScoreTrendRegression(percents)
+		studentRows = append(studentRows, map[string]any{
+			"studentId":      st.StudentID,
+			"displayName":    st.DisplayName,
+			"displayNameEn":  st.DisplayNameEn,
+			"email":          st.Email,
+			"scores":         cells,
+			"averagePercent": avg,
+			"submittedCount": submittedCount,
+			"trend":          trend,
+		})
+	}
+
+	dist := ComputeScoreDistribution(avgScores)
+	clusters := ClusterStudentScores(avgScores, 3)
+
+	return map[string]any{
+		"classId":      classID,
+		"assignments":  asgList,
+		"students":     studentRows,
+		"distribution": dist,
+		"clusters":     clusters,
+	}, nil
+}
+
+// ==================== Student Hub, Assignments, Progress & Workspace ====================
+
+func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student *auth.AuthUser) ([]map[string]any, error) {
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT a.id, a.course_id, a.class_id, a.teacher_user_id, a.title_zh, a.title_en,
+		        a.description_zh, a.description_en, a.attachment_key, a.due_at, a.publish_at,
+		        a.max_score, a.status, a.assignment_type, a.questions_json, a.rubric_json,
+		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes, a.created_at,
+		        gc.class_name, gc.class_name_en,
+		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
+		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 JOIN assignments a ON a.class_id = ce.class_id
+		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
+		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		 ORDER BY a.due_at ASC LIMIT 100`,
+		student.ID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list student assignments")
+	}
+	defer rows.Close()
+
+	out := make([]map[string]any, 0)
+	for rows.Next() {
+		var (
+			a                                                               repository.AssignmentRecord
+			cname, cnameEn                                                  string
+			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
+			score                                                           *float64
+			subAt, gradAt, retAt, startAt                                   *time.Time
+			revCount                                                        *int
+		)
+		if rows.Scan(
+			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
+			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
+			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
+			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
+			&cname, &cnameEn,
+			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
+			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
+		) != nil {
+			continue
+		}
+		st := "pending"
+		if subStatus != nil && *subStatus != "" {
+			st = *subStatus
+		}
+		item := s.formatAssignmentForUser(a, student, st)
+		item["className"] = cname
+		item["classNameEn"] = cnameEn
+		item["submissionStatus"] = st
+		item["submissionId"] = subID
+		item["score"] = score
+		item["feedback"] = fb
+		item["submittedAt"] = repository.FormatISOPtr(subAt)
+		item["gradedAt"] = repository.FormatISOPtr(gradAt)
+		item["returnedAt"] = repository.FormatISOPtr(retAt)
+		item["returnReason"] = retReason
+		item["startedAt"] = repository.FormatISOPtr(startAt)
+		if revCount != nil {
+			item["revisionCount"] = *revCount
+		} else {
+			item["revisionCount"] = 0
+		}
+		if subID != nil {
+			answers := make([]map[string]any, 0)
+			if ansJSON != nil && *ansJSON != "" {
+				_ = json.Unmarshal([]byte(*ansJSON), &answers)
+			}
+			item["submission"] = map[string]any{
+				"id": subID, "status": st, "score": score, "feedback": fb,
+				"content": subContent, "attachmentKey": subAttKey, "answers": answers,
+				"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
+			}
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
+	asgs, err := s.ListStudentAssignments(ctx, student)
+	if err != nil {
+		return nil, err
+	}
+	gradedScores := make([]float64, 0)
+	completed, pending := 0, 0
+	for _, a := range asgs {
+		st, _ := a["submissionStatus"].(string)
+		if st == "graded" || st == "submitted" || st == "late" {
+			completed++
+		} else {
+			pending++
+		}
+		if sc, ok := a["score"].(*float64); ok && sc != nil {
+			ms, _ := a["maxScore"].(int)
+			if ms > 0 {
+				gradedScores = append(gradedScores, (*sc/float64(ms))*100.0)
+			}
+		}
+	}
+
+	var totalMistakes, masteredMistakes, dueMistakes int
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT COUNT(*),
+		        COUNT(*) FILTER (WHERE mastery_status = 'mastered'),
+		        COUNT(*) FILTER (WHERE mastery_status != 'mastered' AND (due_at IS NULL OR due_at <= NOW()))
+		 FROM student_mistakes WHERE student_user_id = $1`,
+		student.ID,
+	).Scan(&totalMistakes, &masteredMistakes, &dueMistakes)
+
+	return map[string]any{
+		"assignmentStats": map[string]any{
+			"total":        len(asgs),
+			"completed":    completed,
+			"pending":      pending,
+			"gradedCount":  len(gradedScores),
+			"distribution": ComputeScoreDistribution(gradedScores),
+			"trend":        ComputeScoreTrendRegression(gradedScores),
+		},
+		"mistakeStats": map[string]any{
+			"total":    totalMistakes,
+			"mastered": masteredMistakes,
+			"dueCount": dueMistakes,
+		},
+	}, nil
+}
+
+func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
+	classes, _ := s.classRepo.ListClassesForUser(ctx, student)
+	asgs, _ := s.ListStudentAssignments(ctx, student)
+	anns, _ := s.commRepo.ListAnnouncements(ctx, student, "")
+	prog, _ := s.GetStudentProgress(ctx, student)
+	if classes == nil {
+		classes = make([]repository.SchoolClassSummary, 0)
+	}
+	if asgs == nil {
+		asgs = make([]map[string]any, 0)
+	}
+	if anns == nil {
+		anns = make([]repository.AnnouncementItem, 0)
+	}
+	return map[string]any{
+		"classes":       classes,
+		"assignments":   asgs,
+		"announcements": anns,
+		"progress":      prog,
+		"materials":     make([]any, 0),
+	}, nil
+}
+
+func (s *AssignmentService) GetWorkspaceDashboard(ctx context.Context, user *auth.AuthUser, role string) (map[string]any, error) {
+	classes, _ := s.classRepo.ListClassesForUser(ctx, user)
+	anns, _ := s.commRepo.ListAnnouncements(ctx, user, "")
+	if classes == nil {
+		classes = make([]repository.SchoolClassSummary, 0)
+	}
+	if anns == nil {
+		anns = make([]repository.AnnouncementItem, 0)
+	}
+
+	var assignments []map[string]any
+	if user.Role == "student" {
+		assignments, _ = s.ListStudentAssignments(ctx, user)
+	} else if len(classes) > 0 {
+		assignments, _ = s.ListClassAssignments(ctx, user, classes[0].ID)
+	}
+	if assignments == nil {
+		assignments = make([]map[string]any, 0)
+	}
+
+	return map[string]any{
+		"role":          role,
+		"user":          user,
+		"classes":       classes,
+		"courses":       make([]any, 0),
+		"assignments":   assignments,
+		"announcements": anns,
+		"attendance":    make([]any, 0),
+		"messages":      make([]any, 0),
+	}, nil
+}

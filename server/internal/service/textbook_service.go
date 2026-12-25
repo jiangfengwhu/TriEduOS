@@ -1,0 +1,652 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+type TextbookService struct {
+	repo      *repository.TextbookRepository
+	classRepo *repository.ClassRepository
+	store     storage.Store
+}
+
+func NewTextbookService(repo *repository.TextbookRepository, classRepo *repository.ClassRepository, store storage.Store) *TextbookService {
+	return &TextbookService{repo: repo, classRepo: classRepo, store: store}
+}
+
+// ==================== Regions, Textbooks & Bindings ====================
+
+func (s *TextbookService) ListRegions(ctx context.Context) ([]repository.CurriculumRegion, error) {
+	return s.repo.ListRegions(ctx)
+}
+
+func (s *TextbookService) ListTextbooks(ctx context.Context, f repository.TextbookFilter) ([]repository.TextbookItem, map[string]any, error) {
+	return s.repo.ListTextbooks(ctx, f)
+}
+
+func (s *TextbookService) GetTextbookDetail(ctx context.Context, id string) (map[string]any, error) {
+	tb, tree, flat, err := s.repo.GetTextbookDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"textbook":     tb,
+		"chapters":     tree,
+		"flatChapters": flat,
+	}, nil
+}
+
+func (s *TextbookService) ListBindings(ctx context.Context, user *auth.AuthUser, classID, studentID string) ([]repository.TextbookBinding, error) {
+	var classIDs []string
+	if classID != "" {
+		ok, err := s.classRepo.CanReadClass(ctx, user, classID)
+		if err != nil || !ok {
+			return nil, apierror.Forbidden("FORBIDDEN", "You do not have access to this class")
+		}
+		classIDs = []string{classID}
+	} else if studentID != "" {
+		rows, err := s.repo.Pool().Query(ctx, `SELECT class_id FROM class_enrollments WHERE student_user_id = $1`, studentID)
+		if err == nil {
+			for rows.Next() {
+				var cid string
+				if rows.Scan(&cid) == nil {
+					classIDs = append(classIDs, cid)
+				}
+			}
+			rows.Close()
+		}
+		if len(classIDs) == 0 {
+			return make([]repository.TextbookBinding, 0), nil
+		}
+	} else if user.Role == "student" {
+		rows, err := s.repo.Pool().Query(ctx, `SELECT class_id FROM class_enrollments WHERE student_user_id = $1`, user.ID)
+		if err == nil {
+			for rows.Next() {
+				var cid string
+				if rows.Scan(&cid) == nil {
+					classIDs = append(classIDs, cid)
+				}
+			}
+			rows.Close()
+		}
+		if len(classIDs) == 0 {
+			return make([]repository.TextbookBinding, 0), nil
+		}
+	}
+	return s.repo.ListBindings(ctx, user.SchoolID, classIDs)
+}
+
+type UpsertTextbookBindingInput struct {
+	ClassID     string `json:"classId"`
+	TextbookID  string `json:"textbookId"`
+	SubjectCode string `json:"subjectCode"`
+	Note        string `json:"note"`
+}
+
+func (s *TextbookService) UpsertBinding(ctx context.Context, user *auth.AuthUser, in UpsertTextbookBindingInput) (*repository.TextbookBinding, error) {
+	cid := strings.TrimSpace(in.ClassID)
+	tid := strings.TrimSpace(in.TextbookID)
+	if cid == "" || tid == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "classId and textbookId are required")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, cid)
+	if err != nil {
+		return nil, err
+	}
+	if !owns {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	return s.repo.UpsertBinding(ctx, user, cid, tid, strings.TrimSpace(in.SubjectCode), strings.TrimSpace(in.Note))
+}
+
+func (s *TextbookService) DeleteBinding(ctx context.Context, user *auth.AuthUser, bindingID string) error {
+	schoolID, classID, err := s.repo.DeleteBinding(ctx, bindingID)
+	if err != nil {
+		return err
+	}
+	if schoolID != user.SchoolID {
+		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this binding")
+	}
+	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
+	if err != nil || !owns {
+		return apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	return s.repo.ExecDeleteBinding(ctx, bindingID)
+}
+
+// ==================== Student Chapter Progress ====================
+
+func (s *TextbookService) GetStudentTextbookProgress(ctx context.Context, user *auth.AuthUser, textbookID string) (map[string]any, error) {
+	return s.repo.GetStudentTextbookProgress(ctx, user.ID, textbookID)
+}
+
+type UpsertChapterProgressInput struct {
+	Status       *string `json:"status"`
+	IsBookmarked *bool   `json:"isBookmarked"`
+}
+
+func (s *TextbookService) UpsertStudentChapterProgress(ctx context.Context, user *auth.AuthUser, textbookID, chapterID string, in UpsertChapterProgressInput) (repository.ChapterProgressItem, error) {
+	return s.repo.UpsertStudentChapterProgress(ctx, user, textbookID, chapterID, in.Status, in.IsBookmarked)
+}
+
+// ==================== Knowledge Graph & BKT ====================
+
+func (s *TextbookService) GetStudentKnowledgeGraph(ctx context.Context, user *auth.AuthUser, subject string) (map[string]any, error) {
+	nodes, edges, err := s.repo.ListKnowledgeNodesAndEdges(ctx, user.ID, subject)
+	if err != nil {
+		return nil, err
+	}
+	dagEdges := make([]DAGEdge, 0, len(edges))
+	for _, e := range edges {
+		if e.RelationType == "prerequisite" {
+			dagEdges = append(dagEdges, DAGEdge{SourceNodeID: e.SourceNodeID, TargetNodeID: e.TargetNodeID})
+		}
+	}
+	masteryMap := make(map[string]float64, len(nodes))
+	masteredCnt, developingCnt, weakCnt := 0, 0, 0
+	for i := range nodes {
+		nodes[i].MasteryBand = ClassifyMasteryBand(nodes[i].PKnow)
+		masteryMap[nodes[i].ID] = nodes[i].PKnow
+		switch nodes[i].MasteryBand {
+		case "mastered":
+			masteredCnt++
+		case "developing":
+			developingCnt++
+		default:
+			weakCnt++
+		}
+	}
+
+	// Weak prerequisites recommendations for weak/developing nodes
+	weakPrereqs := make(map[string][]string)
+	for _, n := range nodes {
+		if n.PKnow < 0.75 {
+			wp := FindWeakPrerequisites(n.ID, dagEdges, masteryMap, 0.6)
+			if len(wp) > 0 {
+				weakPrereqs[n.ID] = wp
+			}
+		}
+	}
+
+	return map[string]any{
+		"nodes":             nodes,
+		"edges":             edges,
+		"weakPrerequisites": weakPrereqs,
+		"summary": map[string]any{
+			"totalNodes": len(nodes),
+			"mastered":   masteredCnt,
+			"developing": developingCnt,
+			"weak":       weakCnt,
+		},
+	}, nil
+}
+
+type CreateKnowledgeEdgeInput struct {
+	SourceNodeID string   `json:"sourceNodeId"`
+	TargetNodeID string   `json:"targetNodeId"`
+	RelationType string   `json:"relationType"`
+	Weight       *float64 `json:"weight"`
+}
+
+func (s *TextbookService) CreateKnowledgeEdge(ctx context.Context, in CreateKnowledgeEdgeInput) (repository.KnowledgeEdgeRow, error) {
+	src := strings.TrimSpace(in.SourceNodeID)
+	dst := strings.TrimSpace(in.TargetNodeID)
+	if src == "" || dst == "" {
+		return repository.KnowledgeEdgeRow{}, apierror.BadRequest("VALIDATION_ERROR", "sourceNodeId and targetNodeId are required")
+	}
+	if src == dst {
+		return repository.KnowledgeEdgeRow{}, apierror.BadRequest("DAG_CYCLE_DETECTED", "Self-loop edge is not allowed in knowledge graph DAG")
+	}
+	sOK, err := s.repo.NodeExists(ctx, src)
+	if err != nil {
+		return repository.KnowledgeEdgeRow{}, err
+	}
+	tOK, err := s.repo.NodeExists(ctx, dst)
+	if err != nil {
+		return repository.KnowledgeEdgeRow{}, err
+	}
+	if !sOK || !tOK {
+		return repository.KnowledgeEdgeRow{}, apierror.NotFound("NOT_FOUND", "Knowledge node not found")
+	}
+
+	rel := "prerequisite"
+	if in.RelationType == "related" {
+		rel = "related"
+	}
+	if rel == "prerequisite" {
+		existing, err := s.repo.ListAllPrerequisiteEdges(ctx)
+		if err != nil {
+			return repository.KnowledgeEdgeRow{}, err
+		}
+		dagEdges := make([]DAGEdge, len(existing))
+		for i, e := range existing {
+			dagEdges[i] = DAGEdge{SourceNodeID: e.SourceNodeID, TargetNodeID: e.TargetNodeID}
+		}
+		if DetectDAGCycle(dagEdges, src, dst) {
+			return repository.KnowledgeEdgeRow{}, apierror.BadRequest("DAG_CYCLE_DETECTED", "Adding this prerequisite edge would create a cycle in the knowledge graph DAG")
+		}
+	}
+
+	weight := 1.0
+	if in.Weight != nil && *in.Weight > 0 {
+		weight = *in.Weight
+	}
+	return s.repo.InsertKnowledgeEdge(ctx, src, dst, rel, weight)
+}
+
+// ==================== OER License-Gated Bank ====================
+
+func (s *TextbookService) ListOERSources(ctx context.Context) ([]repository.OERSourceItem, error) {
+	return s.repo.ListOERSources(ctx)
+}
+
+func (s *TextbookService) ListOERQuestions(ctx context.Context, subjectCode, difficulty, knowledgeNodeID string) ([]repository.OERQuestionItem, error) {
+	return s.repo.ListOERQuestions(ctx, subjectCode, difficulty, knowledgeNodeID)
+}
+
+type ImportOERSourceInput struct {
+	Name           string           `json:"name"`
+	RepoURL        string           `json:"repoUrl"`
+	CodeLicense    string           `json:"codeLicense"`
+	ContentLicense string           `json:"contentLicense"`
+	SubjectCode    string           `json:"subjectCode"`
+	Format         string           `json:"format"`
+	Records        []map[string]any `json:"records"`
+}
+
+func (s *TextbookService) ImportOERSource(ctx context.Context, user *auth.AuthUser, in ImportOERSourceInput) (map[string]any, error) {
+	name := strings.TrimSpace(in.Name)
+	if name == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "name is required")
+	}
+	check := ValidateOERSourceLicense(OERLicenseCheckInput{
+		Name:           name,
+		RepoURL:        in.RepoURL,
+		CodeLicense:    in.CodeLicense,
+		ContentLicense: in.ContentLicense,
+	})
+	pool := s.repo.Pool()
+	sourceID := auth.NewID("oer", 10)
+	now := time.Now().UTC()
+
+	if !check.Allowed {
+		_, _ = pool.Exec(
+			ctx,
+			`INSERT INTO oer_sources (id, name, repo_url, code_license, content_license, status, rejection_reason, imported_count, imported_by_user_id, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, 'rejected', $6, 0, $7, $8, $8)`,
+			sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), strings.TrimSpace(in.ContentLicense), check.Reason, user.ID, now,
+		)
+		return nil, apierror.BadRequest("LICENSE_REJECTED", check.Reason)
+	}
+
+	subjectCode := strings.TrimSpace(in.SubjectCode)
+	if subjectCode == "" {
+		subjectCode = "math"
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("Failed to begin OER import transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO oer_sources (id, name, repo_url, code_license, content_license, status, rejection_reason, imported_count, imported_by_user_id, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, 'approved', '', 0, $6, $7, $7)`,
+		sourceID, name, strings.TrimSpace(in.RepoURL), strings.TrimSpace(in.CodeLicense), check.NormalizedContentLicense, user.ID, now,
+	); err != nil {
+		return nil, apierror.Internal("Failed to create OER source")
+	}
+
+	imported := 0
+	for i, raw := range in.Records {
+		parsed := ParseTalScq5kRecord(raw, i)
+		if parsed == nil {
+			continue
+		}
+		optJSON, _ := json.Marshal(parsed.Options)
+		kpJSON, _ := json.Marshal(parsed.KnowledgePointRoutes)
+		subj := parsed.SubjectCode
+		if subj == "" {
+			subj = subjectCode
+		}
+		locale := parsed.Locale
+		if locale != "en" {
+			locale = "zh-CN"
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO oer_questions (
+			   id, source_id, external_id, subject_code, difficulty, question_text,
+			   options_json, answer_key, explanation, knowledge_point_routes_json, locale, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			auth.NewID("oerq", 10), sourceID, parsed.ExternalID, subj, parsed.Difficulty,
+			parsed.QuestionText, string(optJSON), parsed.AnswerKey, parsed.Explanation, string(kpJSON), locale, now,
+		); err != nil {
+			return nil, apierror.Internal("Failed to insert OER question")
+		}
+		imported++
+	}
+
+	if _, err := tx.Exec(ctx, `UPDATE oer_sources SET imported_count = $1, updated_at = $2 WHERE id = $3`, imported, now, sourceID); err != nil {
+		return nil, apierror.Internal("Failed to update OER source count")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("Failed to commit OER import")
+	}
+
+	return map[string]any{
+		"source": repository.OERSourceItem{
+			ID:             sourceID,
+			Name:           name,
+			RepoURL:        strings.TrimSpace(in.RepoURL),
+			CodeLicense:    strings.TrimSpace(in.CodeLicense),
+			ContentLicense: check.NormalizedContentLicense,
+			Status:         "approved",
+			ImportedCount:  imported,
+			ImportedByID:   &user.ID,
+			CreatedAt:      repository.FormatISO(now),
+			UpdatedAt:      repository.FormatISO(now),
+		},
+		"importedCount": imported,
+	}, nil
+}
+
+// ==================== BYOD Documents & PDF Annotations ====================
+
+func (s *TextbookService) ListDocuments(ctx context.Context, user *auth.AuthUser, textbookID, chapterID, sourceType string, r2Keys []string) ([]repository.TextbookDocumentItem, error) {
+	return s.repo.ListDocuments(ctx, user.SchoolID, textbookID, chapterID, sourceType, r2Keys)
+}
+
+type ParseDocumentInput struct {
+	R2Key           string                `json:"r2Key"`
+	Filename        string                `json:"filename"`
+	MimeType        string                `json:"mimeType"`
+	FileSize        int64                 `json:"fileSize"`
+	SourceType      string                `json:"sourceType"`
+	TextbookID      *string               `json:"textbookId"`
+	ChapterID       *string               `json:"chapterId"`
+	ClassID         *string               `json:"classId"`
+	PreparsedChunks []PreparsedChunkInput `json:"preparsedChunks"`
+	PageCount       int                   `json:"pageCount"`
+	IsScanned       bool                  `json:"isScanned"`
+	ScannedPages    []int                 `json:"scannedPages"`
+	Outline         []DocumentOutlineItem `json:"outline"`
+	SummaryText     string                `json:"summaryText"`
+}
+
+func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *auth.AuthUser, in ParseDocumentInput) (map[string]any, error) {
+	r2Key := strings.TrimSpace(in.R2Key)
+	if r2Key == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "r2Key is required")
+	}
+	filename := strings.TrimSpace(in.Filename)
+	if filename == "" {
+		parts := strings.Split(r2Key, "/")
+		filename = parts[len(parts)-1]
+	}
+	mimeType := strings.TrimSpace(in.MimeType)
+	if mimeType == "" {
+		mimeType = "application/octet-stream"
+	}
+	sourceType := "courseware"
+	if in.SourceType == "textbook" || strings.Contains(r2Key, "/textbook-docs/") {
+		sourceType = "textbook"
+	}
+
+	var parsed ParsedDocumentOutput
+	parseStatus := "pending"
+	var parseError *string
+	fileSize := in.FileSize
+
+	if len(in.PreparsedChunks) > 0 {
+		parsed.Chunks = in.PreparsedChunks
+		parsed.PageCount = in.PageCount
+		if parsed.PageCount <= 0 {
+			parsed.PageCount = len(in.PreparsedChunks)
+		}
+		parsed.IsScanned = in.IsScanned
+		parsed.ScannedPages = in.ScannedPages
+		parsed.Outline = in.Outline
+		parsed.SummaryText = in.SummaryText
+		if parsed.SummaryText == "" {
+			parsed.SummaryText = BuildSummaryFromChunks(in.PreparsedChunks, 500)
+		}
+		for _, ch := range in.PreparsedChunks {
+			parsed.WordCount += CountDocumentWords(ch.Content)
+		}
+		if parsed.IsScanned {
+			parseStatus = "needs_ocr"
+		} else {
+			parseStatus = "ready"
+		}
+	} else if s.store != nil {
+		obj, err := s.store.Get(ctx, r2Key)
+		if err == nil && obj != nil {
+			fileSize = int64(len(obj.Body))
+			if obj.ContentType != "" && mimeType == "application/octet-stream" {
+				mimeType = obj.ContentType
+			}
+			out, parseErr := ParseDocumentBytes(obj.Body, filename, mimeType)
+			if parseErr != nil {
+				msg := parseErr.Error()
+				parseStatus = "failed"
+				parseError = &msg
+			} else {
+				parsed = out
+				if parsed.IsScanned {
+					parseStatus = "needs_ocr"
+				} else {
+					parseStatus = "ready"
+				}
+			}
+		}
+	}
+
+	if parsed.ScannedPages == nil {
+		parsed.ScannedPages = make([]int, 0)
+	}
+	if parsed.Outline == nil {
+		parsed.Outline = make([]DocumentOutlineItem, 0)
+	}
+	scannedJSON, _ := json.Marshal(parsed.ScannedPages)
+	outlineJSON, _ := json.Marshal(parsed.Outline)
+	isScannedInt := 0
+	if parsed.IsScanned {
+		isScannedInt = 1
+	}
+
+	pool := s.repo.Pool()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("Failed to begin document transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	now := time.Now().UTC()
+	var docID string
+	err = tx.QueryRow(
+		ctx,
+		`INSERT INTO textbook_documents (
+		   id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
+		   r2_key, filename, mime_type, file_size, source_type, parse_status,
+		   page_count, is_scanned, scanned_pages_json, outline_json, summary_text, word_count,
+		   parse_error, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $20)
+		 ON CONFLICT (r2_key) DO UPDATE SET
+		   filename = EXCLUDED.filename,
+		   mime_type = EXCLUDED.mime_type,
+		   file_size = EXCLUDED.file_size,
+		   parse_status = EXCLUDED.parse_status,
+		   page_count = EXCLUDED.page_count,
+		   is_scanned = EXCLUDED.is_scanned,
+		   scanned_pages_json = EXCLUDED.scanned_pages_json,
+		   outline_json = EXCLUDED.outline_json,
+		   summary_text = EXCLUDED.summary_text,
+		   word_count = EXCLUDED.word_count,
+		   parse_error = EXCLUDED.parse_error,
+		   updated_at = EXCLUDED.updated_at
+		 RETURNING id`,
+		auth.NewID("doc", 10), user.SchoolID, user.ID, in.ClassID, in.TextbookID, in.ChapterID,
+		r2Key, filename, mimeType, fileSize, sourceType, parseStatus,
+		parsed.PageCount, isScannedInt, string(scannedJSON), string(outlineJSON), parsed.SummaryText, parsed.WordCount,
+		parseError, now,
+	).Scan(&docID)
+	if err != nil {
+		return nil, apierror.Internal("Failed to save document metadata")
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM textbook_document_chunks WHERE document_id = $1`, docID); err != nil {
+		return nil, apierror.Internal("Failed to replace document chunks")
+	}
+	for i, ch := range parsed.Chunks {
+		pn := ch.PageNumber
+		if pn <= 0 {
+			pn = i + 1
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO textbook_document_chunks (id, document_id, chunk_index, page_number, chapter_id, heading, content, notes_text, is_ocr, created_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0, $9)`,
+			auth.NewID("dch", 10), docID, i, pn, in.ChapterID, ch.Heading, ch.Content, ch.NotesText, now,
+		); err != nil {
+			return nil, apierror.Internal("Failed to insert document chunk")
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("Failed to commit document parse")
+	}
+
+	return s.GetDocumentDetail(ctx, user, docID)
+}
+
+func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.AuthUser, docID string) (map[string]any, error) {
+	doc, err := s.repo.GetDocumentByID(ctx, docID)
+	if err != nil {
+		return nil, err
+	}
+	if doc.SchoolID != user.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to view this document")
+	}
+	chunks, err := s.repo.ListDocumentChunks(ctx, docID)
+	if err != nil {
+		return nil, err
+	}
+	annotations, err := s.repo.ListDocumentAnnotations(ctx, docID, user)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"document":    doc,
+		"chunks":      chunks,
+		"annotations": annotations,
+	}, nil
+}
+
+func (s *TextbookService) DeleteDocument(ctx context.Context, user *auth.AuthUser, docID string) error {
+	doc, err := s.repo.GetDocumentByID(ctx, docID)
+	if err != nil {
+		return err
+	}
+	if doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
+		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this document")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM textbook_documents WHERE id = $1`, docID)
+	if err != nil {
+		return apierror.Internal("Failed to delete document")
+	}
+	return nil
+}
+
+type CreateAnnotationInput struct {
+	PageNumber    int            `json:"pageNumber"`
+	HighlightText string         `json:"highlightText"`
+	NoteContent   string         `json:"noteContent"`
+	Color         string         `json:"color"`
+	Rect          map[string]any `json:"rect"`
+}
+
+func (s *TextbookService) CreateAnnotation(ctx context.Context, user *auth.AuthUser, docID string, in CreateAnnotationInput) (repository.DocumentAnnotationItem, error) {
+	doc, err := s.repo.GetDocumentByID(ctx, docID)
+	if err != nil {
+		return repository.DocumentAnnotationItem{}, err
+	}
+	if doc.SchoolID != user.SchoolID {
+		return repository.DocumentAnnotationItem{}, apierror.Forbidden("FORBIDDEN", "Not authorized to annotate this document")
+	}
+	pn := in.PageNumber
+	if pn < 1 {
+		pn = 1
+	}
+	color := in.Color
+	if color != "yellow" && color != "green" && color != "blue" && color != "pink" {
+		color = "yellow"
+	}
+	var rectJSON *string
+	if in.Rect != nil {
+		b, _ := json.Marshal(in.Rect)
+		str := string(b)
+		rectJSON = &str
+	}
+	id := auth.NewID("ann", 10)
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO textbook_annotations (id, document_id, school_id, user_id, page_number, highlight_text, note_content, color, rect_json, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10)`,
+		id, docID, user.SchoolID, user.ID, pn, strings.TrimSpace(in.HighlightText), strings.TrimSpace(in.NoteContent), color, rectJSON, now,
+	)
+	if err != nil {
+		return repository.DocumentAnnotationItem{}, apierror.Internal("Failed to create annotation")
+	}
+	iso := repository.FormatISO(now)
+	return repository.DocumentAnnotationItem{
+		ID:            id,
+		DocumentID:    docID,
+		SchoolID:      user.SchoolID,
+		UserID:        user.ID,
+		UserName:      user.DisplayName,
+		PageNumber:    pn,
+		HighlightText: strings.TrimSpace(in.HighlightText),
+		NoteContent:   strings.TrimSpace(in.NoteContent),
+		Color:         color,
+		Rect:          in.Rect,
+		CreatedAt:     iso,
+		UpdatedAt:     iso,
+	}, nil
+}
+
+func (s *TextbookService) DeleteAnnotation(ctx context.Context, user *auth.AuthUser, docID, annotationID string) error {
+	var ownerID, schoolID string
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT user_id, school_id FROM textbook_annotations WHERE id = $1 AND document_id = $2 LIMIT 1`,
+		annotationID, docID,
+	).Scan(&ownerID, &schoolID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apierror.NotFound("NOT_FOUND", "Annotation not found")
+		}
+		return apierror.Internal("Failed to load annotation")
+	}
+	if schoolID != user.SchoolID || (user.Role != "admin" && ownerID != user.ID) {
+		return apierror.Forbidden("FORBIDDEN", "You can only delete your own annotations")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM textbook_annotations WHERE id = $1`, annotationID)
+	if err != nil {
+		return apierror.Internal("Failed to delete annotation")
+	}
+	return nil
+}

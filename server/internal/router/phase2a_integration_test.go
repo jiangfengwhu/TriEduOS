@@ -322,7 +322,7 @@ func TestPhase2A_AuthAndParentChildFlow(t *testing.T) {
 		t.Fatalf("expected 403 when parent creates link code, got %d", r.Code)
 	}
 	codeRec := env.doJSON(http.MethodPost, "/api/parent-links/codes", map[string]any{
-		"relationship": "guardian",
+		"relationship":   "guardian",
 		"expiresInHours": 24,
 	}, studentToken)
 	if codeRec.Code != http.StatusCreated {

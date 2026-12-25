@@ -57,11 +57,23 @@ func New(deps Dependencies) *gin.Engine {
 	ttRepo := repository.NewTimetableRepository(deps.DB)
 	storageAuthRepo := repository.NewStorageAuthRepository(deps.DB)
 
+	// Phase 2B repositories
+	commRepo := repository.NewCommunicationRepository(deps.DB)
+	textbookRepo := repository.NewTextbookRepository(deps.DB)
+	asgRepo := repository.NewAssignmentRepository(deps.DB)
+	mistakeRepo := repository.NewMistakeRepository(deps.DB)
+
 	authSvc := service.NewAuthService(authRepo, classRepo)
 	classSvc := service.NewClassService(classRepo)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
+
+	// Phase 2B services
+	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
+	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
+	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
+	mistakeSvc := service.NewMistakeService(mistakeRepo)
 
 	isProd := deps.Config.IsProduction()
 	authHandler := handler.NewAuthHandler(authSvc, deps.Authenticator, isProd, deps.OnPasswordResetIssued)
@@ -69,6 +81,12 @@ func New(deps Dependencies) *gin.Engine {
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)
 	ttHandler := handler.NewTimetableHandler(ttSvc, deps.Authenticator, isProd)
+
+	// Phase 2B handlers
+	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
+	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
+	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
+	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
 	{
@@ -78,6 +96,10 @@ func New(deps Dependencies) *gin.Engine {
 		classHandler.RegisterRoutes(api)
 		attHandler.RegisterRoutes(api)
 		ttHandler.RegisterRoutes(api)
+		commHandler.RegisterRoutes(api)
+		textbookHandler.RegisterRoutes(api)
+		asgHandler.RegisterRoutes(api)
+		mistakeHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.
