@@ -130,7 +130,7 @@ func listClassAssignmentsTool() *ToolDefinition {
 					Title:    mapStr(a, "titleZh"),
 					Subtitle: fmt.Sprintf("截止 %s · 满分 %v", mapStr(a, "dueAt"), a["maxScore"]),
 					Badge:    mapStr(a, "status"),
-					Meta:     map[string]any{"classId": a["classId"], "assignmentType": a["assignmentType"], "submittedCount": a["submittedCount"]},
+					Meta:     map[string]any{"classId": a["classId"], "assignmentType": a["assignmentType"], "submittedCount": a["submittedCount"], "totalStudents": a["totalStudents"]},
 				})
 			}
 			items, total, truncated := TruncateItems(mapped, limit)

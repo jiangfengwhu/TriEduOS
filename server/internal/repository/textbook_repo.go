@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"golang.org/x/sync/errgroup"
 )
 
 type TextbookRepository struct {
@@ -479,81 +480,110 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 		return nil, apierror.Internal("Failed to verify textbook")
 	}
 
-	chRows, err := r.pool.Query(ctx, `SELECT id FROM textbook_chapters WHERE textbook_id = $1 ORDER BY sort_order ASC`, textbookID)
-	if err != nil {
-		return nil, apierror.Internal("Failed to load chapters")
-	}
-	chapterIDs := make([]string, 0)
-	for chRows.Next() {
-		var cid string
-		if chRows.Scan(&cid) == nil {
-			chapterIDs = append(chapterIDs, cid)
-		}
-	}
-	chRows.Close()
-
-	progMap := make(map[string]ChapterProgressItem)
-	pRows, err := r.pool.Query(
-		ctx,
-		`SELECT chapter_id, status, is_bookmarked, updated_at
-		 FROM student_chapter_progress
-		 WHERE student_user_id = $1 AND textbook_id = $2`,
-		studentID, textbookID,
+	var (
+		chapterIDs    = make([]string, 0)
+		progMap       = make(map[string]ChapterProgressItem)
+		mistakeCounts = make(map[string]int)
+		asgCounts     = make(map[string]int)
 	)
-	if err == nil {
-		for pRows.Next() {
-			var cid, st string
-			var bm int
-			var upd time.Time
-			if pRows.Scan(&cid, &st, &bm, &upd) == nil {
-				iso := FormatISO(upd)
-				progMap[cid] = ChapterProgressItem{
-					ChapterID: cid, Status: st, IsBookmarked: bm == 1, UpdatedAt: &iso,
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		chRows, err := r.pool.Query(gctx, `SELECT id FROM textbook_chapters WHERE textbook_id = $1 ORDER BY sort_order ASC`, textbookID)
+		if err != nil {
+			return apierror.Internal("Failed to load chapters")
+		}
+		defer chRows.Close()
+		localIDs := make([]string, 0)
+		for chRows.Next() {
+			var cid string
+			if chRows.Scan(&cid) == nil {
+				localIDs = append(localIDs, cid)
+			}
+		}
+		chapterIDs = localIDs
+		return nil
+	})
+
+	g.Go(func() error {
+		localProg := make(map[string]ChapterProgressItem)
+		pRows, err := r.pool.Query(
+			gctx,
+			`SELECT chapter_id, status, is_bookmarked, updated_at
+			 FROM student_chapter_progress
+			 WHERE student_user_id = $1 AND textbook_id = $2`,
+			studentID, textbookID,
+		)
+		if err == nil {
+			for pRows.Next() {
+				var cid, st string
+				var bm int
+				var upd time.Time
+				if pRows.Scan(&cid, &st, &bm, &upd) == nil {
+					iso := FormatISO(upd)
+					localProg[cid] = ChapterProgressItem{
+						ChapterID: cid, Status: st, IsBookmarked: bm == 1, UpdatedAt: &iso,
+					}
 				}
 			}
+			pRows.Close()
 		}
-		pRows.Close()
-	}
+		progMap = localProg
+		return nil
+	})
 
 	// Mistake badge counts per chapter
-	mistakeCounts := make(map[string]int)
-	mRows, err := r.pool.Query(
-		ctx,
-		`SELECT chapter_id, COUNT(*) FROM student_mistakes
-		 WHERE student_user_id = $1 AND textbook_id = $2 AND chapter_id IS NOT NULL
-		 GROUP BY chapter_id`,
-		studentID, textbookID,
-	)
-	if err == nil {
-		for mRows.Next() {
-			var cid string
-			var cnt int
-			if mRows.Scan(&cid, &cnt) == nil {
-				mistakeCounts[cid] = cnt
+	g.Go(func() error {
+		localMistakes := make(map[string]int)
+		mRows, err := r.pool.Query(
+			gctx,
+			`SELECT chapter_id, COUNT(*) FROM student_mistakes
+			 WHERE student_user_id = $1 AND textbook_id = $2 AND chapter_id IS NOT NULL
+			 GROUP BY chapter_id`,
+			studentID, textbookID,
+		)
+		if err == nil {
+			for mRows.Next() {
+				var cid string
+				var cnt int
+				if mRows.Scan(&cid, &cnt) == nil {
+					localMistakes[cid] = cnt
+				}
 			}
+			mRows.Close()
 		}
-		mRows.Close()
-	}
+		mistakeCounts = localMistakes
+		return nil
+	})
 
 	// Assignment badge counts per chapter
-	asgCounts := make(map[string]int)
-	aRows, err := r.pool.Query(
-		ctx,
-		`SELECT a.chapter_id, COUNT(*) FROM assignments a
-		 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $1
-		 WHERE a.textbook_id = $2 AND a.chapter_id IS NOT NULL AND a.status != 'draft'
-		 GROUP BY a.chapter_id`,
-		studentID, textbookID,
-	)
-	if err == nil {
-		for aRows.Next() {
-			var cid string
-			var cnt int
-			if aRows.Scan(&cid, &cnt) == nil {
-				asgCounts[cid] = cnt
+	g.Go(func() error {
+		localAsgs := make(map[string]int)
+		aRows, err := r.pool.Query(
+			gctx,
+			`SELECT a.chapter_id, COUNT(*) FROM assignments a
+			 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $1
+			 WHERE a.textbook_id = $2 AND a.chapter_id IS NOT NULL AND a.status != 'draft'
+			 GROUP BY a.chapter_id`,
+			studentID, textbookID,
+		)
+		if err == nil {
+			for aRows.Next() {
+				var cid string
+				var cnt int
+				if aRows.Scan(&cid, &cnt) == nil {
+					localAsgs[cid] = cnt
+				}
 			}
+			aRows.Close()
 		}
-		aRows.Close()
+		asgCounts = localAsgs
+		return nil
+	})
+
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	chapters := make([]ChapterProgressItem, 0, len(chapterIDs))
@@ -724,7 +754,7 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, stu
 		return nil, nil, apierror.Internal("Failed to load knowledge graph nodes")
 	}
 	nodes := make([]KnowledgeNodeRow, 0)
-	nodeSet := make(map[string]struct{})
+	nodeIDs := make([]string, 0)
 	for rows.Next() {
 		var n KnowledgeNodeRow
 		var lastAt *time.Time
@@ -735,32 +765,37 @@ func (r *TextbookRepository) ListKnowledgeNodesAndEdges(ctx context.Context, stu
 		) == nil {
 			n.LastEventAt = FormatISOPtr(lastAt)
 			nodes = append(nodes, n)
-			nodeSet[n.ID] = struct{}{}
+			nodeIDs = append(nodeIDs, n.ID)
 		}
 	}
 	rows.Close()
 
-	eRows, err := r.pool.Query(ctx, `SELECT id, source_node_id, target_node_id, relation_type, weight, created_at FROM knowledge_edges`)
+	edges := make([]KnowledgeEdgeRow, 0)
+	var eRows pgx.Rows
+	if subject != "" {
+		if len(nodeIDs) == 0 {
+			return nodes, edges, nil
+		}
+		eRows, err = r.pool.Query(
+			ctx,
+			`SELECT id, source_node_id, target_node_id, relation_type, weight, created_at
+			 FROM knowledge_edges
+			 WHERE source_node_id = ANY($1) AND target_node_id = ANY($1)`,
+			nodeIDs,
+		)
+	} else {
+		eRows, err = r.pool.Query(ctx, `SELECT id, source_node_id, target_node_id, relation_type, weight, created_at FROM knowledge_edges`)
+	}
 	if err != nil {
 		return nil, nil, apierror.Internal("Failed to load knowledge graph edges")
 	}
 	defer eRows.Close()
-	edges := make([]KnowledgeEdgeRow, 0)
 	for eRows.Next() {
 		var e KnowledgeEdgeRow
 		var createdAt time.Time
 		if eRows.Scan(&e.ID, &e.SourceNodeID, &e.TargetNodeID, &e.RelationType, &e.Weight, &createdAt) == nil {
-			if subject == "" {
-				e.CreatedAt = FormatISO(createdAt)
-				edges = append(edges, e)
-			} else {
-				_, sOK := nodeSet[e.SourceNodeID]
-				_, tOK := nodeSet[e.TargetNodeID]
-				if sOK && tOK {
-					e.CreatedAt = FormatISO(createdAt)
-					edges = append(edges, e)
-				}
-			}
+			e.CreatedAt = FormatISO(createdAt)
+			edges = append(edges, e)
 		}
 	}
 	return nodes, edges, nil

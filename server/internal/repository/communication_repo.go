@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"golang.org/x/sync/errgroup"
 )
 
 // CommunicationRepository handles PostgreSQL persistence for notifications,
@@ -1237,60 +1238,78 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		return ParentThreadsResponse{ChildID: studentID, Teachers: make([]HomeSchoolContactTeacher, 0), TotalUnread: 0}, nil
 	}
 
-	unreadByTeacher := make(map[string]int)
-	uRows, err := r.pool.Query(
-		ctx,
-		`SELECT sender_user_id, COUNT(*)
-		 FROM home_school_messages
-		 WHERE student_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL
-		 GROUP BY sender_user_id`,
-		studentID, parentID,
-	)
-	if err == nil {
-		for uRows.Next() {
-			var tid string
-			var cnt int
-			if uRows.Scan(&tid, &cnt) == nil {
-				unreadByTeacher[tid] = cnt
-			}
-		}
-		uRows.Close()
-	}
-
 	type latestMsg struct {
 		body       string
 		attachName *string
 		recalledAt *time.Time
 		createdAt  time.Time
 	}
-	latestByTeacher := make(map[string]latestMsg)
-	lRows, err := r.pool.Query(
-		ctx,
-		`WITH ranked AS (
-		   SELECT
-		     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS teacher_id,
-		     body, attachment_name, recalled_at, created_at,
-		     ROW_NUMBER() OVER (
-		       PARTITION BY CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
-		       ORDER BY created_at DESC, id DESC
-		     ) AS rn
-		   FROM home_school_messages
-		   WHERE student_user_id = $2 AND (sender_user_id = $1 OR recipient_user_id = $1)
-		 )
-		 SELECT teacher_id, body, attachment_name, recalled_at, created_at
-		 FROM ranked WHERE rn = 1`,
-		parentID, studentID,
+
+	var (
+		unreadByTeacher = make(map[string]int)
+		latestByTeacher = make(map[string]latestMsg)
 	)
-	if err == nil {
-		for lRows.Next() {
-			var tid string
-			var lm latestMsg
-			if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
-				latestByTeacher[tid] = lm
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		localUnread := make(map[string]int)
+		uRows, err := r.pool.Query(
+			gctx,
+			`SELECT sender_user_id, COUNT(*)
+			 FROM home_school_messages
+			 WHERE student_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL
+			 GROUP BY sender_user_id`,
+			studentID, parentID,
+		)
+		if err == nil {
+			for uRows.Next() {
+				var tid string
+				var cnt int
+				if uRows.Scan(&tid, &cnt) == nil {
+					localUnread[tid] = cnt
+				}
 			}
+			uRows.Close()
 		}
-		lRows.Close()
-	}
+		unreadByTeacher = localUnread
+		return nil
+	})
+
+	g.Go(func() error {
+		localLatest := make(map[string]latestMsg)
+		lRows, err := r.pool.Query(
+			gctx,
+			`WITH ranked AS (
+			   SELECT
+			     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS teacher_id,
+			     body, attachment_name, recalled_at, created_at,
+			     ROW_NUMBER() OVER (
+			       PARTITION BY CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
+			       ORDER BY created_at DESC, id DESC
+			     ) AS rn
+			   FROM home_school_messages
+			   WHERE student_user_id = $2 AND (sender_user_id = $1 OR recipient_user_id = $1)
+			 )
+			 SELECT teacher_id, body, attachment_name, recalled_at, created_at
+			 FROM ranked WHERE rn = 1`,
+			parentID, studentID,
+		)
+		if err == nil {
+			for lRows.Next() {
+				var tid string
+				var lm latestMsg
+				if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+					localLatest[tid] = lm
+				}
+			}
+			lRows.Close()
+		}
+		latestByTeacher = localLatest
+		return nil
+	})
+
+	_ = g.Wait()
 
 	totalUnread := 0
 	for i := range teachers {
@@ -1399,61 +1418,79 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		return TeacherThreadsResponse{Contacts: contacts, TotalUnread: 0}, nil
 	}
 
-	unreadMap := make(map[string]int)
-	uRows, err := r.pool.Query(
-		ctx,
-		`SELECT student_user_id, sender_user_id, COUNT(*)
-		 FROM home_school_messages
-		 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id IS NOT NULL
-		 GROUP BY student_user_id, sender_user_id`,
-		teacher.ID,
-	)
-	if err == nil {
-		for uRows.Next() {
-			var sid, pid string
-			var cnt int
-			if uRows.Scan(&sid, &pid, &cnt) == nil {
-				unreadMap[sid+":"+pid] = cnt
-			}
-		}
-		uRows.Close()
-	}
-
 	type latestMsg struct {
 		body       string
 		attachName *string
 		recalledAt *time.Time
 		createdAt  time.Time
 	}
-	latestMap := make(map[string]latestMsg)
-	lRows, err := r.pool.Query(
-		ctx,
-		`WITH ranked AS (
-		   SELECT
-		     student_user_id,
-		     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS parent_id,
-		     body, attachment_name, recalled_at, created_at,
-		     ROW_NUMBER() OVER (
-		       PARTITION BY student_user_id, CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
-		       ORDER BY created_at DESC, id DESC
-		     ) AS rn
-		   FROM home_school_messages
-		   WHERE student_user_id IS NOT NULL AND (sender_user_id = $1 OR recipient_user_id = $1)
-		 )
-		 SELECT student_user_id, parent_id, body, attachment_name, recalled_at, created_at
-		 FROM ranked WHERE rn = 1`,
-		teacher.ID,
+
+	var (
+		unreadMap = make(map[string]int)
+		latestMap = make(map[string]latestMsg)
 	)
-	if err == nil {
-		for lRows.Next() {
-			var sid, pid string
-			var lm latestMsg
-			if lRows.Scan(&sid, &pid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
-				latestMap[sid+":"+pid] = lm
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	g.Go(func() error {
+		localUnread := make(map[string]int)
+		uRows, err := r.pool.Query(
+			gctx,
+			`SELECT student_user_id, sender_user_id, COUNT(*)
+			 FROM home_school_messages
+			 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id IS NOT NULL
+			 GROUP BY student_user_id, sender_user_id`,
+			teacher.ID,
+		)
+		if err == nil {
+			for uRows.Next() {
+				var sid, pid string
+				var cnt int
+				if uRows.Scan(&sid, &pid, &cnt) == nil {
+					localUnread[sid+":"+pid] = cnt
+				}
 			}
+			uRows.Close()
 		}
-		lRows.Close()
-	}
+		unreadMap = localUnread
+		return nil
+	})
+
+	g.Go(func() error {
+		localLatest := make(map[string]latestMsg)
+		lRows, err := r.pool.Query(
+			gctx,
+			`WITH ranked AS (
+			   SELECT
+			     student_user_id,
+			     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS parent_id,
+			     body, attachment_name, recalled_at, created_at,
+			     ROW_NUMBER() OVER (
+			       PARTITION BY student_user_id, CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
+			       ORDER BY created_at DESC, id DESC
+			     ) AS rn
+			   FROM home_school_messages
+			   WHERE school_id = $2 AND student_user_id IS NOT NULL AND (sender_user_id = $1 OR recipient_user_id = $1)
+			 )
+			 SELECT student_user_id, parent_id, body, attachment_name, recalled_at, created_at
+			 FROM ranked WHERE rn = 1`,
+			teacher.ID, teacher.SchoolID,
+		)
+		if err == nil {
+			for lRows.Next() {
+				var sid, pid string
+				var lm latestMsg
+				if lRows.Scan(&sid, &pid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+					localLatest[sid+":"+pid] = lm
+				}
+			}
+			lRows.Close()
+		}
+		latestMap = localLatest
+		return nil
+	})
+
+	_ = g.Wait()
 
 	totalUnread := 0
 	for i := range contacts {
