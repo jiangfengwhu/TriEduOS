@@ -1,6 +1,6 @@
 import { Loader2, ShieldAlert, Sparkles } from "lucide-react";
 import type { RefObject } from "react";
-import { useGlobalAgent } from "../../agent/GlobalAgentProvider";
+import { useGlobalAgentActions, useGlobalAgentShell } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 
 interface GlobalAgentFloatingTriggerProps {
@@ -13,7 +13,8 @@ export function GlobalAgentFloatingTrigger({
   isOnAiTutorPage = false,
 }: GlobalAgentFloatingTriggerProps) {
   const { locale, t } = useI18n();
-  const { drawerOpen, toggleDrawer, runningCount, pendingActionCount } = useGlobalAgent();
+  const { toggleDrawer } = useGlobalAgentActions();
+  const { drawerOpen, runningCount, pendingActionCount } = useGlobalAgentShell();
 
   const accentClass = isOnAiTutorPage
     ? "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:bg-[var(--surface-hover)]"

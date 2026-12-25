@@ -6,7 +6,10 @@ import type {
   StudentHubResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
-import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentShell,
+} from "../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
 import { StudentOverviewPanel } from "../components/student/StudentOverviewPanel";
@@ -40,13 +43,14 @@ const TextbookLibraryPanel = lazy(() =>
   })),
 );
 import { useI18n } from "../i18n/context";
-import { fetchStudentHub, joinClassByCode } from "../lib/api";
+import { joinClassByCode } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import {
   computeStudentTaskCounts,
   deriveStudentMotivationalStats,
 } from "../lib/student-daily-flow";
 import { isAbortError } from "../lib/useAsyncResource";
+import { consumeOrFetchStudentHub } from "../lib/workspace-prefetch";
 
 interface StudentWorkspaceProps {
   activeTab: string;
@@ -68,7 +72,7 @@ export function StudentWorkspace({
   onConsumeJoinCode,
 }: StudentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
   const [hub, setHub] = useState<StudentHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState<boolean>(true);
   const [hubError, setHubError] = useState<string | null>(null);
@@ -113,11 +117,13 @@ export function StudentWorkspace({
   }
 
   const loadHub = useCallback(
-    async (signal?: AbortSignal) => {
+    async (signal?: AbortSignal, forceRefresh = false) => {
       setLoadingHub(true);
       setHubError(null);
       try {
-        const data = await fetchStudentHub(signal);
+        const data = await consumeOrFetchStudentHub(dashboard.currentUser.id, signal, {
+          forceRefresh,
+        });
         if (signal?.aborted) return;
         setHub(data);
       } catch (err) {
@@ -129,17 +135,17 @@ export function StudentWorkspace({
         }
       }
     },
-    [t],
+    [dashboard.currentUser.id, t],
   );
 
   useEffect(() => {
     const controller = new AbortController();
     void loadHub(controller.signal);
     return () => controller.abort();
-  }, [loadHub, dashboard.currentUser.id]);
+  }, [loadHub]);
 
   async function handleRefreshAll() {
-    await Promise.all([onRefresh(), loadHub()]);
+    await Promise.all([onRefresh(), loadHub(undefined, true)]);
   }
 
   function handleStartTutor(ctx: TutorLaunchContext) {
@@ -501,13 +507,12 @@ export function StudentWorkspace({
 
       {activeTab === "ai-tutor" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
-          <SocraticTutorPanel
+          <SocraticTutorTabBridge
             courses={dashboard.courses}
             assignments={assignments}
             aiSettings={aiSettings}
             launchContext={tutorLaunchContext}
             onConsumeLaunchContext={() => setTutorLaunchContext(null)}
-            initialSessionId={agent?.sharedTutorSessionId}
             onSessionChange={agent?.setSharedTutorSessionId}
           />
         </Suspense>
@@ -527,5 +532,34 @@ export function StudentWorkspace({
       </div>
       </ErrorBoundary>
     </div>
+  );
+}
+
+function SocraticTutorTabBridge({
+  courses,
+  assignments,
+  aiSettings,
+  launchContext,
+  onConsumeLaunchContext,
+  onSessionChange,
+}: {
+  courses: WorkspaceDashboardResponse["courses"];
+  assignments: StudentHubResponse["assignments"];
+  aiSettings: ClientAISettings;
+  launchContext: TutorLaunchContext | null;
+  onConsumeLaunchContext: () => void;
+  onSessionChange?: (sessionId: string | null) => void;
+}) {
+  const agentShell = useOptionalGlobalAgentShell();
+  return (
+    <SocraticTutorPanel
+      courses={courses}
+      assignments={assignments}
+      aiSettings={aiSettings}
+      launchContext={launchContext}
+      onConsumeLaunchContext={onConsumeLaunchContext}
+      initialSessionId={agentShell?.sharedTutorSessionId}
+      onSessionChange={onSessionChange}
+    />
   );
 }

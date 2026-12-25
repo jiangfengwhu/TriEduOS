@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { AgentContextLayer, AgentWorkspaceActionHandler } from "../lib/agent-store";
-import { useOptionalGlobalAgent } from "./GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "./GlobalAgentProvider";
 
 export interface AgentContextBridgeOptions {
   targetTab?: string;
@@ -19,16 +19,14 @@ export function useAgentContextBridge(
   layer: AgentContextLayer | null | undefined,
   options?: AgentContextBridgeOptions,
 ): void {
-  const agent = useOptionalGlobalAgent();
-  const registerContextLayer = agent?.registerContextLayer;
-  const unregisterContextLayer = agent?.unregisterContextLayer;
-  const registerWorkspaceActionHandler = agent?.registerWorkspaceActionHandler;
-  const unregisterWorkspaceActionHandler = agent?.unregisterWorkspaceActionHandler;
-  const scopeKey = agent?.scopeKey;
+  const agentActions = useOptionalGlobalAgentActions();
+  const registerContextLayer = agentActions?.registerContextLayer;
+  const unregisterContextLayer = agentActions?.unregisterContextLayer;
+  const registerWorkspaceActionHandler = agentActions?.registerWorkspaceActionHandler;
+  const unregisterWorkspaceActionHandler = agentActions?.unregisterWorkspaceActionHandler;
 
-  const serialized = layer ? JSON.stringify(layer) : "";
-  const latestLayerRef = useRef<AgentContextLayer | null | undefined>(layer);
-  latestLayerRef.current = layer;
+  const lastSerializedRef = useRef<string>("");
+  const lastRegisteredSourceIdRef = useRef<string>(sourceId);
 
   const latestActionHandlerRef = useRef<AgentWorkspaceActionHandler | undefined>(
     options?.onWorkspaceAction,
@@ -40,16 +38,32 @@ export function useAgentContextBridge(
 
   useEffect(() => {
     if (!registerContextLayer || !unregisterContextLayer) return;
-    if (!serialized || !latestLayerRef.current) {
-      unregisterContextLayer(sourceId);
+
+    if (lastRegisteredSourceIdRef.current !== sourceId) {
+      lastRegisteredSourceIdRef.current = sourceId;
+      lastSerializedRef.current = "";
+    }
+
+    if (!layer) {
+      if (lastSerializedRef.current !== "") {
+        lastSerializedRef.current = "";
+        unregisterContextLayer(sourceId);
+      }
       return;
     }
-    registerContextLayer(sourceId, latestLayerRef.current);
-  }, [registerContextLayer, unregisterContextLayer, sourceId, serialized]);
+
+    const serialized = JSON.stringify(layer);
+    if (serialized === lastSerializedRef.current) {
+      return;
+    }
+    lastSerializedRef.current = serialized;
+    registerContextLayer(sourceId, layer);
+  }, [registerContextLayer, unregisterContextLayer, sourceId, layer]);
 
   useEffect(() => {
     if (!unregisterContextLayer) return;
     return () => {
+      lastSerializedRef.current = "";
       unregisterContextLayer(sourceId);
     };
   }, [unregisterContextLayer, sourceId]);
@@ -73,7 +87,6 @@ export function useAgentContextBridge(
     registerWorkspaceActionHandler,
     unregisterWorkspaceActionHandler,
     sourceId,
-    scopeKey,
     hasActionHandler,
     targetTab,
     formKeysKey,

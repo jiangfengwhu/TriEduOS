@@ -33,7 +33,7 @@ import type {
   OerQuestionItem,
   OerSourceItem,
 } from "../../../shared/types";
-import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import {
@@ -110,7 +110,7 @@ export default function KnowledgeGraphPanel({
   const i18n = useI18n();
   const activeLocale = i18n.locale ?? localeProp ?? "zh-CN";
   const isZh = activeLocale !== "en";
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
 
   const [graph, setGraph] = useState<KnowledgeGraphResponse | null>(null);
   const [oerSources, setOerSources] = useState<OerSourceItem[]>([]);

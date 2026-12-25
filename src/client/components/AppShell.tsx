@@ -31,7 +31,10 @@ import type {
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
-import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentShell,
+} from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
 import { useTheme, type AppearanceTheme } from "../theme/context";
@@ -105,7 +108,11 @@ export function AppShell({
 }: AppShellProps) {
   const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
-  const agent = useOptionalGlobalAgent();
+  const agentActions = useOptionalGlobalAgentActions();
+  const agentShell = useOptionalGlobalAgentShell();
+  const drawerOpen = Boolean(agentShell?.drawerOpen);
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
@@ -114,30 +121,30 @@ export function AppShell({
 
   // Mutual exclusion between mobile nav drawer and global agent drawer
   useEffect(() => {
-    if (agent?.drawerOpen && mobileMenuOpen) {
+    if (drawerOpen && mobileMenuOpen) {
       setMobileMenuOpen(false);
     }
-  }, [agent?.drawerOpen, mobileMenuOpen]);
+  }, [drawerOpen, mobileMenuOpen]);
 
   // Global Cmd/Ctrl+K shortcut & layered Escape priority for GlobalAgentDrawer
   useEffect(() => {
-    if (!agent) return;
+    if (!agentActions) return;
     function handleGlobalShortcut(e: KeyboardEvent) {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setMobileMenuOpen(false);
-        if (agent?.drawerOpen) {
+        if (drawerOpenRef.current) {
           const textarea = document.querySelector<HTMLTextAreaElement>(
             "#global-agent-drawer textarea:not([disabled])",
           );
           textarea?.focus();
         } else {
-          agent?.openDrawer();
+          agentActions?.openDrawer();
         }
         return;
       }
 
-      if (e.key === "Escape" && agent?.drawerOpen) {
+      if (e.key === "Escape" && drawerOpenRef.current) {
         // Respect any higher modal dialog (e.g. ConfirmDialog, AIProviderModal, NotificationPopover)
         const modalDialogs = Array.from(
           document.querySelectorAll<HTMLElement>(
@@ -148,7 +155,7 @@ export function AppShell({
 
         e.preventDefault();
         e.stopPropagation();
-        agent.closeDrawer();
+        agentActions?.closeDrawer();
       }
     }
 
@@ -156,7 +163,7 @@ export function AppShell({
     return () => {
       document.removeEventListener("keydown", handleGlobalShortcut);
     };
-  }, [agent]);
+  }, [agentActions]);
 
   function handleNotificationNavigate(
     targetView: string | null,
@@ -164,14 +171,14 @@ export function AppShell({
     item?: NotificationItem,
   ) {
     if (
-      agent &&
+      agentActions &&
       item &&
       (item.category === "agent" || targetView === "ai_assistant")
     ) {
       if (role === "parent" && childStudentId) {
         onNavigateNotification?.(null, childStudentId, item);
       }
-      void agent.openFromNotification(item);
+      void agentActions.openFromNotification(item);
       return;
     }
     onNavigateNotification?.(targetView, childStudentId, item);
@@ -591,7 +598,7 @@ export function AppShell({
 
           {/* Right Controls: Global AI Trigger + Scoped AI Settings (Teacher) + Theme + Locale + Notifications + Security + Sign Out */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {agent && (
+            {agentActions && agentShell && (
               <GlobalAgentFloatingTrigger
                 buttonRef={agentTriggerRef}
                 isOnAiTutorPage={role === "student" && activeTab === "ai-tutor"}
@@ -798,7 +805,7 @@ export function AppShell({
       </div>
 
       {/* Lazy Global Agent Drawer (Triggered from Top Bar or Cmd/Ctrl+K) */}
-      {agent && agent.drawerOpen && (
+      {agentActions && drawerOpen && (
         <Suspense fallback={null}>
           <LazyGlobalAgentDrawer
             triggerRef={agentTriggerRef}
