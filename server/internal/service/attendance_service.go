@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
 	"time"
@@ -668,7 +668,11 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 	// Non-blocking notification to class homeroom / subject teachers
 	teacherIDs, tErr := s.attRepo.ListClassTeacherIDs(ctx, lr.ClassID)
 	if tErr != nil {
-		log.Printf("[attendance] failed to list class teachers for leave %s (class=%s): %v", lr.ID, lr.ClassID, tErr)
+		slog.Default().LogAttrs(ctx, slog.LevelWarn, "attendance_list_class_teachers_failed",
+			slog.String("leave_id", lr.ID),
+			slog.String("class_id", lr.ClassID),
+			slog.String("error", tErr.Error()),
+		)
 	} else if len(teacherIDs) > 0 {
 		notifs := BuildParentLeaveTeacherNotifications(parent.SchoolID, lr, teacherIDs)
 		repository.DispatchNotifications(ctx, s.attRepo.Pool(), notifs)

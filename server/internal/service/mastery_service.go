@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -206,8 +206,13 @@ func RecordKnowledgeObservationsBestEffort(ctx context.Context, pool *pgxpool.Po
 	}
 	for _, obs := range observations {
 		if _, err := RecordKnowledgeObservation(ctx, pool, obs); err != nil {
-			log.Printf("[bkt] non-blocking observation write failed (source=%s student=%s node=%s kp=%q): %v",
-				source, obs.StudentID, obs.NodeID, obs.KnowledgePointName, err)
+			slog.Default().LogAttrs(ctx, slog.LevelWarn, "bkt_observation_write_failed",
+				slog.String("source", source),
+				slog.String("student_id", obs.StudentID),
+				slog.String("node_id", obs.NodeID),
+				slog.String("knowledge_point", obs.KnowledgePointName),
+				slog.String("error", err.Error()),
+			)
 		}
 	}
 }

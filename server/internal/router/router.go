@@ -8,11 +8,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -28,20 +30,63 @@ type Dependencies struct {
 	AIRegistry            *ai.Registry                   // Optional override for AI testing; defaults to Config.AI.
 	AgentRuntime          *agent.RuntimeService          // Optional override for Agent runtime testing.
 	AgentToolRegistry     *agent.ToolRegistry            // Optional override for Agent tool registry.
-	OnAgentRuntimeReady   func(*agent.RuntimeService)    // Optional hook to capture RuntimeService for graceful shutdown.
-	Mailer                mail.Mailer                    // Optional outbound email gateway; defaults to Config.Mail.
-	OnPasswordResetIssued func(email, token string)      // Optional hook for email delivery or integration testing.
+	OnAgentRuntimeReady   func(*agent.RuntimeService)       // Optional hook to capture RuntimeService for graceful shutdown.
+	ObservabilityStore    repository.ObservabilityStore     // Optional override for observability store testing.
+	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
+	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
+	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
 }
 
 // New constructs and configures the Gin HTTP engine with core middleware,
-// /api/health endpoint, Phase 2A/2B/3A business routes, and SPA static hosting with history fallback.
+// /api/health endpoint, Phase 2A/2B/3A business routes, observability routes, and SPA static hosting with history fallback.
 func New(deps Dependencies) *gin.Engine {
 	if deps.Config.IsProduction() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
+	isProd := deps.Config.IsProduction()
+
+	var obsStore repository.ObservabilityStore = deps.ObservabilityStore
+	if obsStore == nil && deps.DB != nil {
+		obsStore = repository.NewObservabilityRepository(deps.DB)
+	}
+	obsSvc := service.NewObservabilityService(obsStore, service.ObservabilityOptions{
+		EventRetentionDays: deps.Config.ObsEventRetentionDays,
+		GroupRetentionDays: deps.Config.ObsGroupRetentionDays,
+	})
+	if deps.OnObservabilityReady != nil {
+		deps.OnObservabilityReady(obsSvc)
+	}
+
+	apierror.SetServerErrorObserver(func(c *gin.Context, ev apierror.ServerErrorEvent) {
+		role := "anonymous"
+		if user, ok := auth.CurrentUser(c); ok && user != nil {
+			role = user.Role
+		}
+		errMsg := ev.Message
+		if ev.Err != nil {
+			errMsg = ev.Err.Error()
+		}
+		ctx := c.Request.Context()
+		obsSvc.RecordBackendError(ctx, observability.ServerErrorRecord{
+			RequestID:  ev.RequestID,
+			ErrorType:  ev.Code,
+			Message:    errMsg,
+			Route:      ev.Route,
+			Role:       role,
+			HTTPStatus: ev.Status,
+			Metadata: map[string]any{
+				"method": ev.Method,
+			},
+		})
+	})
+
 	engine := gin.New()
-	engine.Use(gin.Logger(), gin.Recovery())
+	engine.Use(
+		observability.RequestIDMiddleware(),
+		observability.AccessLogMiddleware(),
+		observability.RecoveryMiddleware(isProd, obsSvc),
+	)
 	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins))
 
 	if deps.Authenticator == nil {
@@ -100,7 +145,6 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 3A AI service
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
 
-	isProd := deps.Config.IsProduction()
 	mailer := deps.Mailer
 	if mailer == nil {
 		mailer = mail.NewMailer(deps.Config.Mail)
@@ -155,6 +199,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
 	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
+	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
 	{
@@ -171,6 +216,7 @@ func New(deps Dependencies) *gin.Engine {
 		twHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)
+		obsHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.
@@ -202,7 +248,8 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 				c.Header("Vary", "Origin")
 				c.Header("Access-Control-Allow-Credentials", "true")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID")
+				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
 			}
 		}
 

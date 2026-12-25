@@ -116,17 +116,27 @@ func (a *Authenticator) OptionalAuth() gin.HandlerFunc {
 }
 
 // RequireAuth enforces authentication and optional role-based access control.
-// Error responses match the nested envelope `{ error: { code, message } }` used by src/worker/auth/middleware.ts.
+// Error responses match the nested envelope `{ error: { code, message, requestId? } }` used by TriEduOS.
 func (a *Authenticator) RequireAuth(allowedRoles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		buildErrBody := func(code, message string) gin.H {
+			payload := gin.H{
+				"code":    code,
+				"message": message,
+			}
+			if reqID := strings.TrimSpace(c.GetString("request_id")); reqID != "" {
+				payload["requestId"] = reqID
+			} else if c.Writer != nil {
+				if reqID := strings.TrimSpace(c.Writer.Header().Get("X-Request-ID")); reqID != "" {
+					payload["requestId"] = reqID
+				}
+			}
+			return gin.H{"error": payload}
+		}
+
 		token := a.ExtractToken(c.Request)
 		if token == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "UNAUTHORIZED",
-					"message": "Authentication required",
-				},
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, buildErrBody("UNAUTHORIZED", "Authentication required"))
 			return
 		}
 
@@ -136,22 +146,12 @@ func (a *Authenticator) RequireAuth(allowedRoles ...string) gin.HandlerFunc {
 			if err == ErrTokenExpired {
 				msg = "Authentication token has expired"
 			}
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{
-				"error": gin.H{
-					"code":    "UNAUTHORIZED",
-					"message": msg,
-				},
-			})
+			c.AbortWithStatusJSON(http.StatusUnauthorized, buildErrBody("UNAUTHORIZED", msg))
 			return
 		}
 
 		if len(allowedRoles) > 0 && !containsRole(allowedRoles, user.Role) {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
-				"error": gin.H{
-					"code":    "FORBIDDEN",
-					"message": fmt.Sprintf("Role %q is not authorized for this resource", user.Role),
-				},
-			})
+			c.AbortWithStatusJSON(http.StatusForbidden, buildErrBody("FORBIDDEN", fmt.Sprintf("Role %q is not authorized for this resource", user.Role)))
 			return
 		}
 

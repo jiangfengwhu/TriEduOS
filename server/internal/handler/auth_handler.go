@@ -1,7 +1,7 @@
 package handler
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -9,6 +9,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -184,11 +185,11 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 				ExpiresInMinutes: 30,
 			})
 			if sendErr := h.mailer.Send(c.Request.Context(), msg); sendErr != nil {
-				log.Printf(
-					"[WARN] [PasswordReset] mail delivery failed (provider=%s, recipient=%s): %v",
-					h.mailer.Provider(),
-					mail.MaskEmail(res.Email),
-					sendErr,
+				slog.Default().LogAttrs(c.Request.Context(), slog.LevelWarn, "password_reset_mail_delivery_failed",
+					slog.String("request_id", observability.RequestIDFromGin(c)),
+					slog.String("provider", h.mailer.Provider()),
+					slog.String("recipient", observability.RedactedPlaceholder),
+					slog.String("error", observability.RedactString(sendErr.Error(), observability.DefaultMaxMsgBytes)),
 				)
 				apierror.WriteError(
 					c,

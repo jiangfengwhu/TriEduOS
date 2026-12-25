@@ -142,6 +142,7 @@ import type {
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
+import { reportApiError } from "./errorReporter";
 
 const API_BASE =
   (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
@@ -166,29 +167,62 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly details?: Record<string, unknown>;
+  readonly requestId?: string;
 
   constructor(
     status: number,
     message: string,
     code?: string,
     details?: Record<string, unknown>,
+    requestId?: string,
   ) {
     super(message);
     this.status = status;
     this.code = code;
     this.details = details;
+    this.requestId = requestId;
   }
 }
 
+function extractResponseRequestId(
+  response: Response,
+  details?: Record<string, unknown>,
+): string | undefined {
+  const headerId =
+    response.headers.get("X-Request-ID") || response.headers.get("x-request-id");
+  if (headerId && headerId.trim()) {
+    return headerId.trim();
+  }
+  const detailId = details?.requestId;
+  if (typeof detailId === "string" && detailId.trim()) {
+    return detailId.trim();
+  }
+  return undefined;
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  const startedAt = Date.now();
+  const method = (init?.method ?? "GET").toUpperCase();
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+      ...init,
+    });
+  } catch (err) {
+    reportApiError({
+      path: `${API_BASE}${path}`,
+      method,
+      message: err instanceof Error ? err.message : "Network request failed",
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
+  }
 
   if (!response.ok) {
     const text = await response.text();
@@ -216,6 +250,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       // keep raw text
     }
 
+    const requestId = extractResponseRequestId(response, details);
+    const apiErr = new ApiError(response.status, message, code, details, requestId);
+
+    if (response.status >= 500) {
+      reportApiError({
+        path: `${API_BASE}${path}`,
+        method,
+        status: response.status,
+        code,
+        message,
+        requestId,
+        durationMs: Date.now() - startedAt,
+        error: apiErr,
+      });
+    }
+
     if (
       response.status === 401 &&
       unauthorizedHandler &&
@@ -224,7 +274,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       unauthorizedHandler();
     }
 
-    throw new ApiError(response.status, message, code, details);
+    throw apiErr;
   }
   return (await response.json()) as T;
 }
@@ -237,29 +287,60 @@ async function streamSSEPost<TDone>(
     onDelta?: (delta: string) => void;
   } = {},
 ): Promise<TDone> {
-  const response = await fetch(`${API_BASE}${path}`, {
-    method: "POST",
-    credentials: "include",
-    signal: options.signal,
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "text/event-stream",
-    },
-    body: JSON.stringify(payload),
-  });
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      credentials: "include",
+      signal: options.signal,
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch (err) {
+    reportApiError({
+      path: `${API_BASE}${path}`,
+      method: "POST",
+      message: err instanceof Error ? err.message : "SSE network request failed",
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
+  }
+
+  const responseRequestId = extractResponseRequestId(response);
 
   if (!response.ok) {
     const text = await response.text();
     let message = text || `Request failed with status ${response.status}`;
     let code: string | undefined;
+    let details: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string; [key: string]: unknown } };
       if (parsed.error?.message) {
         message = parsed.error.message;
         code = parsed.error.code;
+        details = parsed.error;
       }
     } catch {
       // keep raw text
+    }
+    const requestId = extractResponseRequestId(response, details);
+    const apiErr = new ApiError(response.status, message, code, details, requestId);
+    if (response.status >= 500) {
+      reportApiError({
+        path: `${API_BASE}${path}`,
+        method: "POST",
+        status: response.status,
+        code,
+        message,
+        requestId,
+        durationMs: Date.now() - startedAt,
+        error: apiErr,
+      });
     }
     if (
       response.status === 401 &&
@@ -268,7 +349,7 @@ async function streamSSEPost<TDone>(
     ) {
       unauthorizedHandler();
     }
-    throw new ApiError(response.status, message, code);
+    throw apiErr;
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -309,7 +390,7 @@ async function streamSSEPost<TDone>(
       donePayload = parsed as unknown as TDone;
     } else if (eventName === "error") {
       const errObj = parsed.error as { code?: string; message?: string } | undefined;
-      throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR");
+      throw new ApiError(502, errObj?.message || "AI stream error", errObj?.code || "AI_ERROR", undefined, responseRequestId);
     }
   };
 
@@ -327,12 +408,35 @@ async function streamSSEPost<TDone>(
     if (buffer.trim()) {
       processBlock(buffer);
     }
+  } catch (err) {
+    reportApiError({
+      path: `${API_BASE}${path}`,
+      method: "POST",
+      status: err instanceof ApiError ? err.status : 502,
+      code: err instanceof ApiError ? err.code : "SSE_STREAM_ERROR",
+      message: err instanceof Error ? err.message : "SSE stream failed",
+      requestId: responseRequestId,
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
   } finally {
     reader.releaseLock();
   }
 
   if (donePayload === null) {
-    throw new ApiError(502, "Stream ended unexpectedly before completion", "AI_ERROR");
+    const streamEndErr = new ApiError(502, "Stream ended unexpectedly before completion", "AI_ERROR", undefined, responseRequestId);
+    reportApiError({
+      path: `${API_BASE}${path}`,
+      method: "POST",
+      status: 502,
+      code: "AI_ERROR",
+      message: streamEndErr.message,
+      requestId: responseRequestId,
+      durationMs: Date.now() - startedAt,
+      error: streamEndErr,
+    });
+    throw streamEndErr;
   }
   return donePayload;
 }
@@ -654,29 +758,58 @@ export async function uploadStorageFile(payload: {
   formData.append("category", payload.category);
   formData.append("scopeId", payload.scopeId);
 
-  const response = await fetch(`${API_BASE}/storage/upload`, {
-    method: "POST",
-    credentials: "include",
-    body: formData,
-  });
+  const startedAt = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}/storage/upload`, {
+      method: "POST",
+      credentials: "include",
+      body: formData,
+    });
+  } catch (err) {
+    reportApiError({
+      path: `${API_BASE}/storage/upload`,
+      method: "POST",
+      message: err instanceof Error ? err.message : "File upload network error",
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
+  }
 
   if (!response.ok) {
     const text = await response.text();
     let message = text || `Upload failed with status ${response.status}`;
     let code: string | undefined;
+    let details: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string } };
+      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string; [key: string]: unknown } };
       if (parsed.error?.message) {
         message = parsed.error.message;
         code = parsed.error.code;
+        details = parsed.error;
       }
     } catch {
       // keep raw text
     }
+    const requestId = extractResponseRequestId(response, details);
+    const apiErr = new ApiError(response.status, message, code, details, requestId);
+    if (response.status >= 500) {
+      reportApiError({
+        path: `${API_BASE}/storage/upload`,
+        method: "POST",
+        status: response.status,
+        code,
+        message,
+        requestId,
+        durationMs: Date.now() - startedAt,
+        error: apiErr,
+      });
+    }
     if (response.status === 401 && unauthorizedHandler) {
       unauthorizedHandler();
     }
-    throw new ApiError(response.status, message, code);
+    throw apiErr;
   }
 
   return (await response.json()) as { object: StorageObjectSummary };
@@ -1957,18 +2090,34 @@ export async function streamAgentRunEventsApi(
   lastSeq: number;
   status?: AgentRunItem["status"];
 }> {
+  const startedAt = Date.now();
   const qs = afterSeq > 0 ? `?afterSeq=${Math.floor(afterSeq)}` : "";
-  const response = await fetch(
-    `${API_BASE}/agent/runs/${encodeURIComponent(runId)}/events${qs}`,
-    {
-      method: "GET",
-      credentials: "include",
-      headers: {
-        Accept: "text/event-stream, application/json",
+  const streamPath = `${API_BASE}/agent/runs/${encodeURIComponent(runId)}/events${qs}`;
+  let response: Response;
+  try {
+    response = await fetch(
+      streamPath,
+      {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          Accept: "text/event-stream, application/json",
+        },
+        signal: handlers.signal,
       },
-      signal: handlers.signal,
-    },
-  );
+    );
+  } catch (err) {
+    reportApiError({
+      path: streamPath,
+      method: "GET",
+      message: err instanceof Error ? err.message : "Agent event stream network error",
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
+  }
+
+  const responseRequestId = extractResponseRequestId(response);
 
   if (response.status === 401 && unauthorizedHandler) {
     unauthorizedHandler();
@@ -1978,14 +2127,30 @@ export async function streamAgentRunEventsApi(
     const rawText = await response.text();
     let message = `Request failed (${response.status})`;
     let code: string | undefined;
+    let details: Record<string, unknown> | undefined;
     try {
-      const parsed = JSON.parse(rawText) as { error?: { code?: string; message?: string } };
+      const parsed = JSON.parse(rawText) as { error?: { code?: string; message?: string; [key: string]: unknown } };
       message = parsed.error?.message || message;
       code = parsed.error?.code;
+      if (parsed.error) details = parsed.error;
     } catch {
       if (rawText) message = rawText;
     }
-    throw new ApiError(response.status, message, code);
+    const requestId = extractResponseRequestId(response, details);
+    const apiErr = new ApiError(response.status, message, code, details, requestId);
+    if (response.status >= 500) {
+      reportApiError({
+        path: streamPath,
+        method: "GET",
+        status: response.status,
+        code,
+        message,
+        requestId,
+        durationMs: Date.now() - startedAt,
+        error: apiErr,
+      });
+    }
+    throw apiErr;
   }
 
   const contentType = response.headers.get("content-type") || "";
@@ -2116,6 +2281,8 @@ export async function streamAgentRunEventsApi(
         502,
         errObj?.message || flatMsg || strErr || "Agent stream error",
         errObj?.code || flatCode || "AI_ERROR",
+        undefined,
+        responseRequestId,
       );
     }
   };
@@ -2134,6 +2301,18 @@ export async function streamAgentRunEventsApi(
     if (buffer.trim()) {
       processBlock(buffer);
     }
+  } catch (err) {
+    reportApiError({
+      path: streamPath,
+      method: "GET",
+      status: err instanceof ApiError ? err.status : 502,
+      code: err instanceof ApiError ? err.code : "AGENT_SSE_ERROR",
+      message: err instanceof Error ? err.message : "Agent event stream failed",
+      requestId: responseRequestId,
+      durationMs: Date.now() - startedAt,
+      error: err,
+    });
+    throw err;
   } finally {
     reader.releaseLock();
   }
