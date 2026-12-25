@@ -121,9 +121,24 @@ func serializeGeminiContents(messages []Message) []map[string]any {
 		if m.Role == "assistant" {
 			role = "model"
 		}
+		parts := make([]any, 0, 2)
+		if m.Content != "" {
+			parts = append(parts, map[string]any{"text": m.Content})
+		}
+		if mimeType, b64Data, ok := ParseImageDataURL(m.ImageDataURL); ok {
+			parts = append(parts, map[string]any{
+				"inlineData": map[string]any{
+					"mimeType": mimeType,
+					"data":     b64Data,
+				},
+			})
+		}
+		if len(parts) == 0 {
+			parts = append(parts, map[string]any{"text": ""})
+		}
 		contents = append(contents, map[string]any{
 			"role":  role,
-			"parts": []any{map[string]any{"text": m.Content}},
+			"parts": parts,
 		})
 	}
 	return contents

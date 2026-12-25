@@ -371,8 +371,10 @@ func (s *AIService) RecognizeMistakePhoto(ctx context.Context, in ai.RecognizeMi
 
 type GeneratePracticeRequest struct {
 	ai.RequestProviderConfig
-	KnowledgePoint string `json:"knowledgePoint,omitempty"`
-	QuestionCount  int    `json:"questionCount,omitempty"`
+	KnowledgePoint string  `json:"knowledgePoint,omitempty"`
+	QuestionCount  int     `json:"questionCount,omitempty"`
+	TextbookID     *string `json:"textbookId,omitempty"`
+	ChapterID      *string `json:"chapterId,omitempty"`
 }
 
 type GeneratePracticeResponse struct {
@@ -395,7 +397,18 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, apierror.Forbidden("FORBIDDEN", "You do not own this mistake entry")
 	}
 
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(mst.TextbookID), derefStr(mst.ChapterID))
+	effectiveTextbookID := mst.TextbookID
+	if (effectiveTextbookID == nil || strings.TrimSpace(*effectiveTextbookID) == "") && in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" {
+		v := strings.TrimSpace(*in.TextbookID)
+		effectiveTextbookID = &v
+	}
+	effectiveChapterID := mst.ChapterID
+	if (effectiveChapterID == nil || strings.TrimSpace(*effectiveChapterID) == "") && in.ChapterID != nil && strings.TrimSpace(*in.ChapterID) != "" {
+		v := strings.TrimSpace(*in.ChapterID)
+		effectiveChapterID = &v
+	}
+
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
 		Subject:               mst.Subject,
@@ -415,8 +428,8 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		MistakeID:      &mst.ID,
-		TextbookID:     mst.TextbookID,
-		ChapterID:      mst.ChapterID,
+		TextbookID:     effectiveTextbookID,
+		ChapterID:      effectiveChapterID,
 		Subject:        mst.Subject,
 		KnowledgePoint: mst.KnowledgePoint,
 		Title:          gen.Title,

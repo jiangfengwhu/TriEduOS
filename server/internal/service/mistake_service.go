@@ -127,18 +127,22 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 		}
 	}
 
-	var reviewedToday int
-	_ = s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT COUNT(*) FROM mistake_review_logs WHERE student_user_id = $1 AND reviewed_at >= date_trunc('day', NOW())`,
-		student.ID,
-	).Scan(&reviewedToday)
+	totalCount, _ := s.repo.CountStudentMistakes(ctx, student.ID)
+	stats, _ := s.repo.GetReviewStats(ctx, student.ID, now)
 
 	return map[string]any{
+		"items":         queue,
 		"dueMistakes":   queue,
+		"dueCount":      len(queue),
 		"totalDue":      len(queue),
-		"reviewedToday": reviewedToday,
+		"totalCount":    totalCount,
+		"reviewedToday": stats.ReviewedToday,
+		"stats":         stats,
 	}, nil
+}
+
+func (s *MistakeService) GetReviewStats(ctx context.Context, student *auth.AuthUser) (repository.MistakeReviewStats, error) {
+	return s.repo.GetReviewStats(ctx, student.ID, time.Now().UTC())
 }
 
 type MistakeInput struct {
@@ -285,6 +289,69 @@ func (s *MistakeService) DeleteMistake(ctx context.Context, student *auth.AuthUs
 	return nil
 }
 
+const (
+	maxReviewElapsedMs = 300_000
+	undoReviewWindow   = 5 * time.Minute
+)
+
+func clampElapsedMs(raw *int) *int {
+	if raw == nil {
+		return nil
+	}
+	v := *raw
+	if v <= 0 {
+		return nil
+	}
+	if v > maxReviewElapsedMs {
+		v = maxReviewElapsedMs
+	}
+	return &v
+}
+
+func parseOptionalISO(raw *string) *time.Time {
+	if raw == nil {
+		return nil
+	}
+	s := strings.TrimSpace(*raw)
+	if s == "" {
+		return nil
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05.000Z"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			u := t.UTC()
+			return &u
+		}
+	}
+	return nil
+}
+
+type PreviousFSRSSnapshot struct {
+	DueAt           *string `json:"dueAt"`
+	State           int     `json:"state"`
+	Stability       float64 `json:"stability"`
+	Difficulty      float64 `json:"difficulty"`
+	Reps            int     `json:"reps"`
+	Lapses          int     `json:"lapses"`
+	ScheduledDays   int     `json:"scheduledDays"`
+	LearningSteps   int     `json:"learningSteps"`
+	LastReviewAt    *string `json:"lastReviewAt"`
+	MasteryStatus   string  `json:"masteryStatus"`
+	PracticeCount   int     `json:"practiceCount"`
+	LastPracticedAt *string `json:"lastPracticedAt"`
+}
+
+type UndoReviewInput struct {
+	ReviewLogID      string               `json:"reviewLogId"`
+	PreviousSnapshot PreviousFSRSSnapshot `json:"previousSnapshot"`
+}
+
+func ValidateUndoReviewWindow(reviewedAt, now time.Time) bool {
+	if now.Before(reviewedAt) {
+		return true
+	}
+	return now.Sub(reviewedAt) <= undoReviewWindow
+}
+
 func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
 	if rating < 1 || rating > 4 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)")
@@ -292,12 +359,28 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 	if source != "practice" {
 		source = "flashcard"
 	}
+	elapsedMs = clampElapsedMs(elapsedMs)
 	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
 		return nil, err
 	}
 	if existing.StudentUserID != student.ID {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to review this mistake entry")
+	}
+
+	previousSnapshot := PreviousFSRSSnapshot{
+		DueAt:           repository.FormatISOPtr(existing.DueAt),
+		State:           existing.FSRSState,
+		Stability:       existing.FSRSStability,
+		Difficulty:      existing.FSRSDifficulty,
+		Reps:            existing.FSRSReps,
+		Lapses:          existing.FSRSLapses,
+		ScheduledDays:   existing.FSRSScheduledDays,
+		LearningSteps:   existing.FSRSLearningSteps,
+		LastReviewAt:    repository.FormatISOPtr(existing.FSRSLastReviewAt),
+		MasteryStatus:   existing.MasteryStatus,
+		PracticeCount:   existing.PracticeCount,
+		LastPracticedAt: repository.FormatISOPtr(existing.LastPracticedAt),
 	}
 
 	now := time.Now().UTC()
@@ -370,8 +453,105 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 			"stateAfter":    outcome.FSRS.State,
 			"scheduledDays": outcome.FSRS.ScheduledDays,
 			"dueAfter":      repository.FormatISO(outcome.DueAtTime),
+			"elapsedMs":     elapsedMs,
 			"reviewedAt":    repository.FormatISO(now),
 		},
+		"previousSnapshot": previousSnapshot,
+	}, nil
+}
+
+func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, in UndoReviewInput) (map[string]any, error) {
+	logID := strings.TrimSpace(in.ReviewLogID)
+	if logID == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "reviewLogId is required")
+	}
+	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.StudentUserID != student.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to undo this mistake review")
+	}
+
+	logRow, err := s.repo.GetReviewLogByID(ctx, logID)
+	if err != nil {
+		return nil, err
+	}
+	if logRow.StudentUserID != student.ID || logRow.MistakeID != mistakeID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Review log does not belong to this mistake")
+	}
+	if logRow.Source != "flashcard" {
+		return nil, apierror.BadRequest("UNDO_NOT_ALLOWED", "Only flashcard reviews can be undone")
+	}
+
+	now := time.Now().UTC()
+	if !ValidateUndoReviewWindow(logRow.ReviewedAt, now) {
+		return nil, apierror.BadRequest("UNDO_WINDOW_EXPIRED", "Undo window (5 minutes) has expired")
+	}
+
+	latestID, err := s.repo.GetLatestReviewLogIDForMistake(ctx, mistakeID, student.ID)
+	if err != nil {
+		return nil, err
+	}
+	if latestID != "" && latestID != logRow.ID {
+		return nil, apierror.BadRequest("UNDO_STALE", "Only the most recent review for this mistake can be undone")
+	}
+
+	snap := in.PreviousSnapshot
+	mastery := snap.MasteryStatus
+	if mastery != "unmastered" && mastery != "reviewing" && mastery != "mastered" {
+		mastery = existing.MasteryStatus
+	}
+	stateVal := snap.State
+	if stateVal < FSRSStateNew || stateVal > FSRSStateRelearning {
+		stateVal = FSRSStateNew
+	}
+	practiceCount := snap.PracticeCount
+	if practiceCount < 0 {
+		practiceCount = 0
+	}
+
+	tx, err := s.repo.Pool().Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("Failed to begin undo transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE student_mistakes SET
+		   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
+		   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
+		   fsrs_last_review_at = $9, mastery_status = $10, practice_count = $11,
+		   last_practiced_at = $12, updated_at = $13
+		 WHERE id = $14 AND student_user_id = $15`,
+		parseOptionalISO(snap.DueAt), stateVal, snap.Stability, snap.Difficulty,
+		snap.Reps, snap.Lapses, snap.ScheduledDays, snap.LearningSteps,
+		parseOptionalISO(snap.LastReviewAt), mastery, practiceCount,
+		parseOptionalISO(snap.LastPracticedAt), now, mistakeID, student.ID,
+	); err != nil {
+		return nil, apierror.Internal("Failed to restore FSRS state")
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`DELETE FROM mistake_review_logs WHERE id = $1 AND student_user_id = $2`,
+		logID, student.ID,
+	); err != nil {
+		return nil, apierror.Internal("Failed to delete review log")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("Failed to commit review undo")
+	}
+
+	restored, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"undone":  true,
+		"mistake": formatMistakeItem(*restored, now),
 	}, nil
 }
 

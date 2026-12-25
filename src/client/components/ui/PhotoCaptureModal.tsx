@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import Cropper, { type Area } from "react-easy-crop";
+import Cropper, { type Area, type MediaSize } from "react-easy-crop";
 import {
   Camera,
   Check,
+  Crop,
   Loader2,
   RotateCw,
   Sparkles,
@@ -15,6 +16,15 @@ import {
   type CropAreaPixels,
   type ProcessedPhotoResult,
 } from "../../lib/image-preprocess";
+
+type AspectPresetKey = "free" | "4:3" | "3:4" | "16:9";
+
+const ASPECT_PRESETS: Array<{ key: AspectPresetKey; labelZh: string; labelEn: string; value?: number }> = [
+  { key: "free", labelZh: "自由比例", labelEn: "Free" },
+  { key: "4:3", labelZh: "4:3", labelEn: "4:3", value: 4 / 3 },
+  { key: "3:4", labelZh: "3:4", labelEn: "3:4", value: 3 / 4 },
+  { key: "16:9", labelZh: "16:9", labelEn: "16:9", value: 16 / 9 },
+];
 
 interface PhotoCaptureModalProps {
   open: boolean;
@@ -39,6 +49,9 @@ export function PhotoCaptureModal({
   const [crop, setCrop] = useState({ x: 0, y: 0 });
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
+  const [aspectPreset, setAspectPreset] = useState<AspectPresetKey>("free");
+  const [freeAspect, setFreeAspect] = useState<number>(4 / 3);
+  const [naturalAspect, setNaturalAspect] = useState<number>(4 / 3);
   const [croppedAreaPixels, setCroppedAreaPixels] = useState<CropAreaPixels | null>(null);
   const [enhanceShadowRemoval, setEnhanceShadowRemoval] = useState(true);
   const [processing, setProcessing] = useState(false);
@@ -50,6 +63,9 @@ export function PhotoCaptureModal({
       setZoom(1);
       setRotation(0);
       setCrop({ x: 0, y: 0 });
+      setAspectPreset("free");
+      setFreeAspect(4 / 3);
+      setNaturalAspect(4 / 3);
       setCroppedAreaPixels(null);
       setError(null);
       return;
@@ -63,6 +79,32 @@ export function PhotoCaptureModal({
       reader.readAsDataURL(initialFile);
     }
   }, [open, initialFile]);
+
+  const onMediaLoaded = useCallback((mediaSize: MediaSize) => {
+    if (mediaSize.naturalWidth > 0 && mediaSize.naturalHeight > 0) {
+      const ratio = Math.max(0.4, Math.min(2.5, mediaSize.naturalWidth / mediaSize.naturalHeight));
+      setNaturalAspect(ratio);
+      setFreeAspect(ratio);
+    }
+  }, []);
+
+  const effectiveAspect = (() => {
+    if (aspectPreset === "free") {
+      return freeAspect;
+    }
+    const found = ASPECT_PRESETS.find((p) => p.key === aspectPreset);
+    return found?.value ?? 4 / 3;
+  })();
+
+  const handleRotate = () => {
+    setRotation((r) => {
+      const next = (r + 90) % 360;
+      if (aspectPreset === "free") {
+        setFreeAspect((prev) => Math.max(0.4, Math.min(2.5, Number((1 / prev).toFixed(2)))));
+      }
+      return next;
+    });
+  };
 
   const onCropComplete = useCallback((_area: Area, pixels: Area) => {
     setCroppedAreaPixels(pixels);
@@ -180,12 +222,74 @@ export function PhotoCaptureModal({
                     crop={crop}
                     zoom={zoom}
                     rotation={rotation}
-                    aspect={4 / 3}
+                    aspect={effectiveAspect}
                     onCropChange={setCrop}
                     onZoomChange={setZoom}
+                    onMediaLoaded={onMediaLoaded}
                     onCropComplete={onCropComplete}
                   />
                 </div>
+              </div>
+
+              {/* Aspect Ratio Presets + Free Ratio Slider */}
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600">
+                    <Crop className="h-3.5 w-3.5 text-indigo-600" />
+                    <span>{isZh ? "裁剪比例" : "Crop Ratio"}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {ASPECT_PRESETS.map((preset) => {
+                      const active = aspectPreset === preset.key;
+                      return (
+                        <button
+                          key={preset.key}
+                          type="button"
+                          onClick={() => {
+                            setAspectPreset(preset.key);
+                            if (preset.key === "free") {
+                              const rotNatural =
+                                rotation % 180 === 0
+                                  ? naturalAspect
+                                  : Math.max(0.4, Math.min(2.5, 1 / naturalAspect));
+                              setFreeAspect(Number(rotNatural.toFixed(2)));
+                            }
+                          }}
+                          className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                            active
+                              ? "border-indigo-500 bg-indigo-600 text-white"
+                              : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+                          }`}
+                        >
+                          {isZh ? preset.labelZh : preset.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {aspectPreset === "free" && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <span className="shrink-0 text-[11px] text-slate-500">
+                      {isZh ? "竖版" : "Tall"}
+                    </span>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.5}
+                      step={0.05}
+                      value={freeAspect}
+                      onChange={(e) => setFreeAspect(Number(e.target.value))}
+                      aria-label={isZh ? "自由调整裁剪宽高比" : "Adjust free crop aspect ratio"}
+                      className="flex-1 accent-indigo-600"
+                    />
+                    <span className="shrink-0 text-[11px] text-slate-500">
+                      {isZh ? "横版" : "Wide"}
+                    </span>
+                    <span className="w-11 text-right text-[11px] font-medium text-slate-600 tabular-nums">
+                      {freeAspect.toFixed(2)}
+                    </span>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -211,7 +315,7 @@ export function PhotoCaptureModal({
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setRotation((r) => (r + 90) % 360)}
+                    onClick={handleRotate}
                     className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                   >
                     <RotateCw className="h-4 w-4" />

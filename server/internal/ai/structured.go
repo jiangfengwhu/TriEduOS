@@ -1,14 +1,12 @@
 package ai
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"math"
-	"net/http"
 	"strings"
+	"time"
 )
 
 // ==================== Shared Context Types ====================
@@ -1627,90 +1625,109 @@ type RecognizeMistakePhotoResult struct {
 	Draft      *RecognizedMistakeDraft `json:"draft"`
 }
 
-func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in RecognizeMistakePhotoInput) RecognizeMistakePhotoResult {
-	defKey, defBase, defModel := registry.OpenAIDefaults()
-	apiKey := strings.TrimSpace(in.APIKey)
-	if apiKey == "" {
-		apiKey = defKey
-	}
-	baseURL := NormalizeBaseURL(in.BaseURL)
-	if baseURL == "" {
-		baseURL = defBase
-	}
-	model := strings.TrimSpace(in.Model)
-	if model == "" {
-		model = defModel
+const (
+	maxVisionImageDataURLBytes = 6 * 1024 * 1024
+)
+
+var visionRequestTimeout = 20 * time.Second
+
+func resolveVisionProvider(registry *Registry, in RecognizeMistakePhotoInput) (ProviderID, bool) {
+	reqProv := strings.TrimSpace(in.Provider)
+	if reqProv != "" {
+		norm, ok := NormalizeProviderID(reqProv)
+		if !ok || norm == ProviderMock {
+			return "", false
+		}
+		adapter := registry.providers[norm]
+		if adapter == nil || !adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+			return "", false
+		}
+		return norm, true
 	}
 
-	if apiKey == "" || strings.EqualFold(strings.TrimSpace(in.Provider), "mock") {
-		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_NOT_CONFIGURED", Draft: nil}
-	}
-	if !strings.HasPrefix(in.ImageDataURL, "data:image/") {
-		return RecognizeMistakePhotoResult{Recognized: false, Reason: "NO_IMAGE_DATA", Draft: nil}
-	}
-
-	prompt := `请识别这张K12错题照片，严格输出 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生作答，无则空串）、correctAnswer（参考正解）、errorReason（错因分析）。仅返回合法 JSON。`
-	if in.Locale == "en" {
-		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Return ONLY valid JSON.`
-	}
-
-	endpoint := baseURL
-	if !strings.HasSuffix(endpoint, "/chat/completions") {
-		endpoint = endpoint + "/chat/completions"
-	}
-
-	body := map[string]any{
-		"model":       model,
-		"temperature": 0.2,
-		"messages": []map[string]any{
-			{
-				"role": "user",
-				"content": []map[string]any{
-					{"type": "text", "text": prompt},
-					{"type": "image_url", "image_url": map[string]string{"url": in.ImageDataURL}},
-				},
-			},
-		},
-	}
-	payload, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
-
-	resp, err := registry.HTTPClient().Do(httpReq)
-	if err != nil {
-		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RecognizeMistakePhotoResult{
-			Recognized: false,
-			Reason:     fmt.Sprintf("VISION_HTTP_%d", resp.StatusCode),
-			Draft:      nil,
+	// No explicit provider: check active server-configured provider first
+	active := registry.GetActiveProviderID()
+	if active != ProviderMock {
+		if adapter := registry.providers[active]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+			return active, true
 		}
 	}
 
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	// Fallback if request supplied inline credentials without provider field
+	if strings.TrimSpace(in.BaseURL) != "" && strings.TrimSpace(in.APIKey) == "" {
+		if adapter := registry.providers[ProviderCustom]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+			return ProviderCustom, true
+		}
+	}
+	if strings.TrimSpace(in.APIKey) != "" {
+		if adapter := registry.providers[ProviderOpenAI]; adapter != nil && adapter.IsConfiguredForRequest(in.APIKey, in.BaseURL) {
+			return ProviderOpenAI, true
+		}
+	}
+
+	return "", false
+}
+
+func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in RecognizeMistakePhotoInput) RecognizeMistakePhotoResult {
+	if _, _, ok := ParseImageDataURL(in.ImageDataURL); !ok {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "NO_IMAGE_DATA", Draft: nil}
+	}
+	if len(in.ImageDataURL) > maxVisionImageDataURLBytes {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "IMAGE_TOO_LARGE", Draft: nil}
+	}
+
+	targetProvider, configured := resolveVisionProvider(registry, in)
+	if !configured {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_NOT_CONFIGURED", Draft: nil}
+	}
+
+	locale := normalizeLocale(in.Locale)
+	systemPrompt := "你是专业的 K12 学科拍照识题与公式转写助手。请严格只输出合法 JSON 对象，不要包含额外解释文字。"
+	prompt := `请识别这张 K12 错题照片，严格输出 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生作答，无则空串）、correctAnswer（参考正解）、errorReason（错因分析）。所有数学、物理、化学公式与符号（如分数、根号、方程、上下标、化学式与离子式）必须使用标准 LaTeX 格式（行内公式用 $...$，独立公式用 $$...$$）。仅返回合法 JSON。`
+	if locale == "en" {
+		systemPrompt = "You are a K12 homework vision OCR and formula transcription specialist. Respond ONLY with a valid JSON object without extra commentary."
+		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Format ALL mathematical, physics, and chemistry formulas using standard LaTeX ($...$ for inline, $$...$$ for display). Return ONLY valid JSON.`
+	}
+
+	visionCtx, cancel := context.WithTimeout(ctx, visionRequestTimeout)
+	defer cancel()
+
+	aiResp, err := registry.Chat(visionCtx, ChatRequest{
+		Provider:      targetProvider,
+		Model:         strings.TrimSpace(in.Model),
+		APIKey:        strings.TrimSpace(in.APIKey),
+		BaseURL:       NormalizeBaseURL(in.BaseURL),
+		Role:          "student",
+		Locale:        locale,
+		AllowFallback: BoolPtr(false),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: prompt, ImageDataURL: in.ImageDataURL},
+		},
+	})
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(visionCtx.Err(), context.DeadlineExceeded) {
+			return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_TIMEOUT", Draft: nil}
+		}
+		safeErr := SanitizeSecret(err.Error(), in.APIKey)
+		// Preserve HTTP status code hints if present (e.g. "(401)", "(429)") without exposing secrets
+		for _, code := range []string{"400", "401", "403", "404", "413", "429", "500", "502", "503", "504"} {
+			if strings.Contains(safeErr, "("+code+")") {
+				return RecognizeMistakePhotoResult{
+					Recognized: false,
+					Reason:     "VISION_HTTP_" + code,
+					Draft:      nil,
+				}
+			}
+		}
 		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
 	}
 
-	var data struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if err := json.Unmarshal(rawBody, &data); err != nil || len(data.Choices) == 0 {
-		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_PARSE_FAILED", Draft: nil}
+	if aiResp.Provider == ProviderMock {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_NOT_CONFIGURED", Draft: nil}
 	}
 
-	parsed := ExtractJSONObject(data.Choices[0].Message.Content)
+	parsed := ExtractJSONObject(aiResp.Reply)
 	if parsed == nil {
 		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_PARSE_FAILED", Draft: nil}
 	}

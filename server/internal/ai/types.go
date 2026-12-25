@@ -109,11 +109,12 @@ type MultiStepConfig struct {
 }
 
 type Message struct {
-	Role       string     `json:"role"` // "system" | "user" | "assistant" | "tool"
-	Content    string     `json:"content"`
-	ToolCallID string     `json:"toolCallId,omitempty"`
-	ToolName   string     `json:"toolName,omitempty"`
-	ToolCalls  []ToolCall `json:"toolCalls,omitempty"`
+	Role         string     `json:"role"` // "system" | "user" | "assistant" | "tool"
+	Content      string     `json:"content"`
+	ImageDataURL string     `json:"imageDataUrl,omitempty"`
+	ToolCallID   string     `json:"toolCallId,omitempty"`
+	ToolName     string     `json:"toolName,omitempty"`
+	ToolCalls    []ToolCall `json:"toolCalls,omitempty"`
 }
 
 type ParentChatContext struct {
@@ -279,6 +280,32 @@ func SanitizeSecret(text, secret string) string {
 		return text
 	}
 	return strings.ReplaceAll(text, s, "[REDACTED]")
+}
+
+// ParseImageDataURL extracts mimeType and base64 payload from a data:image/...;base64,... URL.
+func ParseImageDataURL(dataURL string) (mimeType, base64Data string, ok bool) {
+	trimmed := strings.TrimSpace(dataURL)
+	if !strings.HasPrefix(trimmed, "data:image/") {
+		return "", "", false
+	}
+	commaIdx := strings.IndexByte(trimmed, ',')
+	if commaIdx <= 0 {
+		return "", "", false
+	}
+	meta := trimmed[len("data:"):commaIdx]
+	payload := strings.TrimSpace(trimmed[commaIdx+1:])
+	if payload == "" {
+		return "", "", false
+	}
+	semiIdx := strings.IndexByte(meta, ';')
+	if semiIdx <= 0 || !strings.Contains(strings.ToLower(meta[semiIdx+1:]), "base64") {
+		return "", "", false
+	}
+	mime := strings.TrimSpace(meta[:semiIdx])
+	if !strings.HasPrefix(mime, "image/") {
+		return "", "", false
+	}
+	return mime, payload, true
 }
 
 func EstimateTokens(text string) int {

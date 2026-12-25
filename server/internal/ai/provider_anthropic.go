@@ -104,6 +104,31 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 			continue
 		}
 		if m.Role == "user" {
+			if mimeType, b64Data, ok := ParseImageDataURL(m.ImageDataURL); ok {
+				blocks := make([]any, 0, 2)
+				blocks = append(blocks, map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": mimeType,
+						"data":       b64Data,
+					},
+				})
+				if m.Content != "" {
+					blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
+				}
+				if len(out) > 0 && out[len(out)-1]["role"] == "user" {
+					if existingBlocks, ok := out[len(out)-1]["content"].([]any); ok {
+						out[len(out)-1]["content"] = append(existingBlocks, blocks...)
+						continue
+					}
+				}
+				out = append(out, map[string]any{
+					"role":    "user",
+					"content": blocks,
+				})
+				continue
+			}
 			if len(out) > 0 && out[len(out)-1]["role"] == "user" {
 				if blocks, ok := out[len(out)-1]["content"].([]any); ok {
 					out[len(out)-1]["content"] = append(blocks, map[string]any{"type": "text", "text": m.Content})

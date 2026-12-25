@@ -66,6 +66,22 @@ func serializeOpenAIMessages(messages []Message) []map[string]any {
 			continue
 		}
 
+		if m.ImageDataURL != "" {
+			parts := make([]map[string]any, 0, 2)
+			if m.Content != "" {
+				parts = append(parts, map[string]any{"type": "text", "text": m.Content})
+			}
+			parts = append(parts, map[string]any{
+				"type":      "image_url",
+				"image_url": map[string]string{"url": m.ImageDataURL},
+			})
+			out = append(out, map[string]any{
+				"role":    m.Role,
+				"content": parts,
+			})
+			continue
+		}
+
 		out = append(out, map[string]any{
 			"role":    m.Role,
 			"content": m.Content,
