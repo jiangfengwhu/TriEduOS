@@ -5,21 +5,39 @@ import {
   Clock,
   Eye,
   EyeOff,
+  Flame,
+  Keyboard,
   Lightbulb,
+  Loader2,
   Pencil,
+  Play,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Sparkles,
   Trash2,
+  Trophy,
+  Undo2,
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import {
   formatIntervalLabel,
   previewMistakeSchedule,
+  reviewMistakeCard,
 } from "../../../shared/fsrs-engine";
+import {
+  clampReviewElapsedMs,
+  formatElapsedDuration,
+  getVisionFailureMessage,
+  localizeErrorReasonTag,
+  parseErrorReason,
+  PRESET_ERROR_REASONS,
+  serializeErrorReason,
+  toggleErrorReasonTag,
+} from "../../../shared/mistake-utils";
 import type {
   ClientAISettings,
   DueMistakesResponse,
@@ -28,6 +46,8 @@ import type {
   MistakeDifficulty,
   MistakeMasteryStatus,
   MistakeNotebookItem,
+  MistakePreviousFsrsSnapshot,
+  MistakeReviewStats,
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
@@ -38,13 +58,16 @@ import {
   createStudentMistake,
   deleteStudentMistake,
   generateMistakePractice,
+  getStudentMistakeReviewStats,
   importMistakeFromSubmission,
   listDueStudentMistakes,
   listStudentMistakes,
   listStudentPracticeSessions,
   recognizeMistakePhoto,
   reviewStudentMistake,
+  sendAIChat,
   submitPracticeAnswers,
+  undoStudentMistakeReview,
   updateStudentMistake,
   uploadStorageFile,
 } from "../../lib/api";
@@ -89,10 +112,13 @@ type PracticeAnswerResult = StudentPracticeSession["answers"][number];
 interface PracticeQuestionCardProps {
   question: PracticeQuestion;
   index: number;
+  locale: Locale;
   isCompleted: boolean;
   currentAnswer: string;
   showHint: boolean;
   result: PracticeAnswerResult | undefined;
+  isReflowing?: boolean;
+  isReflowed?: boolean;
   pointsUnit: string;
   quizAnswerPlaceholder: string;
   practiceHideHintBtn: string;
@@ -103,15 +129,19 @@ interface PracticeQuestionCardProps {
   practiceExplanationLabel: string;
   onChangeAnswer: (questionId: string, value: string) => void;
   onToggleHint: (questionId: string) => void;
+  onReflowToMistakes?: (question: PracticeQuestion, result: PracticeAnswerResult) => void;
 }
 
 const PracticeQuestionCard = memo(function PracticeQuestionCard({
   question: q,
   index: idx,
+  locale,
   isCompleted,
   currentAnswer,
   showHint,
   result,
+  isReflowing,
+  isReflowed,
   pointsUnit,
   quizAnswerPlaceholder,
   practiceHideHintBtn,
@@ -122,6 +152,7 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
   practiceExplanationLabel,
   onChangeAnswer,
   onToggleHint,
+  onReflowToMistakes,
 }: PracticeQuestionCardProps) {
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -215,11 +246,123 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
             <span className="font-semibold">{practiceExplanationLabel}: </span>
             <RichContentRenderer content={q.explanation} compact />
           </div>
+          {!result.isCorrect && onReflowToMistakes && (
+            <div className="mt-2.5 flex justify-end border-t border-amber-200/70 pt-2">
+              {isReflowed ? (
+                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  {locale === "en" ? "Added to Mistake Notebook" : "已收入错题本"}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isReflowing}
+                  onClick={() => onReflowToMistakes(q, result)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 shadow-2xs transition hover:bg-amber-100 disabled:opacity-50"
+                >
+                  {isReflowing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="h-3.5 w-3.5" />
+                  )}
+                  {locale === "en" ? "Add to Mistake Notebook" : "一键收入错题本"}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
   );
 });
+
+function ErrorReasonDisplay({
+  raw,
+  locale,
+  label,
+}: {
+  raw: string;
+  locale: Locale;
+  label: string;
+}) {
+  const { tags, detail } = useMemo(() => parseErrorReason(raw), [raw]);
+  if (tags.length === 0 && !detail) return null;
+  return (
+    <div>
+      <span className="font-semibold text-amber-700">{label}: </span>
+      {tags.length > 0 && (
+        <span className="mr-1.5 inline-flex flex-wrap items-center gap-1 align-middle">
+          {tags.map((tag) => (
+            <span
+              key={tag}
+              className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-semibold text-amber-900"
+            >
+              {localizeErrorReasonTag(tag, locale)}
+            </span>
+          ))}
+        </span>
+      )}
+      {detail && <RichContentRenderer content={detail} compact />}
+    </div>
+  );
+}
+
+function ErrorReasonChipPicker({
+  value,
+  locale,
+  diagnosing,
+  canDiagnose,
+  onChange,
+  onDiagnose,
+}: {
+  value: string;
+  locale: Locale;
+  diagnosing: boolean;
+  canDiagnose: boolean;
+  onChange: (nextValue: string) => void;
+  onDiagnose: () => void;
+}) {
+  const selectedTags = useMemo(() => parseErrorReason(value).tags, [value]);
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      {PRESET_ERROR_REASONS.map((chip) => {
+        const active = selectedTags.includes(chip.tag);
+        return (
+          <button
+            key={chip.tag}
+            type="button"
+            onClick={() => onChange(toggleErrorReasonTag(value, chip.tag))}
+            className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition ${
+              active
+                ? "border-amber-400 bg-amber-100 text-amber-900"
+                : "border-slate-200 bg-white text-slate-600 hover:border-amber-300 hover:bg-amber-50/50"
+            }`}
+          >
+            {locale === "en" ? chip.labelEn : chip.labelZh}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        disabled={diagnosing || !canDiagnose}
+        onClick={onDiagnose}
+        title={
+          locale === "en"
+            ? "Use AI to diagnose likely error reason from question & answers"
+            : "根据题干与作答一键 AI 诊断错因"
+        }
+        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-45"
+      >
+        {diagnosing ? (
+          <Loader2 className="h-3 w-3 animate-spin" />
+        ) : (
+          <Sparkles className="h-3 w-3" />
+        )}
+        {locale === "en" ? "AI Diagnose" : "AI 诊断错因"}
+      </button>
+    </div>
+  );
+}
 
 interface MistakeFlipCardProps {
   mistake: MistakeNotebookItem;
@@ -275,6 +418,54 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
   const hasRecallContent = Boolean(
     mst.studentAnswer || mst.correctAnswer || mst.errorReason || mst.notes,
   );
+
+  const fsrsState = mst.fsrs;
+  const previews = useMemo(
+    () =>
+      previewMistakeSchedule(
+        fsrsState
+          ? {
+              dueAt: fsrsState.dueAt,
+              fsrsState: fsrsState.state,
+              fsrsStability: fsrsState.stability,
+              fsrsDifficulty: fsrsState.difficulty,
+              fsrsReps: fsrsState.reps,
+              fsrsLapses: fsrsState.lapses,
+              fsrsScheduledDays: fsrsState.scheduledDays,
+              fsrsLearningSteps: fsrsState.learningSteps,
+              fsrsLastReviewAt: fsrsState.lastReviewAt,
+            }
+          : {},
+      ),
+    [fsrsState],
+  );
+
+  const ratingItems: Array<{
+    rating: FsrsRating;
+    label: string;
+    cls: string;
+  }> = [
+    {
+      rating: 1,
+      label: locale === "en" ? "Again" : "重来",
+      cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100",
+    },
+    {
+      rating: 2,
+      label: locale === "en" ? "Hard" : "困难",
+      cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
+    },
+    {
+      rating: 3,
+      label: locale === "en" ? "Good" : "良好",
+      cls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
+    },
+    {
+      rating: 4,
+      label: locale === "en" ? "Easy" : "简单",
+      cls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
+    },
+  ];
 
   return (
     <article
@@ -357,140 +548,122 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
           );
         })()}
 
-        {/* Active-Recall Flip Area */}
-        {hasRecallContent && (
-          <div className="mt-3">
-            {!isRevealed ? (
-              <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
-                <p className="text-xs font-medium text-amber-900/90">{labels.flipPromptHint}</p>
-                <button
-                  type="button"
-                  onClick={() => onSetRevealed(mst.id, true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                  {labels.flipRevealBtn}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-slate-700">
-                {mst.studentAnswer && (
-                  <div>
-                    <span className="font-semibold text-rose-700">
-                      {labels.mistakeStudentAnswerLabel}:{" "}
-                    </span>
-                    <RichContentRenderer content={mst.studentAnswer} compact />
-                  </div>
-                )}
-                {mst.correctAnswer && (
-                  <div>
-                    <span className="font-semibold text-emerald-700">
-                      {labels.mistakeCorrectAnswerLabel}:{" "}
-                    </span>
-                    <RichContentRenderer content={mst.correctAnswer} compact />
-                  </div>
-                )}
-                {mst.errorReason && (
-                  <div>
-                    <span className="font-semibold text-amber-700">
-                      {labels.mistakeErrorReasonLabel}:{" "}
-                    </span>
-                    <RichContentRenderer content={mst.errorReason} compact />
-                  </div>
-                )}
-                {mst.notes && (
-                  <div>
-                    <span className="font-semibold text-slate-700">
-                      {labels.mistakeNotesLabel}:{" "}
-                    </span>
-                    <RichContentRenderer content={mst.notes} compact />
-                  </div>
-                )}
-                {/* FSRS 4-Rating Spaced Repetition Buttons */}
-                {(() => {
-                  const previews = previewMistakeSchedule(
-                    mst.fsrs
-                      ? {
-                          dueAt: mst.fsrs.dueAt,
-                          fsrsState: mst.fsrs.state,
-                          fsrsStability: mst.fsrs.stability,
-                          fsrsDifficulty: mst.fsrs.difficulty,
-                          fsrsReps: mst.fsrs.reps,
-                          fsrsLapses: mst.fsrs.lapses,
-                          fsrsScheduledDays: mst.fsrs.scheduledDays,
-                          fsrsLearningSteps: mst.fsrs.learningSteps,
-                          fsrsLastReviewAt: mst.fsrs.lastReviewAt,
-                        }
-                      : {},
-                  );
-                  const ratingItems: Array<{
-                    rating: FsrsRating;
-                    label: string;
-                    cls: string;
-                  }> = [
-                    {
-                      rating: 1,
-                      label: locale === "en" ? "Again" : "重来",
-                      cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100",
-                    },
-                    {
-                      rating: 2,
-                      label: locale === "en" ? "Hard" : "困难",
-                      cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100",
-                    },
-                    {
-                      rating: 3,
-                      label: locale === "en" ? "Good" : "良好",
-                      cls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100",
-                    },
-                    {
-                      rating: 4,
-                      label: locale === "en" ? "Easy" : "简单",
-                      cls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100",
-                    },
-                  ];
-                  return (
-                    <div className="border-t border-emerald-100 pt-2.5">
-                      <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
-                        {locale === "en"
-                          ? "FSRS Memory Rating (Schedules Next Review)"
-                          : "FSRS 记忆自评（自动调度下次复习间隔）"}
-                      </p>
-                      <div className="grid grid-cols-4 gap-1.5">
-                        {ratingItems.map((item) => (
-                          <button
-                            key={item.rating}
-                            type="button"
-                            disabled={isReviewing}
-                            onClick={() => onFsrsReview(mst.id, item.rating)}
-                            className={`flex flex-col items-center rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${item.cls}`}
-                          >
-                            <span>{item.label}</span>
-                            <span className="mt-0.5 text-[10px] font-normal opacity-80">
-                              {locale === "en"
-                                ? previews[item.rating].intervalLabelEn
-                                : previews[item.rating].intervalLabelZh}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
+        {/* Active-Recall Flip Area (always rendered so pure-photo / prompt-only mistakes can be self-rated) */}
+        <div className="mt-3">
+          {!isRevealed ? (
+            <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
+              <p className="text-xs font-medium text-amber-900/90">
+                {hasRecallContent
+                  ? labels.flipPromptHint
+                  : locale === "en"
+                    ? "Recall your solution from the prompt/photo, then flip to self-rate."
+                    : "先对照题干或照片回忆解法，再翻面完成自评调度。"}
+              </p>
+              <button
+                type="button"
+                onClick={() => onSetRevealed(mst.id, true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                {hasRecallContent
+                  ? labels.flipRevealBtn
+                  : locale === "en"
+                    ? "Flip to Self-Rate"
+                    : "翻面自评"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2 rounded-xl border border-emerald-100 bg-emerald-50/30 p-3.5 text-xs text-slate-700">
+              {hasRecallContent ? (
+                <>
+                  {mst.studentAnswer && (
+                    <div>
+                      <span className="font-semibold text-rose-700">
+                        {labels.mistakeStudentAnswerLabel}:{" "}
+                      </span>
+                      <RichContentRenderer content={mst.studentAnswer} compact />
                     </div>
-                  );
-                })()}
-                <div className="flex justify-end pt-1">
+                  )}
+                  {mst.correctAnswer && (
+                    <div>
+                      <span className="font-semibold text-emerald-700">
+                        {labels.mistakeCorrectAnswerLabel}:{" "}
+                      </span>
+                      <RichContentRenderer content={mst.correctAnswer} compact />
+                    </div>
+                  )}
+                  {mst.errorReason && (
+                    <ErrorReasonDisplay
+                      raw={mst.errorReason}
+                      locale={locale}
+                      label={labels.mistakeErrorReasonLabel}
+                    />
+                  )}
+                  {mst.notes && (
+                    <div>
+                      <span className="font-semibold text-slate-700">
+                        {labels.mistakeNotesLabel}:{" "}
+                      </span>
+                      <RichContentRenderer content={mst.notes} compact />
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/80 bg-amber-50/60 px-3 py-2.5 text-xs text-amber-900">
+                  <span>
+                    {locale === "en"
+                      ? "No written solution yet — self-check against the prompt/photo and rate your recall below."
+                      : "暂无文字解析，请对照题图或题干自行核对思路并点击下方评分。"}
+                  </span>
                   <button
                     type="button"
-                    onClick={() => onSetRevealed(mst.id, false)}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800"
+                    onClick={() => onEdit(mst)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    {labels.flipHideBtn}
+                    <Pencil className="h-3 w-3" />
+                    {locale === "en" ? "Add Solution" : "补充解析"}
                   </button>
                 </div>
+              )}
+              {/* FSRS 4-Rating Spaced Repetition Buttons */}
+              <div className="border-t border-emerald-100 pt-2.5">
+                <p className="mb-1.5 text-[11px] font-semibold text-slate-600">
+                  {locale === "en"
+                    ? "FSRS Memory Rating (Schedules Next Review)"
+                    : "FSRS 记忆自评（自动调度下次复习间隔）"}
+                </p>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {ratingItems.map((item) => (
+                    <button
+                      key={item.rating}
+                      type="button"
+                      disabled={isReviewing}
+                      onClick={() => onFsrsReview(mst.id, item.rating)}
+                      className={`flex flex-col items-center rounded-lg border px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-50 ${item.cls}`}
+                    >
+                      <span>{item.label}</span>
+                      <span className="mt-0.5 text-[10px] font-normal opacity-80">
+                        {locale === "en"
+                          ? previews[item.rating].intervalLabelEn
+                          : previews[item.rating].intervalLabelZh}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-            )}
-          </div>
-        )}
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => onSetRevealed(mst.id, false)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-slate-500 hover:bg-white hover:text-slate-800"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {labels.flipHideBtn}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3">
@@ -536,6 +709,444 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
   );
 });
 
+interface ImmersiveReviewCardProps {
+  mistake: MistakeNotebookItem;
+  locale: Locale;
+  currentIndex: number;
+  totalCount: number;
+  isRevealed: boolean;
+  isReviewing: boolean;
+  textbookLabel: string;
+  labels: MistakeFlipCardProps["labels"];
+  onReveal: () => void;
+  onRate: (rating: FsrsRating) => void;
+  onEdit: (mistake: MistakeNotebookItem) => void;
+  onExit: () => void;
+}
+
+const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
+  mistake: mst,
+  locale,
+  currentIndex,
+  totalCount,
+  isRevealed,
+  isReviewing,
+  textbookLabel,
+  labels,
+  onReveal,
+  onRate,
+  onEdit,
+  onExit,
+}: ImmersiveReviewCardProps) {
+  const hasRecallContent = Boolean(
+    mst.studentAnswer || mst.correctAnswer || mst.errorReason || mst.notes,
+  );
+  const progressPct = totalCount > 0 ? Math.min(100, Math.round((currentIndex / totalCount) * 100)) : 0;
+  const retentionPct = Math.round((mst.fsrs?.retrievability ?? 0) * 100);
+
+  const immersiveFsrs = mst.fsrs;
+  const previews = useMemo(
+    () =>
+      previewMistakeSchedule(
+        immersiveFsrs
+          ? {
+              dueAt: immersiveFsrs.dueAt,
+              fsrsState: immersiveFsrs.state,
+              fsrsStability: immersiveFsrs.stability,
+              fsrsDifficulty: immersiveFsrs.difficulty,
+              fsrsReps: immersiveFsrs.reps,
+              fsrsLapses: immersiveFsrs.lapses,
+              fsrsScheduledDays: immersiveFsrs.scheduledDays,
+              fsrsLearningSteps: immersiveFsrs.learningSteps,
+              fsrsLastReviewAt: immersiveFsrs.lastReviewAt,
+            }
+          : {},
+      ),
+    [immersiveFsrs],
+  );
+
+  const ratingButtons: Array<{
+    rating: FsrsRating;
+    keyHint: string;
+    label: string;
+    cls: string;
+  }> = [
+    {
+      rating: 1,
+      keyHint: "1",
+      label: locale === "en" ? "Again" : "重来",
+      cls: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 active:scale-[0.98]",
+    },
+    {
+      rating: 2,
+      keyHint: "2",
+      label: locale === "en" ? "Hard" : "困难",
+      cls: "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100 active:scale-[0.98]",
+    },
+    {
+      rating: 3,
+      keyHint: "3",
+      label: locale === "en" ? "Good" : "良好",
+      cls: "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 active:scale-[0.98]",
+    },
+    {
+      rating: 4,
+      keyHint: "4",
+      label: locale === "en" ? "Easy" : "简单",
+      cls: "border-sky-200 bg-sky-50 text-sky-800 hover:bg-sky-100 active:scale-[0.98]",
+    },
+  ];
+
+  return (
+    <section
+      className="print-hidden mx-auto max-w-3xl space-y-4"
+      aria-label={locale === "en" ? "Immersive FSRS Review Session" : "沉浸式单卡 FSRS 复习会话"}
+    >
+      {/* Top Progress Bar */}
+      <div className="rounded-2xl border border-indigo-200/80 bg-white p-4 shadow-2xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-600 px-3 py-1 text-xs font-bold text-white tabular-nums">
+              <Play className="h-3 w-3" />
+              {Math.min(currentIndex + 1, Math.max(1, totalCount))} / {Math.max(1, totalCount)}
+            </span>
+            <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 tabular-nums">
+              {locale === "en" ? "Retention" : "记忆保持率"}: {retentionPct}%
+            </span>
+            <span className="hidden items-center gap-1 text-[11px] text-slate-400 sm:inline-flex">
+              <Keyboard className="h-3.5 w-3.5" />
+              {locale === "en"
+                ? "Space: Flip · 1-4: Rate · Ctrl+Z: Undo · Esc: Exit"
+                : "Space 翻面 · 1-4 评分 · Ctrl+Z 撤回 · Esc 退出"}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50"
+          >
+            <X className="h-3.5 w-3.5" />
+            {locale === "en" ? "Exit Review" : "退出沉浸复习"}
+          </button>
+        </div>
+        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Centered Single Flashcard */}
+      <article className="rounded-2xl border-2 border-indigo-100 bg-white p-5 shadow-sm sm:p-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="rounded-md bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">
+              {localizeSubjectName(mst.subject, locale)}
+            </span>
+            <span className="rounded-md bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+              {mst.knowledgePoint}
+            </span>
+            {textbookLabel && (
+              <span className="rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-700">
+                {textbookLabel}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => onEdit(mst)}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            {locale === "en" ? "Edit" : "编辑"}
+          </button>
+        </div>
+
+        <div className="mt-4 text-base font-semibold leading-relaxed text-slate-900">
+          <RichContentRenderer content={mst.questionText} />
+        </div>
+
+        {mst.imageKey && (
+          <div className="mt-4 flex justify-center">
+            <img
+              src={buildStorageDownloadUrl(mst.imageKey, "inline")}
+              alt={mst.knowledgePoint}
+              className="max-h-72 rounded-xl border border-slate-200 bg-slate-50 object-contain"
+            />
+          </div>
+        )}
+
+        <div className="mt-6">
+          {!isRevealed ? (
+            <div className="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/40 px-5 py-6 text-center">
+              <p className="text-xs font-medium text-indigo-900/80">
+                {hasRecallContent
+                  ? labels.flipPromptHint
+                  : locale === "en"
+                    ? "Recall your solution from the question/photo, then flip to self-rate."
+                    : "先对照题干或照片回忆解法，完成后翻面进行自评。"}
+              </p>
+              <button
+                type="button"
+                onClick={onReveal}
+                className="inline-flex min-h-11 items-center gap-2 rounded-xl bg-indigo-600 px-6 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-indigo-700"
+              >
+                <Eye className="h-4 w-4" />
+                {hasRecallContent
+                  ? locale === "en"
+                    ? "Show Answer (Space)"
+                    : "翻面查看解析 (Space)"
+                  : locale === "en"
+                    ? "Flip to Self-Rate (Space)"
+                    : "翻面自评 (Space)"}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/35 p-4 text-sm text-slate-700">
+                {hasRecallContent ? (
+                  <>
+                    {mst.studentAnswer && (
+                      <div>
+                        <span className="font-semibold text-rose-700">
+                          {labels.mistakeStudentAnswerLabel}:{" "}
+                        </span>
+                        <RichContentRenderer content={mst.studentAnswer} compact />
+                      </div>
+                    )}
+                    {mst.correctAnswer && (
+                      <div>
+                        <span className="font-semibold text-emerald-700">
+                          {labels.mistakeCorrectAnswerLabel}:{" "}
+                        </span>
+                        <RichContentRenderer content={mst.correctAnswer} compact />
+                      </div>
+                    )}
+                    {mst.errorReason && (
+                      <ErrorReasonDisplay
+                        raw={mst.errorReason}
+                        locale={locale}
+                        label={labels.mistakeErrorReasonLabel}
+                      />
+                    )}
+                    {mst.notes && (
+                      <div>
+                        <span className="font-semibold text-slate-700">
+                          {labels.mistakeNotesLabel}:{" "}
+                        </span>
+                        <RichContentRenderer content={mst.notes} compact />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900">
+                    <span>
+                      {locale === "en"
+                        ? "No written solution yet — self-check against the prompt/photo and rate your recall below."
+                        : "暂无文字解析，请对照题图或题干自行核对思路，并在下方评分推进复习计划。"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onEdit(mst)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      {locale === "en" ? "Add Solution" : "补充解析"}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <p className="mb-2 text-center text-xs font-semibold text-slate-600">
+                  {locale === "en"
+                    ? "How well did you recall this? (Press 1–4)"
+                    : "回忆效果如何？（点击或按数字键 1–4 评分）"}
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {ratingButtons.map((btn) => (
+                    <button
+                      key={btn.rating}
+                      type="button"
+                      disabled={isReviewing}
+                      onClick={() => onRate(btn.rating)}
+                      className={`flex min-h-14 flex-col items-center justify-center rounded-xl border px-3 py-2.5 text-xs font-bold transition disabled:opacity-50 ${btn.cls}`}
+                    >
+                      <span className="flex items-center gap-1">
+                        <kbd className="rounded bg-white/70 px-1.5 py-0.5 text-[10px] font-bold opacity-80">
+                          {btn.keyHint}
+                        </kbd>
+                        <span>{btn.label}</span>
+                      </span>
+                      <span className="mt-1 text-[11px] font-medium opacity-80">
+                        {locale === "en"
+                          ? previews[btn.rating].intervalLabelEn
+                          : previews[btn.rating].intervalLabelZh}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </article>
+    </section>
+  );
+});
+
+function ReviewClearedCelebration({
+  locale,
+  stats,
+  canStartPractice,
+  onBackToAll,
+  onStartPractice,
+}: {
+  locale: Locale;
+  stats: MistakeReviewStats;
+  canStartPractice: boolean;
+  onBackToAll: () => void;
+  onStartPractice?: () => void;
+}) {
+  const maxDayCount = Math.max(1, ...stats.last7Days.map((d) => d.count));
+  const dist = stats.ratingDistributionToday;
+  return (
+    <section className="print-hidden mx-auto max-w-2xl rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/70 p-6 text-center shadow-xs">
+      <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
+        <Trophy className="h-7 w-7" />
+      </div>
+      <h3 className="mt-3 text-lg font-bold text-slate-900">
+        {locale === "en" ? "Today's FSRS Review Cleared!" : "今日复习已清零！"}
+      </h3>
+      <p className="mt-1 text-xs text-slate-600">
+        {locale === "en"
+          ? "You finished every due mistake card for today. Great consistency!"
+          : "太棒了！今日到期的所有错题都已完成记忆复习与间隔调度。"}
+      </p>
+
+      <div className="mt-5 grid grid-cols-3 gap-3">
+        <div className="rounded-xl border border-emerald-100 bg-white p-3">
+          <p className="text-[11px] font-medium text-slate-500">
+            {locale === "en" ? "Reviewed Today" : "今日已复习"}
+          </p>
+          <p className="mt-1 text-xl font-bold text-emerald-700 tabular-nums">
+            {stats.reviewedToday}
+          </p>
+        </div>
+        <div className="rounded-xl border border-amber-100 bg-white p-3">
+          <p className="text-[11px] font-medium text-slate-500">
+            {locale === "en" ? "Current Streak" : "连续复习天数"}
+          </p>
+          <p className="mt-1 flex items-center justify-center gap-1 text-xl font-bold text-amber-600 tabular-nums">
+            <Flame className="h-4 w-4" />
+            {stats.streakDays}
+          </p>
+        </div>
+        <div className="rounded-xl border border-indigo-100 bg-white p-3">
+          <p className="text-[11px] font-medium text-slate-500">
+            {locale === "en" ? "Avg Time / Card" : "平均单卡耗时"}
+          </p>
+          <p className="mt-1 text-xl font-bold text-indigo-700 tabular-nums">
+            {formatElapsedDuration(stats.avgElapsedMsToday, locale)}
+          </p>
+        </div>
+      </div>
+
+      {/* Rating Distribution */}
+      <div className="mt-4 flex flex-wrap items-center justify-center gap-2 text-xs">
+        <span className="rounded-full bg-rose-50 px-2.5 py-1 font-semibold text-rose-700 tabular-nums">
+          {locale === "en" ? "Again" : "重来"}: {dist.again}
+        </span>
+        <span className="rounded-full bg-amber-50 px-2.5 py-1 font-semibold text-amber-800 tabular-nums">
+          {locale === "en" ? "Hard" : "困难"}: {dist.hard}
+        </span>
+        <span className="rounded-full bg-emerald-50 px-2.5 py-1 font-semibold text-emerald-800 tabular-nums">
+          {locale === "en" ? "Good" : "良好"}: {dist.good}
+        </span>
+        <span className="rounded-full bg-sky-50 px-2.5 py-1 font-semibold text-sky-800 tabular-nums">
+          {locale === "en" ? "Easy" : "简单"}: {dist.easy}
+        </span>
+      </div>
+
+      {/* 7-Day Activity Mini Bar */}
+      {stats.last7Days.length > 0 && (
+        <div className="mt-4 rounded-xl border border-slate-100 bg-white/90 px-4 py-3">
+          <p className="mb-2 text-[11px] font-semibold text-slate-500">
+            {locale === "en" ? "Last 7 Days Review Activity" : "近 7 日复习频次"}
+          </p>
+          <div className="flex h-14 items-end justify-between gap-2">
+            {stats.last7Days.map((day) => {
+              const heightPct = day.count > 0 ? Math.max(18, Math.round((day.count / maxDayCount) * 100)) : 8;
+              return (
+                <div key={day.date} className="flex flex-1 flex-col items-center gap-1">
+                  <div className="flex h-10 w-full items-end justify-center">
+                    <div
+                      title={`${day.date}: ${day.count}`}
+                      className={`w-full max-w-7 rounded-t-md transition-all ${
+                        day.count > 0 ? "bg-emerald-500" : "bg-slate-200"
+                      }`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-slate-400 tabular-nums">
+                    {day.date.slice(5)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+        <button
+          type="button"
+          onClick={onBackToAll}
+          className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        >
+          {locale === "en" ? "Back to All Mistakes" : "返回全部错题"}
+        </button>
+        {canStartPractice && onStartPractice && (
+          <button
+            type="button"
+            onClick={onStartPractice}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            {locale === "en" ? "Try Variant Practice" : "发起举一反三练习"}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+interface UndoableReviewRecord {
+  mistakeId: string;
+  originalMistake: MistakeNotebookItem;
+  rating: FsrsRating;
+  reviewLogId: string;
+  previousSnapshot: MistakePreviousFsrsSnapshot;
+  fromImmersive: boolean;
+  reQueued: boolean;
+  elapsedMs: number;
+}
+
+const EMPTY_REVIEW_STATS: MistakeReviewStats = {
+  reviewedToday: 0,
+  ratingDistributionToday: { again: 0, hard: 0, good: 0, easy: 0 },
+  avgElapsedMsToday: 0,
+  streakDays: 0,
+  last7Days: [],
+};
+
+function isEditableFocusTarget(el: Element | null): boolean {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  const tag = el.tagName.toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
 export function MistakeNotebookPanel({
   assignments,
   aiSettings,
@@ -546,6 +1157,7 @@ export function MistakeNotebookPanel({
   const confirm = useConfirm();
   const [mistakes, setMistakes] = useState<MistakeNotebookItem[]>([]);
   const [dueSummary, setDueSummary] = useState<DueMistakesResponse | null>(null);
+  const [reviewStats, setReviewStats] = useState<MistakeReviewStats>(EMPTY_REVIEW_STATS);
   const [practiceSessions, setPracticeSessions] = useState<StudentPracticeSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<"all" | "due">("all");
@@ -554,6 +1166,23 @@ export function MistakeNotebookPanel({
   const [difficultyFilter, setDifficultyFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [reviewingId, setReviewingId] = useState<string | null>(null);
+
+  // Immersive FSRS single-card review queue state
+  const [immersiveMode, setImmersiveMode] = useState(false);
+  const [immersiveQueue, setImmersiveQueue] = useState<MistakeNotebookItem[]>([]);
+  const [immersiveTotal, setImmersiveTotal] = useState(0);
+  const [immersiveCompleted, setImmersiveCompleted] = useState(0);
+  const [immersiveRevealed, setImmersiveRevealed] = useState(false);
+  const [lastUndoableReview, setLastUndoableReview] = useState<UndoableReviewRecord | null>(null);
+  const [undoingReview, setUndoingReview] = useState(false);
+
+  // Per-card visibility-aware active viewing timer
+  const activeCardTimerRef = useRef<{
+    cardId: string | null;
+    startedAt: number | null;
+    accumulatedMs: number;
+  }>({ cardId: null, startedAt: null, accumulatedMs: 0 });
+  const gridRevealTimestampsRef = useRef<Record<string, number>>({});
 
   // Active-recall flip card state (hidden by default)
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
@@ -565,6 +1194,8 @@ export function MistakeNotebookPanel({
   const [imageKey, setImageKey] = useState<string | null>(null);
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null);
   const [recognizingPhoto, setRecognizingPhoto] = useState(false);
+  const [visionError, setVisionError] = useState<string | null>(null);
+  const [diagnosingCreate, setDiagnosingCreate] = useState(false);
   const [subject, setSubject] = useState("");
   const [knowledgePoint, setKnowledgePoint] = useState("");
   const [textbookId, setTextbookId] = useState<string | null>(null);
@@ -579,6 +1210,10 @@ export function MistakeNotebookPanel({
 
   // Edit mistake modal
   const [editingMistake, setEditingMistake] = useState<MistakeNotebookItem | null>(null);
+  const [editImagePreviewUrl, setEditImagePreviewUrl] = useState<string | null>(null);
+  const [editVisionError, setEditVisionError] = useState<string | null>(null);
+  const [recognizingEditPhoto, setRecognizingEditPhoto] = useState(false);
+  const [diagnosingEdit, setDiagnosingEdit] = useState(false);
   const [editForm, setEditForm] = useState({
     subject: "",
     knowledgePoint: "",
@@ -598,14 +1233,27 @@ export function MistakeNotebookPanel({
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [generatingForId, setGeneratingForId] = useState<string | null>(null);
   const [submittingPractice, setSubmittingPractice] = useState(false);
+  const [practiceFsrsFeedback, setPracticeFsrsFeedback] = useState<{
+    masteryStatus: MistakeMasteryStatus;
+    intervalLabel: string;
+    reps: number;
+  } | null>(null);
+  const [reflowingQuestionId, setReflowingQuestionId] = useState<string | null>(null);
+  const [reflowedQuestionIds, setReflowedQuestionIds] = useState<Record<string, boolean>>({});
   const [importingSubId, setImportingSubId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const dueItems = useMemo(
+    () => dueSummary?.items ?? dueSummary?.dueMistakes ?? [],
+    [dueSummary],
+  );
+  const dueCount = dueSummary?.dueCount ?? dueSummary?.totalDue ?? dueItems.length;
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [mRes, dRes, pRes] = await Promise.all([
+      const [mRes, dRes, pRes, statsRes] = await Promise.all([
         listStudentMistakes({
           masteryStatus: masteryFilter !== "all" ? masteryFilter : undefined,
           subject: subjectFilter !== "all" ? subjectFilter : undefined,
@@ -615,9 +1263,18 @@ export function MistakeNotebookPanel({
         }),
         listDueStudentMistakes().catch(() => null),
         listStudentPracticeSessions(),
+        getStudentMistakeReviewStats().catch(() => null),
       ]);
       setMistakes(mRes.mistakes);
-      if (dRes) setDueSummary(dRes);
+      if (dRes) {
+        setDueSummary(dRes);
+        if (dRes.stats) {
+          setReviewStats(dRes.stats);
+        }
+      }
+      if (statsRes) {
+        setReviewStats(statsRes);
+      }
       setPracticeSessions(pRes.sessions);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
@@ -631,11 +1288,144 @@ export function MistakeNotebookPanel({
     for (const m of mistakes) {
       if (m.subject) set.add(m.subject);
     }
-    for (const m of dueSummary?.items ?? []) {
+    for (const m of dueItems) {
       if (m.subject) set.add(m.subject);
     }
     return Array.from(set);
-  }, [dueSummary, mistakes]);
+  }, [dueItems, mistakes]);
+
+  // Active card elapsed timer (pauses on tab visibility hidden)
+  const currentImmersiveCard = immersiveMode ? immersiveQueue[0] ?? null : null;
+  const currentImmersiveCardId = currentImmersiveCard?.id ?? null;
+
+  useEffect(() => {
+    if (!currentImmersiveCardId) {
+      activeCardTimerRef.current = { cardId: null, startedAt: null, accumulatedMs: 0 };
+      return;
+    }
+    activeCardTimerRef.current = {
+      cardId: currentImmersiveCardId,
+      startedAt: document.hidden ? null : Date.now(),
+      accumulatedMs: 0,
+    };
+  }, [currentImmersiveCardId]);
+
+  useEffect(() => {
+    function handleVisibilityChange() {
+      const timer = activeCardTimerRef.current;
+      if (!timer.cardId) return;
+      if (document.hidden) {
+        if (timer.startedAt !== null) {
+          timer.accumulatedMs += Date.now() - timer.startedAt;
+          timer.startedAt = null;
+        }
+      } else if (timer.startedAt === null) {
+        timer.startedAt = Date.now();
+      }
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", handleVisibilityChange);
+  }, []);
+
+  function consumeCardElapsedMs(mistakeId: string, fromImmersive: boolean): number {
+    if (fromImmersive && activeCardTimerRef.current.cardId === mistakeId) {
+      const timer = activeCardTimerRef.current;
+      const running = timer.startedAt !== null ? Date.now() - timer.startedAt : 0;
+      return clampReviewElapsedMs(timer.accumulatedMs + running);
+    }
+    const revealedAt = gridRevealTimestampsRef.current[mistakeId];
+    if (revealedAt) {
+      delete gridRevealTimestampsRef.current[mistakeId];
+      return clampReviewElapsedMs(Date.now() - revealedAt);
+    }
+    return 1500;
+  }
+
+  function startImmersiveReview() {
+    const queueSource = dueItems.length > 0 ? dueItems : viewMode === "due" ? mistakes : [];
+    setViewMode("due");
+    setImmersiveQueue(queueSource);
+    setImmersiveTotal(queueSource.length);
+    setImmersiveCompleted(0);
+    setImmersiveRevealed(false);
+    setImmersiveMode(true);
+    setError(null);
+    setNotice(null);
+  }
+
+  async function runPhotoRecognition(
+    target: "create" | "edit",
+    dataUrl: string,
+    uploadedKey?: string | null,
+  ) {
+    if (target === "create") {
+      setRecognizingPhoto(true);
+      setVisionError(null);
+    } else {
+      setRecognizingEditPhoto(true);
+      setEditVisionError(null);
+    }
+    try {
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const rec = await recognizeMistakePhoto({
+        imageDataUrl: dataUrl,
+        imageKey: uploadedKey ?? undefined,
+        subject: (target === "create" ? subject : editForm.subject) || undefined,
+        locale,
+        ...providerCfg,
+      });
+      if (rec.recognized && rec.draft) {
+        if (target === "create") {
+          if (rec.draft.subject) setSubject(rec.draft.subject);
+          if (rec.draft.knowledgePoint) setKnowledgePoint(rec.draft.knowledgePoint);
+          if (rec.draft.questionText) setQuestionText(rec.draft.questionText);
+          if (rec.draft.studentAnswer) setStudentAnswer(rec.draft.studentAnswer);
+          if (rec.draft.correctAnswer) setCorrectAnswer(rec.draft.correctAnswer);
+          if (rec.draft.errorReason) setErrorReason(rec.draft.errorReason);
+          setNotice(
+            locale === "en"
+              ? "Photo recognized! Fields auto-filled — please review and save."
+              : "AI 已识别错题照片并自动填充字段，请核对后保存。",
+          );
+        } else {
+          setEditForm((prev) => ({
+            ...prev,
+            subject: rec.draft?.subject || prev.subject,
+            knowledgePoint: rec.draft?.knowledgePoint || prev.knowledgePoint,
+            questionText: rec.draft?.questionText || prev.questionText,
+            studentAnswer: rec.draft?.studentAnswer || prev.studentAnswer,
+            correctAnswer: rec.draft?.correctAnswer || prev.correctAnswer,
+            errorReason: rec.draft?.errorReason || prev.errorReason,
+          }));
+          setNotice(
+            locale === "en"
+              ? "Photo recognized and applied to the edit form."
+              : "已完成重新识题并填充至编辑表单。",
+          );
+        }
+      } else {
+        const msg = getVisionFailureMessage(rec.reason, locale);
+        if (target === "create") {
+          setVisionError(msg);
+        } else {
+          setEditVisionError(msg);
+        }
+      }
+    } catch (err) {
+      const msg = getLocalizedErrorMessage(err, t);
+      if (target === "create") {
+        setVisionError(msg);
+      } else {
+        setEditVisionError(msg);
+      }
+    } finally {
+      if (target === "create") {
+        setRecognizingPhoto(false);
+      } else {
+        setRecognizingEditPhoto(false);
+      }
+    }
+  }
 
   async function handlePhotoConfirmed(result: ProcessedPhotoResult) {
     setPhotoModalOpen(false);
@@ -649,10 +1439,12 @@ export function MistakeNotebookPanel({
       });
       if (photoModalTarget === "edit") {
         setEditForm((prev) => ({ ...prev, imageKey: uploaded.object.key }));
+        setEditImagePreviewUrl(result.dataUrl);
+        setEditVisionError(null);
         setNotice(
           locale === "en"
-            ? "Enhanced mistake photo attached."
-            : "已上传增强压缩后的错题照片。",
+            ? "Enhanced photo attached. Click Recognize Photo if you want to auto-fill fields."
+            : "已上传增强压缩后的错题照片，可按需点击「重新识别」自动填充题干与解析。",
         );
         return;
       }
@@ -660,72 +1452,332 @@ export function MistakeNotebookPanel({
       setImageKey(uploaded.object.key);
       setImagePreviewUrl(result.dataUrl);
       setShowCreateForm(true);
-
-      // Try Vision LLM auto-fill with graceful fallback
-      setRecognizingPhoto(true);
-      try {
-        const providerCfg = getActiveProviderRequestConfig(aiSettings);
-        const rec = await recognizeMistakePhoto({
-          imageDataUrl: result.dataUrl,
-          imageKey: uploaded.object.key,
-          subject: subject || undefined,
-          locale,
-          ...providerCfg,
-        });
-        if (rec.recognized && rec.draft) {
-          if (rec.draft.subject) setSubject(rec.draft.subject);
-          if (rec.draft.knowledgePoint) setKnowledgePoint(rec.draft.knowledgePoint);
-          if (rec.draft.questionText) setQuestionText(rec.draft.questionText);
-          if (rec.draft.studentAnswer) setStudentAnswer(rec.draft.studentAnswer);
-          if (rec.draft.correctAnswer) setCorrectAnswer(rec.draft.correctAnswer);
-          if (rec.draft.errorReason) setErrorReason(rec.draft.errorReason);
-          setNotice(
-            locale === "en"
-              ? "Photo recognized! Fields auto-filled — please review and save."
-              : "AI 已识别错题照片并自动填充字段，请核对后保存。",
-          );
-        } else {
-          setNotice(
-            locale === "en"
-              ? "Photo uploaded & enhanced. Vision auto-fill unavailable — please enter question details below."
-              : "错题照片已完成去阴影增强并上传（未配置多模态识别时请手动补充题干）。",
-          );
-        }
-      } finally {
-        setRecognizingPhoto(false);
-      }
+      await runPhotoRecognition("create", result.dataUrl, uploaded.object.key);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     }
   }
 
-  async function handleFsrsReview(mistakeId: string, rating: FsrsRating) {
-    setReviewingId(mistakeId);
+  async function handleAIDiagnoseErrorReason(target: "create" | "edit") {
+    const qText = (target === "create" ? questionText : editForm.questionText).trim();
+    if (!qText) return;
+    const subj = (target === "create" ? subject : editForm.subject).trim();
+    const sAns = (target === "create" ? studentAnswer : editForm.studentAnswer).trim();
+    const cAns = (target === "create" ? correctAnswer : editForm.correctAnswer).trim();
+
+    if (target === "create") setDiagnosingCreate(true);
+    else setDiagnosingEdit(true);
     setError(null);
-    setNotice(null);
     try {
-      const res = await reviewStudentMistake(mistakeId, { rating });
-      const dueMs = res.mistake.fsrs?.dueAt
-        ? Math.max(60000, new Date(res.mistake.fsrs.dueAt).getTime() - Date.now())
-        : 60000;
-      const intervalStr = formatIntervalLabel(Math.round(dueMs / 60000), locale);
+      const providerCfg = getActiveProviderRequestConfig(aiSettings);
+      const presetList = PRESET_ERROR_REASONS.map((p) => p.tag).join("、");
+      const prompt =
+        locale === "en"
+          ? `Diagnose this K12 mistake concisely. Pick the single most fitting tag from [${presetList}] and write one short sentence explaining the root cause and fix.\nSubject: ${subj || "General"}\nQuestion: ${qText}\nStudent Answer: ${sAns || "(blank)"}\nCorrect Answer: ${cAns || "(blank)"}\nReply format: [Tag] concise reason`
+          : `请简明诊断这道 K12 错题的错因：从【${presetList}】中选出最匹配的一个标签，并用一句话概括错误根因与避坑要点。\n学科：${subj || "综合"}\n题干：${qText}\n我的作答：${sAns || "（空）"}\n参考正解：${cAns || "（空）"}\n输出格式：[标签] 一句话错因分析`;
+      const res = await sendAIChat({
+        ...providerCfg,
+        role: "student",
+        locale,
+        messages: [{ role: "user", content: prompt }],
+      });
+      const reply = (res.reply ?? "").trim();
+      const matchedPreset = PRESET_ERROR_REASONS.find((p) => reply.includes(p.tag));
+      const cleaned = reply
+        .replace(/^【[^】]+】\s*/g, "")
+        .replace(/^\[[^\]]+\]\s*/g, "")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)[0] ?? "";
+      const suggested = serializeErrorReason(
+        matchedPreset ? [matchedPreset.tag] : ["思路卡壳"],
+        cleaned.slice(0, 120),
+      );
+      if (target === "create") {
+        setErrorReason(suggested);
+      } else {
+        setEditForm((prev) => ({ ...prev, errorReason: suggested }));
+      }
       setNotice(
         locale === "en"
-          ? `FSRS scheduled next review in ${intervalStr}.`
-          : `FSRS 记忆调度已更新：下次复习间隔 ${intervalStr}。`,
+          ? "AI error diagnosis applied."
+          : "已完成 AI 错因诊断并填入错因栏。",
       );
-      setRevealedIds((prev) => ({ ...prev, [mistakeId]: false }));
-      await loadData();
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      if (target === "create") setDiagnosingCreate(false);
+      else setDiagnosingEdit(false);
+    }
+  }
+
+  function applyStatsDelta(prev: MistakeReviewStats, rating: FsrsRating, delta: 1 | -1, elapsedMs: number): MistakeReviewStats {
+    const nextReviewed = Math.max(0, prev.reviewedToday + delta);
+    const nextDist = { ...prev.ratingDistributionToday };
+    if (rating === 1) nextDist.again = Math.max(0, nextDist.again + delta);
+    if (rating === 2) nextDist.hard = Math.max(0, nextDist.hard + delta);
+    if (rating === 3) nextDist.good = Math.max(0, nextDist.good + delta);
+    if (rating === 4) nextDist.easy = Math.max(0, nextDist.easy + delta);
+    const nextAvg =
+      delta === 1
+        ? nextReviewed === 1
+          ? elapsedMs
+          : Math.round((prev.avgElapsedMsToday * prev.reviewedToday + elapsedMs) / nextReviewed)
+        : nextReviewed === 0
+          ? 0
+          : prev.avgElapsedMsToday;
+    const nextStreak = delta === 1 ? Math.max(1, prev.streakDays) : prev.streakDays;
+    return {
+      ...prev,
+      reviewedToday: nextReviewed,
+      ratingDistributionToday: nextDist,
+      avgElapsedMsToday: nextAvg,
+      streakDays: nextStreak,
+    };
+  }
+
+  async function handleFsrsReview(
+    mistakeId: string,
+    rating: FsrsRating,
+    options?: { fromImmersive?: boolean },
+  ) {
+    const fromImmersive = Boolean(options?.fromImmersive);
+    const targetCard =
+      (fromImmersive ? immersiveQueue.find((m) => m.id === mistakeId) : null) ??
+      mistakes.find((m) => m.id === mistakeId) ??
+      dueItems.find((m) => m.id === mistakeId);
+    if (!targetCard) return;
+
+    const elapsedMs = consumeCardElapsedMs(mistakeId, fromImmersive);
+
+    // Save snapshots for rollback if API request fails
+    const prevMistakes = mistakes;
+    const prevDueSummary = dueSummary;
+    const prevStats = reviewStats;
+    const prevImmersiveQueue = immersiveQueue;
+    const prevImmersiveCompleted = immersiveCompleted;
+    const prevImmersiveRevealed = immersiveRevealed;
+
+    // Optimistic FSRS calculation
+    const optimisticOutcome = reviewMistakeCard(
+      targetCard.fsrs
+        ? {
+            dueAt: targetCard.fsrs.dueAt,
+            fsrsState: targetCard.fsrs.state,
+            fsrsStability: targetCard.fsrs.stability,
+            fsrsDifficulty: targetCard.fsrs.difficulty,
+            fsrsReps: targetCard.fsrs.reps,
+            fsrsLapses: targetCard.fsrs.lapses,
+            fsrsScheduledDays: targetCard.fsrs.scheduledDays,
+            fsrsLearningSteps: targetCard.fsrs.learningSteps,
+            fsrsLastReviewAt: targetCard.fsrs.lastReviewAt,
+          }
+        : {},
+      rating,
+    );
+
+    const optimisticCard: MistakeNotebookItem = {
+      ...targetCard,
+      dueAt: optimisticOutcome.fsrs.dueAt,
+      fsrs: optimisticOutcome.fsrs,
+      masteryStatus: optimisticOutcome.derivedMasteryStatus,
+      practiceCount: targetCard.practiceCount + 1,
+      lastPracticedAt: new Date().toISOString(),
+    };
+
+    const reQueued = fromImmersive && rating === 1;
+
+    setReviewingId(mistakeId);
+    setError(null);
+    setRevealedIds((prev) => ({ ...prev, [mistakeId]: false }));
+
+    // Local flicker-free optimistic updates
+    setMistakes((prev) =>
+      viewMode === "due" && !reQueued
+        ? prev.filter((m) => m.id !== mistakeId)
+        : prev.map((m) => (m.id === mistakeId ? optimisticCard : m)),
+    );
+    setDueSummary((prev) => {
+      if (!prev) return prev;
+      const curItems = prev.items ?? prev.dueMistakes ?? [];
+      const nextItems = curItems.filter((m) => m.id !== mistakeId);
+      return {
+        ...prev,
+        items: nextItems,
+        dueMistakes: nextItems,
+        dueCount: nextItems.length,
+        totalDue: nextItems.length,
+        reviewedToday: (prev.reviewedToday ?? 0) + 1,
+      };
+    });
+    setReviewStats((prev) => applyStatsDelta(prev, rating, 1, elapsedMs));
+
+    if (fromImmersive) {
+      setImmersiveRevealed(false);
+      setImmersiveQueue((prev) => {
+        const rest = prev.filter((m) => m.id !== mistakeId);
+        return reQueued ? [...rest, optimisticCard] : rest;
+      });
+      if (!reQueued) {
+        setImmersiveCompleted((c) => c + 1);
+      }
+    }
+
+    try {
+      const res = await reviewStudentMistake(mistakeId, { rating, elapsedMs });
+      const serverCard = res.mistake;
+      const dueMs = serverCard.fsrs?.dueAt
+        ? Math.max(60000, new Date(serverCard.fsrs.dueAt).getTime() - Date.now())
+        : 60000;
+      const intervalStr = formatIntervalLabel(Math.round(dueMs / 60000), locale);
+
+      setNotice(
+        reQueued
+          ? locale === "en"
+            ? `Rated Again (${intervalStr}) — re-queued at the end of this session.`
+            : `已评为「重来」（${intervalStr}），已排入本次队列末尾再次巩固。`
+          : locale === "en"
+            ? `FSRS scheduled next review in ${intervalStr}.`
+            : `FSRS 记忆调度已更新：下次复习间隔 ${intervalStr}。`,
+      );
+
+      // Reconcile server card state
+      setMistakes((prev) => prev.map((m) => (m.id === mistakeId ? serverCard : m)));
+      if (reQueued) {
+        setImmersiveQueue((prev) => prev.map((m) => (m.id === mistakeId ? serverCard : m)));
+      }
+
+      if (res.reviewLog?.id && res.previousSnapshot) {
+        setLastUndoableReview({
+          mistakeId,
+          originalMistake: targetCard,
+          rating,
+          reviewLogId: res.reviewLog.id,
+          previousSnapshot: res.previousSnapshot,
+          fromImmersive,
+          reQueued,
+          elapsedMs,
+        });
+      }
+
       void onRefresh?.();
     } catch (err) {
+      // Rollback optimistic changes on error
+      setMistakes(prevMistakes);
+      setDueSummary(prevDueSummary);
+      setReviewStats(prevStats);
+      setImmersiveQueue(prevImmersiveQueue);
+      setImmersiveCompleted(prevImmersiveCompleted);
+      setImmersiveRevealed(prevImmersiveRevealed);
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       setReviewingId(null);
     }
   }
 
+  const handleUndoLastReview = useCallback(async () => {
+    if (!lastUndoableReview || undoingReview) return;
+    setUndoingReview(true);
+    setError(null);
+    const rec = lastUndoableReview;
+    try {
+      const res = await undoStudentMistakeReview(rec.mistakeId, {
+        reviewLogId: rec.reviewLogId,
+        previousSnapshot: rec.previousSnapshot,
+      });
+      const restored = res.mistake ?? rec.originalMistake;
+
+      setMistakes((prev) => {
+        const exists = prev.some((m) => m.id === restored.id);
+        if (exists) {
+          return prev.map((m) => (m.id === restored.id ? restored : m));
+        }
+        return [restored, ...prev];
+      });
+      setDueSummary((prev) => {
+        if (!prev) return prev;
+        const curItems = (prev.items ?? prev.dueMistakes ?? []).filter((m) => m.id !== restored.id);
+        const nextItems = [restored, ...curItems];
+        return {
+          ...prev,
+          items: nextItems,
+          dueMistakes: nextItems,
+          dueCount: nextItems.length,
+          totalDue: nextItems.length,
+          reviewedToday: Math.max(0, (prev.reviewedToday ?? 1) - 1),
+        };
+      });
+      setReviewStats((prev) => applyStatsDelta(prev, rec.rating, -1, rec.elapsedMs));
+      if (immersiveMode || rec.fromImmersive) {
+        setImmersiveQueue((prev) => [restored, ...prev.filter((m) => m.id !== restored.id)]);
+        setImmersiveRevealed(false);
+        if (!rec.reQueued) {
+          setImmersiveCompleted((c) => Math.max(0, c - 1));
+        }
+      }
+      setRevealedIds((prev) => ({ ...prev, [restored.id]: false }));
+      setLastUndoableReview(null);
+      setNotice(
+        locale === "en"
+          ? "Last FSRS rating undone — card restored to queue."
+          : "已撤回上一步 FSRS 评分，该错题已放回待复习队列首位。",
+      );
+      void onRefresh?.();
+    } catch (err) {
+      setError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setUndoingReview(false);
+    }
+  }, [immersiveMode, lastUndoableReview, locale, onRefresh, t, undoingReview]);
+
+  // Keyboard shortcuts for immersive single-card review mode (with input focus protection)
+  useEffect(() => {
+    if (!immersiveMode || editingMistake || photoModalOpen) return;
+    function handleKeyDown(e: KeyboardEvent) {
+      if (isEditableFocusTarget(document.activeElement)) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setImmersiveMode(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (lastUndoableReview && !undoingReview) {
+          e.preventDefault();
+          void handleUndoLastReview();
+        }
+        return;
+      }
+      const card = immersiveQueue[0];
+      if (!card || reviewingId === card.id) return;
+      if (!immersiveRevealed && (e.code === "Space" || e.key === "Enter")) {
+        e.preventDefault();
+        setImmersiveRevealed(true);
+        return;
+      }
+      if (immersiveRevealed && (e.key === "1" || e.key === "2" || e.key === "3" || e.key === "4")) {
+        e.preventDefault();
+        const rating = Number(e.key) as FsrsRating;
+        void mistakeHandlersRef.current.handleFsrsReview(card.id, rating, { fromImmersive: true });
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    editingMistake,
+    handleUndoLastReview,
+    immersiveMode,
+    immersiveQueue,
+    immersiveRevealed,
+    lastUndoableReview,
+    photoModalOpen,
+    reviewingId,
+    undoingReview,
+  ]);
+
   function openEditModal(mst: MistakeNotebookItem) {
     setEditingMistake(mst);
+    setEditImagePreviewUrl(null);
+    setEditVisionError(null);
     setEditForm({
       subject: mst.subject,
       knowledgePoint: mst.knowledgePoint,
@@ -827,6 +1879,7 @@ export function MistakeNotebookPanel({
       setNotes("");
       setImageKey(null);
       setImagePreviewUrl(null);
+      setVisionError(null);
       setShowCreateForm(false);
       await loadData();
       void onRefresh?.();
@@ -895,10 +1948,14 @@ export function MistakeNotebookPanel({
         ...providerCfg,
         locale,
         questionCount: 3,
+        textbookId: mistake.textbookId ?? undefined,
+        chapterId: mistake.chapterId ?? undefined,
       });
       setActivePractice(res.session);
       setPracticeAnswers({});
       setRevealedHints({});
+      setPracticeFsrsFeedback(null);
+      setReflowedQuestionIds({});
       await loadData();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
@@ -922,7 +1979,24 @@ export function MistakeNotebookPanel({
         locale,
       });
       restorePracticeSession(res.session);
-      await loadData();
+      if (res.updatedMistake) {
+        const updated = res.updatedMistake;
+        const dueMs = updated.fsrs?.dueAt
+          ? Math.max(60000, new Date(updated.fsrs.dueAt).getTime() - Date.now())
+          : 60000;
+        const intervalLabel = formatIntervalLabel(Math.round(dueMs / 60000), locale);
+        setPracticeFsrsFeedback({
+          masteryStatus: updated.masteryStatus,
+          intervalLabel,
+          reps: updated.fsrs?.reps ?? updated.practiceCount,
+        });
+        setMistakes((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+        setNotice(
+          locale === "en"
+            ? `Practice graded! Linked mistake FSRS updated (next review in ${intervalLabel}).`
+            : `变式练习已批改！关联错题 FSRS 调度已更新（下次复习间隔 ${intervalLabel}）。`,
+        );
+      }
       void onRefresh?.();
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
@@ -930,6 +2004,44 @@ export function MistakeNotebookPanel({
       setSubmittingPractice(false);
     }
   }
+
+  const handleReflowVariantToMistakes = useCallback(
+    async (question: PracticeQuestion, result: PracticeAnswerResult) => {
+      if (!activePractice || reflowingQuestionId || reflowedQuestionIds[question.id]) return;
+      setReflowingQuestionId(question.id);
+      setError(null);
+      try {
+        const res = await createStudentMistake({
+          subject: activePractice.subject,
+          knowledgePoint: activePractice.knowledgePoint,
+          textbookId: activePractice.textbookId ?? null,
+          chapterId: activePractice.chapterId ?? null,
+          questionText: question.prompt,
+          studentAnswer: result.studentAnswer,
+          correctAnswer: question.referenceAnswer,
+          errorReason: serializeErrorReason(
+            ["思路卡壳"],
+            locale === "en" ? "Missed during variant practice" : "举一反三变式练习答错",
+          ),
+          difficulty: "medium",
+          notes: question.explanation,
+        });
+        setReflowedQuestionIds((prev) => ({ ...prev, [question.id]: true }));
+        setMistakes((prev) => [res.mistake, ...prev]);
+        setNotice(
+          locale === "en"
+            ? "Variant question added to your Mistake Notebook."
+            : "该变式错题已一键收入错题本并加入 FSRS 复习队列。",
+        );
+        void onRefresh?.();
+      } catch (err) {
+        setError(getLocalizedErrorMessage(err, t));
+      } finally {
+        setReflowingQuestionId(null);
+      }
+    },
+    [activePractice, locale, onRefresh, reflowedQuestionIds, reflowingQuestionId, t],
+  );
 
   const gradedAssignments = assignments.filter(
     (a) => a.submissionStatus === "graded" && a.submissionId,
@@ -967,6 +2079,9 @@ export function MistakeNotebookPanel({
   }, []);
 
   const handleSetMistakeRevealed = useCallback((id: string, revealed: boolean) => {
+    if (revealed) {
+      gridRevealTimestampsRef.current[id] = Date.now();
+    }
     setRevealedIds((prev) => ({ ...prev, [id]: revealed }));
   }, []);
 
@@ -1076,14 +2191,45 @@ export function MistakeNotebookPanel({
           </div>
         </div>
 
-        {/* FSRS Due Review Queue Tab + Multi-Dimensional Filters */}
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 print-hidden">
+        {/* Compact FSRS Review Stats Bar */}
+        <div className="mt-3.5 flex flex-wrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/80 px-3 py-2 text-xs print-hidden">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 tabular-nums">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            {locale === "en"
+              ? `Reviewed today: ${reviewStats.reviewedToday}`
+              : `今日已复习 ${reviewStats.reviewedToday} 题`}
+          </span>
+          <span className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1 font-semibold text-amber-700 tabular-nums">
+            <Flame className="h-3.5 w-3.5" />
+            {locale === "en"
+              ? `Streak: ${reviewStats.streakDays}d`
+              : `连续复习 ${reviewStats.streakDays} 天`}
+          </span>
+          {reviewStats.avgElapsedMsToday > 0 && (
+            <>
+              <span className="text-slate-300">·</span>
+              <span className="inline-flex items-center gap-1 text-slate-600 tabular-nums">
+                <Clock className="h-3.5 w-3.5 text-slate-400" />
+                {locale === "en"
+                  ? `Avg: ${formatElapsedDuration(reviewStats.avgElapsedMsToday, locale)}`
+                  : `平均耗时 ${formatElapsedDuration(reviewStats.avgElapsedMsToday, locale)}`}
+              </span>
+            </>
+          )}
+        </div>
+
+        {/* FSRS Due Review Queue Tab + Immersive Review CTA + Multi-Dimensional Filters */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5 print-hidden">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setViewMode("all")}
+              onClick={() => {
+                setImmersiveMode(false);
+                setViewMode("all");
+              }}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                viewMode === "all"
+                viewMode === "all" && !immersiveMode
                   ? "bg-slate-900 text-white"
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200"
               }`}
@@ -1092,9 +2238,12 @@ export function MistakeNotebookPanel({
             </button>
             <button
               type="button"
-              onClick={() => setViewMode("due")}
+              onClick={() => {
+                setImmersiveMode(false);
+                setViewMode("due");
+              }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                viewMode === "due"
+                viewMode === "due" && !immersiveMode
                   ? "bg-indigo-600 text-white"
                   : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
               }`}
@@ -1102,8 +2251,33 @@ export function MistakeNotebookPanel({
               <Clock className="h-3.5 w-3.5" />
               {locale === "en" ? "Today's FSRS Due" : "今日到期复习 (FSRS)"}
               <span className="rounded-full bg-white/25 px-1.5 py-0.5 text-[10px] font-bold">
-                {dueSummary?.dueCount ?? 0}
+                {dueCount}
               </span>
+            </button>
+            <button
+              type="button"
+              disabled={dueCount === 0 && !immersiveMode}
+              onClick={() => {
+                if (immersiveMode) {
+                  setImmersiveMode(false);
+                } else {
+                  startImmersiveReview();
+                }
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold shadow-2xs transition disabled:cursor-not-allowed disabled:opacity-50 ${
+                immersiveMode
+                  ? "bg-amber-600 text-white hover:bg-amber-700"
+                  : "bg-indigo-600 text-white hover:bg-indigo-700"
+              }`}
+            >
+              <Play className="h-3.5 w-3.5" />
+              {immersiveMode
+                ? locale === "en"
+                  ? "Exit Immersive"
+                  : "退出沉浸复习"
+                : locale === "en"
+                  ? "Start Immersive Review"
+                  : "开始沉浸复习"}
             </button>
           </div>
 
@@ -1223,13 +2397,13 @@ export function MistakeNotebookPanel({
           >
             <div className="sm:col-span-2">
               {(imagePreviewUrl || imageKey) && (
-                <div className="mb-2 flex items-center gap-3 rounded-xl border border-indigo-200 bg-white p-2.5">
+                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white p-2.5">
                   <img
                     src={imagePreviewUrl || buildStorageDownloadUrl(imageKey!, "inline")}
                     alt="mistake preview"
-                    className="h-16 w-24 rounded-lg object-cover border border-slate-200"
+                    className="h-16 w-24 rounded-lg border border-slate-200 object-cover"
                   />
-                  <div className="flex-1 text-xs">
+                  <div className="min-w-0 flex-1 text-xs">
                     <p className="font-semibold text-slate-800">
                       {recognizingPhoto
                         ? locale === "en"
@@ -1239,16 +2413,37 @@ export function MistakeNotebookPanel({
                           ? "Enhanced mistake photo attached"
                           : "已附加去阴影增强错题照片"}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setImageKey(null);
-                        setImagePreviewUrl(null);
-                      }}
-                      className="mt-1 text-[11px] font-medium text-rose-600 hover:underline"
-                    >
-                      {locale === "en" ? "Remove photo" : "移除照片"}
-                    </button>
+                    {visionError && (
+                      <p className="mt-1 text-[11px] font-medium text-amber-700">{visionError}</p>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2.5">
+                      {imagePreviewUrl && (
+                        <button
+                          type="button"
+                          disabled={recognizingPhoto}
+                          onClick={() => void runPhotoRecognition("create", imagePreviewUrl, imageKey)}
+                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                          {recognizingPhoto ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="h-3 w-3" />
+                          )}
+                          {locale === "en" ? "Retry Recognition" : "重新识别"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImageKey(null);
+                          setImagePreviewUrl(null);
+                          setVisionError(null);
+                        }}
+                        className="text-[11px] font-medium text-rose-600 hover:underline"
+                      >
+                        {locale === "en" ? "Remove photo" : "移除照片"}
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1332,15 +2527,28 @@ export function MistakeNotebookPanel({
                 className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-slate-700">
                 {t.student.mistakeErrorReasonLabel}
               </label>
+              <ErrorReasonChipPicker
+                value={errorReason}
+                locale={locale}
+                diagnosing={diagnosingCreate}
+                canDiagnose={Boolean(questionText.trim())}
+                onChange={setErrorReason}
+                onDiagnose={() => void handleAIDiagnoseErrorReason("create")}
+              />
               <input
                 type="text"
                 value={errorReason}
                 onChange={(e) => setErrorReason(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                placeholder={
+                  locale === "en"
+                    ? "Select preset tags above or enter custom error reason..."
+                    : "可点选上方高频错因标签，或直接补充具体错因..."
+                }
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div>
@@ -1399,6 +2607,33 @@ export function MistakeNotebookPanel({
             )}
           </div>
 
+          {activePractice.status === "completed" && practiceFsrsFeedback && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+              <div className="flex flex-wrap items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 text-indigo-600" />
+                <span className="font-semibold">
+                  {locale === "en"
+                    ? "Linked mistake FSRS updated!"
+                    : "关联错题掌握度与 FSRS 调度已同步更新："}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${masteryStyle[practiceFsrsFeedback.masteryStatus]}`}
+                >
+                  {practiceFsrsFeedback.masteryStatus === "mastered"
+                    ? t.student.masteryMastered
+                    : practiceFsrsFeedback.masteryStatus === "reviewing"
+                      ? t.student.masteryReviewing
+                      : t.student.masteryUnmastered}
+                </span>
+              </div>
+              <span className="font-semibold text-indigo-700 tabular-nums">
+                {locale === "en"
+                  ? `Next review: ${practiceFsrsFeedback.intervalLabel}`
+                  : `下次复习间隔：${practiceFsrsFeedback.intervalLabel}`}
+              </span>
+            </div>
+          )}
+
           <div className="mt-4 space-y-4">
             {activePractice.questions.map((q, idx) => {
               const result = activePractice.answers.find((a) => a.questionId === q.id);
@@ -1409,10 +2644,13 @@ export function MistakeNotebookPanel({
                   key={q.id}
                   question={q}
                   index={idx}
+                  locale={locale}
                   isCompleted={activePractice.status === "completed"}
                   currentAnswer={currentAnswer}
                   showHint={showHint}
                   result={result}
+                  isReflowing={reflowingQuestionId === q.id}
+                  isReflowed={Boolean(reflowedQuestionIds[q.id])}
                   pointsUnit={t.teacher.asgPointsUnit}
                   quizAnswerPlaceholder={t.student.quizAnswerPlaceholder}
                   practiceHideHintBtn={t.student.practiceHideHintBtn}
@@ -1423,6 +2661,7 @@ export function MistakeNotebookPanel({
                   practiceExplanationLabel={t.student.practiceExplanationLabel}
                   onChangeAnswer={handlePracticeAnswerChange}
                   onToggleHint={handleTogglePracticeHint}
+                  onReflowToMistakes={handleReflowVariantToMistakes}
                 />
               );
             })}
@@ -1443,11 +2682,64 @@ export function MistakeNotebookPanel({
         </section>
       )}
 
-      {/* Mistake Active-Recall Flip Cards */}
-      {loading ? (
+      {/* Mistake Active-Recall Flip Cards or Immersive Single-Card Review */}
+      {immersiveMode ? (
+        currentImmersiveCard ? (
+          <ImmersiveReviewCard
+            mistake={currentImmersiveCard}
+            locale={locale}
+            currentIndex={immersiveCompleted}
+            totalCount={Math.max(immersiveTotal, immersiveCompleted + immersiveQueue.length)}
+            isRevealed={immersiveRevealed}
+            isReviewing={reviewingId === currentImmersiveCard.id}
+            textbookLabel={[
+              currentImmersiveCard.textbookTitle
+                ? pick(currentImmersiveCard.textbookTitle, currentImmersiveCard.textbookTitleEn)
+                : null,
+              currentImmersiveCard.chapterTitle
+                ? pick(currentImmersiveCard.chapterTitle, currentImmersiveCard.chapterTitleEn)
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+            labels={mistakeCardLabels}
+            onReveal={() => setImmersiveRevealed(true)}
+            onRate={(rating) =>
+              void handleFsrsReview(currentImmersiveCard.id, rating, { fromImmersive: true })
+            }
+            onEdit={openEditModal}
+            onExit={() => setImmersiveMode(false)}
+          />
+        ) : (
+          <ReviewClearedCelebration
+            locale={locale}
+            stats={reviewStats}
+            canStartPractice={mistakes.length > 0}
+            onBackToAll={() => {
+              setImmersiveMode(false);
+              setViewMode("all");
+            }}
+            onStartPractice={
+              mistakes[0]
+                ? () => {
+                    setImmersiveMode(false);
+                    void handleGeneratePractice(mistakes[0]);
+                  }
+                : undefined
+            }
+          />
+        )
+      ) : loading ? (
         <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6">
           <CardListSkeleton count={4} />
         </div>
+      ) : viewMode === "due" && mistakes.length === 0 && reviewStats.reviewedToday > 0 ? (
+        <ReviewClearedCelebration
+          locale={locale}
+          stats={reviewStats}
+          canStartPractice={false}
+          onBackToAll={() => setViewMode("all")}
+        />
       ) : mistakes.length === 0 ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
           {t.student.mistakesEmpty}
@@ -1576,6 +2868,50 @@ export function MistakeNotebookPanel({
               </button>
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {(editImagePreviewUrl || editForm.imageKey) && (
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5">
+                  <img
+                    src={
+                      editImagePreviewUrl || buildStorageDownloadUrl(editForm.imageKey!, "inline")
+                    }
+                    alt="edit mistake preview"
+                    className="h-14 w-20 rounded-lg border border-slate-200 bg-white object-cover"
+                  />
+                  <div className="min-w-0 flex-1 text-xs">
+                    <p className="font-semibold text-slate-800">
+                      {recognizingEditPhoto
+                        ? locale === "en"
+                          ? "Recognizing replaced photo..."
+                          : "正在识别照片内容..."
+                        : locale === "en"
+                          ? "Attached mistake photo"
+                          : "已关联错题照片"}
+                    </p>
+                    {editVisionError && (
+                      <p className="mt-1 text-[11px] font-medium text-amber-700">
+                        {editVisionError}
+                      </p>
+                    )}
+                    {editImagePreviewUrl && (
+                      <button
+                        type="button"
+                        disabled={recognizingEditPhoto}
+                        onClick={() =>
+                          void runPhotoRecognition("edit", editImagePreviewUrl, editForm.imageKey)
+                        }
+                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                      >
+                        {recognizingEditPhoto ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" />
+                        )}
+                        {locale === "en" ? "Recognize Photo" : "重新识别并填充"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700">
                   {t.student.mistakeSubjectLabel}
@@ -1634,15 +2970,23 @@ export function MistakeNotebookPanel({
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700">
                   {t.student.mistakeErrorReasonLabel}
                 </label>
+                <ErrorReasonChipPicker
+                  value={editForm.errorReason}
+                  locale={locale}
+                  diagnosing={diagnosingEdit}
+                  canDiagnose={Boolean(editForm.questionText.trim())}
+                  onChange={(nextVal) => setEditForm((p) => ({ ...p, errorReason: nextVal }))}
+                  onDiagnose={() => void handleAIDiagnoseErrorReason("edit")}
+                />
                 <input
                   type="text"
                   value={editForm.errorReason}
                   onChange={(e) => setEditForm((p) => ({ ...p, errorReason: e.target.value }))}
-                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
                 />
               </div>
               <div>
@@ -1709,6 +3053,44 @@ export function MistakeNotebookPanel({
               </div>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Floating Single-Step FSRS Undo Snackbar */}
+      {lastUndoableReview && (
+        <div
+          className="print-hidden fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs text-white shadow-xl backdrop-blur-xs"
+          role="status"
+          aria-live="polite"
+        >
+          <span>
+            {locale === "en"
+              ? "Review recorded."
+              : "已记录本次 FSRS 评分。"}
+          </span>
+          <button
+            type="button"
+            disabled={undoingReview}
+            onClick={() => void handleUndoLastReview()}
+            className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+            {undoingReview
+              ? locale === "en"
+                ? "Undoing..."
+                : "撤回中..."
+              : locale === "en"
+                ? "Undo (Ctrl+Z)"
+                : "撤回 (Ctrl+Z)"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setLastUndoableReview(null)}
+            aria-label={locale === "en" ? "Dismiss" : "关闭"}
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 

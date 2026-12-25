@@ -26,9 +26,11 @@ func (h *MistakeHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	api.GET("/student/mistakes", studentOnly, h.listMistakes)
 	api.GET("/student/mistakes/due", studentOnly, h.getDueMistakes)
+	api.GET("/student/mistakes/review-stats", studentOnly, h.getReviewStats)
 	api.POST("/student/mistakes", studentOnly, h.createMistake)
 	api.POST("/student/mistakes/import-from-submission", studentOnly, h.importFromSubmission)
 	api.POST("/student/mistakes/:id/review", studentOnly, h.reviewMistake)
+	api.POST("/student/mistakes/:id/review/undo", studentOnly, h.undoReviewMistake)
 	api.PUT("/student/mistakes/:id", studentOnly, h.updateMistake)
 	api.DELETE("/student/mistakes/:id", studentOnly, h.deleteMistake)
 
@@ -62,6 +64,16 @@ func (h *MistakeHandler) getDueMistakes(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, res)
+}
+
+func (h *MistakeHandler) getReviewStats(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	stats, err := h.svc.GetReviewStats(c.Request.Context(), user)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	c.JSON(http.StatusOK, stats)
 }
 
 func (h *MistakeHandler) createMistake(c *gin.Context) {
@@ -106,6 +118,21 @@ func (h *MistakeHandler) reviewMistake(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.ReviewMistake(c.Request.Context(), user, c.Param("id"), in.Rating, in.ElapsedMs, in.Source)
+	if err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
+func (h *MistakeHandler) undoReviewMistake(c *gin.Context) {
+	user, _ := auth.CurrentUser(c)
+	var in service.UndoReviewInput
+	if err := apierror.BindJSON(c, &in, false); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	res, err := h.svc.UndoReviewMistake(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return

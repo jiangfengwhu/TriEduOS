@@ -371,15 +371,15 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	var p PracticeSessionRow
 	err = r.pool.QueryRow(ctx,
-		`SELECT id, school_id, student_user_id, mistake_id, subject, knowledge_point, title,
-		        questions_json, answers_json, score, max_score, status, ai_provider, ai_model,
-		        created_at, completed_at
+		`SELECT id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		        subject, knowledge_point, title, questions_json, answers_json,
+		        score, max_score, status, ai_provider, ai_model, created_at, completed_at
 		 FROM student_practice_sessions WHERE id = $1 LIMIT 1`,
 		id,
 	).Scan(
-		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.Subject, &p.KnowledgePoint, &p.Title,
-		&p.QuestionsJSON, &p.AnswersJSON, &p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel,
-		&p.CreatedAt, &p.CompletedAt,
+		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TextbookID, &p.ChapterID,
+		&p.Subject, &p.KnowledgePoint, &p.Title, &p.QuestionsJSON, &p.AnswersJSON,
+		&p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel, &p.CreatedAt, &p.CompletedAt,
 	)
 	if err != nil {
 		return nil, err

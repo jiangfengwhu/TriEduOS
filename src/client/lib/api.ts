@@ -64,6 +64,9 @@ import type {
   LinkedChildSummary,
   Locale,
   MistakeNotebookItem,
+  MistakeReviewStats,
+  ReviewMistakeResponse,
+  UndoReviewMistakeRequest,
   NotificationItem,
   NotificationListResponse,
   NotificationPreferences,
@@ -384,6 +387,13 @@ export function changePasswordApi(payload: {
 
 export function fetchAIProviders(): Promise<AIProvidersResponse> {
   return requestJson<AIProvidersResponse>("/ai/providers");
+}
+
+export function sendAIChat(payload: AIChatRequest): Promise<AIChatResponse> {
+  return requestJson<AIChatResponse>("/ai/chat", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
 }
 
 export function streamAIChat(
@@ -1035,12 +1045,31 @@ export function listDueStudentMistakes(
   return requestJson<DueMistakesResponse>("/student/mistakes/due", { signal });
 }
 
+export function getStudentMistakeReviewStats(
+  signal?: AbortSignal,
+): Promise<MistakeReviewStats> {
+  return requestJson<MistakeReviewStats>("/student/mistakes/review-stats", { signal });
+}
+
 export function reviewStudentMistake(
   id: string,
   payload: { rating: FsrsRating; elapsedMs?: number },
-): Promise<{ mistake: MistakeNotebookItem }> {
-  return requestJson<{ mistake: MistakeNotebookItem }>(
+): Promise<ReviewMistakeResponse> {
+  return requestJson<ReviewMistakeResponse>(
     `/student/mistakes/${encodeURIComponent(id)}/review`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function undoStudentMistakeReview(
+  id: string,
+  payload: UndoReviewMistakeRequest,
+): Promise<{ undone: boolean; mistake: MistakeNotebookItem }> {
+  return requestJson<{ undone: boolean; mistake: MistakeNotebookItem }>(
+    `/student/mistakes/${encodeURIComponent(id)}/review/undo`,
     {
       method: "POST",
       body: JSON.stringify(payload),

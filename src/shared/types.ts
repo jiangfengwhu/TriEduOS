@@ -1084,10 +1084,72 @@ export interface ReviewMistakeRequest {
   elapsedMs?: number;
 }
 
+export interface MistakePreviousFsrsSnapshot {
+  dueAt: string | null;
+  state: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  scheduledDays: number;
+  learningSteps: number;
+  lastReviewAt: string | null;
+  masteryStatus: MistakeMasteryStatus;
+  practiceCount: number;
+  lastPracticedAt: string | null;
+}
+
+export interface MistakeReviewLogSummary {
+  id: string;
+  mistakeId: string;
+  rating: FsrsRating;
+  stateBefore: number;
+  stateAfter: number;
+  scheduledDays: number;
+  dueAfter: string;
+  elapsedMs?: number | null;
+  reviewedAt: string;
+}
+
+export interface ReviewMistakeResponse {
+  mistake: MistakeNotebookItem;
+  reviewLog?: MistakeReviewLogSummary;
+  previousSnapshot?: MistakePreviousFsrsSnapshot;
+}
+
+export interface UndoReviewMistakeRequest {
+  reviewLogId: string;
+  previousSnapshot: MistakePreviousFsrsSnapshot;
+}
+
+export interface MistakeRatingDistribution {
+  again: number;
+  hard: number;
+  good: number;
+  easy: number;
+}
+
+export interface MistakeReviewDayCount {
+  date: string;
+  count: number;
+}
+
+export interface MistakeReviewStats {
+  reviewedToday: number;
+  ratingDistributionToday: MistakeRatingDistribution;
+  avgElapsedMsToday: number;
+  streakDays: number;
+  last7Days: MistakeReviewDayCount[];
+}
+
 export interface DueMistakesResponse {
   items: MistakeNotebookItem[];
   dueCount: number;
   totalCount: number;
+  dueMistakes?: MistakeNotebookItem[];
+  totalDue?: number;
+  reviewedToday?: number;
+  stats?: MistakeReviewStats;
 }
 
 export interface RecognizeMistakePhotoRequest extends AIRequestProviderConfig {
@@ -1148,6 +1210,8 @@ export interface StudentPracticeSession {
   id: string;
   studentUserId: string;
   mistakeId: string | null;
+  textbookId?: string | null;
+  chapterId?: string | null;
   subject: string;
   knowledgePoint: string;
   title: string;
@@ -1164,6 +1228,8 @@ export interface StudentPracticeSession {
 
 export interface GeneratePracticeRequest extends AIRequestProviderConfig {
   questionCount?: number;
+  textbookId?: string | null;
+  chapterId?: string | null;
 }
 
 export interface TutorSessionItem {
