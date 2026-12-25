@@ -1,14 +1,24 @@
 import { Pause, Play, RotateCcw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/context";
+import type { MatterPhysicsConfig, StemLocale } from "./stemWorkbenchUtils";
 
-export interface MatterPhysicsConfig {
-  title?: string;
-  preset?: "inclined-plane" | "elastic-collision" | "pendulum";
-  angleDeg?: number;
-  friction?: number;
-  gravity?: number;
-  height?: number;
+export type { MatterPhysicsConfig };
+
+export interface MatterPhysicsStateSnapshot {
+  preset: NonNullable<MatterPhysicsConfig["preset"]>;
+  angleDeg: number;
+  friction: number;
+  gravity: number;
+  speed: number;
+  x: number;
+  y: number;
+}
+
+export interface MatterPhysicsCanvasProps {
+  config: MatterPhysicsConfig;
+  locale?: StemLocale;
+  onStateChange?: (snapshot: MatterPhysicsStateSnapshot) => void;
 }
 
 interface CanvasThemePalette {
@@ -41,10 +51,15 @@ function readCanvasThemePalette(): CanvasThemePalette {
   return { bg, grid, staticFill, staticStroke, stringStroke, anchorFill };
 }
 
-export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsConfig }) {
-  const { locale } = useI18n();
-  const isEn = locale === "en";
+export default function MatterPhysicsCanvas({
+  config,
+  locale: localeProp,
+  onStateChange,
+}: MatterPhysicsCanvasProps) {
+  const { locale: contextLocale } = useI18n();
+  const isEn = (localeProp ?? contextLocale) === "en";
   const preset = config.preset ?? "inclined-plane";
+  const gravity = config.gravity ?? 1;
   const [angleDeg, setAngleDeg] = useState(config.angleDeg ?? 25);
   const [friction, setFriction] = useState(config.friction ?? 0.08);
   const [running, setRunning] = useState(true);
@@ -53,6 +68,35 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runningRef = useRef(running);
   const paletteRef = useRef<CanvasThemePalette>(readCanvasThemePalette());
+  const onStateChangeRef = useRef(onStateChange);
+
+  useEffect(() => {
+    onStateChangeRef.current = onStateChange;
+  }, [onStateChange]);
+
+  useEffect(() => {
+    if (typeof config.angleDeg === "number") {
+      setAngleDeg(config.angleDeg);
+    }
+  }, [config.angleDeg]);
+
+  useEffect(() => {
+    if (typeof config.friction === "number") {
+      setFriction(config.friction);
+    }
+  }, [config.friction]);
+
+  useEffect(() => {
+    onStateChangeRef.current?.({
+      preset,
+      angleDeg,
+      friction,
+      gravity,
+      speed: telemetry.speed,
+      x: telemetry.x,
+      y: telemetry.y,
+    });
+  }, [preset, angleDeg, friction, gravity, telemetry.speed, telemetry.x, telemetry.y]);
 
   useEffect(() => {
     runningRef.current = running;
@@ -77,14 +121,18 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
   useEffect(() => {
     let cancelled = false;
     let rafId = 0;
+    let activeEngine: import("matter-js").Engine | null = null;
+    let matterModule: typeof import("matter-js") | null = null;
 
     async function startSimulation() {
       const Matter = await import("matter-js");
       if (cancelled || !canvasRef.current) return;
 
+      matterModule = Matter;
       const engine = Matter.Engine.create({
-        gravity: { x: 0, y: config.gravity ?? 1, scale: 0.001 },
+        gravity: { x: 0, y: gravity, scale: 0.001 },
       });
+      activeEngine = engine;
       const world = engine.world;
       const rad = (angleDeg * Math.PI) / 180;
 
@@ -293,8 +341,13 @@ export default function MatterPhysicsCanvas({ config }: { config: MatterPhysicsC
     return () => {
       cancelled = true;
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (activeEngine && matterModule) {
+        matterModule.World.clear(activeEngine.world, false);
+        matterModule.Engine.clear(activeEngine);
+        activeEngine = null;
+      }
     };
-  }, [preset, angleDeg, friction, resetTick, config.gravity, height]);
+  }, [preset, angleDeg, friction, resetTick, gravity, height]);
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-warning-border)] bg-[var(--surface-card)] shadow-2xs">
