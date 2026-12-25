@@ -122,6 +122,8 @@ export function NotificationCenterPopover({
   const [prefsSaved, setPrefsSaved] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const onUnreadCountChangeRef = useRef(onUnreadCountChange);
+  onUnreadCountChangeRef.current = onUnreadCountChange;
 
   const loadNotifications = useCallback(async () => {
     setLoading(true);
@@ -133,13 +135,13 @@ export function NotificationCenterPopover({
         limit: 30,
       });
       setItems(res.notifications);
-      onUnreadCountChange(res.unreadCount);
+      onUnreadCountChangeRef.current(res.unreadCount);
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.common.loadFailed));
     } finally {
       setLoading(false);
     }
-  }, [filterTab, categoryFilter, onUnreadCountChange, t]);
+  }, [filterTab, categoryFilter, t]);
 
   const loadPreferences = useCallback(async () => {
     setPrefsLoading(true);

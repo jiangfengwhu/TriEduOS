@@ -1432,9 +1432,11 @@ export function fetchClassGradebook(
 
 export function listClassStudents(
   classId: string,
+  signal?: AbortSignal,
 ): Promise<{ students: ClassStudentSummary[] }> {
   return requestJson<{ students: ClassStudentSummary[] }>(
     `/classes/${encodeURIComponent(classId)}/students`,
+    { signal },
   );
 }
 

@@ -23,7 +23,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   AIProvidersResponse,
   AuthUser,
@@ -324,6 +324,13 @@ export function AppShell({
     }
     onNavigateNotification?.(targetView, childStudentId, item);
   }
+
+  const handleUnreadNotificationCountChange = useCallback(
+    (count: number) => {
+      onUnreadNotificationCountChange?.(count);
+    },
+    [onUnreadNotificationCountChange],
+  );
 
   // Escape key, focus trap, focus restoration, body scroll lock & resize close for mobile drawer
   useEffect(() => {
@@ -866,7 +873,7 @@ export function AppShell({
               role={role}
               unreadCount={unreadNotificationCount}
               linkedChildren={dashboard?.linkedChildren}
-              onUnreadCountChange={(count) => onUnreadNotificationCountChange?.(count)}
+              onUnreadCountChange={handleUnreadNotificationCountChange}
               onNavigate={handleNotificationNavigate}
             />
 
