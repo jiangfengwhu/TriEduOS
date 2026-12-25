@@ -53,22 +53,25 @@ describe("Teacher Workspace Visual System & First-Screen Density Refactor", () =
     expect(shouldShowGradebookCharts(12)).toBe(true);
   });
 
-  it("consolidates teacher desktop topbar into an accessible account dropdown while keeping student/parent topbar intact", () => {
+  it("consolidates desktop topbar into an accessible account dropdown across all three roles with keyboard navigation", () => {
     const shellSrc = readClientFile("src/client/components/AppShell.tsx");
 
-    expect(shellSrc).toContain('const isTeacherDesktopConsolidated = role === "teacher";');
-    expect(shellSrc).toContain('data-testid="teacher-account-menu-btn"');
-    expect(shellSrc).toContain('data-testid="teacher-account-menu"');
+    expect(shellSrc).not.toContain('const isTeacherDesktopConsolidated = role === "teacher";');
+    expect(shellSrc).toContain('data-testid="desktop-account-menu-btn"');
+    expect(shellSrc).toContain('data-testid="desktop-account-menu"');
     expect(shellSrc).toContain("aria-expanded={accountMenuOpen}");
     expect(shellSrc).toContain('aria-haspopup="menu"');
     expect(shellSrc).toContain('e.key === "Escape"');
     expect(shellSrc).toContain('e.key === "ArrowDown"');
     expect(shellSrc).toContain('e.key === "ArrowUp"');
-    // Student & parent retain inline desktop theme toggle
-    expect(shellSrc).toContain("{!isTeacherDesktopConsolidated && (");
-    // Teacher accent uses CSS role variable instead of indigo-600
+    // Desktop topbar no longer renders role-gated inline theme toggle
+    expect(shellSrc).not.toContain("{!isTeacherDesktopConsolidated && (");
+    // All three role accents use semantic CSS role variable instead of hardcoded indigo/emerald
     expect(shellSrc).toContain('teacher: "bg-[var(--role-primary)] text-white"');
+    expect(shellSrc).toContain('student: "bg-[var(--role-primary)] text-white"');
+    expect(shellSrc).toContain('parent: "bg-[var(--role-primary)] text-white"');
     expect(shellSrc).not.toContain('teacher: "bg-indigo-600 text-white"');
+    expect(shellSrc).not.toContain("bg-emerald-600");
   });
 
   it("uses calm overview hero and single-line neutral sub-page header in TeacherWorkspace without cross-page mismatched CTAs", () => {

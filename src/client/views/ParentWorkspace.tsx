@@ -422,336 +422,442 @@ export function ParentWorkspace({
   );
 
   const isOverview = activeTab === "overview";
+  const subTabTitle: Record<string, string> = {
+    textbooks: t.nav.parent.textbooks,
+    "weekly-reports": t.nav.parent.weeklyReports,
+    attendance: t.nav.parent.attendanceNotices,
+    communication: t.nav.parent.communication,
+  };
+  const subpageTitle = subTabTitle[activeTab] ?? t.parent.welcomeTitle;
+
+  const childDrawers = (
+    <>
+      {showBindDrawer && (
+        <div className="mt-3 border-t border-[var(--surface-border)] pt-3">
+          <ParentLinkChildCard
+            compact
+            onChildLinked={handleChildLinked}
+            onClose={() => setShowBindDrawer(false)}
+          />
+        </div>
+      )}
+
+      {showManageDrawer && (
+        <div
+          data-testid="manage-children-drawer"
+          className="mt-3 space-y-2.5 border-t border-[var(--surface-border)] pt-3"
+        >
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold text-[var(--ink-primary)]">
+              {t.loop9.manageChildrenTitle}
+            </h3>
+            {manageNotice && (
+              <span className="text-xs font-medium text-[var(--tone-success-ink)]">
+                {manageNotice}
+              </span>
+            )}
+          </div>
+          {manageError && (
+            <p className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-1.5 text-xs text-[var(--tone-danger-ink)]">
+              {manageError}
+            </p>
+          )}
+          <div className="space-y-2">
+            {linkedChildren.map((child) => {
+              const childName = pick(child.displayName, child.displayNameEn);
+              const relValue = relDrafts[child.studentId] ?? child.relationship;
+              const busy = manageBusyId === child.studentId;
+              return (
+                <div
+                  key={child.studentId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-[var(--ink-primary)]">{childName}</p>
+                    <p className="text-[11px] text-[var(--ink-muted)]">
+                      {pick(child.className, child.classNameEn)}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="text-[11px] font-medium text-[var(--ink-secondary)]">
+                      {t.loop9.relationshipLabel}
+                    </label>
+                    <select
+                      value={relValue}
+                      disabled={busy}
+                      onChange={(e) =>
+                        setRelDrafts((prev) => ({
+                          ...prev,
+                          [child.studentId]: e.target.value as "mother" | "father" | "guardian",
+                        }))
+                      }
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
+                    >
+                      <option value="mother">{t.parent.relMother}</option>
+                      <option value="father">{t.parent.relFather}</option>
+                      <option value="guardian">{t.parent.relGuardian}</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSaveRelationship(child.studentId)}
+                      className="rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      {t.loop9.saveRelationshipBtn}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleUnlinkChild(child.studentId, childName)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2.5 py-1 text-xs font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>{t.loop9.unlinkChildBtn}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   return (
     <div className="space-y-3.5 sm:space-y-5">
-      {/* Warm High-Contrast Editorial Hero Banner */}
+      {/* Warm High-Contrast Editorial Hero Banner (Overview only) vs Single-Row Neutral Context Bar (Sub-pages) */}
       {isOverview ? (
-        <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5 md:p-6">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
-                  {t.parent.welcomeTitle}
-                </h1>
-                {activeChildName && (
+        <>
+          <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5 md:p-6">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
+                    {t.parent.welcomeTitle}
+                  </h1>
+                  {activeChildName && (
+                    <span
+                      data-testid="parent-hero-child-badge"
+                      className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full border border-white/25 bg-slate-950/25 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
+                    >
+                      <UserCheck className="h-3.5 w-3.5 shrink-0 text-amber-200" />
+                      <span className="whitespace-nowrap">{t.parent.heroChildBadgePrefix}</span>
+                      <span className="whitespace-nowrap">{activeChildName}</span>
+                      {activeChildClass && (
+                        <span className="whitespace-nowrap text-[11px] font-normal text-[var(--parent-accent-ink)]">
+                          · {activeChildClass}
+                        </span>
+                      )}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 hidden max-w-2xl text-xs text-[var(--parent-accent-ink)] sm:block sm:text-sm">
+                  {t.parent.welcomeSubtitle}
+                </p>
+              </div>
+              <button
+                type="button"
+                data-testid="parent-mobile-kpi-toggle"
+                aria-expanded={mobileKpiExpanded}
+                onClick={() => setMobileKpiExpanded((prev) => !prev)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/20 md:hidden"
+              >
+                <span>
+                  {mobileKpiExpanded
+                    ? locale === "en"
+                      ? "Collapse"
+                      : "收起指标"
+                    : locale === "en"
+                      ? "Details"
+                      : "展开全部"}
+                </span>
+                {mobileKpiExpanded ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+
+            {/* Compact KPI Summary Bar on Mobile (< md) when collapsed — wraps cleanly without right-edge clipping */}
+            {!mobileKpiExpanded && (
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:hidden">
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                  {t.parent.statAttendanceRate}:{" "}
+                  <strong className="text-white">{attendanceDisplay}</strong>
+                </span>
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                  {t.parent.statCompletedTasks}:{" "}
+                  <strong className="text-white">{completedDisplay}</strong>
+                </span>
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                  {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
+                </span>
+              </div>
+            )}
+
+            {/* Full 4-Card KPI Grid (Always visible on md+, toggleable on mobile) */}
+            <div
+              className={`mt-3 grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3 md:mt-5 md:grid ${
+                mobileKpiExpanded ? "grid" : "hidden"
+              }`}
+            >
+              <ParentStat
+                label={t.parent.statAttendanceRate}
+                value={attendanceDisplay}
+                hint={attendanceMicroCopy}
+                onClick={() => onChangeTab?.("attendance")}
+                testId="parent-stat-attendance"
+              />
+              <ParentStat
+                label={t.parent.statCompletedTasks}
+                value={completedDisplay}
+                hint={tasksMicroCopy}
+                onClick={() => scrollToOverviewSection("parent-assignments-section")}
+                testId="parent-stat-tasks"
+              />
+              <ParentStat
+                label={t.parent.statMistakeMastery}
+                value={masteryDisplay}
+                hint={mistakesMicroCopy}
+                onClick={() => scrollToOverviewSection("parent-mistakes-section")}
+                testId="parent-stat-mistakes"
+              />
+              <ParentStat
+                label={t.parent.statAvgScore}
+                value={avgScoreDisplay}
+                hint={t.parent.statNormalizedScoreHint}
+                onClick={() => scrollToOverviewSection("parent-assignments-section")}
+                testId="parent-stat-score"
+              />
+            </div>
+          </section>
+
+          {/* Merged Single-Row Multi-Child Switcher + Bind Drawer Trigger + Attendance Pills (Overview) */}
+          {linkedChildren.length > 0 && (
+            <section className="parent-editorial-card print-hidden rounded-2xl p-3 sm:px-4 sm:py-3">
+              <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[var(--ink-secondary)]">
+                      <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                      <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
+                    </span>
+                    {linkedChildren.map((child) => {
+                      const isActive = child.studentId === activeChildId;
+                      const childUnread = unreadByChild?.[child.studentId] ?? 0;
+                      return (
+                        <button
+                          key={child.studentId}
+                          type="button"
+                          onClick={() => onSelectChild(child.studentId)}
+                          className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                            isActive
+                              ? "border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] text-white shadow-2xs"
+                              : "border-[var(--surface-border)] bg-[var(--parent-soft-pill)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                          }`}
+                        >
+                          <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span>{pick(child.displayName, child.displayNameEn)}</span>
+                          <span
+                            className={`text-[11px] font-normal ${
+                              isActive
+                                ? "text-[var(--parent-accent-ink)]"
+                                : "text-[var(--ink-secondary)]"
+                            }`}
+                          >
+                            ({pick(child.className, child.classNameEn)})
+                          </span>
+                          {childUnread > 0 && (
+                            <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-700 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                              {childUnread}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBindDrawer((prev) => !prev);
+                        setShowManageDrawer(false);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]"
+                    >
+                      {showBindDrawer ? (
+                        <>
+                          <X className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t.parent.closeBindDrawerBtn}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t.parent.bindAnotherChildBtn}</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="manage-children-button"
+                      onClick={() => {
+                        setShowManageDrawer((prev) => !prev);
+                        setShowBindDrawer(false);
+                        setManageError(null);
+                        setManageNotice(null);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
+                    >
+                      <Settings2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Compact Attendance Summary Pills */}
+                {hub && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+                    <span className="rounded-lg border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-2 py-1 font-semibold text-[var(--tone-success-ink)]">
+                      {t.parent.attendanceCountsPresent} {hub.attendanceSummary.present}
+                    </span>
+                    <span className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-1 font-semibold text-[var(--tone-warning-ink)]">
+                      {t.parent.attendanceCountsLate} {hub.attendanceSummary.late}
+                    </span>
+                    <span className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 font-semibold text-[var(--tone-danger-ink)]">
+                      {t.parent.attendanceCountsAbsent} {hub.attendanceSummary.absent}
+                    </span>
+                    <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--parent-soft-pill)] px-2 py-1 font-semibold text-[var(--ink-secondary)]">
+                      {t.parent.attendanceCountsExcused} {hub.attendanceSummary.excused}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {childDrawers}
+            </section>
+          )}
+        </>
+      ) : (
+        <section
+          data-testid="parent-subpage-header"
+          className="print-hidden rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                <Users className="h-4 w-4" />
+              </span>
+              <h1 className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
+                {subpageTitle}
+              </h1>
+
+              {linkedChildren.length > 1 ? (
+                <>
+                  <div className="hidden h-4 w-px bg-[var(--surface-border)] sm:block" />
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {linkedChildren.map((child) => {
+                      const isActive = child.studentId === activeChildId;
+                      const childUnread = unreadByChild?.[child.studentId] ?? 0;
+                      return (
+                        <button
+                          key={child.studentId}
+                          type="button"
+                          data-testid={isActive ? "parent-hero-child-badge" : undefined}
+                          onClick={() => onSelectChild(child.studentId)}
+                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${
+                            isActive
+                              ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                              : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <UserCheck className="h-3 w-3 shrink-0" />
+                          <span>{pick(child.displayName, child.displayNameEn)}</span>
+                          {childUnread > 0 && (
+                            <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-rose-700 px-1 py-0.2 text-[10px] font-bold text-white tabular-nums">
+                              {childUnread}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              ) : (
+                activeChildName && (
                   <span
                     data-testid="parent-hero-child-badge"
-                    className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full border border-white/25 bg-slate-950/25 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--role-soft-ink)]"
                   >
-                    <UserCheck className="h-3.5 w-3.5 shrink-0 text-amber-200" />
-                    <span className="whitespace-nowrap">{t.parent.heroChildBadgePrefix}</span>
-                    <span className="whitespace-nowrap">{activeChildName}</span>
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                    <span>{activeChildName}</span>
                     {activeChildClass && (
-                      <span className="whitespace-nowrap text-[11px] font-normal text-[var(--parent-accent-ink)]">
+                      <span className="hidden text-[11px] font-normal text-[var(--ink-secondary)] sm:inline">
                         · {activeChildClass}
                       </span>
                     )}
                   </span>
-                )}
-              </div>
-              <p className="mt-1 hidden max-w-2xl text-xs text-[var(--parent-accent-ink)] sm:block sm:text-sm">
-                {t.parent.welcomeSubtitle}
-              </p>
-            </div>
-            <button
-              type="button"
-              data-testid="parent-mobile-kpi-toggle"
-              aria-expanded={mobileKpiExpanded}
-              onClick={() => setMobileKpiExpanded((prev) => !prev)}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/20 md:hidden"
-            >
-              <span>
-                {mobileKpiExpanded
-                  ? locale === "en"
-                    ? "Collapse"
-                    : "收起指标"
-                  : locale === "en"
-                    ? "Details"
-                    : "展开全部"}
-              </span>
-              {mobileKpiExpanded ? (
-                <ChevronUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
+                )
               )}
-            </button>
-          </div>
+            </div>
 
-          {/* Compact KPI Summary Bar on Mobile (< md) when collapsed — wraps cleanly without right-edge clipping */}
-          {!mobileKpiExpanded && (
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:hidden">
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums">
+              <span className="hidden whitespace-nowrap rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[var(--role-soft-ink)] md:inline-flex">
                 {t.parent.statAttendanceRate}:{" "}
-                <strong className="text-white">{attendanceDisplay}</strong>
+                <strong className="ml-1 font-semibold">{attendanceDisplay}</strong>
               </span>
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                {t.parent.statCompletedTasks}:{" "}
-                <strong className="text-white">{completedDisplay}</strong>
+              <span className="hidden whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-[var(--ink-secondary)] md:inline-flex">
+                {t.parent.statAvgScore}:{" "}
+                <strong className="ml-1 font-semibold text-[var(--ink-primary)]">
+                  {avgScoreDisplay}
+                </strong>
               </span>
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
-              </span>
-            </div>
-          )}
 
-          {/* Full 4-Card KPI Grid (Always visible on md+, toggleable on mobile) */}
-          <div
-            className={`mt-3 grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3 md:mt-5 md:grid ${
-              mobileKpiExpanded ? "grid" : "hidden"
-            }`}
-          >
-            <ParentStat
-              label={t.parent.statAttendanceRate}
-              value={attendanceDisplay}
-              hint={attendanceMicroCopy}
-              onClick={() => onChangeTab?.("attendance")}
-              testId="parent-stat-attendance"
-            />
-            <ParentStat
-              label={t.parent.statCompletedTasks}
-              value={completedDisplay}
-              hint={tasksMicroCopy}
-              onClick={() => scrollToOverviewSection("parent-assignments-section")}
-              testId="parent-stat-tasks"
-            />
-            <ParentStat
-              label={t.parent.statMistakeMastery}
-              value={masteryDisplay}
-              hint={mistakesMicroCopy}
-              onClick={() => scrollToOverviewSection("parent-mistakes-section")}
-              testId="parent-stat-mistakes"
-            />
-            <ParentStat
-              label={t.parent.statAvgScore}
-              value={avgScoreDisplay}
-              hint={t.parent.statNormalizedScoreHint}
-              onClick={() => scrollToOverviewSection("parent-assignments-section")}
-              testId="parent-stat-score"
-            />
-          </div>
-        </section>
-      ) : (
-        <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--parent-accent-bg)] px-4 py-2.5 text-white shadow-xs sm:px-5 sm:py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-sm font-bold tracking-tight text-white sm:text-base md:text-lg">
-              {t.parent.welcomeTitle}
-            </h1>
-            {activeChildName && (
-              <span
-                data-testid="parent-hero-child-badge"
-                className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white"
-              >
-                <UserCheck className="h-3 w-3 text-amber-200" />
-                <span>{activeChildName}</span>
-                {activeChildClass && (
-                  <span className="text-[11px] font-normal text-[var(--parent-accent-ink)]">
-                    · {activeChildClass}
-                  </span>
-                )}
-              </span>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums sm:text-xs">
-            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
-              {t.parent.statAttendanceRate}:{" "}
-              <strong className="text-white">{attendanceDisplay}</strong>
-            </span>
-            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
-              {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
-            </span>
-          </div>
-        </section>
-      )}
-
-      {/* Merged Single-Row Multi-Child Switcher + Bind Drawer Trigger + Attendance Pills */}
-      {linkedChildren.length > 0 && (
-        <section className="parent-editorial-card print-hidden rounded-2xl p-3 sm:px-4 sm:py-3">
-          <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[var(--ink-secondary)]">
-                  <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                  <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
-                </span>
-                {linkedChildren.map((child) => {
-                  const isActive = child.studentId === activeChildId;
-                  const childUnread = unreadByChild?.[child.studentId] ?? 0;
-                  return (
-                    <button
-                      key={child.studentId}
-                      type="button"
-                      onClick={() => onSelectChild(child.studentId)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
-                        isActive
-                          ? "border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] text-white shadow-2xs"
-                          : "border-[var(--surface-border)] bg-[var(--parent-soft-pill)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                      }`}
-                    >
-                      <UserCheck className="h-3.5 w-3.5 shrink-0" />
-                      <span>{pick(child.displayName, child.displayNameEn)}</span>
-                      <span
-                        className={`text-[11px] font-normal ${
-                          isActive ? "text-[var(--parent-accent-ink)]" : "text-[var(--ink-secondary)]"
-                        }`}
-                      >
-                        ({pick(child.className, child.classNameEn)})
-                      </span>
-                      {childUnread > 0 && (
-                        <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                          {childUnread}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowBindDrawer((prev) => !prev);
-                    setShowManageDrawer(false);
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]"
-                >
-                  {showBindDrawer ? (
-                    <>
-                      <X className="h-3.5 w-3.5 shrink-0" />
-                      <span>{t.parent.closeBindDrawerBtn}</span>
-                    </>
-                  ) : (
-                    <>
-                      <Plus className="h-3.5 w-3.5 shrink-0" />
-                      <span>{t.parent.bindAnotherChildBtn}</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="manage-children-button"
-                  onClick={() => {
-                    setShowManageDrawer((prev) => !prev);
-                    setShowBindDrawer(false);
-                    setManageError(null);
-                    setManageNotice(null);
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
-                >
-                  <Settings2 className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Compact Attendance Summary Pills */}
-            {hub && (
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-                <span className="rounded-lg bg-emerald-50 px-2 py-1 font-semibold text-emerald-800">
-                  {t.parent.attendanceCountsPresent} {hub.attendanceSummary.present}
-                </span>
-                <span className="rounded-lg bg-amber-50 px-2 py-1 font-semibold text-amber-800">
-                  {t.parent.attendanceCountsLate} {hub.attendanceSummary.late}
-                </span>
-                <span className="rounded-lg bg-rose-50 px-2 py-1 font-semibold text-rose-700">
-                  {t.parent.attendanceCountsAbsent} {hub.attendanceSummary.absent}
-                </span>
-                <span className="rounded-lg bg-[var(--parent-soft-pill)] px-2 py-1 font-semibold text-[var(--ink-secondary)]">
-                  {t.parent.attendanceCountsExcused} {hub.attendanceSummary.excused}
-                </span>
-              </div>
-            )}
-          </div>
-
-          {showBindDrawer && (
-            <div className="mt-3 border-t border-[var(--surface-border)] pt-3">
-              <ParentLinkChildCard
-                compact
-                onChildLinked={handleChildLinked}
-                onClose={() => setShowBindDrawer(false)}
-              />
-            </div>
-          )}
-
-          {showManageDrawer && (
-            <div
-              data-testid="manage-children-drawer"
-              className="mt-3 space-y-2.5 border-t border-[var(--surface-border)] pt-3"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-[var(--ink-primary)]">
-                  {t.loop9.manageChildrenTitle}
-                </h3>
-                {manageNotice && (
-                  <span className="text-xs font-medium text-emerald-700">{manageNotice}</span>
-                )}
-              </div>
-              {manageError && (
-                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs text-rose-700">
-                  {manageError}
-                </p>
+              {linkedChildren.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBindDrawer((prev) => !prev);
+                      setShowManageDrawer(false);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-dashed border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                  >
+                    {showBindDrawer ? (
+                      <>
+                        <X className="h-3.5 w-3.5 shrink-0" />
+                        <span>{t.parent.closeBindDrawerBtn}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3.5 w-3.5 shrink-0" />
+                        <span className="hidden sm:inline">{t.parent.bindAnotherChildBtn}</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="manage-children-button"
+                    onClick={() => {
+                      setShowManageDrawer((prev) => !prev);
+                      setShowBindDrawer(false);
+                      setManageError(null);
+                      setManageNotice(null);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <Settings2 className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">
+                      {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
+                    </span>
+                  </button>
+                </>
               )}
-              <div className="space-y-2">
-                {linkedChildren.map((child) => {
-                  const childName = pick(child.displayName, child.displayNameEn);
-                  const relValue = relDrafts[child.studentId] ?? child.relationship;
-                  const busy = manageBusyId === child.studentId;
-                  return (
-                    <div
-                      key={child.studentId}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] px-3 py-2.5"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-[var(--ink-primary)]">
-                          {childName}
-                        </p>
-                        <p className="text-[11px] text-[var(--ink-muted)]">
-                          {pick(child.className, child.classNameEn)}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                          {t.loop9.relationshipLabel}
-                        </label>
-                        <select
-                          value={relValue}
-                          disabled={busy}
-                          onChange={(e) =>
-                            setRelDrafts((prev) => ({
-                              ...prev,
-                              [child.studentId]: e.target.value as "mother" | "father" | "guardian",
-                            }))
-                          }
-                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
-                        >
-                          <option value="mother">{t.parent.relMother}</option>
-                          <option value="father">{t.parent.relFather}</option>
-                          <option value="guardian">{t.parent.relGuardian}</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleSaveRelationship(child.studentId)}
-                          className="rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 disabled:opacity-50"
-                        >
-                          {t.loop9.saveRelationshipBtn}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleUnlinkChild(child.studentId, childName)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          <span>{t.loop9.unlinkChildBtn}</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
             </div>
-          )}
+          </div>
+
+          {linkedChildren.length > 0 && childDrawers}
         </section>
       )}
 
