@@ -184,7 +184,35 @@ jobs:
         env:
           SMOKE_BASE_URL: https://eduos.297782.xyz
           SMOKE_OUTPUT_DIR: e2e/artifacts
-        run: npm run test:smoke:live
+          SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
+          SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
+          SMOKE_STUDENT_EMAIL: ${{ secrets.SMOKE_STUDENT_EMAIL }}
+          SMOKE_STUDENT_PASSWORD: ${{ secrets.SMOKE_STUDENT_PASSWORD }}
+          SMOKE_PARENT_EMAIL: ${{ secrets.SMOKE_PARENT_EMAIL }}
+          SMOKE_PARENT_PASSWORD: ${{ secrets.SMOKE_PARENT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING_SECRETS=()
+          for key in \
+            SMOKE_TEACHER_EMAIL SMOKE_TEACHER_PASSWORD \
+            SMOKE_STUDENT_EMAIL SMOKE_STUDENT_PASSWORD \
+            SMOKE_PARENT_EMAIL SMOKE_PARENT_PASSWORD; do
+            if [ -z "${!key:-}" ]; then
+              MISSING_SECRETS+=("${key}")
+            fi
+          done
+
+          if [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+            echo "::error::Post-Deploy Live Tri-Role Smoke 缺少必需的 GitHub Secrets：${MISSING_SECRETS[*]}"
+            echo "::error::生产环境已关闭免密演示登录，请在仓库 Settings -> Secrets and variables -> Actions 中配置以下 6 个 Secrets："
+            echo "  - SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD（线上教师端测试账号）"
+            echo "  - SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD（线上学生端测试账号）"
+            echo "  - SMOKE_PARENT_EMAIL / SMOKE_PARENT_PASSWORD（线上家长端测试账号）"
+            echo "生产环境三端测试账号准备要求：需提前在 https://eduos.297782.xyz 准备分别具有 teacher / student / parent 角色的可用账号，支持标准邮箱+密码登录工作台（建议家长账号已绑定对应测试学生）。"
+            exit 1
+          fi
+
+          npm run test:smoke:live
 
       - name: Upload Post-Deploy Smoke Artifacts
         if: steps.check_secrets.outputs.skip != 'true' && always()
@@ -201,6 +229,12 @@ jobs:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
           BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
           BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+          SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
+          SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
+          SMOKE_STUDENT_EMAIL: ${{ secrets.SMOKE_STUDENT_EMAIL }}
+          SMOKE_STUDENT_PASSWORD: ${{ secrets.SMOKE_STUDENT_PASSWORD }}
+          SMOKE_PARENT_EMAIL: ${{ secrets.SMOKE_PARENT_EMAIL }}
+          SMOKE_PARENT_PASSWORD: ${{ secrets.SMOKE_PARENT_PASSWORD }}
         run: |
           set -euo pipefail
           PORT="${BAREMETAL_PORT:-22}"

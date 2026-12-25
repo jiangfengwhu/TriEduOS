@@ -10,14 +10,20 @@
  *   4. No `ErrorBoundary` fallback UI rendered
  *
  * Environment variables:
- *   SMOKE_BASE_URL        Target origin (default: http://127.0.0.1:8787, or https://eduos.297782.xyz with --live)
- *   SMOKE_OUTPUT_DIR      Output directory for JSON report & screenshots (default: e2e/artifacts)
- *   SMOKE_REPORT_PATH     Explicit JSON report path (default: <SMOKE_OUTPUT_DIR>/trirole-smoke-report.json)
- *   SMOKE_TIMEOUT_MS      Per-page/navigation timeout in ms (default: 25000)
- *   SMOKE_SETTLE_MS       Post-navigation settle wait in ms (default: 1200)
- *   SMOKE_RETRIES         Transient network error retry count (default: 1)
- *   SMOKE_EXECUTABLE_PATH Optional explicit Chromium binary path
- *   GITHUB_STEP_SUMMARY   When set, appends Markdown summary table for GitHub Actions Job Summary
+ *   SMOKE_BASE_URL           Target origin (default: http://127.0.0.1:8787, or https://eduos.297782.xyz with --live)
+ *   SMOKE_OUTPUT_DIR         Output directory for JSON report & screenshots (default: e2e/artifacts)
+ *   SMOKE_REPORT_PATH        Explicit JSON report path (default: <SMOKE_OUTPUT_DIR>/trirole-smoke-report.json)
+ *   SMOKE_TIMEOUT_MS         Per-page/navigation timeout in ms (default: 25000)
+ *   SMOKE_SETTLE_MS          Post-navigation settle wait in ms (default: 1200)
+ *   SMOKE_RETRIES            Transient network error retry count (default: 1)
+ *   SMOKE_EXECUTABLE_PATH    Optional explicit Chromium binary path
+ *   SMOKE_TEACHER_EMAIL      Teacher smoke account email (required in --live mode)
+ *   SMOKE_TEACHER_PASSWORD   Teacher smoke account password (required in --live mode)
+ *   SMOKE_STUDENT_EMAIL      Student smoke account email (required in --live mode)
+ *   SMOKE_STUDENT_PASSWORD   Student smoke account password (required in --live mode)
+ *   SMOKE_PARENT_EMAIL       Parent smoke account email (required in --live mode)
+ *   SMOKE_PARENT_PASSWORD    Parent smoke account password (required in --live mode)
+ *   GITHUB_STEP_SUMMARY      When set, appends Markdown summary table for GitHub Actions Job Summary
  */
 
 import { existsSync, mkdirSync, writeFileSync, appendFileSync } from "node:fs";
@@ -39,6 +45,10 @@ export const TRI_ROLE_ENTRIES = [
     role: "teacher",
     roleLabel: "教师端",
     demoButtonPattern: /演示教师|Demo Teacher/i,
+    credentialEnv: {
+      email: "SMOKE_TEACHER_EMAIL",
+      password: "SMOKE_TEACHER_PASSWORD",
+    },
     navItems: [
       { id: "overview", labelZh: "教学总览", labelEn: "Teaching Overview" },
       { id: "textbooks", labelZh: "教材与课标库", labelEn: "Textbooks & Standards" },
@@ -53,6 +63,10 @@ export const TRI_ROLE_ENTRIES = [
     role: "student",
     roleLabel: "学生端",
     demoButtonPattern: /演示学生|Demo Student/i,
+    credentialEnv: {
+      email: "SMOKE_STUDENT_EMAIL",
+      password: "SMOKE_STUDENT_PASSWORD",
+    },
     navItems: [
       { id: "overview", labelZh: "学习总览与课表", labelEn: "Study Overview & Timetable" },
       { id: "textbooks", labelZh: "教材与知识点", labelEn: "Textbooks & Knowledge" },
@@ -66,6 +80,10 @@ export const TRI_ROLE_ENTRIES = [
     role: "parent",
     roleLabel: "家长端",
     demoButtonPattern: /演示家长|Demo Parent/i,
+    credentialEnv: {
+      email: "SMOKE_PARENT_EMAIL",
+      password: "SMOKE_PARENT_PASSWORD",
+    },
     navItems: [
       { id: "overview", labelZh: "学情总览与动态", labelEn: "Learning Overview" },
       { id: "textbooks", labelZh: "教材与学情标准", labelEn: "Textbooks & Standards" },
@@ -75,6 +93,87 @@ export const TRI_ROLE_ENTRIES = [
     ],
   },
 ];
+
+export const SMOKE_CREDENTIAL_ENV_VARS = TRI_ROLE_ENTRIES.flatMap((r) => [
+  r.credentialEnv.email,
+  r.credentialEnv.password,
+]);
+
+export function resolveRoleAuthPlan(argv = [], env = {}) {
+  const isLive = argv.includes("--live");
+  const missingEnvVars = [];
+  const roleAuthMap = {};
+
+  for (const roleSpec of TRI_ROLE_ENTRIES) {
+    const emailKey = roleSpec.credentialEnv.email;
+    const passwordKey = roleSpec.credentialEnv.password;
+    const email = String(env[emailKey] ?? "").trim();
+    const password = String(env[passwordKey] ?? "");
+    const hasEmail = email.length > 0;
+    const hasPassword = password.trim().length > 0;
+
+    if (isLive) {
+      if (!hasEmail) missingEnvVars.push(emailKey);
+      if (!hasPassword) missingEnvVars.push(passwordKey);
+      roleAuthMap[roleSpec.role] = {
+        mode: "credentials",
+        email,
+        password,
+      };
+      continue;
+    }
+
+    if (hasEmail && hasPassword) {
+      roleAuthMap[roleSpec.role] = {
+        mode: "credentials",
+        email,
+        password,
+      };
+    } else if (hasEmail || hasPassword) {
+      if (!hasEmail) missingEnvVars.push(emailKey);
+      if (!hasPassword) missingEnvVars.push(passwordKey);
+      roleAuthMap[roleSpec.role] = {
+        mode: "credentials",
+        email,
+        password,
+      };
+    } else {
+      roleAuthMap[roleSpec.role] = {
+        mode: "demo",
+      };
+    }
+  }
+
+  if (missingEnvVars.length > 0) {
+    const reason = isLive
+      ? "处于 --live 实机冒烟模式（生产环境已关闭免密演示登录），必须提供完整的三端邮箱+密码凭据环境变量。"
+      : "检测到部分角色仅配置了邮箱或密码中的一项，请补全缺失的配对环境变量（或同时留空以回退本地免密演示登录）。";
+    const errorMessage = [
+      `[smoke] 缺少必需的冒烟账号凭据环境变量：${missingEnvVars.join(", ")}`,
+      reason,
+      "请在运行环境或 GitHub Actions Secrets 中配置以下 6 个环境变量：",
+      "  - SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD（教师端测试账号）",
+      "  - SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD（学生端测试账号）",
+      "  - SMOKE_PARENT_EMAIL / SMOKE_PARENT_PASSWORD（家长端测试账号）",
+    ].join("\n");
+
+    return {
+      ok: false,
+      isLive,
+      missingEnvVars,
+      roleAuthMap,
+      errorMessage,
+    };
+  }
+
+  return {
+    ok: true,
+    isLive,
+    missingEnvVars: [],
+    roleAuthMap,
+    errorMessage: null,
+  };
+}
 
 function parsePositiveInt(raw, fallback) {
   const n = Number.parseInt(String(raw ?? ""), 10);
@@ -87,6 +186,9 @@ function parseNonNegativeInt(raw, fallback) {
 }
 
 function isTransientNetworkError(err) {
+  if (err && typeof err === "object" && err.nonTransient) {
+    return false;
+  }
   const msg = String(err?.message ?? err ?? "");
   return /net::ERR_|ECONNRESET|ECONNREFUSED|ETIMEDOUT|Timeout|Navigation failed because page was closed|Target page, context or browser has been closed/i.test(
     msg,
@@ -155,6 +257,61 @@ async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
   const sidebarNav = page.locator("aside nav").first();
   await sidebarNav.waitFor({ state: "visible", timeout: timeoutMs });
   await waitForSettle(page, settleMs);
+}
+
+async function loginWithCredentials(page, baseUrl, roleSpec, credentials, timeoutMs, settleMs) {
+  await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+
+  const emailInput = page.locator('form input[type="email"]').first();
+  const passwordInput = page
+    .locator('form input[type="password"], form input[autocomplete="current-password"]')
+    .first();
+  const submitBtn = page.locator('form button[type="submit"]').first();
+
+  await emailInput.waitFor({ state: "visible", timeout: timeoutMs });
+  await passwordInput.waitFor({ state: "visible", timeout: timeoutMs });
+  await submitBtn.waitFor({ state: "visible", timeout: timeoutMs });
+
+  await emailInput.fill(credentials.email);
+  await passwordInput.fill(credentials.password);
+  await submitBtn.click();
+
+  const sidebarNav = page.locator("aside nav").first();
+  const formAlert = page.locator('form [role="alert"]').first();
+
+  const sidebarPromise = sidebarNav
+    .waitFor({ state: "visible", timeout: timeoutMs })
+    .then(() => ({ ok: true }));
+  const alertPromise = formAlert
+    .waitFor({ state: "visible", timeout: timeoutMs })
+    .then(async () => {
+      const alertText = (await formAlert.innerText().catch(() => "")).trim();
+      return { ok: false, alertText };
+    })
+    .catch(() => new Promise(() => {}));
+
+  // Avoid unhandled rejection if formAlert wins first and the browser context is closed immediately
+  sidebarPromise.catch(() => {});
+
+  const outcome = await Promise.race([sidebarPromise, alertPromise]);
+
+  if (!outcome.ok) {
+    const authErr = new Error(
+      `标准邮箱+密码登录失败（role=${roleSpec.role}, email=${credentials.email}）：${outcome.alertText || "认证被拒绝"}`,
+    );
+    authErr.nonTransient = true;
+    throw authErr;
+  }
+
+  await waitForSettle(page, settleMs);
+}
+
+async function loginRole(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs) {
+  if (roleAuth?.mode === "credentials") {
+    await loginWithCredentials(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs);
+    return;
+  }
+  await loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs);
 }
 
 async function inspectSingleEntry({
@@ -303,6 +460,7 @@ async function runRoleWithRetry({
   browser,
   baseUrl,
   roleSpec,
+  roleAuth,
   timeoutMs,
   settleMs,
   retries,
@@ -338,7 +496,7 @@ async function runRoleWithRetry({
       page.on("console", onLoginConsole);
       page.on("response", onLoginResponse);
 
-      await loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs);
+      await loginRole(page, baseUrl, roleSpec, roleAuth, timeoutMs, settleMs);
 
       page.off("pageerror", onLoginPageError);
       page.off("console", onLoginConsole);
@@ -442,14 +600,20 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         "Usage: node e2e/trirole-smoke.mjs [--live] [--dry-run]",
         "",
         "Options:",
-        "  --live      Default SMOKE_BASE_URL to https://eduos.297782.xyz",
+        "  --live      Default SMOKE_BASE_URL to https://eduos.297782.xyz and require credential login",
         "  --dry-run   Print resolved configuration & 18 target entries without launching Chromium",
+        "",
+        "Credential environment variables (required in --live mode; optional in local/CI mode):",
+        "  SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD",
+        "  SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD",
+        "  SMOKE_PARENT_EMAIL  / SMOKE_PARENT_PASSWORD",
       ].join("\n"),
     );
     return { exitCode: 0, report: null };
   }
 
   const baseUrl = resolveBaseUrl(argv, env);
+  const authPlan = resolveRoleAuthPlan(argv, env);
   const outputDir = resolve(env.SMOKE_OUTPUT_DIR || "e2e/artifacts");
   const reportPath = resolve(env.SMOKE_REPORT_PATH || join(outputDir, "trirole-smoke-report.json"));
   const screenshotsDir = join(outputDir, "screenshots");
@@ -463,6 +627,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       JSON.stringify(
         {
           mode: "dry-run",
+          live: authPlan.isLive,
           baseUrl,
           outputDir,
           reportPath,
@@ -470,8 +635,11 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
           settleMs,
           retries,
           totalEntries: total,
+          credentialsComplete: authPlan.ok,
+          missingCredentialEnvVars: authPlan.missingEnvVars,
           roles: TRI_ROLE_ENTRIES.map((r) => ({
             role: r.role,
+            authMode: authPlan.roleAuthMap[r.role].mode,
             count: r.navItems.length,
             entries: r.navItems.map((i) => `${i.id}:${i.labelZh}`),
           })),
@@ -483,6 +651,26 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
     return { exitCode: 0, report: null };
   }
 
+  if (!authPlan.ok) {
+    console.error(authPlan.errorMessage);
+    if (env.GITHUB_STEP_SUMMARY) {
+      appendFileSync(
+        env.GITHUB_STEP_SUMMARY,
+        [
+          "## ❌ TriEduOS 三端 18 入口冒烟未执行：缺少凭据环境变量",
+          "",
+          `- **目标地址**：\`${baseUrl}\``,
+          `- **缺失环境变量**：${authPlan.missingEnvVars.map((k) => `\`${k}\``).join("、")}`,
+          "",
+          "生产环境已关闭免密演示登录，请配置完整的 6 个 `SMOKE_*` Secrets/环境变量后重试。",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+    }
+    return { exitCode: 1, report: null };
+  }
+
   const startedAt = new Date();
   const launchOptions = resolveChromiumLaunchOptions(env);
   console.log(`[smoke] Starting TriEduOS 18-entry zero-error smoke check against ${baseUrl}`);
@@ -492,13 +680,15 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   try {
     for (const roleSpec of TRI_ROLE_ENTRIES) {
+      const roleAuth = authPlan.roleAuthMap[roleSpec.role];
       console.log(
-        `[smoke] Inspecting role=${roleSpec.role} (${roleSpec.roleLabel}, ${roleSpec.navItems.length} entries)...`,
+        `[smoke] Inspecting role=${roleSpec.role} (${roleSpec.roleLabel}, auth=${roleAuth.mode}, ${roleSpec.navItems.length} entries)...`,
       );
       const roleEntries = await runRoleWithRetry({
         browser,
         baseUrl,
         roleSpec,
+        roleAuth,
         timeoutMs,
         settleMs,
         retries,
