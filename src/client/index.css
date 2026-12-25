@@ -868,11 +868,13 @@
     padding: 0 !important;
   }
 
-  .mistake-print-only {
+  .mistake-print-only,
+  .lesson-plan-print-only {
     display: block !important;
   }
 
-  .mistake-print-card {
+  .mistake-print-card,
+  .lesson-plan-print-section {
     break-inside: avoid;
     page-break-inside: avoid;
     border: 1px solid #cbd5e1 !important;
@@ -881,8 +883,15 @@
     margin-bottom: 14px !important;
     background: #ffffff !important;
   }
+
+  .lesson-plan-print-only img,
+  .lesson-plan-print-only svg {
+    max-width: 100% !important;
+    break-inside: avoid;
+  }
 }
 
-.mistake-print-only {
+.mistake-print-only,
+.lesson-plan-print-only {
   display: none;
 }

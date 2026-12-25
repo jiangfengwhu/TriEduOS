@@ -62,23 +62,24 @@ func parseISOOptional(raw *string) *time.Time {
 // ==================== Lesson Plans ====================
 
 type LessonPlanInput struct {
-	ClassID                 *string          `json:"classId"`
-	Stage                   string           `json:"stage"`
-	GradeLevel              int              `json:"gradeLevel"`
-	Subject                 string           `json:"subject"`
-	Topic                   string           `json:"topic"`
-	DurationMinutes         int              `json:"durationMinutes"`
-	Objectives              []string         `json:"objectives"`
-	KeyPoints               []string         `json:"keyPoints"`
-	DifficultPoints         []string         `json:"difficultPoints"`
-	TeachingFlow            []map[string]any `json:"teachingFlow"`
-	DifferentiatedExercises []map[string]any `json:"differentiatedExercises"`
-	AttachmentKeys          []string         `json:"attachmentKeys"`
-	Notes                   string           `json:"notes"`
-	TextbookID              *string          `json:"textbookId"`
-	ChapterID               *string          `json:"chapterId"`
-	AIProvider              *string          `json:"aiProvider"`
-	AIModel                 *string          `json:"aiModel"`
+	ClassID                 *string                           `json:"classId"`
+	Stage                   string                            `json:"stage"`
+	GradeLevel              int                               `json:"gradeLevel"`
+	Subject                 string                            `json:"subject"`
+	Topic                   string                            `json:"topic"`
+	DurationMinutes         int                               `json:"durationMinutes"`
+	Objectives              []string                          `json:"objectives"`
+	KeyPoints               []string                          `json:"keyPoints"`
+	DifficultPoints         []string                          `json:"difficultPoints"`
+	TeachingFlow            []map[string]any                  `json:"teachingFlow"`
+	DifferentiatedExercises []map[string]any                  `json:"differentiatedExercises"`
+	LayeredPlan             *repository.LessonPlanLayeredData `json:"layeredPlan"`
+	AttachmentKeys          []string                          `json:"attachmentKeys"`
+	Notes                   string                            `json:"notes"`
+	TextbookID              *string                           `json:"textbookId"`
+	ChapterID               *string                           `json:"chapterId"`
+	AIProvider              *string                           `json:"aiProvider"`
+	AIModel                 *string                           `json:"aiModel"`
 }
 
 func (s *AssignmentService) ListLessonPlans(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.LessonPlanItem, error) {
@@ -120,6 +121,13 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		}
 		return string(b)
 	}
+	var layeredJSON *string
+	if in.LayeredPlan != nil {
+		if b, err := json.Marshal(in.LayeredPlan); err == nil && string(b) != "null" {
+			s := string(b)
+			layeredJSON = &s
+		}
+	}
 	id := auth.NewID("lp", 10)
 	now := time.Now().UTC()
 	_, err := s.repo.Pool().Exec(
@@ -127,12 +135,12 @@ func (s *AssignmentService) CreateLessonPlan(ctx context.Context, user *auth.Aut
 		`INSERT INTO lesson_plans (
 		   id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
 		   duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		   teaching_flow_json, differentiated_exercises_json, attachment_keys_json,
+		   teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
 		   notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $21)`,
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22)`,
 		id, user.SchoolID, in.ClassID, user.ID, stage, grade, subj, topic, dur,
 		mustJSON(in.Objectives, "[]"), mustJSON(in.KeyPoints, "[]"), mustJSON(in.DifficultPoints, "[]"),
-		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), mustJSON(in.AttachmentKeys, "[]"),
+		mustJSON(in.TeachingFlow, "[]"), mustJSON(in.DifferentiatedExercises, "[]"), layeredJSON, mustJSON(in.AttachmentKeys, "[]"),
 		in.Notes, in.TextbookID, in.ChapterID, in.AIProvider, in.AIModel, now,
 	)
 	if err != nil {
@@ -197,20 +205,34 @@ func (s *AssignmentService) UpdateLessonPlan(ctx context.Context, user *auth.Aut
 		return string(b)
 	}
 
+	var layeredJSON *string
+	if in.LayeredPlan != nil {
+		if b, err := json.Marshal(in.LayeredPlan); err == nil && string(b) != "null" {
+			s := string(b)
+			layeredJSON = &s
+		}
+	} else if existing.LayeredPlan != nil {
+		if b, err := json.Marshal(existing.LayeredPlan); err == nil && string(b) != "null" {
+			s := string(b)
+			layeredJSON = &s
+		}
+	}
+
 	_, err = s.repo.Pool().Exec(
 		ctx,
 		`UPDATE lesson_plans SET
 		   class_id = $1, stage = $2, grade_level = $3, subject = $4, topic = $5,
 		   duration_minutes = $6, objectives_json = $7, key_points_json = $8, difficult_points_json = $9,
-		   teaching_flow_json = $10, differentiated_exercises_json = $11, attachment_keys_json = $12,
-		   notes = $13, textbook_id = $14, chapter_id = $15, updated_at = NOW()
-		 WHERE id = $16`,
+		   teaching_flow_json = $10, differentiated_exercises_json = $11, layered_plan_json = $12, attachment_keys_json = $13,
+		   notes = $14, textbook_id = $15, chapter_id = $16, updated_at = NOW()
+		 WHERE id = $17`,
 		classID, stage, grade, subj, topic, dur,
 		pickJSON(in.Objectives, existing.Objectives),
 		pickJSON(in.KeyPoints, existing.KeyPoints),
 		pickJSON(in.DifficultPoints, existing.DifficultPoints),
 		pickJSON(in.TeachingFlow, existing.TeachingFlow),
 		pickJSON(in.DifferentiatedExercises, existing.DifferentiatedExercises),
+		layeredJSON,
 		pickJSON(in.AttachmentKeys, existing.AttachmentKeys),
 		notes, tbID, chID, id,
 	)
@@ -402,8 +424,8 @@ func (s *AssignmentService) CreateClassAssignment(ctx context.Context, user *aut
 		status = "published"
 	}
 	asgType := "homework"
-	if in.AssignmentType == "quiz" {
-		asgType = "quiz"
+	if IsValidAssessmentCategory(in.AssignmentType) {
+		asgType = in.AssignmentType
 	}
 
 	targetIDs := []string{classID}
@@ -546,7 +568,7 @@ func (s *AssignmentService) UpdateAssignment(ctx context.Context, user *auth.Aut
 		status = in.Status
 	}
 	asgType := rec.AssignmentType
-	if in.AssignmentType == "homework" || in.AssignmentType == "quiz" {
+	if IsValidAssessmentCategory(in.AssignmentType) {
 		asgType = in.AssignmentType
 	}
 	qsJSON := rec.QuestionsJSON
@@ -748,6 +770,7 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 		`SELECT u.id, u.display_name, u.display_name_en, u.email,
 		        s.id, s.content, s.attachment_key, s.answers_json, s.score, s.feedback,
 		        s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
+		        s.auto_objective_score, s.auto_objective_summary_json, s.question_scores_json,
 		        s.status, s.submitted_at, s.graded_at, s.returned_at, s.return_reason,
 		        s.revision_count, s.started_at, s.flagged_question_ids_json
 		 FROM class_enrollments ce
@@ -767,8 +790,9 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 		var (
 			uid, uname, unameEn, uemail                          string
 			sid, content, attKey, ansJSON, fb, aiFBJSON, rubJSON *string
+			autoObjSummaryJSON, qScoresJSON                      *string
 			status, returnReason, flaggedJSON                    *string
-			score, aiScore                                       *float64
+			score, aiScore, autoObjScore                         *float64
 			subAt, gradAt, retAt, startAt                        *time.Time
 			revCount                                             *int
 		)
@@ -776,6 +800,7 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 			&uid, &uname, &unameEn, &uemail,
 			&sid, &content, &attKey, &ansJSON, &score, &fb,
 			&aiScore, &aiFBJSON, &rubJSON,
+			&autoObjScore, &autoObjSummaryJSON, &qScoresJSON,
 			&status, &subAt, &gradAt, &retAt, &returnReason,
 			&revCount, &startAt, &flaggedJSON,
 		) != nil {
@@ -797,6 +822,14 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 		if rubJSON != nil && *rubJSON != "" {
 			_ = json.Unmarshal([]byte(*rubJSON), &rubScores)
 		}
+		var autoObjSummary any
+		if autoObjSummaryJSON != nil && *autoObjSummaryJSON != "" {
+			_ = json.Unmarshal([]byte(*autoObjSummaryJSON), &autoObjSummary)
+		}
+		var questionScores []QuestionScoreItem
+		if qScoresJSON != nil && *qScoresJSON != "" {
+			_ = json.Unmarshal([]byte(*qScoresJSON), &questionScores)
+		}
 		flagged := make([]string, 0)
 		if flaggedJSON != nil && *flaggedJSON != "" {
 			_ = json.Unmarshal([]byte(*flaggedJSON), &flagged)
@@ -809,29 +842,38 @@ func (s *AssignmentService) ListAssignmentSubmissions(ctx context.Context, user 
 		if content != nil {
 			cntStr = *content
 		}
+		effectiveID := "pending_" + uid
+		if sid != nil && *sid != "" {
+			effectiveID = *sid
+		}
 		subs = append(subs, map[string]any{
-			"id":                 sid,
-			"assignmentId":       assignmentID,
-			"studentId":          uid,
-			"studentName":        uname,
-			"studentNameEn":      unameEn,
-			"studentEmail":       uemail,
-			"content":            cntStr,
-			"attachmentKey":      attKey,
-			"answers":            answers,
-			"score":              score,
-			"feedback":           fb,
-			"aiSuggestedScore":   aiScore,
-			"aiFeedback":         aiFB,
-			"rubricScores":       rubScores,
-			"status":             st,
-			"submittedAt":        repository.FormatISOPtr(subAt),
-			"gradedAt":           repository.FormatISOPtr(gradAt),
-			"returnedAt":         repository.FormatISOPtr(retAt),
-			"returnReason":       returnReason,
-			"revisionCount":      rc,
-			"startedAt":          repository.FormatISOPtr(startAt),
-			"flaggedQuestionIds": flagged,
+			"id":                   effectiveID,
+			"assignmentId":         assignmentID,
+			"studentId":            uid,
+			"studentUserId":        uid,
+			"studentName":          uname,
+			"studentNameEn":        unameEn,
+			"studentEmail":         uemail,
+			"content":              cntStr,
+			"attachmentKey":        attKey,
+			"answers":              answers,
+			"quizAnswers":          answers,
+			"score":                score,
+			"feedback":             fb,
+			"aiSuggestedScore":     aiScore,
+			"aiFeedback":           aiFB,
+			"rubricScores":         rubScores,
+			"autoObjectiveScore":   autoObjScore,
+			"autoObjectiveSummary": autoObjSummary,
+			"questionScores":       questionScores,
+			"status":               st,
+			"submittedAt":          repository.FormatISOPtr(subAt),
+			"gradedAt":             repository.FormatISOPtr(gradAt),
+			"returnedAt":           repository.FormatISOPtr(retAt),
+			"returnReason":         returnReason,
+			"revisionCount":        rc,
+			"startedAt":            repository.FormatISOPtr(startAt),
+			"flaggedQuestionIds":   flagged,
 		})
 	}
 
@@ -935,24 +977,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		}
 	}
 
-	allObjective := len(questions) > 0
-	autoEarned := 0
-	autoPossible := 0
-	for _, q := range questions {
-		isObj := (q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "true_false") && strings.TrimSpace(q.AnswerKey) != ""
-		if !isObj {
-			allObjective = false
-			continue
-		}
-		pts := q.Points
-		if pts <= 0 {
-			pts = 10
-		}
-		autoPossible += pts
-		if GradeObjectiveAssignmentQuestion(ansByQID[q.ID], q) {
-			autoEarned += pts
-		}
-	}
+	// Evaluate objective questions (retaining objective scores even for mixed assignments)
+	evalRes := EvaluateObjectiveQuestions(questions, ansByQID, rec.MaxScore)
 
 	now := time.Now().UTC()
 	nextStatus := "submitted"
@@ -962,13 +988,26 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	var score *float64
 	var gradedAt *time.Time
 	var feedback *string
-	if allObjective && autoPossible > 0 {
-		scaled := math.Round((float64(autoEarned)/float64(autoPossible))*float64(rec.MaxScore)*100) / 100
-		score = &scaled
+	if evalRes.ShouldAutoFinalize {
+		score = evalRes.FinalAutoScore
 		gradedAt = &now
 		nextStatus = "graded"
-		fb := fmt.Sprintf("客观题自动批改完成：%d/%d 分", autoEarned, autoPossible)
-		feedback = &fb
+		feedback = evalRes.FinalAutoFeedback
+	}
+
+	var autoSummaryJSON *string
+	if evalRes.AutoSummary != nil {
+		if b, err := json.Marshal(evalRes.AutoSummary); err == nil {
+			s := string(b)
+			autoSummaryJSON = &s
+		}
+	}
+	var qScoresJSON *string
+	if len(evalRes.QuestionScores) > 0 {
+		if b, err := json.Marshal(evalRes.QuestionScores); err == nil {
+			s := string(b)
+			qScoresJSON = &s
+		}
 	}
 
 	ansJSON, _ := json.Marshal(in.Answers)
@@ -985,8 +1024,10 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		ctx,
 		`INSERT INTO submissions (
 		   id, assignment_id, student_user_id, content, attachment_key, answers_json,
-		   flagged_question_ids_json, score, feedback, status, submitted_at, graded_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		   flagged_question_ids_json, score, feedback,
+		   auto_objective_score, auto_objective_summary_json, question_scores_json,
+		   status, submitted_at, graded_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   content = EXCLUDED.content,
 		   attachment_key = EXCLUDED.attachment_key,
@@ -994,30 +1035,40 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		   flagged_question_ids_json = EXCLUDED.flagged_question_ids_json,
 		   score = EXCLUDED.score,
 		   feedback = EXCLUDED.feedback,
+		   auto_objective_score = EXCLUDED.auto_objective_score,
+		   auto_objective_summary_json = EXCLUDED.auto_objective_summary_json,
+		   question_scores_json = EXCLUDED.question_scores_json,
 		   status = EXCLUDED.status,
 		   submitted_at = EXCLUDED.submitted_at,
 		   graded_at = EXCLUDED.graded_at
 		 RETURNING id`,
 		auth.NewID("sub", 10), assignmentID, student.ID, strings.TrimSpace(in.Content),
-		in.AttachmentKey, string(ansJSON), string(flagJSON), score, feedback, nextStatus, now, gradedAt,
+		in.AttachmentKey, string(ansJSON), string(flagJSON), score, feedback,
+		evalRes.AutoObjectiveScore, autoSummaryJSON, qScoresJSON,
+		nextStatus, now, gradedAt,
 	).Scan(&subID)
 	if err != nil {
 		return nil, apierror.Internal("Failed to submit assignment")
 	}
 
 	return map[string]any{
-		"id":            subID,
-		"assignmentId":  assignmentID,
-		"studentId":     student.ID,
-		"content":       strings.TrimSpace(in.Content),
-		"attachmentKey": in.AttachmentKey,
-		"answers":       in.Answers,
-		"score":         score,
-		"feedback":      feedback,
-		"status":        nextStatus,
-		"submittedAt":   repository.FormatISO(now),
-		"gradedAt":      repository.FormatISOPtr(gradedAt),
-		"revisionCount": existingRev,
+		"id":                   subID,
+		"assignmentId":         assignmentID,
+		"studentId":            student.ID,
+		"studentUserId":        student.ID,
+		"content":              strings.TrimSpace(in.Content),
+		"attachmentKey":        in.AttachmentKey,
+		"answers":              in.Answers,
+		"quizAnswers":          in.Answers,
+		"score":                score,
+		"feedback":             feedback,
+		"autoObjectiveScore":   evalRes.AutoObjectiveScore,
+		"autoObjectiveSummary": evalRes.AutoSummary,
+		"questionScores":       evalRes.QuestionScores,
+		"status":               nextStatus,
+		"submittedAt":          repository.FormatISO(now),
+		"gradedAt":             repository.FormatISOPtr(gradedAt),
+		"revisionCount":        existingRev,
 	}, nil
 }
 
@@ -1056,24 +1107,25 @@ func (s *AssignmentService) UnsubmitAssignment(ctx context.Context, student *aut
 }
 
 type GradeSubmissionInput struct {
-	Score        float64          `json:"score"`
-	Feedback     string           `json:"feedback"`
-	RubricScores []map[string]any `json:"rubricScores"`
+	Score          *float64            `json:"score"`
+	Feedback       *string             `json:"feedback"`
+	RubricScores   []map[string]any    `json:"rubricScores"`
+	QuestionScores []QuestionScoreItem `json:"questionScores"`
 }
 
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
 	var (
-		assignmentID, studentID, classID, titleZh string
-		maxScore                                  int
+		assignmentID, studentID, classID, titleZh, questionsJSON string
+		maxScore                                                 int
 	)
 	err := s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh, a.max_score
+		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh, a.max_score, a.questions_json
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
-	).Scan(&assignmentID, &studentID, &classID, &titleZh, &maxScore)
+	).Scan(&assignmentID, &studentID, &classID, &titleZh, &maxScore, &questionsJSON)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
@@ -1084,8 +1136,13 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	if err != nil || !owns {
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
 	}
-	if in.Score < 0 || in.Score > float64(maxScore) {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", fmt.Sprintf("score must be between 0 and %d", maxScore))
+
+	var questions []AssignmentQuestion
+	_ = json.Unmarshal([]byte(questionsJSON), &questions)
+
+	finalScore, normQScores, valErr := ValidateAndSummarizeQuestionScores(in.QuestionScores, questions, in.Score, maxScore)
+	if valErr != nil {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", valErr.Error())
 	}
 
 	var rubJSON *string
@@ -1094,14 +1151,32 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		str := string(b)
 		rubJSON = &str
 	}
+	var qScoresJSON *string
+	if in.QuestionScores != nil {
+		b, _ := json.Marshal(normQScores)
+		str := string(b)
+		qScoresJSON = &str
+	}
+	var fbPtr *string
+	fbText := ""
+	if in.Feedback != nil {
+		trimmed := strings.TrimSpace(*in.Feedback)
+		fbPtr = &trimmed
+		fbText = trimmed
+	}
+
 	now := time.Now().UTC()
 	_, err = s.repo.Pool().Exec(
 		ctx,
 		`UPDATE submissions
-		 SET score = $1, feedback = $2, rubric_scores_json = COALESCE($3, rubric_scores_json),
-		     status = 'graded', graded_at = $4
-		 WHERE id = $5`,
-		in.Score, strings.TrimSpace(in.Feedback), rubJSON, now, submissionID,
+		 SET score = $1,
+		     feedback = COALESCE($2, feedback),
+		     rubric_scores_json = COALESCE($3, rubric_scores_json),
+		     question_scores_json = COALESCE($4, question_scores_json),
+		     status = 'graded',
+		     graded_at = $5
+		 WHERE id = $6`,
+		finalScore, fbPtr, rubJSON, qScoresJSON, now, submissionID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to grade submission")
@@ -1113,8 +1188,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	notifs := []repository.NotificationInput{{
 		SchoolID: teacher.SchoolID, UserID: studentID, Role: "student",
 		Category: "grade", Severity: "info",
-		Title: fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, in.Score, maxScore),
-		Body:  strings.TrimSpace(in.Feedback), TargetView: "assignments", TargetEntityID: &subID,
+		Title: fmt.Sprintf("作业已批改：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
+		Body:  fbText, TargetView: "assignments", TargetEntityID: &subID,
 	}}
 	pRows, err := s.repo.Pool().Query(ctx, `SELECT parent_user_id FROM parent_student_links WHERE student_user_id = $1`, studentID)
 	if err == nil {
@@ -1124,8 +1199,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 				notifs = append(notifs, repository.NotificationInput{
 					SchoolID: teacher.SchoolID, UserID: pid, Role: "parent",
 					Category: "grade", Severity: "info",
-					Title: fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, in.Score, maxScore),
-					Body:  strings.TrimSpace(in.Feedback), TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
+					Title: fmt.Sprintf("孩子成绩更新：%s（%.0f/%d 分）", titleZh, finalScore, maxScore),
+					Body:  fbText, TargetView: "overview", TargetEntityID: &subID, ChildStudentID: &sid,
 				})
 			}
 		}
@@ -1134,14 +1209,16 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 	repository.DispatchNotifications(ctx, s.repo.Pool(), notifs)
 
 	return map[string]any{
-		"id":           submissionID,
-		"assignmentId": assignmentID,
-		"studentId":    studentID,
-		"score":        in.Score,
-		"feedback":     strings.TrimSpace(in.Feedback),
-		"rubricScores": in.RubricScores,
-		"status":       "graded",
-		"gradedAt":     repository.FormatISO(now),
+		"id":             submissionID,
+		"assignmentId":   assignmentID,
+		"studentId":      studentID,
+		"studentUserId":  studentID,
+		"score":          finalScore,
+		"feedback":       fbPtr,
+		"rubricScores":   in.RubricScores,
+		"questionScores": normQScores,
+		"status":         "graded",
+		"gradedAt":       repository.FormatISO(now),
 	}, nil
 }
 
@@ -1201,10 +1278,53 @@ func (s *AssignmentService) ReturnSubmission(ctx context.Context, teacher *auth.
 
 // ==================== Class Gradebook ====================
 
+func classifyMasteryLevel(avg *float64) string {
+	if avg == nil {
+		return "no-data"
+	}
+	if *avg >= 90 {
+		return "excellent"
+	}
+	if *avg >= 80 {
+		return "proficient"
+	}
+	if *avg >= 60 {
+		return "developing"
+	}
+	return "needs-support"
+}
+
 func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.AuthUser, classID string) (map[string]any, error) {
 	owns, err := s.classRepo.IsTeacherOfClass(ctx, user, classID)
 	if err != nil || !owns {
 		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+
+	var className, classNameEn string
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT class_name, class_name_en FROM grades_classes WHERE id = $1 LIMIT 1`,
+		classID,
+	).Scan(&className, &classNameEn)
+
+	// Load class gradebook weight config if configured
+	var (
+		hasCustomWeights bool
+		weightsMap       map[string]float64
+		missingPolicy    = "normalize"
+		weightsUpdatedAt *time.Time
+	)
+	var weightsJSON string
+	if err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT weights_json, missing_category_policy, updated_at FROM class_gradebook_weights WHERE class_id = $1 LIMIT 1`,
+		classID,
+	).Scan(&weightsJSON, &missingPolicy, &weightsUpdatedAt); err == nil && weightsJSON != "" {
+		var parsed map[string]float64
+		if json.Unmarshal([]byte(weightsJSON), &parsed) == nil && len(parsed) > 0 {
+			weightsMap = parsed
+			hasCustomWeights = true
+		}
 	}
 
 	// Students
@@ -1216,7 +1336,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 	// Published assignments
 	aRows, err := s.repo.Pool().Query(
 		ctx,
-		`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status
+		`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json
 		 FROM assignments
 		 WHERE class_id = $1 AND status != 'draft'
 		 ORDER BY due_at ASC`,
@@ -1226,63 +1346,163 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		return nil, apierror.Internal("Failed to load class assignments for gradebook")
 	}
 	type asgCol struct {
-		ID       string `json:"id"`
-		TitleZh  string `json:"titleZh"`
-		TitleEn  string `json:"titleEn"`
-		Type     string `json:"assignmentType"`
-		MaxScore int    `json:"maxScore"`
-		DueAt    string `json:"dueAt"`
-		Status   string `json:"status"`
+		ID             string   `json:"id"`
+		TitleZh        string   `json:"titleZh"`
+		TitleEn        string   `json:"titleEn"`
+		Type           string   `json:"assignmentType"`
+		MaxScore       int      `json:"maxScore"`
+		DueAt          string   `json:"dueAt"`
+		Status         string   `json:"status"`
+		AverageScore   *float64 `json:"averageScore"`
+		GradedCount    int      `json:"gradedCount"`
+		SubmittedCount int      `json:"submittedCount"`
+		CompletionRate float64  `json:"completionRate"`
+		KnowledgePts   []string `json:"-"`
 	}
 	asgList := make([]asgCol, 0)
 	asgIDs := make([]string, 0)
-	maxByAsg := make(map[string]int)
 	for aRows.Next() {
 		var c asgCol
 		var due time.Time
-		if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status) == nil {
+		var kpJSON string
+		if aRows.Scan(&c.ID, &c.TitleZh, &c.TitleEn, &c.Type, &c.MaxScore, &due, &c.Status, &kpJSON) == nil {
 			c.DueAt = repository.FormatISO(due)
+			_ = json.Unmarshal([]byte(kpJSON), &c.KnowledgePts)
 			asgList = append(asgList, c)
 			asgIDs = append(asgIDs, c.ID)
-			maxByAsg[c.ID] = c.MaxScore
 		}
 	}
 	aRows.Close()
 
 	// All submissions for these assignments
 	type cellData struct {
-		SubmissionID string   `json:"submissionId"`
-		Status       string   `json:"status"`
-		Score        *float64 `json:"score"`
+		SubmissionID    string   `json:"submissionId"`
+		Status          string   `json:"status"`
+		Score           *float64 `json:"score"`
+		Feedback        *string  `json:"feedback,omitempty"`
+		HasRubricScores bool     `json:"hasRubricScores,omitempty"`
+		KnowledgeGaps   []string `json:"-"`
 	}
 	subMatrix := make(map[string]map[string]cellData) // studentId -> assignmentId -> cell
 	if len(asgIDs) > 0 {
 		sRows, err := s.repo.Pool().Query(
 			ctx,
-			`SELECT id, assignment_id, student_user_id, status, score FROM submissions WHERE assignment_id = ANY($1)`,
+			`SELECT id, assignment_id, student_user_id, status, score, feedback, rubric_scores_json, ai_feedback_json
+			 FROM submissions WHERE assignment_id = ANY($1)`,
 			asgIDs,
 		)
 		if err == nil {
 			for sRows.Next() {
 				var sid, aid, uid, st string
 				var sc *float64
-				if sRows.Scan(&sid, &aid, &uid, &st, &sc) == nil {
+				var fb, rubJSON, aiFBJSON *string
+				if sRows.Scan(&sid, &aid, &uid, &st, &sc, &fb, &rubJSON, &aiFBJSON) == nil {
 					if subMatrix[uid] == nil {
 						subMatrix[uid] = make(map[string]cellData)
 					}
-					subMatrix[uid][aid] = cellData{SubmissionID: sid, Status: st, Score: sc}
+					hasRub := rubJSON != nil && strings.TrimSpace(*rubJSON) != "" && strings.TrimSpace(*rubJSON) != "[]"
+					var gaps []string
+					if aiFBJSON != nil && *aiFBJSON != "" {
+						var parsed struct {
+							KnowledgeGaps []string `json:"knowledgeGaps"`
+						}
+						if json.Unmarshal([]byte(*aiFBJSON), &parsed) == nil {
+							gaps = parsed.KnowledgeGaps
+						}
+					}
+					subMatrix[uid][aid] = cellData{
+						SubmissionID:    sid,
+						Status:          st,
+						Score:           sc,
+						Feedback:        fb,
+						HasRubricScores: hasRub,
+						KnowledgeGaps:   gaps,
+					}
 				}
 			}
 			sRows.Close()
 		}
 	}
 
+	// Compute per-assignment stats and weak points
+	totalStudents := len(students)
+	totalAssignments := len(asgList)
+	totalExpectedCells := totalStudents * totalAssignments
+	totalSubmittedCells := 0
+	weakPoints := make([]map[string]any, 0)
+
+	for i := range asgList {
+		a := &asgList[i]
+		scoreSum := 0.0
+		gradedCnt := 0
+		subCnt := 0
+		below60Cnt := 0
+		gapSet := make(map[string]struct{})
+		for _, kp := range a.KnowledgePts {
+			if t := strings.TrimSpace(kp); t != "" {
+				gapSet[t] = struct{}{}
+			}
+		}
+		for _, st := range students {
+			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
+				if c.Status == "submitted" || c.Status == "graded" || c.Status == "late" {
+					subCnt++
+				}
+				if c.Score != nil {
+					gradedCnt++
+					scoreSum += *c.Score
+					if a.MaxScore > 0 && (*c.Score/float64(a.MaxScore))*100.0 < 60.0 {
+						below60Cnt++
+					}
+				}
+				for _, g := range c.KnowledgeGaps {
+					if t := strings.TrimSpace(g); t != "" {
+						gapSet[t] = struct{}{}
+					}
+				}
+			}
+		}
+		a.GradedCount = gradedCnt
+		a.SubmittedCount = subCnt
+		totalSubmittedCells += subCnt
+		if totalStudents > 0 {
+			a.CompletionRate = round2((float64(subCnt) / float64(totalStudents)) * 100.0)
+		}
+		if gradedCnt > 0 {
+			avgRaw := round2(scoreSum / float64(gradedCnt))
+			a.AverageScore = &avgRaw
+			if a.MaxScore > 0 {
+				avgPct := round2((avgRaw / float64(a.MaxScore)) * 100.0)
+				if avgPct < 75.0 || below60Cnt > 0 {
+					gaps := make([]string, 0, len(gapSet))
+					for g := range gapSet {
+						gaps = append(gaps, g)
+					}
+					weakPoints = append(weakPoints, map[string]any{
+						"assignmentId":        a.ID,
+						"titleZh":             a.TitleZh,
+						"titleEn":             a.TitleEn,
+						"averagePercent":      avgPct,
+						"belowThresholdCount": below60Cnt,
+						"knowledgeGaps":       gaps,
+					})
+				}
+			}
+		}
+	}
+
+	// Compute per-student rows (equal-weight + weighted + category averages)
 	studentRows := make([]map[string]any, 0, len(students))
-	avgScores := make([]float64, 0)
-	for _, st := range students {
+	evalScoresForStats := make([]float64, 0, len(students))
+	effectiveScores := make([]*float64, len(students))
+
+	for idx, st := range students {
 		cells := make(map[string]any)
 		percents := make([]float64, 0)
+		catSum := make(map[string]float64)
+		catCnt := make(map[string]int)
 		submittedCount := 0
+		gradedCount := 0
 		for _, a := range asgList {
 			if c, ok := subMatrix[st.StudentID][a.ID]; ok {
 				cells[a.ID] = c
@@ -1290,44 +1510,120 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 					submittedCount++
 				}
 				if c.Score != nil && a.MaxScore > 0 {
-					percents = append(percents, (*c.Score/float64(a.MaxScore))*100.0)
+					gradedCount++
+					pct := (*c.Score / float64(a.MaxScore)) * 100.0
+					percents = append(percents, pct)
+					catSum[a.Type] += pct
+					catCnt[a.Type]++
 				}
 			} else {
 				cells[a.ID] = map[string]any{"status": "pending", "score": nil}
 			}
 		}
-		var avg *float64
+		var equalAvg *float64
 		if len(percents) > 0 {
 			sum := 0.0
 			for _, p := range percents {
 				sum += p
 			}
-			v := math.Round((sum/float64(len(percents)))*100) / 100
-			avg = &v
-			avgScores = append(avgScores, v)
+			v := round2(sum / float64(len(percents)))
+			equalAvg = &v
+		}
+		catAvgs := make(map[string]float64, len(catSum))
+		for cat, sum := range catSum {
+			if catCnt[cat] > 0 {
+				catAvgs[cat] = round2(sum / float64(catCnt[cat]))
+			}
+		}
+		var weightedAvg *float64
+		var effectiveWeights map[string]float64
+		if hasCustomWeights {
+			weightedAvg, effectiveWeights = ComputeWeightedGrade(catAvgs, weightsMap, missingPolicy)
+		} else {
+			weightedAvg = equalAvg
+		}
+		primaryAvg := equalAvg
+		if hasCustomWeights && weightedAvg != nil {
+			primaryAvg = weightedAvg
+		}
+		effectiveScores[idx] = primaryAvg
+		if primaryAvg != nil {
+			evalScoresForStats = append(evalScoresForStats, *primaryAvg)
+		}
+		compRate := 0.0
+		if totalAssignments > 0 {
+			compRate = round2((float64(submittedCount) / float64(totalAssignments)) * 100.0)
 		}
 		trend := ComputeScoreTrendRegression(percents)
 		studentRows = append(studentRows, map[string]any{
-			"studentId":      st.StudentID,
-			"displayName":    st.DisplayName,
-			"displayNameEn":  st.DisplayNameEn,
-			"email":          st.Email,
-			"scores":         cells,
-			"averagePercent": avg,
-			"submittedCount": submittedCount,
-			"trend":          trend,
+			"studentId":            st.StudentID,
+			"displayName":          st.DisplayName,
+			"displayNameEn":        st.DisplayNameEn,
+			"email":                st.Email,
+			"scores":               cells,
+			"averageScore":         primaryAvg,
+			"equalAverageScore":    equalAvg,
+			"weightedAverageScore": weightedAvg,
+			"averagePercent":       primaryAvg,
+			"categoryAverages":     catAvgs,
+			"effectiveWeights":     effectiveWeights,
+			"completionRate":       compRate,
+			"gradedCount":          gradedCount,
+			"totalAssignments":     totalAssignments,
+			"submittedCount":       submittedCount,
+			"masteryLevel":         classifyMasteryLevel(primaryAvg),
+			"trend":                trend,
 		})
 	}
 
-	dist := ComputeScoreDistribution(avgScores)
-	clusters := ClusterStudentScores(avgScores, 3)
+	dist := ComputeScoreDistribution(evalScoresForStats)
+	clusters := ClusterStudentScores(evalScoresForStats, 3)
+
+	// Attach Z-Score & outlier flags to each student row
+	for idx, row := range studentRows {
+		if effectiveScores[idx] != nil {
+			z, isOutlier := ComputeStudentZScore(*effectiveScores[idx], dist)
+			row["zScore"] = z
+			row["isOutlier"] = isOutlier
+		} else {
+			row["zScore"] = nil
+			row["isOutlier"] = false
+		}
+	}
+
+	var classAvg *float64
+	if dist != nil {
+		v := dist.Mean
+		classAvg = &v
+	}
+	overallCompletion := 0.0
+	if totalExpectedCells > 0 {
+		overallCompletion = round2((float64(totalSubmittedCells) / float64(totalExpectedCells)) * 100.0)
+	}
+
+	weightConfig := map[string]any{
+		"configured":            hasCustomWeights,
+		"weights":               weightsMap,
+		"missingCategoryPolicy": missingPolicy,
+		"updatedAt":             repository.FormatISOPtr(weightsUpdatedAt),
+	}
 
 	return map[string]any{
-		"classId":      classID,
-		"assignments":  asgList,
-		"students":     studentRows,
-		"distribution": dist,
-		"clusters":     clusters,
+		"classId":               classID,
+		"className":             className,
+		"classNameEn":           classNameEn,
+		"totalStudents":         totalStudents,
+		"totalAssignments":      totalAssignments,
+		"classAveragePercent":   classAvg,
+		"overallCompletionRate": overallCompletion,
+		"assignments":           asgList,
+		"students":              studentRows,
+		"weakPoints":            weakPoints,
+		"statistics":            dist,
+		"scoreClusters":         clusters,
+		"distribution":          dist,
+		"clusters":              clusters,
+		"weightConfig":          weightConfig,
 	}, nil
 }
 

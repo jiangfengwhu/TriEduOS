@@ -26,41 +26,54 @@ func (r *AssignmentRepository) Pool() *pgxpool.Pool {
 
 // ==================== Lesson Plans ====================
 
+type LessonPlanLayerContent struct {
+	Objectives        []string `json:"objectives"`
+	TeachingFlowNotes string   `json:"teachingFlowNotes"`
+}
+
+type LessonPlanLayeredData struct {
+	Basic     *LessonPlanLayerContent `json:"basic,omitempty"`
+	Standard  *LessonPlanLayerContent `json:"standard,omitempty"`
+	Challenge *LessonPlanLayerContent `json:"challenge,omitempty"`
+}
+
 type LessonPlanItem struct {
-	ID                      string           `json:"id"`
-	SchoolID                string           `json:"schoolId"`
-	ClassID                 *string          `json:"classId"`
-	TeacherUserID           string           `json:"teacherUserId"`
-	Stage                   string           `json:"stage"`
-	GradeLevel              int              `json:"gradeLevel"`
-	Subject                 string           `json:"subject"`
-	Topic                   string           `json:"topic"`
-	DurationMinutes         int              `json:"durationMinutes"`
-	Objectives              []string         `json:"objectives"`
-	KeyPoints               []string         `json:"keyPoints"`
-	DifficultPoints         []string         `json:"difficultPoints"`
-	TeachingFlow            []map[string]any `json:"teachingFlow"`
-	DifferentiatedExercises []map[string]any `json:"differentiatedExercises"`
-	AttachmentKeys          []string         `json:"attachmentKeys"`
-	Notes                   string           `json:"notes"`
-	TextbookID              *string          `json:"textbookId"`
-	ChapterID               *string          `json:"chapterId"`
-	AIProvider              *string          `json:"aiProvider"`
-	AIModel                 *string          `json:"aiModel"`
-	CreatedAt               string           `json:"createdAt"`
-	UpdatedAt               string           `json:"updatedAt"`
+	ID                      string                 `json:"id"`
+	SchoolID                string                 `json:"schoolId"`
+	ClassID                 *string                `json:"classId"`
+	TeacherUserID           string                 `json:"teacherUserId"`
+	Stage                   string                 `json:"stage"`
+	GradeLevel              int                    `json:"gradeLevel"`
+	Subject                 string                 `json:"subject"`
+	Topic                   string                 `json:"topic"`
+	DurationMinutes         int                    `json:"durationMinutes"`
+	Objectives              []string               `json:"objectives"`
+	KeyPoints               []string               `json:"keyPoints"`
+	DifficultPoints         []string               `json:"difficultPoints"`
+	TeachingFlow            []map[string]any       `json:"teachingFlow"`
+	DifferentiatedExercises []map[string]any       `json:"differentiatedExercises"`
+	LayeredPlan             *LessonPlanLayeredData `json:"layeredPlan,omitempty"`
+	AttachmentKeys          []string               `json:"attachmentKeys"`
+	Notes                   string                 `json:"notes"`
+	TextbookID              *string                `json:"textbookId"`
+	ChapterID               *string                `json:"chapterId"`
+	AIProvider              *string                `json:"aiProvider"`
+	AIModel                 *string                `json:"aiModel"`
+	CreatedAt               string                 `json:"createdAt"`
+	UpdatedAt               string                 `json:"updatedAt"`
 }
 
 func scanLessonPlan(row pgx.Row) (*LessonPlanItem, error) {
 	var (
 		lp                                               LessonPlanItem
 		objJSON, kpJSON, dpJSON, tfJSON, deJSON, attJSON string
+		layeredJSON                                      *string
 		ca, ua                                           time.Time
 	)
 	if err := row.Scan(
 		&lp.ID, &lp.SchoolID, &lp.ClassID, &lp.TeacherUserID, &lp.Stage, &lp.GradeLevel,
 		&lp.Subject, &lp.Topic, &lp.DurationMinutes,
-		&objJSON, &kpJSON, &dpJSON, &tfJSON, &deJSON, &attJSON,
+		&objJSON, &kpJSON, &dpJSON, &tfJSON, &deJSON, &layeredJSON, &attJSON,
 		&lp.Notes, &lp.TextbookID, &lp.ChapterID, &lp.AIProvider, &lp.AIModel, &ca, &ua,
 	); err != nil {
 		return nil, err
@@ -75,6 +88,12 @@ func scanLessonPlan(row pgx.Row) (*LessonPlanItem, error) {
 	_ = json.Unmarshal([]byte(tfJSON), &lp.TeachingFlow)
 	lp.DifferentiatedExercises = make([]map[string]any, 0)
 	_ = json.Unmarshal([]byte(deJSON), &lp.DifferentiatedExercises)
+	if layeredJSON != nil && *layeredJSON != "" {
+		var parsed LessonPlanLayeredData
+		if err := json.Unmarshal([]byte(*layeredJSON), &parsed); err == nil {
+			lp.LayeredPlan = &parsed
+		}
+	}
 	lp.AttachmentKeys = make([]string, 0)
 	_ = json.Unmarshal([]byte(attJSON), &lp.AttachmentKeys)
 	lp.CreatedAt = FormatISO(ca)
@@ -93,7 +112,7 @@ func (r *AssignmentRepository) ListLessonPlans(ctx context.Context, user *auth.A
 	base := `
 		SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
 		       duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		       teaching_flow_json, differentiated_exercises_json, attachment_keys_json,
+		       teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
 		       notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
 		FROM lesson_plans
 	`
@@ -132,7 +151,7 @@ func (r *AssignmentRepository) GetLessonPlanByID(ctx context.Context, id string)
 		ctx,
 		`SELECT id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic,
 		        duration_minutes, objectives_json, key_points_json, difficult_points_json,
-		        teaching_flow_json, differentiated_exercises_json, attachment_keys_json,
+		        teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
 		        notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
 		 FROM lesson_plans WHERE id = $1 LIMIT 1`,
 		id,

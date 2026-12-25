@@ -258,6 +258,208 @@ func extractKeyPoints(referenceAnswer string) []string {
 	return tokens
 }
 
+// QuestionScoreItem mirrors src/shared/types.ts QuestionScoreItem.
+type QuestionScoreItem struct {
+	QuestionID string  `json:"questionId"`
+	Score      float64 `json:"score"`
+	MaxPoints  float64 `json:"maxPoints"`
+	AutoGraded bool    `json:"autoGraded,omitempty"`
+	IsCorrect  *bool   `json:"isCorrect,omitempty"`
+	Comment    string  `json:"comment,omitempty"`
+}
+
+// AutoObjectiveQuestionResult records per-question objective auto-grading detail.
+type AutoObjectiveQuestionResult struct {
+	QuestionID    string  `json:"questionId"`
+	StudentAnswer string  `json:"studentAnswer"`
+	CorrectAnswer string  `json:"correctAnswer"`
+	IsCorrect     bool    `json:"isCorrect"`
+	EarnedPoints  float64 `json:"earnedPoints"`
+	MaxPoints     float64 `json:"maxPoints"`
+}
+
+// AutoObjectiveSummary records aggregate objective auto-grading results for a submission.
+type AutoObjectiveSummary struct {
+	Earned         float64                       `json:"earned"`
+	Possible       float64                       `json:"possible"`
+	CorrectCount   int                           `json:"correctCount"`
+	TotalObjective int                           `json:"totalObjective"`
+	TotalQuestions int                           `json:"totalQuestions"`
+	AllObjective   bool                          `json:"allObjective"`
+	Items          []AutoObjectiveQuestionResult `json:"items"`
+}
+
+// ObjectiveEvalResult holds the complete outcome of evaluating objective questions on submission.
+type ObjectiveEvalResult struct {
+	AllObjective        bool
+	HasObjective        bool
+	AutoObjectiveScore  *float64
+	AutoSummary         *AutoObjectiveSummary
+	QuestionScores      []QuestionScoreItem
+	FinalAutoScore      *float64
+	FinalAutoFeedback   *string
+	ShouldAutoFinalize  bool
+}
+
+// IsObjectiveQuestionType reports whether a question type is auto-gradable when an AnswerKey is present.
+func IsObjectiveQuestionType(qType string) bool {
+	switch strings.ToLower(strings.TrimSpace(qType)) {
+	case "single_choice", "multiple_choice", "multiple-choice", "true_false":
+		return true
+	default:
+		return false
+	}
+}
+
+// EvaluateObjectiveQuestions evaluates all objective questions with answer keys in a submission.
+// - For mixed assignments (objective + subjective), it retains AutoObjectiveScore, AutoSummary, and
+//   initial QuestionScores for objective items while setting ShouldAutoFinalize=false.
+// - For all-objective assignments, it sets ShouldAutoFinalize=true and computes the scaled FinalAutoScore.
+func EvaluateObjectiveQuestions(questions []AssignmentQuestion, answersByQID map[string]string, maxScore int) ObjectiveEvalResult {
+	res := ObjectiveEvalResult{
+		QuestionScores: make([]QuestionScoreItem, 0),
+	}
+	if len(questions) == 0 {
+		return res
+	}
+
+	allObjective := true
+	autoEarned := 0.0
+	autoPossible := 0.0
+	correctCount := 0
+	totalObjective := 0
+	items := make([]AutoObjectiveQuestionResult, 0)
+
+	for _, q := range questions {
+		isObj := IsObjectiveQuestionType(q.Type) && strings.TrimSpace(q.AnswerKey) != ""
+		if !isObj {
+			allObjective = false
+			continue
+		}
+		totalObjective++
+		pts := float64(q.Points)
+		if pts <= 0 {
+			pts = 10
+		}
+		autoPossible += pts
+		stuAns := strings.TrimSpace(answersByQID[q.ID])
+		isCorrect := GradeObjectiveAssignmentQuestion(stuAns, q)
+		earned := 0.0
+		if isCorrect {
+			earned = pts
+			autoEarned += pts
+			correctCount++
+		}
+		correctFlag := isCorrect
+		items = append(items, AutoObjectiveQuestionResult{
+			QuestionID:    q.ID,
+			StudentAnswer: stuAns,
+			CorrectAnswer: strings.TrimSpace(q.AnswerKey),
+			IsCorrect:     isCorrect,
+			EarnedPoints:  earned,
+			MaxPoints:     pts,
+		})
+		res.QuestionScores = append(res.QuestionScores, QuestionScoreItem{
+			QuestionID: q.ID,
+			Score:      earned,
+			MaxPoints:  pts,
+			AutoGraded: true,
+			IsCorrect:  &correctFlag,
+		})
+	}
+
+	res.AllObjective = allObjective && totalObjective > 0
+	res.HasObjective = totalObjective > 0
+
+	if totalObjective > 0 {
+		earnedVal := math.Round(autoEarned*100) / 100
+		res.AutoObjectiveScore = &earnedVal
+		res.AutoSummary = &AutoObjectiveSummary{
+			Earned:         earnedVal,
+			Possible:       math.Round(autoPossible*100) / 100,
+			CorrectCount:   correctCount,
+			TotalObjective: totalObjective,
+			TotalQuestions: len(questions),
+			AllObjective:   res.AllObjective,
+			Items:          items,
+		}
+	}
+
+	if res.AllObjective && autoPossible > 0 {
+		effectiveMax := maxScore
+		if effectiveMax <= 0 {
+			effectiveMax = int(math.Round(autoPossible))
+		}
+		scaled := math.Round((autoEarned/autoPossible)*float64(effectiveMax)*100) / 100
+		res.FinalAutoScore = &scaled
+		fb := fmt.Sprintf("客观题自动批改完成：答对 %d/%d 题（%g/%g 分）", correctCount, totalObjective, autoEarned, autoPossible)
+		res.FinalAutoFeedback = &fb
+		res.ShouldAutoFinalize = true
+	}
+
+	return res
+}
+
+// ValidateAndSummarizeQuestionScores validates per-question scores against assignment questions & maxScore,
+// returning the final total score (using explicitScore if provided, otherwise summing questionScores).
+func ValidateAndSummarizeQuestionScores(
+	items []QuestionScoreItem,
+	questions []AssignmentQuestion,
+	explicitScore *float64,
+	maxScore int,
+) (float64, []QuestionScoreItem, error) {
+	qByID := make(map[string]AssignmentQuestion, len(questions))
+	for _, q := range questions {
+		qByID[q.ID] = q
+	}
+
+	normalized := make([]QuestionScoreItem, 0, len(items))
+	sum := 0.0
+	for _, item := range items {
+		qid := strings.TrimSpace(item.QuestionID)
+		if qid == "" {
+			return 0, nil, fmt.Errorf("questionId is required in questionScores")
+		}
+		if math.IsNaN(item.Score) || math.IsInf(item.Score, 0) || item.Score < 0 {
+			return 0, nil, fmt.Errorf("score for question %s must be non-negative", qid)
+		}
+		maxPts := item.MaxPoints
+		if q, ok := qByID[qid]; ok && q.Points > 0 {
+			maxPts = float64(q.Points)
+		}
+		if maxPts > 0 && item.Score > maxPts+0.001 {
+			return 0, nil, fmt.Errorf("score for question %s exceeds maxPoints (%g)", qid, maxPts)
+		}
+		sc := math.Round(item.Score*100) / 100
+		sum += sc
+		normalized = append(normalized, QuestionScoreItem{
+			QuestionID: qid,
+			Score:      sc,
+			MaxPoints:  maxPts,
+			AutoGraded: item.AutoGraded,
+			IsCorrect:  item.IsCorrect,
+			Comment:    strings.TrimSpace(item.Comment),
+		})
+	}
+
+	finalScore := 0.0
+	if explicitScore != nil {
+		finalScore = math.Round(*explicitScore*100) / 100
+	} else if len(normalized) > 0 {
+		finalScore = math.Round(sum*100) / 100
+		if maxScore > 0 && finalScore > float64(maxScore) {
+			finalScore = float64(maxScore)
+		}
+	} else {
+		return 0, nil, fmt.Errorf("score or questionScores is required")
+	}
+
+	if finalScore < 0 || (maxScore > 0 && finalScore > float64(maxScore)) {
+		return 0, nil, fmt.Errorf("score must be between 0 and %d", maxScore)
+	}
+	return finalScore, normalized, nil
+}
+
 // GradeSubjectiveByKeyPoints grades a subjective practice answer deterministically by key points.
 func GradeSubjectiveByKeyPoints(studentAnswer string, question PracticeQuestionItem) (isCorrect bool, earnedPoints int, feedback string) {
 	normStudent := normalizeAnswerForCheck(studentAnswer)
