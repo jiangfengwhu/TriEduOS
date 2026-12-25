@@ -2,24 +2,23 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	embeddedmigrations "github.com/jiangfengwhu/TriEduOS/server/migrations"
 )
 
 const createMigrationsTableSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
-  applied_at TEXT NOT NULL
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 `
-
-var foreignKeysOffPattern = regexp.MustCompile(`(?i)PRAGMA\s+foreign_keys\s*=\s*(OFF|0)\b`)
 
 // MigrationResult summarizes a migration run.
 type MigrationResult struct {
@@ -28,16 +27,14 @@ type MigrationResult struct {
 	Total   int
 }
 
-// RunMigrations scans migrationsDir for *.sql files, sorts them lexicographically by filename,
-// and executes any unapplied migrations idempotently while recording them in schema_migrations.
-func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) (*MigrationResult, error) {
-	if database == nil {
-		return nil, fmt.Errorf("database handle is nil")
+// ListMigrationFiles returns all *.sql migration filenames in fsys sorted lexicographically.
+func ListMigrationFiles(fsys fs.FS) ([]string, error) {
+	if fsys == nil {
+		return nil, fmt.Errorf("migrations filesystem is nil")
 	}
-
-	entries, err := os.ReadDir(migrationsDir)
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return nil, fmt.Errorf("read migrations directory %q: %w", migrationsDir, err)
+		return nil, fmt.Errorf("read migrations directory: %w", err)
 	}
 
 	var files []string
@@ -51,17 +48,59 @@ func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) 
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
 
-	conn, err := database.Conn(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("acquire sqlite connection for migrations: %w", err)
+// RunMigrations scans migrationsDir for *.sql files and applies unapplied migrations
+// atomically in PostgreSQL. If migrationsDir is empty, embedded server/migrations/*.sql is used.
+func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) (*MigrationResult, error) {
+	trimmed := strings.TrimSpace(migrationsDir)
+	if trimmed == "" {
+		return RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
 	}
-	defer func() {
-		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON;")
-		_ = conn.Close()
-	}()
+	info, err := os.Stat(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("read migrations directory %q: %w", trimmed, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("migrations path %q is not a directory", trimmed)
+	}
+	return RunMigrationsFS(ctx, pool, os.DirFS(trimmed))
+}
 
-	if _, err := conn.ExecContext(ctx, createMigrationsTableSQL); err != nil {
+// RunMigrationsWithEmbeddedFallback runs migrations from migrationsDir when it exists,
+// or falls back to the embedded server/migrations/*.sql filesystem.
+func RunMigrationsWithEmbeddedFallback(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) (*MigrationResult, string, error) {
+	trimmed := strings.TrimSpace(migrationsDir)
+	if trimmed != "" {
+		if info, err := os.Stat(trimmed); err == nil && info.IsDir() {
+			res, runErr := RunMigrationsFS(ctx, pool, os.DirFS(trimmed))
+			return res, trimmed, runErr
+		}
+	}
+	res, runErr := RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
+	return res, "embedded:server/migrations", runErr
+}
+
+// RunMigrationsFS scans fsys for *.sql files, sorts them lexicographically by filename,
+// and executes any unapplied migrations idempotently inside per-file PostgreSQL transactions.
+func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) (*MigrationResult, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("postgres pool is nil")
+	}
+
+	files, err := ListMigrationFiles(fsys)
+	if err != nil {
+		return nil, err
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire postgres connection for migrations: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, createMigrationsTableSQL); err != nil {
 		return nil, fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
@@ -80,8 +119,7 @@ func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) 
 			continue
 		}
 
-		fullPath := filepath.Join(migrationsDir, name)
-		rawSQL, err := os.ReadFile(fullPath)
+		rawSQL, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return nil, fmt.Errorf("read migration %s: %w", name, err)
 		}
@@ -96,8 +134,8 @@ func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) 
 	return result, nil
 }
 
-func loadAppliedMigrations(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT version FROM schema_migrations")
+func loadAppliedMigrations(ctx context.Context, conn *pgxpool.Conn) (map[string]bool, error) {
+	rows, err := conn.Query(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {
 		return nil, fmt.Errorf("query applied migrations: %w", err)
 	}
@@ -117,71 +155,32 @@ func loadAppliedMigrations(ctx context.Context, conn *sql.Conn) (map[string]bool
 	return applied, nil
 }
 
-func applySingleMigration(ctx context.Context, conn *sql.Conn, version, sqlContent string) error {
-	// SQLite ignores PRAGMA foreign_keys = OFF inside a transaction.
-	// If a migration rebuilds a table with PRAGMA foreign_keys = OFF (e.g. 0013_submission_revision_state.sql),
-	// toggle foreign keys outside the transaction and verify integrity after commit.
-	disablesFK := foreignKeysOffPattern.MatchString(sqlContent)
-	if disablesFK {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
-			return fmt.Errorf("disable foreign keys before migration: %w", err)
-		}
-		defer func() {
-			_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON;")
-		}()
-	}
-
-	tx, err := conn.BeginTx(ctx, nil)
+func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, version, sqlContent string) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
 
-	if _, err := tx.ExecContext(ctx, sqlContent); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("execute sql: %w", err)
+	if strings.TrimSpace(sqlContent) != "" {
+		if _, err := tx.Exec(ctx, sqlContent); err != nil {
+			return fmt.Errorf("execute sql: %w", err)
+		}
 	}
 
-	appliedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	if _, err := tx.ExecContext(
+	if _, err := tx.Exec(
 		ctx,
-		"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		"INSERT INTO schema_migrations (version, applied_at) VALUES ($1, NOW()) ON CONFLICT (version) DO NOTHING",
 		version,
-		appliedAt,
 	); err != nil {
-		_ = tx.Rollback()
 		return fmt.Errorf("record schema_migrations entry: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
-	if disablesFK {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
-			return fmt.Errorf("re-enable foreign keys after migration: %w", err)
-		}
-		if err := verifyForeignKeys(ctx, conn); err != nil {
-			return err
-		}
-	}
-
 	return nil
-}
-
-func verifyForeignKeys(ctx context.Context, conn *sql.Conn) error {
-	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check;")
-	if err != nil {
-		return fmt.Errorf("foreign_key_check: %w", err)
-	}
-	defer rows.Close()
-
-	if rows.Next() {
-		var table, parent string
-		var rowID, fkID sql.NullInt64
-		if scanErr := rows.Scan(&table, &rowID, &parent, &fkID); scanErr != nil {
-			return fmt.Errorf("foreign key violation detected after migration")
-		}
-		return fmt.Errorf("foreign key violation in table %q referencing %q (rowid=%d)", table, parent, rowID.Int64)
-	}
-	return rows.Err()
 }

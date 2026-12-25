@@ -3,9 +3,12 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,20 +20,15 @@ func init() {
 	gin.SetMode(gin.TestMode)
 }
 
-func setupAuthTestDB(t *testing.T) *SQLiteSessionStore {
-	t.Helper()
-	database, err := db.OpenSQLite(filepath.Join(t.TempDir(), "auth_test.db"))
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+type stubSessionStore struct {
+	tokens map[string]*AuthUser
+}
 
-	migrationsDir := filepath.Join("..", "..", "..", "migrations")
-	if _, err := db.RunMigrations(context.Background(), database, migrationsDir); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
+func (s *stubSessionStore) ResolveSession(_ context.Context, rawToken string) (*AuthUser, error) {
+	if s == nil {
+		return nil, nil
 	}
-
-	return NewSQLiteSessionStore(database)
+	return s.tokens[rawToken], nil
 }
 
 func TestAuthMiddlewareJWT(t *testing.T) {
@@ -130,28 +128,122 @@ func TestAuthMiddlewareJWT(t *testing.T) {
 	}
 }
 
-func TestAuthMiddlewareSQLiteSessions(t *testing.T) {
-	sessionStore := setupAuthTestDB(t)
-	ctx := context.Background()
+func TestAuthMiddlewareSessionResolverUnit(t *testing.T) {
+	store := &stubSessionStore{
+		tokens: map[string]*AuthUser{
+			"opaque-active-token": {
+				ID:              "usr_teacher_01",
+				SchoolID:        "sch_triedu_01",
+				Email:           "lin.mei@trieduos.edu",
+				DisplayName:     "林梅老师",
+				DisplayNameEn:   "Ms. Mei Lin",
+				Role:            "teacher",
+				PreferredLocale: "zh-CN",
+			},
+		},
+	}
+
+	authenticator := NewAuthenticator("jwt-secret", DefaultSessionCookieName, store)
+	r := gin.New()
+	r.GET("/me", authenticator.RequireAuth("teacher"), func(c *gin.Context) {
+		user, _ := CurrentUser(c)
+		c.JSON(http.StatusOK, user)
+	})
+	r.GET("/optional", authenticator.OptionalAuth(), func(c *gin.Context) {
+		user, ok := CurrentUser(c)
+		c.JSON(http.StatusOK, gin.H{"authenticated": ok, "user": user})
+	})
+
+	// Active opaque session via cookie -> 200
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: "opaque-active-token"})
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("active session cookie: expected 200, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	// Unknown opaque session -> 401
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.Header.Set("Authorization", "Bearer unknown-session-token")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown session: expected 401, got %d", w.Code)
+	}
+
+	// OptionalAuth without token -> 200 with authenticated=false
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/optional", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("optional auth without token: expected 200, got %d", w.Code)
+	}
+}
+
+// TestAuthMiddlewarePostgresSessions validates PostgresSessionStore against a real PostgreSQL 16 instance
+// when TEST_DATABASE_URL is configured; otherwise gracefully skips.
+func TestAuthMiddlewarePostgresSessions(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping real PostgreSQL session integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin): %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_auth_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated test schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{
+		URL:        testDSN,
+		MaxConns:   4,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s): %v", schemaName, err)
+	}
+	defer pool.Close()
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	sessionStore := NewPostgresSessionStore(pool)
 
 	activeToken := "opaque-session-token-active-123"
 	expiredToken := "opaque-session-token-expired-456"
 	revokedToken := "opaque-session-token-revoked-789"
 
-	futureISO := time.Now().UTC().Add(24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
-	pastISO := time.Now().UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
-	nowISO := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	futureTime := time.Now().UTC().Add(24 * time.Hour)
+	pastTime := time.Now().UTC().Add(-24 * time.Hour)
+	nowTime := time.Now().UTC()
 
 	// Insert sessions referencing seeded demo teacher usr_teacher_01
-	_, err := sessionStore.db.ExecContext(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALUES
-  ('sess_active', 'usr_teacher_01', ?, ?, NULL),
-  ('sess_expired', 'usr_teacher_01', ?, ?, NULL),
-  ('sess_revoked', 'usr_teacher_01', ?, ?, ?)
+  ('sess_active', 'usr_teacher_01', $1, $2, NULL),
+  ('sess_expired', 'usr_teacher_01', $3, $4, NULL),
+  ('sess_revoked', 'usr_teacher_01', $5, $6, $7)
 `,
-		HashSessionToken(activeToken), futureISO,
-		HashSessionToken(expiredToken), pastISO,
-		HashSessionToken(revokedToken), futureISO, nowISO,
+		HashSessionToken(activeToken), futureTime,
+		HashSessionToken(expiredToken), pastTime,
+		HashSessionToken(revokedToken), futureTime, nowTime,
 	)
 	if err != nil {
 		t.Fatalf("insert test sessions: %v", err)
