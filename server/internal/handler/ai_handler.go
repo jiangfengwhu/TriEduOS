@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -210,6 +211,7 @@ var sseHeartbeatInterval = 15 * time.Second
 
 type sseWriter struct {
 	c       *gin.Context
+	reqCtx  context.Context
 	flusher http.Flusher
 	mu      sync.Mutex
 	seq     int64
@@ -219,6 +221,10 @@ type sseWriter struct {
 }
 
 func beginSSE(c *gin.Context) *sseWriter {
+	return beginSSEWithHeartbeat(c, sseHeartbeatInterval)
+}
+
+func beginSSEWithHeartbeat(c *gin.Context, interval time.Duration) *sseWriter {
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("Connection", "keep-alive")
@@ -229,20 +235,20 @@ func beginSSE(c *gin.Context) *sseWriter {
 	if flusher != nil {
 		flusher.Flush()
 	}
+	reqCtx := c.Request.Context()
 	w := &sseWriter{
 		c:       c,
+		reqCtx:  reqCtx,
 		flusher: flusher,
 		stopCh:  make(chan struct{}),
 		doneCh:  make(chan struct{}),
 	}
 
-	interval := sseHeartbeatInterval
 	if interval > 0 {
 		go func() {
 			defer close(w.doneCh)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
-			reqCtx := c.Request.Context()
 			for {
 				select {
 				case <-w.stopCh:
@@ -261,7 +267,7 @@ func beginSSE(c *gin.Context) *sseWriter {
 }
 
 func (w *sseWriter) send(event string, payload any) {
-	if w == nil || w.c.Request.Context().Err() != nil {
+	if w == nil || w.reqCtx.Err() != nil {
 		return
 	}
 	raw, err := json.Marshal(payload)
@@ -270,7 +276,7 @@ func (w *sseWriter) send(event string, payload any) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.c.Request.Context().Err() != nil {
+	if w.closed || w.reqCtx.Err() != nil {
 		return
 	}
 	w.seq++
@@ -280,19 +286,22 @@ func (w *sseWriter) send(event string, payload any) {
 	}
 }
 
-func (w *sseWriter) sendComment(comment string) {
-	if w == nil || w.c.Request.Context().Err() != nil {
-		return
+func (w *sseWriter) sendComment(comment string) bool {
+	if w == nil || w.reqCtx.Err() != nil {
+		return false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.c.Request.Context().Err() != nil {
-		return
+	if w.closed || w.reqCtx.Err() != nil {
+		return false
 	}
-	_, _ = fmt.Fprintf(w.c.Writer, ": %s\n\n", comment)
+	if _, err := fmt.Fprintf(w.c.Writer, ": %s\n\n", comment); err != nil {
+		return false
+	}
 	if w.flusher != nil {
 		w.flusher.Flush()
 	}
+	return true
 }
 
 func (w *sseWriter) Close() {

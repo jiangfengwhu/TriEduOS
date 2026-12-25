@@ -253,3 +253,46 @@ func TestStreamRunEvents_ClientCancelClosesCleanlyWithoutCutoff(t *testing.T) {
 		t.Fatalf("expected unsub on client cancel, got run=%d delta=%d", stub.unsubCount.Load(), stub.unsubDeltaCnt.Load())
 	}
 }
+
+func TestStreamRunEvents_NoRaceOnGinContextReuse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	stub := newStubAgentStreamRuntime()
+	stub.status = "completed"
+
+	h := &AgentHandler{
+		streamRuntime:        stub,
+		sseKeepAliveInterval: 10 * time.Millisecond,
+		sseReconcileInterval: 10 * time.Second,
+	}
+
+	router := gin.New()
+	router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
+	router.GET("/api/ping", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	goroutinesBefore := runtime.NumGoroutine()
+	for i := 0; i < 10; i++ {
+		sseReq := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_sse_reuse/events?afterSeq=0", nil)
+		sseReq.Header.Set("Accept", "text/event-stream")
+		sseRec := httptest.NewRecorder()
+		router.ServeHTTP(sseRec, sseReq)
+		if sseRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for SSE request, got %d", sseRec.Code)
+		}
+
+		// Immediately reuse the Gin engine so sync.Pool hands back the same *gin.Context.
+		pingReq := httptest.NewRequest(http.MethodGet, "/api/ping", nil)
+		pingRec := httptest.NewRecorder()
+		router.ServeHTTP(pingRec, pingReq)
+		if pingRec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for ping request, got %d", pingRec.Code)
+		}
+	}
+
+	time.Sleep(20 * time.Millisecond)
+	if goroutinesAfter := runtime.NumGoroutine(); goroutinesAfter > goroutinesBefore+1 {
+		t.Fatalf("goroutine leak after repeated SSE streams: before=%d after=%d", goroutinesBefore, goroutinesAfter)
+	}
+}
