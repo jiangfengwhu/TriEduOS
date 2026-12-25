@@ -1,5 +1,6 @@
 -- TriEduOS Phase 1 Auth, Sessions, Class Invite Codes & Parent-Student Link Codes
 -- Builds cleanly on 0001_initial_schema.sql and 0002_seed_demo_data.sql
+
 ALTER TABLE grades_classes ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT '';
 
 CREATE TABLE IF NOT EXISTS user_credentials (
@@ -87,9 +88,3 @@ SELECT 'inv_demo_high10a', 'cls_high_10a', 'CLS-H10A01', 'usr_teacher_01', 1, 0
 WHERE EXISTS (SELECT 1 FROM grades_classes WHERE id = 'cls_high_10a')
   AND EXISTS (SELECT 1 FROM users WHERE id = 'usr_teacher_01')
 ON CONFLICT DO NOTHING;
-
-DROP TRIGGER IF EXISTS trg_user_credentials_updated_at ON user_credentials;
-CREATE TRIGGER trg_user_credentials_updated_at
-  BEFORE UPDATE ON user_credentials
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

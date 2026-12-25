@@ -1,8 +1,8 @@
 [Unit]
 Description=TriEduOS Go + Gin Backend & SPA Server (PostgreSQL 16)
 Documentation=https://297782.xyz
-After=network.target postgresql.service
-Wants=postgresql.service
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
 
 [Service]
 Type=simple
@@ -10,7 +10,7 @@ User=trieduos
 Group=trieduos
 WorkingDirectory=/opt/trieduos
 EnvironmentFile=-/etc/trieduos/trieduos.env
-ExecStart=/opt/trieduos/bin/trieduos-server
+ExecStart=/opt/trieduos/trieduos-server
 
 # 自动重启策略
 Restart=on-failure

@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,22 +16,20 @@ func HashSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SessionResolver resolves an opaque session token against the existing user_sessions + users tables.
+// SessionResolver resolves an opaque session token against the user_sessions + users tables.
 type SessionResolver interface {
 	ResolveSession(ctx context.Context, rawToken string) (*AuthUser, error)
 }
 
-// PostgresSessionStore queries PostgreSQL user_sessions compatible with the TriEduOS schema.
+// PostgresSessionStore queries PostgreSQL user_sessions and users tables via pgxpool.
 type PostgresSessionStore struct {
 	pool *pgxpool.Pool
-	now  func() time.Time
 }
 
 // NewPostgresSessionStore creates a PostgreSQL-backed session resolver.
 func NewPostgresSessionStore(pool *pgxpool.Pool) *PostgresSessionStore {
 	return &PostgresSessionStore{
 		pool: pool,
-		now:  func() time.Time { return time.Now().UTC() },
 	}
 }
 
@@ -43,7 +40,6 @@ func (s *PostgresSessionStore) ResolveSession(ctx context.Context, rawToken stri
 	}
 
 	tokenHash := HashSessionToken(rawToken)
-	nowUTC := s.now().UTC()
 
 	const query = `
 SELECT
@@ -60,12 +56,12 @@ FROM user_sessions s
 JOIN users u ON u.id = s.user_id
 WHERE s.token_hash = $1
   AND s.revoked_at IS NULL
-  AND s.expires_at > $2
+  AND s.expires_at > NOW()
   AND u.status = 'active'
 LIMIT 1
 `
 	var user AuthUser
-	err := s.pool.QueryRow(ctx, query, tokenHash, nowUTC).Scan(
+	err := s.pool.QueryRow(ctx, query, tokenHash).Scan(
 		&user.ID,
 		&user.SchoolID,
 		&user.Email,

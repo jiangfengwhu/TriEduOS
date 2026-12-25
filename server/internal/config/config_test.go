@@ -11,7 +11,6 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("APP_ENV", "")
 	t.Setenv("APP_DOMAIN", "")
 	t.Setenv("DATABASE_URL", "")
-	t.Setenv("POSTGRES_URL", "")
 	t.Setenv("DB_MAX_CONNS", "")
 	t.Setenv("DB_MIN_CONNS", "")
 	t.Setenv("DB_MAX_CONN_LIFETIME", "")
@@ -48,6 +47,12 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.DBMaxConnLifetime != DefaultDBMaxConnLifetime {
 		t.Fatalf("expected default DBMaxConnLifetime %v, got %v", DefaultDBMaxConnLifetime, cfg.DBMaxConnLifetime)
 	}
+	if cfg.DBMaxConnIdleTime != DefaultDBMaxConnIdleTime {
+		t.Fatalf("expected default DBMaxConnIdleTime %v, got %v", DefaultDBMaxConnIdleTime, cfg.DBMaxConnIdleTime)
+	}
+	if cfg.DBHealthCheckPeriod != DefaultDBHealthCheckPeriod {
+		t.Fatalf("expected default DBHealthCheckPeriod %v, got %v", DefaultDBHealthCheckPeriod, cfg.DBHealthCheckPeriod)
+	}
 	if cfg.MigrationsDir != DefaultMigrationsDir {
 		t.Fatalf("expected default MigrationsDir %q, got %q", DefaultMigrationsDir, cfg.MigrationsDir)
 	}
@@ -74,10 +79,11 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("APP_DOMAIN", "297782.xyz")
 	t.Setenv("DATABASE_URL", "postgres://prod:secret@127.0.0.1:5432/trieduos_prod?sslmode=disable")
-	t.Setenv("DB_MAX_CONNS", "30")
-	t.Setenv("DB_MIN_CONNS", "5")
+	t.Setenv("DB_MAX_CONNS", "32")
+	t.Setenv("DB_MIN_CONNS", "4")
 	t.Setenv("DB_MAX_CONN_LIFETIME", "45m")
 	t.Setenv("DB_MAX_CONN_IDLE_TIME", "10m")
+	t.Setenv("DB_HEALTH_CHECK_PERIOD", "30s")
 	t.Setenv("MIGRATIONS_DIR", "/opt/trieduos/migrations")
 	t.Setenv("STORAGE_DIR", "/var/lib/trieduos/storage")
 	t.Setenv("STATIC_DIR", "/opt/trieduos/dist/client")
@@ -95,16 +101,38 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://prod:secret@127.0.0.1:5432/trieduos_prod?sslmode=disable" {
 		t.Fatalf("unexpected DatabaseURL: %q", cfg.DatabaseURL)
 	}
-	if cfg.DBMaxConns != 30 || cfg.DBMinConns != 5 {
-		t.Fatalf("unexpected pool bounds: max=%d min=%d", cfg.DBMaxConns, cfg.DBMinConns)
+	if cfg.DBMaxConns != 32 || cfg.DBMinConns != 4 {
+		t.Fatalf("unexpected pool conns: max=%d min=%d", cfg.DBMaxConns, cfg.DBMinConns)
 	}
-	if cfg.DBMaxConnLifetime != 45*time.Minute || cfg.DBMaxConnIdleTime != 10*time.Minute {
-		t.Fatalf("unexpected pool durations: lifetime=%v idle=%v", cfg.DBMaxConnLifetime, cfg.DBMaxConnIdleTime)
+	if cfg.DBMaxConnLifetime != 45*time.Minute || cfg.DBMaxConnIdleTime != 10*time.Minute || cfg.DBHealthCheckPeriod != 30*time.Second {
+		t.Fatalf("unexpected pool durations: life=%v idle=%v hc=%v", cfg.DBMaxConnLifetime, cfg.DBMaxConnIdleTime, cfg.DBHealthCheckPeriod)
 	}
 	if cfg.JWTSecret != "super-secret-prod-key" {
 		t.Fatalf("unexpected JWTSecret: %q", cfg.JWTSecret)
 	}
 	if len(cfg.CORSAllowOrigins) != 2 || cfg.CORSAllowOrigins[0] != "https://297782.xyz" || cfg.CORSAllowOrigins[1] != "https://www.297782.xyz" {
 		t.Fatalf("unexpected CORSAllowOrigins: %#v", cfg.CORSAllowOrigins)
+	}
+}
+
+func TestLoadPoolInvalidValuesFallback(t *testing.T) {
+	t.Setenv("DB_MAX_CONNS", "not-a-number")
+	t.Setenv("DB_MIN_CONNS", "999")
+	t.Setenv("DB_MAX_CONN_LIFETIME", "-5m")
+	t.Setenv("DB_MAX_CONN_IDLE_TIME", "invalid")
+
+	cfg := Load()
+	if cfg.DBMaxConns != DefaultDBMaxConns {
+		t.Fatalf("expected fallback DBMaxConns %d, got %d", DefaultDBMaxConns, cfg.DBMaxConns)
+	}
+	// MinConns capped to MaxConns
+	if cfg.DBMinConns != cfg.DBMaxConns {
+		t.Fatalf("expected DBMinConns capped to %d, got %d", cfg.DBMaxConns, cfg.DBMinConns)
+	}
+	if cfg.DBMaxConnLifetime != DefaultDBMaxConnLifetime {
+		t.Fatalf("expected fallback DBMaxConnLifetime %v, got %v", DefaultDBMaxConnLifetime, cfg.DBMaxConnLifetime)
+	}
+	if cfg.DBMaxConnIdleTime != DefaultDBMaxConnIdleTime {
+		t.Fatalf("expected fallback DBMaxConnIdleTime %v, got %v", DefaultDBMaxConnIdleTime, cfg.DBMaxConnIdleTime)
 	}
 }

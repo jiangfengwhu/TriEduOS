@@ -1,4 +1,4 @@
-name: Deploy to Baremetal Server
+name: Build & Deploy Bare-Metal (PostgreSQL 16)
 
 on:
   push:
@@ -6,13 +6,28 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-baremetal-production
+  group: deploy-baremetal
   cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    name: Build Frontend & Go Binary and Deploy to Baremetal
+  build-and-test:
+    name: Build Frontend, Test Go + PostgreSQL 16 & Compile Static Binary
     runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trieduos
+          POSTGRES_PASSWORD: trieduos_ci_password
+          POSTGRES_DB: trieduos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U trieduos -d trieduos_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
 
     steps:
       - name: Checkout repository
@@ -24,103 +39,123 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Build Frontend (dist/client)
-        run: |
-          npm ci
-          npm run build
-
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
-      - name: Cross-compile Go + Gin Server (linux/amd64, CGO_ENABLED=0)
+      - name: Install frontend dependencies & build dist/client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Go vet & tests against PostgreSQL 16
+        env:
+          TEST_DATABASE_URL: postgres://trieduos:trieduos_ci_password@127.0.0.1:5432/trieduos_test?sslmode=disable
+        run: |
+          cd server
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Cross-compile static Linux amd64 Go binary
         run: |
           mkdir -p dist
           cd server
           GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/trieduos-server ./cmd/server
-          chmod +x ../dist/trieduos-server
           ls -lh ../dist/trieduos-server
 
-      - name: Check Baremetal Deployment Secrets
+      - name: Upload bare-metal release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: trieduos-baremetal-bundle
+          retention-days: 7
+          path: |
+            dist/trieduos-server
+            dist/client
+            server/migrations
+            deploy/baremetal
+
+  deploy:
+    name: Deploy to Bare-Metal Host (/opt/trieduos)
+    needs: build-and-test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check bare-metal SSH secrets
         id: check_secrets
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
           BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
           BAREMETAL_SSH_KEY: ${{ secrets.BAREMETAL_SSH_KEY }}
-          EVENT_NAME: ${{ github.event_name }}
         run: |
-          missing=()
-          [[ -z "${BAREMETAL_HOST}" ]] && missing+=("BAREMETAL_HOST")
-          [[ -z "${BAREMETAL_USER}" ]] && missing+=("BAREMETAL_USER")
-          [[ -z "${BAREMETAL_SSH_KEY}" ]] && missing+=("BAREMETAL_SSH_KEY")
-
-          if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "missing_secrets=${missing[*]}"
-            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-              echo "::error::手动触发物理机部署失败：缺少必需 GitHub Secrets: ${missing[*]}（可选：BAREMETAL_PORT，默认 22）"
+          if [ -z "${BAREMETAL_HOST}" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::手动触发部署必须配置 BAREMETAL_HOST、BAREMETAL_USER 与 BAREMETAL_SSH_KEY Secrets。"
               exit 1
             fi
-            echo "::notice::跳过物理机远端部署：尚未配置 GitHub Secrets (${missing[*]})。构建产物已验证通过；配置 Secrets 后推送到 main 将自动部署至 /opt/trieduos。"
-            echo "can_deploy=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "can_deploy=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 BAREMETAL_HOST Secret，已安全跳过远端物理机部署步骤。配置 BAREMETAL_HOST、BAREMETAL_USER、BAREMETAL_SSH_KEY（可选 BAREMETAL_PORT）后即可自动部署。"
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+            exit 0
           fi
 
-      - name: Configure SSH for Baremetal Host
-        if: steps.check_secrets.outputs.can_deploy == 'true'
+          if [ -z "${BAREMETAL_USER}" ] || [ -z "${BAREMETAL_SSH_KEY}" ]; then
+            echo "::error::已配置 BAREMETAL_HOST，但缺少 BAREMETAL_USER 或 BAREMETAL_SSH_KEY Secret。"
+            exit 1
+          fi
+
+          echo "skip=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Download bare-metal release bundle
+        if: steps.check_secrets.outputs.skip != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: trieduos-baremetal-bundle
+          path: release-bundle
+
+      - name: Configure SSH client
+        if: steps.check_secrets.outputs.skip != 'true'
         env:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
-          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
           BAREMETAL_SSH_KEY: ${{ secrets.BAREMETAL_SSH_KEY }}
+          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
         run: |
-          SSH_PORT="${BAREMETAL_PORT:-22}"
+          PORT="${BAREMETAL_PORT:-22}"
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
           printf '%s\n' "${BAREMETAL_SSH_KEY}" > ~/.ssh/id_baremetal
           chmod 600 ~/.ssh/id_baremetal
-          ssh-keyscan -p "${SSH_PORT}" -H "${BAREMETAL_HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
+          ssh-keyscan -p "${PORT}" -H "${BAREMETAL_HOST}" >> ~/.ssh/known_hosts 2>/dev/null
 
-      - name: Sync Artifacts to /opt/trieduos via rsync
-        if: steps.check_secrets.outputs.can_deploy == 'true'
+      - name: Sync artifacts to /opt/trieduos & perform smooth restart
+        if: steps.check_secrets.outputs.skip != 'true'
         env:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
           BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
           BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
         run: |
-          SSH_PORT="${BAREMETAL_PORT:-22}"
-          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-          REMOTE="${BAREMETAL_USER}@${BAREMETAL_HOST}"
+          set -euo pipefail
+          PORT="${BAREMETAL_PORT:-22}"
+          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${PORT} -o StrictHostKeyChecking=yes"
+          TARGET="${BAREMETAL_USER}@${BAREMETAL_HOST}"
 
-          ssh ${SSH_OPTS} "${REMOTE}" "mkdir -p /opt/trieduos/bin /opt/trieduos/dist/client.staging /opt/trieduos/migrations /opt/trieduos/deploy/baremetal"
+          chmod 0755 release-bundle/dist/trieduos-server release-bundle/deploy/baremetal/deploy.sh
 
-          # 1. 上传预编译 Go 二进制到暂存路径，由 deploy.sh 原子切换
-          rsync -az -e "ssh ${SSH_OPTS}" dist/trieduos-server "${REMOTE}:/opt/trieduos/bin/trieduos-server.new"
+          # 确保物理机目标目录存在
+          ssh ${SSH_OPTS} "${TARGET}" \
+            "mkdir -p /opt/trieduos/staging /opt/trieduos/dist/client /opt/trieduos/migrations /opt/trieduos/deploy/baremetal"
 
-          # 2. 同步前端静态资源到暂存目录
-          rsync -az --delete -e "ssh ${SSH_OPTS}" dist/client/ "${REMOTE}:/opt/trieduos/dist/client.staging/"
+          # 同步前端静态产物、PostgreSQL 迁移脚本、部署脚本与预编译二进制
+          rsync -az --delete -e "ssh ${SSH_OPTS}" \
+            release-bundle/dist/client/ "${TARGET}:/opt/trieduos/dist/client/"
+          rsync -az --delete -e "ssh ${SSH_OPTS}" \
+            release-bundle/server/migrations/ "${TARGET}:/opt/trieduos/migrations/"
+          rsync -az --delete -e "ssh ${SSH_OPTS}" \
+            release-bundle/deploy/baremetal/ "${TARGET}:/opt/trieduos/deploy/baremetal/"
+          rsync -az -e "ssh ${SSH_OPTS}" \
+            release-bundle/dist/trieduos-server "${TARGET}:/opt/trieduos/staging/trieduos-server"
 
-          # 3. 同步 PostgreSQL 16 迁移脚本
-          rsync -az --delete -e "ssh ${SSH_OPTS}" server/migrations/ "${REMOTE}:/opt/trieduos/migrations/"
-
-          # 4. 同步无 Docker 物理机部署脚本与模板
-          rsync -az --delete -e "ssh ${SSH_OPTS}" deploy/baremetal/ "${REMOTE}:/opt/trieduos/deploy/baremetal/"
-
-      - name: Smooth Restart & Health Check on Baremetal Host
-        if: steps.check_secrets.outputs.can_deploy == 'true'
-        env:
-          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
-          BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
-          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
-        run: |
-          SSH_PORT="${BAREMETAL_PORT:-22}"
-          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
-          REMOTE="${BAREMETAL_USER}@${BAREMETAL_HOST}"
-
-          ssh ${SSH_OPTS} "${REMOTE}" \
-            "chmod +x /opt/trieduos/deploy/baremetal/deploy.sh && \
-             APP_DIR=/opt/trieduos \
-             STAGED_BIN=/opt/trieduos/bin/trieduos-server.new \
-             STAGED_CLIENT_DIR=/opt/trieduos/dist/client.staging \
-             bash /opt/trieduos/deploy/baremetal/deploy.sh"
+          # 远端原子切换二进制、重启 systemd 服务并校验 /api/health 返回 db:true & storage:true
+          ssh ${SSH_OPTS} "${TARGET}" \
+            "APP_DIR=/opt/trieduos /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server"

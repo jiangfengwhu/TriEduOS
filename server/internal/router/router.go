@@ -16,7 +16,7 @@ import (
 type Dependencies struct {
 	Config        config.Config
 	DB            *pgxpool.Pool
-	HealthPinger  db.Pinger
+	DBHealth      db.HealthChecker // Optional override for health check testing; defaults to DB pool.
 	Storage       storage.Store
 	Authenticator *auth.Authenticator
 }
@@ -41,14 +41,14 @@ func New(deps Dependencies) *gin.Engine {
 		)
 	}
 
-	pinger := deps.HealthPinger
-	if pinger == nil && deps.DB != nil {
-		pinger = deps.DB
+	dbHealth := deps.DBHealth
+	if dbHealth == nil && deps.DB != nil {
+		dbHealth = db.PoolHealthChecker{Pool: deps.DB}
 	}
 
 	api := engine.Group("/api")
 	{
-		api.GET("/health", healthHandler(deps.Config, pinger, deps.Storage))
+		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.

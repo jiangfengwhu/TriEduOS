@@ -63,7 +63,7 @@ func (a *Authenticator) ExtractToken(r *http.Request) string {
 	return ""
 }
 
-// AuthenticateToken validates a token either as a signed HS256 JWT or via the SQLite session store.
+// AuthenticateToken validates a token either as a signed HS256 JWT or via the PostgreSQL session store.
 func (a *Authenticator) AuthenticateToken(ctx context.Context, token string) (*AuthUser, error) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
@@ -80,7 +80,7 @@ func (a *Authenticator) AuthenticateToken(ctx context.Context, token string) (*A
 		return nil, err
 	}
 
-	// Otherwise, fall back to the existing opaque session token stored in SQLite user_sessions.
+	// Otherwise, fall back to the existing opaque session token stored in PostgreSQL user_sessions.
 	if a.sessions != nil {
 		user, err := a.sessions.ResolveSession(ctx, trimmed)
 		if err != nil {

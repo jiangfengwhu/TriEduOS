@@ -1,4 +1,5 @@
 -- Loop 9 Task 2: Home-School Messaging Attachments, Soft Recall & Bilingual Translation Cache
+
 ALTER TABLE home_school_messages ADD COLUMN IF NOT EXISTS attachment_key TEXT;
 ALTER TABLE home_school_messages ADD COLUMN IF NOT EXISTS attachment_name TEXT;
 ALTER TABLE home_school_messages ADD COLUMN IF NOT EXISTS attachment_mime TEXT;

@@ -1,5 +1,6 @@
 -- TriEduOS Loop 7: Class Roster & Invite Code Audit Logs
 -- Tracks student removal, CSV batch imports, and invite code configuration updates.
+
 CREATE TABLE IF NOT EXISTS class_roster_audit_logs (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,

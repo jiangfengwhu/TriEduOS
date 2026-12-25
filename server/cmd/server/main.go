@@ -23,27 +23,28 @@ func main() {
 		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
 	}
 
-	startupCtx, startupCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	pool, err := db.OpenPostgres(startupCtx, cfg.DatabaseURL, db.PoolOptions{
+	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	pool, err := db.OpenPostgres(initCtx, db.PoolConfig{
+		URL:               cfg.DatabaseURL,
 		MaxConns:          cfg.DBMaxConns,
 		MinConns:          cfg.DBMinConns,
 		MaxConnLifetime:   cfg.DBMaxConnLifetime,
 		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
 		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
 	})
-	startupCancel()
+	initCancel()
 	if err != nil {
 		log.Fatalf("failed to connect to PostgreSQL: %v", err)
 	}
 	defer pool.Close()
 
-	migCtx, migCancel := context.WithTimeout(context.Background(), 90*time.Second)
-	migRes, err := db.RunMigrations(migCtx, pool, cfg.MigrationsDir)
+	migCtx, migCancel := context.WithTimeout(context.Background(), 60*time.Second)
+	migRes, migSource, err := db.RunMigrationsWithEmbeddedFallback(migCtx, pool, cfg.MigrationsDir)
 	migCancel()
 	if err != nil {
-		log.Fatalf("failed to run PostgreSQL migrations from %s: %v", cfg.MigrationsDir, err)
+		log.Fatalf("failed to run PostgreSQL migrations from %s: %v", migSource, err)
 	}
-	log.Printf("postgresql migrations ready: total=%d applied=%d skipped=%d", migRes.Total, len(migRes.Applied), len(migRes.Skipped))
+	log.Printf("postgresql migrations ready (source=%s): total=%d applied=%d skipped=%d", migSource, migRes.Total, len(migRes.Applied), len(migRes.Skipped))
 
 	localStore, err := storage.NewLocalStorage(cfg.StorageDir)
 	if err != nil {
@@ -70,7 +71,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, db=postgresql, static=%s, storage=%s)",
+		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, static=%s, storage=%s)",
 			cfg.ListenAddr, cfg.AppEnv, cfg.StaticDir, localStore.BaseDir())
 		if serveErr := srv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			log.Fatalf("http server error: %v", serveErr)

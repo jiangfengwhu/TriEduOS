@@ -4,6 +4,7 @@
 -- Copyright compliance: stores ONLY structured textbook metadata, official publisher/edition
 -- mappings, school-system/grade/semester mappings, unit/section outline titles, learning
 -- objectives, core knowledge points, and curriculum standard summaries.
+
 -- 1. Supported Curriculum Regions (北京、上海、江苏、山东)
 CREATE TABLE IF NOT EXISTS curriculum_regions (
   code TEXT PRIMARY KEY,
@@ -1059,9 +1060,3 @@ WHERE EXISTS (SELECT 1 FROM schools WHERE id = 'sch_triedu_01')
   AND EXISTS (SELECT 1 FROM users WHERE id = 'usr_teacher_01')
   AND EXISTS (SELECT 1 FROM textbooks WHERE id = 'tb_bj_mid_8_phy_1')
 ON CONFLICT DO NOTHING;
-
-DROP TRIGGER IF EXISTS trg_class_textbooks_updated_at ON class_textbooks;
-CREATE TRIGGER trg_class_textbooks_updated_at
-  BEFORE UPDATE ON class_textbooks
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

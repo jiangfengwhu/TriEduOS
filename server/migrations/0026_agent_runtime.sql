@@ -1,5 +1,6 @@
 -- Wave 2: Persistent Background Agent Runtime (waitUntil + D1 State Machine)
 -- & High-Risk Write HITL Confirmation Guardrails + Audit Logs
+
 -- 1. Agent Sessions (unified cross-role persistent sessions with optional parent child isolation)
 CREATE TABLE IF NOT EXISTS agent_sessions (
   id TEXT PRIMARY KEY,
@@ -168,34 +169,17 @@ CREATE INDEX IF NOT EXISTS idx_agent_audit_logs_run
 CREATE INDEX IF NOT EXISTS idx_agent_audit_logs_action
   ON agent_audit_logs(pending_action_id);
 
--- 6. Extend notifications category CHECK constraint with 'agent' natively in PostgreSQL
+-- 6. Extend notifications category CHECK constraint with 'agent' in-place (PostgreSQL 16)
 ALTER TABLE notifications
-  DROP CONSTRAINT IF EXISTS chk_notifications_category;
+  DROP CONSTRAINT IF EXISTS notifications_category_check;
 
 ALTER TABLE notifications
-  ADD CONSTRAINT chk_notifications_category
+  ADD CONSTRAINT notifications_category_check
   CHECK (category IN ('grade', 'assignment', 'announcement', 'attendance', 'message', 'agent'));
 
 CREATE INDEX IF NOT EXISTS idx_notifications_user_read_created
   ON notifications(user_id, is_read, created_at DESC);
 
 -- 7. Extend notification_preferences with enable_agent_alerts (enabled by default for existing users)
-ALTER TABLE notification_preferences ADD COLUMN IF NOT EXISTS enable_agent_alerts INTEGER NOT NULL DEFAULT 1 CHECK (enable_agent_alerts IN (0, 1));
-
-DROP TRIGGER IF EXISTS trg_agent_sessions_updated_at ON agent_sessions;
-CREATE TRIGGER trg_agent_sessions_updated_at
-  BEFORE UPDATE ON agent_sessions
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_agent_runs_updated_at ON agent_runs;
-CREATE TRIGGER trg_agent_runs_updated_at
-  BEFORE UPDATE ON agent_runs
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_agent_pending_actions_updated_at ON agent_pending_actions;
-CREATE TRIGGER trg_agent_pending_actions_updated_at
-  BEFORE UPDATE ON agent_pending_actions
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
+ALTER TABLE notification_preferences
+  ADD COLUMN enable_agent_alerts INTEGER NOT NULL DEFAULT 1 CHECK (enable_agent_alerts IN (0, 1));

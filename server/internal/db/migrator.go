@@ -3,16 +3,15 @@ package db
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	embeddedmigrations "github.com/jiangfengwhu/TriEduOS/server/migrations"
 )
-
-// migrationLockID is a fixed advisory lock key preventing concurrent migration races across instances.
-const migrationLockID int64 = 7482910462819
 
 const createMigrationsTableSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -28,11 +27,14 @@ type MigrationResult struct {
 	Total   int
 }
 
-// ListMigrationFiles returns all *.sql filenames in migrationsDir sorted lexicographically.
-func ListMigrationFiles(migrationsDir string) ([]string, error) {
-	entries, err := os.ReadDir(migrationsDir)
+// ListMigrationFiles returns all *.sql migration filenames in fsys sorted lexicographically.
+func ListMigrationFiles(fsys fs.FS) ([]string, error) {
+	if fsys == nil {
+		return nil, fmt.Errorf("migrations filesystem is nil")
+	}
+	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return nil, fmt.Errorf("read migrations directory %q: %w", migrationsDir, err)
+		return nil, fmt.Errorf("read migrations directory: %w", err)
 	}
 
 	var files []string
@@ -49,15 +51,45 @@ func ListMigrationFiles(migrationsDir string) ([]string, error) {
 	return files, nil
 }
 
-// RunMigrations scans migrationsDir for *.sql files, sorts them lexicographically by filename,
-// and executes any unapplied migrations idempotently inside PostgreSQL transactions while
-// tracking applied versions in schema_migrations.
+// RunMigrations scans migrationsDir for *.sql files and applies unapplied migrations
+// atomically in PostgreSQL. If migrationsDir is empty, embedded server/migrations/*.sql is used.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) (*MigrationResult, error) {
+	trimmed := strings.TrimSpace(migrationsDir)
+	if trimmed == "" {
+		return RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
+	}
+	info, err := os.Stat(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("read migrations directory %q: %w", trimmed, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("migrations path %q is not a directory", trimmed)
+	}
+	return RunMigrationsFS(ctx, pool, os.DirFS(trimmed))
+}
+
+// RunMigrationsWithEmbeddedFallback runs migrations from migrationsDir when it exists,
+// or falls back to the embedded server/migrations/*.sql filesystem.
+func RunMigrationsWithEmbeddedFallback(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) (*MigrationResult, string, error) {
+	trimmed := strings.TrimSpace(migrationsDir)
+	if trimmed != "" {
+		if info, err := os.Stat(trimmed); err == nil && info.IsDir() {
+			res, runErr := RunMigrationsFS(ctx, pool, os.DirFS(trimmed))
+			return res, trimmed, runErr
+		}
+	}
+	res, runErr := RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
+	return res, "embedded:server/migrations", runErr
+}
+
+// RunMigrationsFS scans fsys for *.sql files, sorts them lexicographically by filename,
+// and executes any unapplied migrations idempotently inside per-file PostgreSQL transactions.
+func RunMigrationsFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) (*MigrationResult, error) {
 	if pool == nil {
-		return nil, fmt.Errorf("database pool is nil")
+		return nil, fmt.Errorf("postgres pool is nil")
 	}
 
-	files, err := ListMigrationFiles(migrationsDir)
+	files, err := ListMigrationFiles(fsys)
 	if err != nil {
 		return nil, err
 	}
@@ -67,13 +99,6 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string
 		return nil, fmt.Errorf("acquire postgres connection for migrations: %w", err)
 	}
 	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLockID); err != nil {
-		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
-	}
-	defer func() {
-		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLockID)
-	}()
 
 	if _, err := conn.Exec(ctx, createMigrationsTableSQL); err != nil {
 		return nil, fmt.Errorf("create schema_migrations table: %w", err)
@@ -94,8 +119,7 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string
 			continue
 		}
 
-		fullPath := filepath.Join(migrationsDir, name)
-		rawSQL, err := os.ReadFile(fullPath)
+		rawSQL, err := fs.ReadFile(fsys, name)
 		if err != nil {
 			return nil, fmt.Errorf("read migration %s: %w", name, err)
 		}
@@ -132,24 +156,25 @@ func loadAppliedMigrations(ctx context.Context, conn *pgxpool.Conn) (map[string]
 }
 
 func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, version, sqlContent string) error {
-	tx, err := conn.Begin(ctx)
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
-
-	// Passing no query arguments uses PostgreSQL's simple query protocol, allowing
-	// multi-statement migration scripts (DDL + functions + triggers + seed inserts) in one tx.
-	if _, err := tx.Exec(ctx, sqlContent); err != nil {
+	defer func() {
 		_ = tx.Rollback(ctx)
-		return fmt.Errorf("execute sql: %w", err)
+	}()
+
+	if strings.TrimSpace(sqlContent) != "" {
+		if _, err := tx.Exec(ctx, sqlContent); err != nil {
+			return fmt.Errorf("execute sql: %w", err)
+		}
 	}
 
 	if _, err := tx.Exec(
 		ctx,
-		"INSERT INTO schema_migrations (version, applied_at) VALUES ($1, NOW())",
+		"INSERT INTO schema_migrations (version, applied_at) VALUES ($1, NOW()) ON CONFLICT (version) DO NOTHING",
 		version,
 	); err != nil {
-		_ = tx.Rollback(ctx)
 		return fmt.Errorf("record schema_migrations entry: %w", err)
 	}
 

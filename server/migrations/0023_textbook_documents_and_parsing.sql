@@ -69,15 +69,3 @@ CREATE TABLE IF NOT EXISTS textbook_annotations (
 
 CREATE INDEX IF NOT EXISTS idx_textbook_annotations_doc_page
   ON textbook_annotations (document_id, page_number, user_id);
-
-DROP TRIGGER IF EXISTS trg_textbook_documents_updated_at ON textbook_documents;
-CREATE TRIGGER trg_textbook_documents_updated_at
-  BEFORE UPDATE ON textbook_documents
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_textbook_annotations_updated_at ON textbook_annotations;
-CREATE TRIGGER trg_textbook_annotations_updated_at
-  BEFORE UPDATE ON textbook_annotations
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

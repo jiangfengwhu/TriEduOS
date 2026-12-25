@@ -1,6 +1,7 @@
 -- TriEduOS Phase 2 Teacher Super Workbench & School Operations Migration
 -- Forward migration compatible with `wrangler d1 migrations apply --remote`
 -- Builds cleanly on 0001_initial_schema.sql, 0002_seed_demo_data.sql, and 0003_auth_and_invites.sql
+
 -- 1. Extend existing tables with Phase 2 columns
 ALTER TABLE assignments ADD COLUMN IF NOT EXISTS assignment_type TEXT NOT NULL DEFAULT 'homework' CHECK (assignment_type IN ('homework', 'quiz'));
 ALTER TABLE assignments ADD COLUMN IF NOT EXISTS questions_json TEXT NOT NULL DEFAULT '[]';
@@ -131,15 +132,3 @@ WHERE EXISTS (SELECT 1 FROM schools WHERE id = 'sch_triedu_01')
   AND EXISTS (SELECT 1 FROM grades_classes WHERE id = 'cls_mid_8a')
   AND EXISTS (SELECT 1 FROM users WHERE id = 'usr_teacher_01')
 ON CONFLICT DO NOTHING;
-
-DROP TRIGGER IF EXISTS trg_lesson_plans_updated_at ON lesson_plans;
-CREATE TRIGGER trg_lesson_plans_updated_at
-  BEFORE UPDATE ON lesson_plans
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_class_timetable_slots_updated_at ON class_timetable_slots;
-CREATE TRIGGER trg_class_timetable_slots_updated_at
-  BEFORE UPDATE ON class_timetable_slots
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

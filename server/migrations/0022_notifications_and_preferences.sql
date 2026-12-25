@@ -1,10 +1,11 @@
 -- Loop 9 Task 4: Persistent Notification Center & Per-Event Threshold Preferences
+
 CREATE TABLE IF NOT EXISTS notifications (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role TEXT NOT NULL CHECK (role IN ('teacher', 'student', 'parent', 'admin')),
-  category TEXT NOT NULL CONSTRAINT chk_notifications_category CHECK (category IN ('grade', 'assignment', 'announcement', 'attendance', 'message')),
+  category TEXT NOT NULL CONSTRAINT notifications_category_check CHECK (category IN ('grade', 'assignment', 'announcement', 'attendance', 'message')),
   severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'urgent')),
   title TEXT NOT NULL,
   body TEXT NOT NULL DEFAULT '',
@@ -31,9 +32,3 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
   quiet_hours_end TEXT,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
-
-DROP TRIGGER IF EXISTS trg_notification_preferences_updated_at ON notification_preferences;
-CREATE TRIGGER trg_notification_preferences_updated_at
-  BEFORE UPDATE ON notification_preferences
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

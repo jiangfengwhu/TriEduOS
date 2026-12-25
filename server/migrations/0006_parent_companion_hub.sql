@@ -1,6 +1,7 @@
 -- TriEduOS Phase 4 Parent Super Companion & Home-School Communication Hub Migration
 -- Forward-only migration compatible with `wrangler d1 migrations apply --remote`
 -- Builds cleanly on 0001_initial_schema.sql through 0005_student_learning_hub.sql.
+
 -- 1. Persisted AI Weekly Learning Reports per bound child (AI 学情周报与家庭辅导建议)
 CREATE TABLE IF NOT EXISTS parent_weekly_reports (
   id TEXT PRIMARY KEY,

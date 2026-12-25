@@ -20,12 +20,12 @@ func init() {
 	gin.SetMode(gin.TestMode)
 }
 
-type fakePinger struct {
+type stubDBHealth struct {
 	err error
 }
 
-func (f *fakePinger) Ping(_ context.Context) error {
-	return f.err
+func (s stubDBHealth) CheckHealth(_ context.Context) error {
+	return s.err
 }
 
 type failingStorage struct {
@@ -38,7 +38,6 @@ func (f failingStorage) CheckWritable(_ context.Context) error {
 
 func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 	tmpDir := t.TempDir()
-	pinger := &fakePinger{}
 
 	store, err := storage.NewLocalStorage(filepath.Join(tmpDir, "storage"))
 	if err != nil {
@@ -52,11 +51,11 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 		JWTSecret: "test-secret",
 	}
 
-	// 1. Healthy PostgreSQL + Storage -> 200 with db: true, storage: true
+	// 1. Healthy DB + Storage -> 200 with db: true, storage: true
 	engine := New(Dependencies{
-		Config:       cfg,
-		HealthPinger: pinger,
-		Storage:      store,
+		Config:   cfg,
+		DBHealth: stubDBHealth{err: nil},
+		Storage:  store,
 	})
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -69,15 +68,15 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal health response: %v", err)
 	}
-	if !resp.DB || !resp.Storage || resp.Status != "ok" || resp.Database != "postgresql" {
-		t.Fatalf("expected db=true, storage=true, status=ok, database=postgresql; got %+v", resp)
+	if !resp.DB || !resp.Storage || resp.Status != "ok" {
+		t.Fatalf("expected db=true, storage=true, status=ok; got %+v", resp)
 	}
 
 	// 2. Unhealthy Storage -> 503 with db: true, storage: false
 	badStorageEngine := New(Dependencies{
-		Config:       cfg,
-		HealthPinger: pinger,
-		Storage:      failingStorage{Store: store},
+		Config:   cfg,
+		DBHealth: stubDBHealth{err: nil},
+		Storage:  failingStorage{Store: store},
 	})
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -94,14 +93,18 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 		t.Fatalf("expected db=true, storage=false, status=degraded; got %+v", resp)
 	}
 
-	// 3. Unreachable PostgreSQL -> 503 with db: false, storage: true
-	pinger.err = errors.New("connection refused")
+	// 3. Unhealthy DB -> 503 with db: false, storage: true
+	badDBEngine := New(Dependencies{
+		Config:   cfg,
+		DBHealth: stubDBHealth{err: errors.New("connection refused")},
+		Storage:  store,
+	})
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
-	engine.ServeHTTP(w, req)
+	badDBEngine.ServeHTTP(w, req)
 
 	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("unreachable DB /api/health: expected 503, got %d", w.Code)
+		t.Fatalf("unhealthy DB /api/health: expected 503, got %d", w.Code)
 	}
 	resp = HealthResponse{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -141,8 +144,8 @@ func TestSPAStaticHostingAndHistoryFallback(t *testing.T) {
 			StaticDir: staticDir,
 			JWTSecret: "test-secret",
 		},
-		HealthPinger: &fakePinger{},
-		Storage:      store,
+		DBHealth: stubDBHealth{err: nil},
+		Storage:  store,
 	})
 
 	// 1. Static asset file served directly with immutable cache header

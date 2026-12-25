@@ -1,4 +1,5 @@
 -- Loop 9 Task 1: Student Leave Requests & Attendance Auto-Sync Workflow
+
 CREATE TABLE IF NOT EXISTS leave_requests (
   id TEXT PRIMARY KEY,
   school_id TEXT NOT NULL REFERENCES schools(id) ON DELETE CASCADE,
@@ -28,9 +29,3 @@ CREATE INDEX IF NOT EXISTS idx_leave_requests_student_created
 CREATE INDEX IF NOT EXISTS idx_leave_requests_attachment
   ON leave_requests(attachment_key)
   WHERE attachment_key IS NOT NULL;
-
-DROP TRIGGER IF EXISTS trg_leave_requests_updated_at ON leave_requests;
-CREATE TRIGGER trg_leave_requests_updated_at
-  BEFORE UPDATE ON leave_requests
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

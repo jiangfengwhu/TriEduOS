@@ -48,16 +48,15 @@ func Load() Config {
 	listenAddr := firstNonEmpty(os.Getenv("LISTEN_ADDR"), formatPort(os.Getenv("PORT")), DefaultListenAddr)
 	appEnv := firstNonEmpty(os.Getenv("APP_ENV"), DefaultAppEnv)
 	appDomain := firstNonEmpty(os.Getenv("APP_DOMAIN"), DefaultAppDomain)
-	databaseURL := firstNonEmpty(os.Getenv("DATABASE_URL"), os.Getenv("POSTGRES_URL"), DefaultDatabaseURL)
-	dbMaxConns := parseInt32Env("DB_MAX_CONNS", DefaultDBMaxConns)
-	dbMinConns := parseInt32Env("DB_MIN_CONNS", DefaultDBMinConns)
+	databaseURL := firstNonEmpty(os.Getenv("DATABASE_URL"), DefaultDatabaseURL)
+	dbMaxConns := parsePositiveInt32(os.Getenv("DB_MAX_CONNS"), DefaultDBMaxConns)
+	dbMinConns := parseNonNegativeInt32(os.Getenv("DB_MIN_CONNS"), DefaultDBMinConns)
 	if dbMinConns > dbMaxConns {
 		dbMinConns = dbMaxConns
 	}
-	dbMaxConnLifetime := parseDurationEnv("DB_MAX_CONN_LIFETIME", DefaultDBMaxConnLifetime)
-	dbMaxConnIdleTime := parseDurationEnv("DB_MAX_CONN_IDLE_TIME", DefaultDBMaxConnIdleTime)
-	dbHealthCheckPeriod := parseDurationEnv("DB_HEALTH_CHECK_PERIOD", DefaultDBHealthCheckPeriod)
-
+	dbMaxConnLifetime := parsePositiveDuration(os.Getenv("DB_MAX_CONN_LIFETIME"), DefaultDBMaxConnLifetime)
+	dbMaxConnIdleTime := parsePositiveDuration(os.Getenv("DB_MAX_CONN_IDLE_TIME"), DefaultDBMaxConnIdleTime)
+	dbHealthCheckPeriod := parsePositiveDuration(os.Getenv("DB_HEALTH_CHECK_PERIOD"), DefaultDBHealthCheckPeriod)
 	migrationsDir := firstNonEmpty(os.Getenv("MIGRATIONS_DIR"), DefaultMigrationsDir)
 	storageDir := firstNonEmpty(os.Getenv("STORAGE_DIR"), DefaultStorageDir)
 	staticDir := firstNonEmpty(os.Getenv("STATIC_DIR"), DefaultStaticDir)
@@ -113,24 +112,36 @@ func formatPort(port string) string {
 	return ":" + trimmed
 }
 
-func parseInt32Env(key string, fallback int32) int32 {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
+func parsePositiveInt32(raw string, fallback int32) int32 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return fallback
 	}
-	v, err := strconv.ParseInt(raw, 10, 32)
+	v, err := strconv.ParseInt(trimmed, 10, 32)
 	if err != nil || v <= 0 {
 		return fallback
 	}
 	return int32(v)
 }
 
-func parseDurationEnv(key string, fallback time.Duration) time.Duration {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
+func parseNonNegativeInt32(raw string, fallback int32) int32 {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return fallback
 	}
-	d, err := time.ParseDuration(raw)
+	v, err := strconv.ParseInt(trimmed, 10, 32)
+	if err != nil || v < 0 {
+		return fallback
+	}
+	return int32(v)
+}
+
+func parsePositiveDuration(raw string, fallback time.Duration) time.Duration {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(trimmed)
 	if err != nil || d <= 0 {
 		return fallback
 	}

@@ -2,6 +2,7 @@
 -- Forward-only migration compatible with `wrangler d1 migrations apply --remote`
 -- Builds cleanly on 0001_initial_schema.sql, 0002_seed_demo_data.sql,
 -- 0003_auth_and_invites.sql, and 0004_teacher_workbench.sql.
+
 -- 1. Extend submissions table for structured quiz answers
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS answers_json TEXT NOT NULL DEFAULT '[]';
 
@@ -207,15 +208,3 @@ SELECT
   '@cf/meta/llama-3.1-8b-instruct'
 WHERE EXISTS (SELECT 1 FROM student_tutor_sessions WHERE id = 'tut_demo_01')
 ON CONFLICT DO NOTHING;
-
-DROP TRIGGER IF EXISTS trg_student_mistakes_updated_at ON student_mistakes;
-CREATE TRIGGER trg_student_mistakes_updated_at
-  BEFORE UPDATE ON student_mistakes
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_student_tutor_sessions_updated_at ON student_tutor_sessions;
-CREATE TRIGGER trg_student_tutor_sessions_updated_at
-  BEFORE UPDATE ON student_tutor_sessions
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

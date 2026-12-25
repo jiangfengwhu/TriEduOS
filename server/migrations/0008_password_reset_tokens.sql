@@ -1,5 +1,6 @@
 -- TriEduOS Batch 1: Password Reset Tokens Table
 -- Stores SHA-256 hashed single-use password reset tokens with 30-minute TTL
+
 CREATE TABLE IF NOT EXISTS password_reset_tokens (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

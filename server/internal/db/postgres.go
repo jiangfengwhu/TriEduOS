@@ -9,47 +9,71 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Pinger abstracts database health probing so HTTP handlers can be unit-tested without a live database.
-// *pgxpool.Pool satisfies this interface directly.
-type Pinger interface {
-	Ping(ctx context.Context) error
-}
-
-// PoolOptions configures pgxpool connection pool behavior for PostgreSQL 16.
-type PoolOptions struct {
+// PoolConfig configures the PostgreSQL 16 pgxpool connection pool.
+type PoolConfig struct {
+	URL               string
 	MaxConns          int32
 	MinConns          int32
 	MaxConnLifetime   time.Duration
 	MaxConnIdleTime   time.Duration
 	HealthCheckPeriod time.Duration
+	SearchPath        string
 }
 
-// OpenPostgres initializes a pgxpool.Pool for PostgreSQL 16 and verifies connectivity with Ping.
-func OpenPostgres(ctx context.Context, databaseURL string, opts PoolOptions) (*pgxpool.Pool, error) {
-	trimmed := strings.TrimSpace(databaseURL)
-	if trimmed == "" {
+// HealthChecker abstracts database health checks so HTTP handlers can be unit-tested without Postgres.
+type HealthChecker interface {
+	CheckHealth(ctx context.Context) error
+}
+
+// PoolHealthChecker adapts a *pgxpool.Pool to HealthChecker.
+type PoolHealthChecker struct {
+	Pool *pgxpool.Pool
+}
+
+// CheckHealth pings PostgreSQL and executes SELECT 1.
+func (p PoolHealthChecker) CheckHealth(ctx context.Context) error {
+	return CheckHealth(ctx, p.Pool)
+}
+
+// OpenPostgres creates a configured pgxpool.Pool and verifies connectivity with Ping.
+func OpenPostgres(ctx context.Context, cfg PoolConfig) (*pgxpool.Pool, error) {
+	trimmedURL := strings.TrimSpace(cfg.URL)
+	if trimmedURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL must not be empty")
 	}
 
-	poolCfg, err := pgxpool.ParseConfig(trimmed)
+	poolCfg, err := pgxpool.ParseConfig(trimmedURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
+		return nil, fmt.Errorf("parse postgres DATABASE_URL: %w", err)
 	}
 
-	if opts.MaxConns > 0 {
-		poolCfg.MaxConns = opts.MaxConns
+	if cfg.MaxConns > 0 {
+		poolCfg.MaxConns = cfg.MaxConns
 	}
-	if opts.MinConns >= 0 {
-		poolCfg.MinConns = opts.MinConns
+	if cfg.MinConns >= 0 {
+		poolCfg.MinConns = cfg.MinConns
 	}
-	if opts.MaxConnLifetime > 0 {
-		poolCfg.MaxConnLifetime = opts.MaxConnLifetime
+	if poolCfg.MaxConns > 0 && poolCfg.MinConns > poolCfg.MaxConns {
+		poolCfg.MinConns = poolCfg.MaxConns
 	}
-	if opts.MaxConnIdleTime > 0 {
-		poolCfg.MaxConnIdleTime = opts.MaxConnIdleTime
+	if cfg.MaxConnLifetime > 0 {
+		poolCfg.MaxConnLifetime = cfg.MaxConnLifetime
 	}
-	if opts.HealthCheckPeriod > 0 {
-		poolCfg.HealthCheckPeriod = opts.HealthCheckPeriod
+	if cfg.MaxConnIdleTime > 0 {
+		poolCfg.MaxConnIdleTime = cfg.MaxConnIdleTime
+	}
+	if cfg.HealthCheckPeriod > 0 {
+		poolCfg.HealthCheckPeriod = cfg.HealthCheckPeriod
+	}
+	if sp := strings.TrimSpace(cfg.SearchPath); sp != "" {
+		if poolCfg.ConnConfig.RuntimeParams == nil {
+			poolCfg.ConnConfig.RuntimeParams = make(map[string]string)
+		}
+		poolCfg.ConnConfig.RuntimeParams["search_path"] = sp
+	}
+
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
@@ -67,10 +91,20 @@ func OpenPostgres(ctx context.Context, databaseURL string, opts PoolOptions) (*p
 	return pool, nil
 }
 
-// CheckHealth verifies PostgreSQL connectivity using pgxpool.Ping (or any Pinger implementation).
-func CheckHealth(ctx context.Context, pinger Pinger) error {
-	if pinger == nil {
-		return fmt.Errorf("database pool is nil")
+// CheckHealth verifies the PostgreSQL pool is reachable and responds to SELECT 1.
+func CheckHealth(ctx context.Context, pool *pgxpool.Pool) error {
+	if pool == nil {
+		return fmt.Errorf("postgres pool is nil")
 	}
-	return pinger.Ping(ctx)
+	if err := pool.Ping(ctx); err != nil {
+		return err
+	}
+	var one int
+	if err := pool.QueryRow(ctx, "SELECT 1").Scan(&one); err != nil {
+		return err
+	}
+	if one != 1 {
+		return fmt.Errorf("unexpected health check result: %d", one)
+	}
+	return nil
 }

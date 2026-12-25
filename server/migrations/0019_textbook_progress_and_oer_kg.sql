@@ -1,5 +1,6 @@
 -- TriEduOS Loop 8 Migration 0019: Textbook Chapter Progress/Bookmarks, Knowledge Graph DAG + BKT, & OER Compliance Bank
 -- Forward-only migration compatible with `wrangler d1 migrations apply --remote`
+
 -- 1. Student Textbook Chapter Progress & Bookmarks
 CREATE TABLE IF NOT EXISTS student_chapter_progress (
   id TEXT PRIMARY KEY,
@@ -258,21 +259,3 @@ INSERT INTO oer_questions (
   'zh-CN'
 )
 ON CONFLICT DO NOTHING;
-
-DROP TRIGGER IF EXISTS trg_student_chapter_progress_updated_at ON student_chapter_progress;
-CREATE TRIGGER trg_student_chapter_progress_updated_at
-  BEFORE UPDATE ON student_chapter_progress
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_student_knowledge_mastery_updated_at ON student_knowledge_mastery;
-CREATE TRIGGER trg_student_knowledge_mastery_updated_at
-  BEFORE UPDATE ON student_knowledge_mastery
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_oer_sources_updated_at ON oer_sources;
-CREATE TRIGGER trg_oer_sources_updated_at
-  BEFORE UPDATE ON oer_sources
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

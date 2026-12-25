@@ -1,11 +1,11 @@
--- TriEduOS Loop 7 (PostgreSQL 16): Submission Revision State Machine (returned status + revision tracking)
--- Uses native PostgreSQL ALTER TABLE constraint & column updates without dropping submissions (preserving incoming FKs).
+-- TriEduOS Loop 7: Submission Revision State Machine (returned status + revision tracking)
+-- PostgreSQL 16 migration: updates CHECK constraint and adds revision tracking columns in-place.
 
 ALTER TABLE submissions
-  DROP CONSTRAINT IF EXISTS chk_submissions_status;
+  DROP CONSTRAINT IF EXISTS submissions_status_check;
 
 ALTER TABLE submissions
-  ADD CONSTRAINT chk_submissions_status
+  ADD CONSTRAINT submissions_status_check
   CHECK (status IN ('pending', 'submitted', 'graded', 'late', 'returned'));
 
 ALTER TABLE submissions ADD COLUMN IF NOT EXISTS returned_at TIMESTAMPTZ;

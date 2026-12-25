@@ -1,5 +1,5 @@
 -- TriEduOS Phase 0 Local Development Seed Data
--- Idempotent seed inserts using ON CONFLICT DO NOTHING for a representative K12 school.
+-- Idempotent seed inserts using INSERT INTO for a representative K12 school.
 
 INSERT INTO schools (id, name, name_en, code, stage_range, timezone, default_locale)
 VALUES (

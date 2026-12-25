@@ -1,16 +1,8 @@
--- Shared PostgreSQL trigger function to keep updated_at current on row updates.
-CREATE OR REPLACE FUNCTION set_updated_at()
-RETURNS TRIGGER AS $$
-BEGIN
-  NEW.updated_at = NOW();
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
 -- TriEduOS Phase 0 Initial K12 Schema (PostgreSQL 16)
 -- Covers: Schools, Grades/Classes (小初高), Users & Role Profiles, Parent-Student Links,
 -- Subjects/Courses, Assignments & Submissions, Attendance, Announcements,
 -- Home-School Messages, and AI Assistant Sessions & Usage Logs.
+
 CREATE TABLE IF NOT EXISTS schools (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -123,7 +115,7 @@ CREATE TABLE IF NOT EXISTS submissions (
   attachment_key TEXT,
   score DOUBLE PRECISION,
   feedback TEXT,
-  status TEXT NOT NULL DEFAULT 'pending' CONSTRAINT chk_submissions_status CHECK (status IN ('pending', 'submitted', 'graded', 'late')),
+  status TEXT NOT NULL DEFAULT 'pending' CONSTRAINT submissions_status_check CHECK (status IN ('pending', 'submitted', 'graded', 'late')),
   submitted_at TIMESTAMPTZ,
   graded_at TIMESTAMPTZ,
   UNIQUE(assignment_id, student_user_id)
@@ -208,21 +200,3 @@ CREATE TABLE IF NOT EXISTS ai_usage_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage_logs(created_at DESC);
-
-DROP TRIGGER IF EXISTS trg_schools_updated_at ON schools;
-CREATE TRIGGER trg_schools_updated_at
-  BEFORE UPDATE ON schools
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_users_updated_at ON users;
-CREATE TRIGGER trg_users_updated_at
-  BEFORE UPDATE ON users
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_ai_sessions_updated_at ON ai_sessions;
-CREATE TRIGGER trg_ai_sessions_updated_at
-  BEFORE UPDATE ON ai_sessions
-  FOR EACH ROW
-  EXECUTE FUNCTION set_updated_at();

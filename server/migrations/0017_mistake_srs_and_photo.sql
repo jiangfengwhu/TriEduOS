@@ -1,6 +1,7 @@
 -- TriEduOS Loop 8 Migration 0017: Mistake Notebook FSRS Spaced Repetition & Photo Capture
 -- Forward-only migration compatible with `wrangler d1 migrations apply --remote`
 -- Combines student_mistakes FSRS state columns, photo image_key, and mistake_review_logs in one migration.
+
 -- 1. Extend student_mistakes with photo attachment key and FSRS state fields
 ALTER TABLE student_mistakes ADD COLUMN IF NOT EXISTS image_key TEXT;
 ALTER TABLE student_mistakes ADD COLUMN IF NOT EXISTS due_at TIMESTAMPTZ;
