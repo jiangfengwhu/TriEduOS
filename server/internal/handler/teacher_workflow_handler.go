@@ -12,12 +12,17 @@ import (
 
 type TeacherWorkflowHandler struct {
 	svc           *service.TeacherWorkflowService
+	auditSvc      *service.AuditService
 	authenticator *auth.Authenticator
 	isProd        bool
 }
 
 func NewTeacherWorkflowHandler(svc *service.TeacherWorkflowService, authenticator *auth.Authenticator, isProd bool) *TeacherWorkflowHandler {
 	return &TeacherWorkflowHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+}
+
+func (h *TeacherWorkflowHandler) SetAuditService(auditSvc *service.AuditService) {
+	h.auditSvc = auditSvc
 }
 
 func (h *TeacherWorkflowHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -95,9 +100,30 @@ func (h *TeacherWorkflowHandler) updateSchoolQuestion(c *gin.Context) {
 
 func (h *TeacherWorkflowHandler) deleteSchoolQuestion(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteSchoolQuestion(c.Request.Context(), user, c.Param("id")); err != nil {
+	ctx := c.Request.Context()
+	questionID := c.Param("id")
+	var beforeSnap map[string]any
+	if h.auditSvc != nil {
+		beforeSnap = h.auditSvc.LoadSchoolQuestionSnapshot(ctx, questionID)
+	}
+	if err := h.svc.DeleteSchoolQuestion(ctx, user, questionID); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
+	}
+	if h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "question_bank.delete",
+			ResourceType:   "school_question",
+			ResourceID:     questionID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  map[string]any{"deleted": true},
+		}); err != nil {
+			apierror.WriteError(c, err, h.isProd)
+			return
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
 }
@@ -159,9 +185,30 @@ func (h *TeacherWorkflowHandler) updateCommentTemplate(c *gin.Context) {
 
 func (h *TeacherWorkflowHandler) deleteCommentTemplate(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteCommentTemplate(c.Request.Context(), user, c.Param("id")); err != nil {
+	ctx := c.Request.Context()
+	templateID := c.Param("id")
+	var beforeSnap map[string]any
+	if h.auditSvc != nil {
+		beforeSnap = h.auditSvc.LoadCommentTemplateSnapshot(ctx, templateID)
+	}
+	if err := h.svc.DeleteCommentTemplate(ctx, user, templateID); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
+	}
+	if h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "comment_template.delete",
+			ResourceType:   "comment_template",
+			ResourceID:     templateID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  map[string]any{"deleted": true},
+		}); err != nil {
+			apierror.WriteError(c, err, h.isProd)
+			return
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
 }

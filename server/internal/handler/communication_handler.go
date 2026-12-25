@@ -12,12 +12,17 @@ import (
 
 type CommunicationHandler struct {
 	svc           *service.CommunicationService
+	auditSvc      *service.AuditService
 	authenticator *auth.Authenticator
 	isProd        bool
 }
 
 func NewCommunicationHandler(svc *service.CommunicationService, authenticator *auth.Authenticator, isProd bool) *CommunicationHandler {
 	return &CommunicationHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+}
+
+func (h *CommunicationHandler) SetAuditService(auditSvc *service.AuditService) {
+	h.auditSvc = auditSvc
 }
 
 func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -211,9 +216,30 @@ func (h *CommunicationHandler) pinAnnouncement(c *gin.Context) {
 
 func (h *CommunicationHandler) deleteAnnouncement(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteAnnouncement(c.Request.Context(), user, c.Param("id")); err != nil {
+	ctx := c.Request.Context()
+	annID := c.Param("id")
+	var beforeSnap map[string]any
+	if h.auditSvc != nil {
+		beforeSnap = h.auditSvc.LoadAnnouncementSnapshot(ctx, annID)
+	}
+	if err := h.svc.DeleteAnnouncement(ctx, user, annID); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
+	}
+	if h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "announcement.delete",
+			ResourceType:   "announcement",
+			ResourceID:     annID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  map[string]any{"deleted": true},
+		}); err != nil {
+			apierror.WriteError(c, err, h.isProd)
+			return
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{"deleted": true})
 }
@@ -255,10 +281,31 @@ func (h *CommunicationHandler) sendDirectMessage(c *gin.Context) {
 
 func (h *CommunicationHandler) recallMessage(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
-	res, err := h.svc.RecallMessage(c.Request.Context(), user, c.Param("messageId"))
+	ctx := c.Request.Context()
+	msgID := c.Param("messageId")
+	var beforeSnap map[string]any
+	if h.auditSvc != nil {
+		beforeSnap = h.auditSvc.LoadMessageSnapshot(ctx, msgID)
+	}
+	res, err := h.svc.RecallMessage(ctx, user, msgID)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
+	}
+	if h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "message.recall",
+			ResourceType:   "home_school_message",
+			ResourceID:     msgID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  map[string]any{"recalled": true},
+		}); err != nil {
+			apierror.WriteError(c, err, h.isProd)
+			return
+		}
 	}
 	c.JSON(http.StatusOK, res)
 }

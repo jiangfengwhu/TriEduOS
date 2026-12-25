@@ -89,6 +89,7 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	engine.Use(
 		observability.RequestIDMiddleware(),
+		auditContextMiddleware(),
 		observability.AccessLogMiddleware(),
 		observability.RecoveryMiddleware(isProd, obsSvc),
 		securityHeadersMiddleware(isProd),
@@ -133,8 +134,14 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows repository
 	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
 
+	// Security audit repository & service
+	auditRepo := repository.NewAuditRepository(deps.DB)
+	auditSvc := service.NewAuditService(auditRepo)
+
 	authSvc := service.NewAuthService(authRepo, classRepo)
+	authSvc.SetAuditService(auditSvc)
 	classSvc := service.NewClassService(classRepo)
+	classSvc.SetAuditService(auditSvc)
 	attSvc := service.NewAttendanceService(attRepo, classRepo, authRepo)
 	ttSvc := service.NewTimetableService(ttRepo, classRepo)
 	storageSvc := service.NewStorageService(deps.Storage, storageAuthRepo, classRepo)
@@ -143,6 +150,7 @@ func New(deps Dependencies) *gin.Engine {
 	commSvc := service.NewCommunicationService(commRepo, classRepo, authRepo)
 	textbookSvc := service.NewTextbookService(textbookRepo, classRepo, deps.Storage)
 	asgSvc := service.NewAssignmentService(asgRepo, classRepo, commRepo, deps.Storage)
+	asgSvc.SetAuditService(auditSvc)
 	mistakeSvc := service.NewMistakeService(mistakeRepo, aiRegistry)
 
 	// Wave 1 teacher workflows service
@@ -171,12 +179,14 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Phase 2B handlers
 	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
+	commHandler.SetAuditService(auditSvc)
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)
 
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
+	twHandler.SetAuditService(auditSvc)
 
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
@@ -207,8 +217,10 @@ func New(deps Dependencies) *gin.Engine {
 	}
 	agentHandler := handler.NewAgentHandler(agentRuntime, deps.Authenticator, isProd)
 	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
+	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
 	api := engine.Group("/api")
+	api.Use(documentDeleteAuditMiddleware(auditSvc))
 	{
 		api.GET("/health", healthHandler(deps.Config, dbHealth, deps.Storage))
 		authHandler.RegisterRoutes(api)
@@ -224,12 +236,75 @@ func New(deps Dependencies) *gin.Engine {
 		aiHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)
 		obsHandler.RegisterRoutes(api)
+		auditHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.
 	engine.NoRoute(spaHandler(deps.Config.StaticDir))
 
 	return engine
+}
+
+func auditContextMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if c.Request != nil {
+			meta := service.AuditRequestMeta{
+				IPAddress: strings.TrimSpace(c.ClientIP()),
+				UserAgent: strings.TrimSpace(c.Request.UserAgent()),
+				RequestID: strings.TrimSpace(observability.RequestIDFromGin(c)),
+			}
+			c.Request = c.Request.WithContext(service.WithAuditRequestMeta(c.Request.Context(), meta))
+		}
+		c.Next()
+	}
+}
+
+func documentDeleteAuditMiddleware(auditSvc *service.AuditService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if auditSvc == nil || c.Request == nil || c.Request.Method != http.MethodDelete {
+			c.Next()
+			return
+		}
+		// Match DELETE /api/documents/:id (exclude nested /annotations/:annotationId).
+		const prefix = "/api/documents/"
+		path := c.Request.URL.Path
+		if !strings.HasPrefix(path, prefix) {
+			c.Next()
+			return
+		}
+		docID := strings.TrimSpace(strings.TrimPrefix(path, prefix))
+		if docID == "" || strings.Contains(docID, "/") {
+			c.Next()
+			return
+		}
+
+		ctx := c.Request.Context()
+		beforeSnap := auditSvc.LoadDocumentSnapshot(ctx, docID)
+
+		c.Next()
+
+		status := c.Writer.Status()
+		if status >= http.StatusOK && status < http.StatusMultipleChoices {
+			if user, ok := auth.CurrentUser(c); ok && user != nil {
+				if err := auditSvc.Record(ctx, service.AuditRecordInput{
+					SchoolID:       user.SchoolID,
+					ActorID:        user.ID,
+					ActorRole:      user.Role,
+					Action:         "document.delete",
+					ResourceType:   "textbook_document",
+					ResourceID:     docID,
+					BeforeSnapshot: beforeSnap,
+					AfterSnapshot:  map[string]any{"deleted": true},
+				}); err != nil {
+					slog.Error("document_delete_audit_write_failed",
+						slog.String("document_id", docID),
+						slog.String("actor_id", user.ID),
+						slog.String("error", err.Error()),
+					)
+				}
+			}
+		}
+	}
 }
 
 func corsMiddleware(allowedOrigins []string, isProd bool) gin.HandlerFunc {

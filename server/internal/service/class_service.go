@@ -14,7 +14,12 @@ import (
 // class roster management, batch CSV email import, and roster audit logs.
 type ClassService struct {
 	classRepo *repository.ClassRepository
+	auditSvc  *AuditService
 	now       func() time.Time
+}
+
+func (s *ClassService) SetAuditService(auditSvc *AuditService) {
+	s.auditSvc = auditSvc
 }
 
 func NewClassService(classRepo *repository.ClassRepository) *ClassService {
@@ -138,11 +143,41 @@ func (s *ClassService) RotateClassInviteCode(ctx context.Context, teacher *auth.
 	if err := s.EnsureTeacherOwnsClass(ctx, teacher, classID); err != nil {
 		return nil, err
 	}
+	prevInvite, _ := s.classRepo.FindLatestInviteCode(ctx, classID)
 	code, err := auth.GenerateShareCode("CLS", 6)
 	if err != nil {
 		return nil, err
 	}
-	return s.classRepo.RotateInviteCode(ctx, classID, auth.NewID("inv", 10), code, teacher.ID)
+	rotated, err := s.classRepo.RotateInviteCode(ctx, classID, auth.NewID("inv", 10), code, teacher.ID)
+	if err != nil {
+		return nil, err
+	}
+	if s.auditSvc != nil {
+		beforeSnap := map[string]any{"classId": classID}
+		if prevInvite != nil {
+			beforeSnap["inviteId"] = prevInvite.ID
+			beforeSnap["code"] = prevInvite.Code
+			beforeSnap["isActive"] = prevInvite.IsActive
+		}
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       teacher.SchoolID,
+			ActorID:        teacher.ID,
+			ActorRole:      teacher.Role,
+			Action:         "class_roster.invite_rotated",
+			ResourceType:   "class_invite_code",
+			ResourceID:     classID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot: map[string]any{
+				"classId":  classID,
+				"inviteId": rotated.ID,
+				"code":     rotated.Code,
+				"isActive": rotated.IsActive,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return rotated, nil
 }
 
 func (s *ClassService) UpdateClassInviteCode(ctx context.Context, teacher *auth.AuthUser, classID string, input UpdateInviteCodeInput) (*repository.ClassInviteCodeInfo, error) {
@@ -212,6 +247,32 @@ func (s *ClassService) UpdateClassInviteCode(ctx context.Context, teacher *auth.
 		"maxUses":   nextMaxUses,
 		"expiresAt": nextExpiresStr,
 	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     teacher.SchoolID,
+			ActorID:      teacher.ID,
+			ActorRole:    teacher.Role,
+			Action:       "class_roster.invite_updated",
+			ResourceType: "class_invite_code",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"inviteId":  current.ID,
+				"code":      current.Code,
+				"isActive":  current.IsActive,
+				"maxUses":   current.MaxUses,
+				"expiresAt": current.ExpiresAt,
+			},
+			AfterSnapshot: map[string]any{
+				"inviteId":  current.ID,
+				"code":      current.Code,
+				"isActive":  nextIsActive,
+				"maxUses":   nextMaxUses,
+				"expiresAt": nextExpiresStr,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
 
 	updated := *current
 	updated.IsActive = nextIsActive
@@ -282,6 +343,29 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, user *auth.Au
 	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, &target, "student_removed", map[string]any{
 		"fallbackClassId": fallbackClassID,
 	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class_roster.student_removed",
+			ResourceType: "class_roster",
+			ResourceID:   classID + ":" + studentID,
+			BeforeSnapshot: map[string]any{
+				"classId":   classID,
+				"studentId": studentID,
+				"enrolled":  true,
+			},
+			AfterSnapshot: map[string]any{
+				"classId":         classID,
+				"studentId":       studentID,
+				"enrolled":        false,
+				"fallbackClassId": fallbackClassID,
+			},
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -364,6 +448,30 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 		"alreadyEnrolledCount": len(alreadyEnrolled),
 		"notFoundCount":        len(notFound),
 	})
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "class_roster.batch_imported",
+			ResourceType: "class_roster",
+			ResourceID:   classID,
+			BeforeSnapshot: map[string]any{
+				"classId":        classID,
+				"requestedCount": len(normalized),
+			},
+			AfterSnapshot: map[string]any{
+				"classId":              classID,
+				"totalProcessed":       len(normalized),
+				"addedCount":           len(added),
+				"addedStudentIds":      toInsertIDs,
+				"alreadyEnrolledCount": len(alreadyEnrolled),
+				"notFoundCount":        len(notFound),
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
 
 	return &BatchImportStudentsResult{
 		Added:           added,
