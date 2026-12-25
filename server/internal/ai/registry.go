@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -20,12 +21,24 @@ const (
 	defaultMaxConcurrentToolCalls = 6
 )
 
-// Registry manages configured AI provider adapters, fallback routing, streaming, and tool execution loops.
+// RegistryOptions configures optional resilience, circuit breaker, failover order, and vendor settings.
+// Any zero-valued field falls back to environment variables and built-in defaults.
+type RegistryOptions struct {
+	RetryPolicy        *RetryPolicy
+	CircuitBreaker     *CircuitBreakerConfig
+	FallbackOrder      []ProviderID
+	AnthropicMaxTokens int
+}
+
+// Registry manages configured AI provider adapters, fallback routing, circuit breakers, streaming, and tool execution loops.
 type Registry struct {
 	order                []ProviderID
+	fallbackOrder        []ProviderID
 	providers            map[ProviderID]ProviderAdapter
 	defaultProvider      ProviderID
 	mockProvider         *MockAIProvider
+	breakers             *CircuitBreakerManager
+	retryPolicy          RetryPolicy
 	cfg                  config.AIConfig
 	client               *http.Client
 	allowLoopbackForTest bool
@@ -35,18 +48,75 @@ type customEndpointChecker interface {
 	isCustomEndpoint(baseURL string) bool
 }
 
-// NewRegistry builds the standard multi-vendor Registry (OpenAI, Gemini, Anthropic, Custom, Mock).
+func resolveFallbackOrder(explicit []ProviderID, defaultOrder []ProviderID) []ProviderID {
+	seen := make(map[ProviderID]bool)
+	var out []ProviderID
+	add := func(id ProviderID) {
+		if id == "" || id == ProviderMock || seen[id] {
+			return
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+
+	if len(explicit) > 0 {
+		for _, raw := range explicit {
+			if norm, ok := NormalizeProviderID(string(raw)); ok {
+				add(norm)
+			}
+		}
+	} else if rawEnv := strings.TrimSpace(os.Getenv("AI_FALLBACK_ORDER")); rawEnv != "" {
+		for _, part := range strings.Split(rawEnv, ",") {
+			if norm, ok := NormalizeProviderID(part); ok {
+				add(norm)
+			}
+		}
+	}
+
+	if len(out) == 0 {
+		for _, id := range defaultOrder {
+			add(id)
+		}
+	}
+	return out
+}
+
+// NewRegistry builds the standard multi-vendor Registry (OpenAI, Gemini, Anthropic, Custom, Mock)
+// using environment-backed defaults for retry, circuit breaker, and failover ordering.
 func NewRegistry(cfg config.AIConfig, client *http.Client) *Registry {
+	return NewRegistryWithOptions(cfg, client, RegistryOptions{})
+}
+
+// NewRegistryWithOptions builds a multi-vendor Registry with explicit resilience and failover options.
+func NewRegistryWithOptions(cfg config.AIConfig, client *http.Client, opts RegistryOptions) *Registry {
 	customClientInjected := client != nil
 	if client == nil {
 		client = defaultHTTPClient()
 	}
+	retryPolicy := normalizeRetryPolicy(opts.RetryPolicy)
+	cbCfg := normalizeCircuitBreakerConfig(opts.CircuitBreaker)
+
+	openaiProv := NewOpenAIProvider(cfg, client)
+	openaiProv.retryPolicy = &retryPolicy
+
+	geminiProv := NewGeminiProvider(cfg, client)
+	geminiProv.retryPolicy = &retryPolicy
+
+	anthropicProv := NewAnthropicProvider(cfg, client)
+	anthropicProv.retryPolicy = &retryPolicy
+	if opts.AnthropicMaxTokens > 0 {
+		anthropicProv.defaultMaxTokens = opts.AnthropicMaxTokens
+	}
+
+	customProv := NewCustomOpenAIProvider(cfg, client)
+	customProv.retryPolicy = &retryPolicy
+
 	mock := NewMockAIProvider()
 	adapters := []ProviderAdapter{
-		NewOpenAIProvider(cfg, client),
-		NewGeminiProvider(cfg, client),
-		NewAnthropicProvider(cfg, client),
-		NewCustomOpenAIProvider(cfg, client),
+		openaiProv,
+		geminiProv,
+		anthropicProv,
+		customProv,
 		mock,
 	}
 
@@ -64,9 +134,12 @@ func NewRegistry(cfg config.AIConfig, client *http.Client) *Registry {
 
 	return &Registry{
 		order:                order,
+		fallbackOrder:        resolveFallbackOrder(opts.FallbackOrder, order),
 		providers:            m,
 		defaultProvider:      defProvider,
 		mockProvider:         mock,
+		breakers:             NewCircuitBreakerManager(cbCfg),
+		retryPolicy:          retryPolicy,
 		cfg:                  cfg,
 		client:               client,
 		allowLoopbackForTest: customClientInjected && !isProductionEnv(),
@@ -130,7 +203,37 @@ func (r *Registry) HTTPClient() *http.Client {
 	return sharedDefaultHTTPClient
 }
 
+func (r *Registry) isProviderHealthy(id ProviderID) bool {
+	if r.breakers == nil || id == ProviderMock {
+		return true
+	}
+	return r.breakers.Snapshot(id).State == CircuitClosed
+}
+
 func (r *Registry) GetActiveProviderID() ProviderID {
+	if pref, ok := r.providers[r.defaultProvider]; ok && pref.IsConfigured() {
+		if r.isProviderHealthy(pref.ID()) {
+			return pref.ID()
+		}
+	}
+	for _, id := range r.fallbackOrder {
+		if id == ProviderMock {
+			continue
+		}
+		if adapter := r.providers[id]; adapter != nil && adapter.IsConfigured() && r.isProviderHealthy(id) {
+			return id
+		}
+	}
+	for _, id := range r.order {
+		if id == ProviderMock {
+			continue
+		}
+		if adapter := r.providers[id]; adapter != nil && adapter.IsConfigured() && r.isProviderHealthy(id) {
+			return id
+		}
+	}
+	// If all configured external providers are currently open/half-open, still report default/first configured
+	// rather than masking configuration status as unconfigured mock.
 	if pref, ok := r.providers[r.defaultProvider]; ok && pref.IsConfigured() {
 		return pref.ID()
 	}
@@ -149,7 +252,11 @@ func (r *Registry) ListProviders() ProvidersResponse {
 	list := make([]ProviderStatus, 0, len(r.order))
 	for _, id := range r.order {
 		if adapter := r.providers[id]; adapter != nil {
-			list = append(list, adapter.GetStatus(id == r.defaultProvider))
+			status := adapter.GetStatus(id == r.defaultProvider)
+			if r.breakers != nil && id != ProviderMock {
+				status = applyCircuitStatus(status, r.breakers.Snapshot(id))
+			}
+			list = append(list, status)
 		}
 	}
 	return ProvidersResponse{
@@ -262,67 +369,169 @@ func buildChatResponse(
 	}
 }
 
+type failoverCandidate struct {
+	adapter      ProviderAdapter
+	req          ChatRequest
+	isPrimary    bool
+	hasOverride  bool
+	isConfigured bool
+}
+
+func hasRequestCredentialsOverride(req ChatRequest) bool {
+	return strings.TrimSpace(req.APIKey) != "" || strings.TrimSpace(req.BaseURL) != ""
+}
+
+func shouldRecordCircuitFailure(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if IsToolProtocolUnsupportedError(err) {
+		return false
+	}
+	return IsRetryableError(err)
+}
+
+func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatRequest) []failoverCandidate {
+	candidates := make([]failoverCandidate, 0, len(r.fallbackOrder)+1)
+	candidates = append(candidates, failoverCandidate{
+		adapter:      prep.adapter,
+		req:          prep.normalized,
+		isPrimary:    true,
+		hasOverride:  hasRequestCredentialsOverride(origReq),
+		isConfigured: prep.isConfigured,
+	})
+
+	if !prep.allowFallback || prep.requestedProvider == ProviderMock {
+		return candidates
+	}
+
+	for _, id := range r.fallbackOrder {
+		if id == prep.requestedProvider || id == ProviderMock {
+			continue
+		}
+		backup := r.providers[id]
+		if backup == nil || !backup.IsConfigured() {
+			continue
+		}
+		// Reset primary-specific Model, APIKey, and BaseURL overrides when failing over to a backup vendor.
+		backupReq := prep.normalized
+		backupReq.Provider = id
+		backupReq.Model = ""
+		backupReq.APIKey = ""
+		backupReq.BaseURL = ""
+		candidates = append(candidates, failoverCandidate{
+			adapter:      backup,
+			req:          backupReq,
+			isPrimary:    false,
+			hasOverride:  false,
+			isConfigured: true,
+		})
+	}
+	return candidates
+}
+
 func (r *Registry) Chat(ctx context.Context, req ChatRequest) (ChatResponse, error) {
 	prep, err := r.prepareChatRequest(req)
 	if err != nil {
 		return ChatResponse{}, err
 	}
 
-	if !prep.isConfigured {
-		if !prep.allowFallback {
-			return ChatResponse{}, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
-		}
-		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-		if fbErr != nil {
-			return ChatResponse{}, fbErr
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			fallbackRes,
-			true,
-			fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider),
-			prep.startedAt,
-			nil,
-		), nil
-	}
+	candidates := r.buildFailoverCandidates(prep, req)
+	var failureReasons []string
 
-	res, err := prep.adapter.Chat(ctx, prep.normalized)
-	if err != nil {
-		safeReason := r.sanitizeErrorText(err.Error(), req.APIKey)
-		if !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
+	for _, cand := range candidates {
+		if !cand.isConfigured {
+			if !prep.allowFallback {
+				return ChatResponse{}, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
+			}
+			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
+			continue
+		}
+
+		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
+		var isProbe bool
+		if useBreaker {
+			var allowed bool
+			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			if !allowed {
+				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
+				if !prep.allowFallback {
+					return ChatResponse{}, fmt.Errorf("%s", reason)
+				}
+				failureReasons = append(failureReasons, reason)
+				continue
+			}
+		}
+
+		res, callErr := cand.adapter.Chat(ctx, cand.req)
+		if callErr == nil {
+			if useBreaker {
+				r.breakers.RecordSuccess(cand.adapter.ID())
+			}
+			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
+			fallbackReason := ""
+			if !cand.isPrimary && len(failureReasons) > 0 {
+				fallbackReason = r.sanitizeErrorText(
+					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
+					req.APIKey,
+				)
+			}
+			return buildChatResponse(
+				prep.sessionID,
+				cand.adapter.ID(),
+				prep.requestedProvider,
+				res,
+				usedFallback,
+				fallbackReason,
+				prep.startedAt,
+				nil,
+			), nil
+		}
+
+		safeReason := r.sanitizeErrorText(callErr.Error(), req.APIKey)
+		if useBreaker {
+			if shouldRecordCircuitFailure(ctx, callErr) {
+				r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+			} else if isProbe {
+				r.breakers.CancelProbe(cand.adapter.ID())
+			}
+		}
+		if !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
-		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-		if fbErr != nil {
-			return ChatResponse{}, fbErr
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			fallbackRes,
-			true,
-			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
-			prep.startedAt,
-			nil,
-		), nil
+		failureReasons = append(failureReasons, safeReason)
 	}
 
+	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+	if fbErr != nil {
+		return ChatResponse{}, fbErr
+	}
+	var mockReason string
+	if !prep.isConfigured && len(candidates) == 1 {
+		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
+	} else {
+		mockReason = r.sanitizeErrorText(
+			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
+			req.APIKey,
+		)
+	}
 	return buildChatResponse(
 		prep.sessionID,
-		prep.adapter.ID(),
+		ProviderMock,
 		prep.requestedProvider,
-		res,
-		prep.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock,
-		"",
+		fallbackRes,
+		true,
+		mockReason,
 		prep.startedAt,
 		nil,
 	), nil
 }
 
-// ChatStream streams text deltas from the selected provider (or falls back to mock if unconfigured/failed before emitting).
+// ChatStream streams text deltas from the selected provider (or fails over to healthy backup external
+// providers and finally to mock if unconfigured/failed before emitting the first non-empty delta).
 func (r *Registry) ChatStream(
 	ctx context.Context,
 	req ChatRequest,
@@ -333,70 +542,114 @@ func (r *Registry) ChatStream(
 		return ChatResponse{}, err
 	}
 
-	if prep.isConfigured {
+	candidates := r.buildFailoverCandidates(prep, req)
+	var failureReasons []string
+
+	for _, cand := range candidates {
+		if !cand.isConfigured {
+			if !prep.allowFallback {
+				return ChatResponse{}, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
+			}
+			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
+			continue
+		}
+
+		useBreaker := !cand.hasOverride && cand.adapter.ID() != ProviderMock && r.breakers != nil
+		var isProbe bool
+		if useBreaker {
+			var allowed bool
+			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			if !allowed {
+				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
+				if !prep.allowFallback {
+					return ChatResponse{}, fmt.Errorf("%s", reason)
+				}
+				failureReasons = append(failureReasons, reason)
+				continue
+			}
+		}
+
 		emitted := false
-		res, streamErr := prep.adapter.ChatStream(ctx, prep.normalized, func(chunk string) {
+		res, streamErr := cand.adapter.ChatStream(ctx, cand.req, func(chunk string) {
 			if chunk != "" {
 				emitted = true
 				if onDelta != nil {
-					onDelta(chunk, StreamDeltaMeta{Provider: prep.adapter.ID()})
+					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
 				}
 			}
 		})
 		if streamErr == nil {
+			if useBreaker {
+				r.breakers.RecordSuccess(cand.adapter.ID())
+			}
 			if !emitted && res.Reply != "" && onDelta != nil {
 				EmitTextInChunks(ctx, res.Reply, 24, func(chunk string) {
-					onDelta(chunk, StreamDeltaMeta{Provider: prep.adapter.ID()})
+					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
 				})
+			}
+			usedFallback := !cand.isPrimary || (cand.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock)
+			fallbackReason := ""
+			if !cand.isPrimary && len(failureReasons) > 0 {
+				fallbackReason = r.sanitizeErrorText(
+					fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()),
+					req.APIKey,
+				)
 			}
 			return buildChatResponse(
 				prep.sessionID,
-				prep.adapter.ID(),
+				cand.adapter.ID(),
 				prep.requestedProvider,
 				res,
-				prep.adapter.ID() == ProviderMock && prep.requestedProvider != ProviderMock,
-				"",
+				usedFallback,
+				fallbackReason,
 				prep.startedAt,
 				nil,
 			), nil
 		}
 
 		safeReason := r.sanitizeErrorText(streamErr.Error(), req.APIKey)
-		if emitted || !prep.allowFallback || prep.adapter.ID() == ProviderMock || ctx.Err() != nil {
+		if useBreaker {
+			if shouldRecordCircuitFailure(ctx, streamErr) {
+				r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+			} else if isProbe {
+				r.breakers.CancelProbe(cand.adapter.ID())
+			}
+		}
+		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
+		if emitted || !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
-
-		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-		if fbErr != nil {
-			return ChatResponse{}, fbErr
-		}
-		if onDelta != nil {
-			EmitTextInChunks(ctx, fallbackRes.Reply, 24, func(chunk string) {
-				onDelta(chunk, StreamDeltaMeta{Provider: ProviderMock})
-			})
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			fallbackRes,
-			true,
-			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
-			prep.startedAt,
-			nil,
-		), nil
+		failureReasons = append(failureReasons, safeReason)
 	}
 
-	resp, err := r.Chat(ctx, req)
-	if err != nil {
-		return ChatResponse{}, err
+	fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+	if fbErr != nil {
+		return ChatResponse{}, fbErr
 	}
 	if onDelta != nil {
-		EmitTextInChunks(ctx, resp.Reply, 24, func(chunk string) {
-			onDelta(chunk, StreamDeltaMeta{Provider: resp.Provider})
+		EmitTextInChunks(ctx, fallbackRes.Reply, 24, func(chunk string) {
+			onDelta(chunk, StreamDeltaMeta{Provider: ProviderMock})
 		})
 	}
-	return resp, nil
+	var mockReason string
+	if !prep.isConfigured && len(candidates) == 1 {
+		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
+	} else {
+		mockReason = r.sanitizeErrorText(
+			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
+			req.APIKey,
+		)
+	}
+	return buildChatResponse(
+		prep.sessionID,
+		ProviderMock,
+		prep.requestedProvider,
+		fallbackRes,
+		true,
+		mockReason,
+		prep.startedAt,
+		nil,
+	), nil
 }
 
 // TestConnection verifies live connectivity to a specific AI provider.
@@ -481,133 +734,181 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 }
 
 // chatToolStep invokes a single tool-planning turn, automatically falling back to the ReAct JSON
-// protocol when the active adapter lacks native tool calling or rejects native tool parameters.
-func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest) (ChatResponse, bool, error) {
+// protocol when the active adapter lacks native tool calling or rejects native tool parameters,
+// and failing over across healthy configured external providers before falling back to mock.
+func (r *Registry) chatToolStep(ctx context.Context, req ChatRequest, forceReactByProvider map[ProviderID]bool) (ChatResponse, bool, error) {
 	prep, err := r.prepareChatRequest(req)
 	if err != nil {
 		return ChatResponse{}, false, err
 	}
 
-	if !prep.isConfigured {
-		if !prep.allowFallback {
-			return ChatResponse{}, false, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
-		}
-		fallbackRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-		if fbErr != nil {
-			return ChatResponse{}, false, fbErr
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			fallbackRes,
-			true,
-			fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider),
-			prep.startedAt,
-			nil,
-		), fallbackRes.UsedReactFallback, nil
-	}
+	candidates := r.buildFailoverCandidates(prep, req)
+	var failureReasons []string
 
-	// Mock provider handles ReAct directly in Chat()
-	if prep.adapter.ID() == ProviderMock {
-		res, chatErr := prep.adapter.Chat(ctx, prep.normalized)
-		if chatErr != nil {
-			return ChatResponse{}, false, chatErr
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			res,
-			prep.requestedProvider != ProviderMock,
-			"",
-			prep.startedAt,
-			nil,
-		), res.UsedReactFallback, nil
-	}
-
-	invokeReact := func(reason string) (ChatResponse, bool, error) {
-		reactReq := prep.normalized
-		reactReq.Tools = nil
-		reactReq.ToolChoice = nil
-		reactReq.Messages = BuildReactPromptMessages(prep.normalized.Messages, prep.normalized.Tools, prep.normalized.ToolChoice)
-		res, reactErr := prep.adapter.Chat(ctx, reactReq)
-		if reactErr != nil {
-			safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey)
-			if !prep.allowFallback || ctx.Err() != nil {
-				return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
+	for _, cand := range candidates {
+		if !cand.isConfigured {
+			if !prep.allowFallback {
+				return ChatResponse{}, false, fmt.Errorf(`AI provider "%s" is not configured`, prep.requestedProvider)
 			}
-			fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-			if fbErr != nil {
-				return ChatResponse{}, false, fbErr
+			failureReasons = append(failureReasons, fmt.Sprintf(`Provider "%s" is not configured`, cand.adapter.ID()))
+			continue
+		}
+
+		// Mock provider handles ReAct directly in Chat()
+		if cand.adapter.ID() == ProviderMock {
+			res, chatErr := cand.adapter.Chat(ctx, cand.req)
+			if chatErr != nil {
+				return ChatResponse{}, false, chatErr
 			}
 			return buildChatResponse(
 				prep.sessionID,
 				ProviderMock,
 				prep.requestedProvider,
-				fbRes,
-				true,
-				fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
+				res,
+				prep.requestedProvider != ProviderMock,
+				"",
 				prep.startedAt,
 				nil,
-			), true, nil
+			), res.UsedReactFallback, nil
 		}
-		parsed := ParseReactResponse(res.Reply)
-		res.Reply = parsed.Reply
-		res.ToolCalls = parsed.ToolCalls
-		res.FinishReason = parsed.FinishReason
-		res.UsedReactFallback = true
+
+		useBreaker := !cand.hasOverride && r.breakers != nil
+		var isProbe bool
+		if useBreaker {
+			var allowed bool
+			allowed, isProbe = r.breakers.Allow(cand.adapter.ID())
+			if !allowed {
+				reason := fmt.Sprintf(`Provider "%s" skipped (circuit breaker open)`, cand.adapter.ID())
+				if !prep.allowFallback {
+					return ChatResponse{}, false, fmt.Errorf("%s", reason)
+				}
+				failureReasons = append(failureReasons, reason)
+				continue
+			}
+		}
+
+		buildReason := func(reactNote string) string {
+			var parts []string
+			if !cand.isPrimary && len(failureReasons) > 0 {
+				parts = append(parts, fmt.Sprintf("%s; failed over to %s.", strings.Join(failureReasons, "; "), cand.adapter.ID()))
+			}
+			if reactNote != "" {
+				parts = append(parts, reactNote)
+			}
+			return r.sanitizeErrorText(strings.Join(parts, " "), req.APIKey)
+		}
+
+		invokeReact := func(reactNote string) (ChatResponse, bool, error, bool) {
+			reactReq := cand.req
+			reactReq.Tools = nil
+			reactReq.ToolChoice = nil
+			reactReq.Messages = BuildReactPromptMessages(cand.req.Messages, cand.req.Tools, cand.req.ToolChoice)
+			res, reactErr := cand.adapter.Chat(ctx, reactReq)
+			if reactErr != nil {
+				safeReason := r.sanitizeErrorText(reactErr.Error(), req.APIKey)
+				if useBreaker {
+					if shouldRecordCircuitFailure(ctx, reactErr) {
+						r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+					} else if isProbe {
+						r.breakers.CancelProbe(cand.adapter.ID())
+					}
+				}
+				if !prep.allowFallback || ctx.Err() != nil {
+					return ChatResponse{}, false, fmt.Errorf("%s", safeReason), false
+				}
+				failureReasons = append(failureReasons, safeReason)
+				return ChatResponse{}, false, nil, true
+			}
+			if useBreaker {
+				r.breakers.RecordSuccess(cand.adapter.ID())
+			}
+			parsed := ParseReactResponse(res.Reply)
+			res.Reply = parsed.Reply
+			res.ToolCalls = parsed.ToolCalls
+			res.FinishReason = parsed.FinishReason
+			res.UsedReactFallback = true
+			return buildChatResponse(
+				prep.sessionID,
+				cand.adapter.ID(),
+				prep.requestedProvider,
+				res,
+				!cand.isPrimary,
+				buildReason(reactNote),
+				prep.startedAt,
+				nil,
+			), true, nil, false
+		}
+
+		if !cand.adapter.Capabilities().ToolCalling || forceReactByProvider[cand.adapter.ID()] {
+			resp, usedReact, callErr, tryNext := invokeReact("")
+			if tryNext {
+				continue
+			}
+			return resp, usedReact, callErr
+		}
+
+		res, chatErr := cand.adapter.Chat(ctx, cand.req)
+		if chatErr != nil {
+			if IsToolProtocolUnsupportedError(chatErr) {
+				resp, usedReact, reactErr, tryNext := invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
+				if tryNext {
+					continue
+				}
+				return resp, usedReact, reactErr
+			}
+			safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey)
+			if useBreaker {
+				if shouldRecordCircuitFailure(ctx, chatErr) {
+					r.breakers.RecordFailure(cand.adapter.ID(), safeReason)
+				} else if isProbe {
+					r.breakers.CancelProbe(cand.adapter.ID())
+				}
+			}
+			if !prep.allowFallback || ctx.Err() != nil {
+				return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
+			}
+			failureReasons = append(failureReasons, safeReason)
+			continue
+		}
+
+		if useBreaker {
+			r.breakers.RecordSuccess(cand.adapter.ID())
+		}
 		return buildChatResponse(
 			prep.sessionID,
-			prep.adapter.ID(),
+			cand.adapter.ID(),
 			prep.requestedProvider,
 			res,
-			false,
-			reason,
+			!cand.isPrimary,
+			buildReason(""),
 			prep.startedAt,
 			nil,
-		), true, nil
+		), res.UsedReactFallback, nil
 	}
 
-	if !prep.adapter.Capabilities().ToolCalling {
-		return invokeReact("")
+	fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
+	if fbErr != nil {
+		return ChatResponse{}, false, fbErr
 	}
-
-	res, chatErr := prep.adapter.Chat(ctx, prep.normalized)
-	if chatErr != nil {
-		if IsToolProtocolUnsupportedError(chatErr) {
-			return invokeReact("Native tool calling unsupported by upstream; automatically switched to ReAct JSON fallback.")
-		}
-		safeReason := r.sanitizeErrorText(chatErr.Error(), req.APIKey)
-		if !prep.allowFallback || ctx.Err() != nil {
-			return ChatResponse{}, false, fmt.Errorf("%s", safeReason)
-		}
-		fbRes, fbErr := r.mockProvider.Chat(ctx, prep.normalized)
-		if fbErr != nil {
-			return ChatResponse{}, false, fbErr
-		}
-		return buildChatResponse(
-			prep.sessionID,
-			ProviderMock,
-			prep.requestedProvider,
-			fbRes,
-			true,
-			fmt.Sprintf("%s; switched to safe local fallback.", safeReason),
-			prep.startedAt,
-			nil,
-		), true, nil
+	var mockReason string
+	if !prep.isConfigured && len(candidates) == 1 {
+		mockReason = fmt.Sprintf(`Provider "%s" is not configured; using safe local fallback.`, prep.requestedProvider)
+	} else {
+		mockReason = r.sanitizeErrorText(
+			fmt.Sprintf("%s; switched to safe local fallback.", strings.Join(failureReasons, "; ")),
+			req.APIKey,
+		)
 	}
-
 	return buildChatResponse(
 		prep.sessionID,
-		prep.adapter.ID(),
+		ProviderMock,
 		prep.requestedProvider,
-		res,
-		false,
-		"",
+		fbRes,
+		true,
+		mockReason,
 		prep.startedAt,
 		nil,
-	), res.UsedReactFallback, nil
+	), true, nil
 }
 
 // ChatWithTools provides the multi-step tool-calling loop with native Tool Calling and automatic ReAct JSON fallback.
@@ -679,8 +980,8 @@ func (r *Registry) ChatWithToolsStream(
 	lastModel := req.Model
 	usedFallback := false
 	fallbackReason := ""
-	lastBatchSig := ""
-	dupCount := 0
+	forceReactByProvider := make(map[ProviderID]bool)
+	loopDetector := newToolLoopDetector(maxDup)
 
 	for step := 1; step <= maxSteps; step++ {
 		stepReq := req
@@ -690,9 +991,12 @@ func (r *Registry) ChatWithToolsStream(
 			stepReq.ToolChoice = "auto"
 		}
 
-		stepResp, stepUsedReact, err := r.chatToolStep(ctx, stepReq)
+		stepResp, stepUsedReact, err := r.chatToolStep(ctx, stepReq, forceReactByProvider)
 		if err != nil {
 			return ChatResponse{}, err
+		}
+		if stepUsedReact && stepResp.Provider != ProviderMock {
+			forceReactByProvider[stepResp.Provider] = true
 		}
 		totalPrompt += stepResp.Usage.PromptTokens
 		totalCompletion += stepResp.Usage.CompletionTokens
@@ -733,32 +1037,26 @@ func (r *Registry) ChatWithToolsStream(
 		}
 
 		sig := buildToolBatchSignature(stepResp.ToolCalls)
-		if sig == lastBatchSig {
-			dupCount++
-			if dupCount >= maxDup {
-				return ChatResponse{
-					ID:                "msg_" + RandomHex(6),
-					SessionID:         sessionID,
-					Provider:          lastProvider,
-					RequestedProvider: requested,
-					Model:             lastModel,
-					Reply:             "Stopped tool execution loop because repeated identical calls were detected.",
-					FinishReason:      "loop_detected",
-					ToolTrace:         trace,
-					UsedFallback:      usedFallback,
-					FallbackReason:    fallbackReason,
-					Usage: UsageMetrics{
-						PromptTokens:     totalPrompt,
-						CompletionTokens: totalCompletion,
-						TotalTokens:      totalTokens,
-						LatencyMs:        maxLatency(startedAt),
-					},
-					CreatedAt: time.Now().UTC().Format(time.RFC3339),
-				}, nil
-			}
-		} else {
-			lastBatchSig = sig
-			dupCount = 0
+		if loopDetector.RecordAndCheck(sig) {
+			return ChatResponse{
+				ID:                "msg_" + RandomHex(6),
+				SessionID:         sessionID,
+				Provider:          lastProvider,
+				RequestedProvider: requested,
+				Model:             lastModel,
+				Reply:             "Stopped tool execution loop because repeated or alternating calls were detected.",
+				FinishReason:      "loop_detected",
+				ToolTrace:         trace,
+				UsedFallback:      usedFallback,
+				FallbackReason:    fallbackReason,
+				Usage: UsageMetrics{
+					PromptTokens:     totalPrompt,
+					CompletionTokens: totalCompletion,
+					TotalTokens:      totalTokens,
+					LatencyMs:        maxLatency(startedAt),
+				},
+				CreatedAt: time.Now().UTC().Format(time.RFC3339),
+			}, nil
 		}
 
 		conv = append(conv, Message{
@@ -1003,6 +1301,66 @@ func executeToolCallsBatch(
 	}
 	wg.Wait()
 	return results
+}
+
+type toolLoopDetector struct {
+	maxDup     int
+	windowSize int
+	history    []string
+}
+
+func newToolLoopDetector(maxDup int) *toolLoopDetector {
+	if maxDup < 1 {
+		maxDup = defaultMaxDuplicateCalls
+	}
+	windowSize := maxDup * 4
+	if windowSize < 8 {
+		windowSize = 8
+	}
+	return &toolLoopDetector{
+		maxDup:     maxDup,
+		windowSize: windowSize,
+		history:    make([]string, 0, windowSize),
+	}
+}
+
+// RecordAndCheck records a tool batch signature in the sliding window and returns true
+// when either the signature occurs >= maxDup+1 times within the window or a repeating
+// alternating cycle of period p >= 2 (such as A -> B -> A -> B) repeats >= maxDup times.
+func (d *toolLoopDetector) RecordAndCheck(sig string) bool {
+	d.history = append(d.history, sig)
+	if len(d.history) > d.windowSize {
+		d.history = d.history[len(d.history)-d.windowSize:]
+	}
+
+	freq := 0
+	for _, h := range d.history {
+		if h == sig {
+			freq++
+		}
+	}
+	if freq >= d.maxDup+1 {
+		return true
+	}
+
+	n := len(d.history)
+	for period := 2; period*d.maxDup <= n; period++ {
+		matched := true
+		for rep := 1; rep < d.maxDup && matched; rep++ {
+			baseA := n - period
+			baseB := n - (rep+1)*period
+			for i := 0; i < period; i++ {
+				if d.history[baseA+i] != d.history[baseB+i] {
+					matched = false
+					break
+				}
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 func buildToolBatchSignature(toolCalls []ToolCall) string {

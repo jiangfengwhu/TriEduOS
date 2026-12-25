@@ -10,12 +10,26 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
 
+const DefaultAnthropicMaxTokens = 4096
+
 // AnthropicProvider implements ProviderAdapter for Anthropic Claude Messages API.
 type AnthropicProvider struct {
-	apiKey       string
-	baseURL      string
-	defaultModel string
-	client       *http.Client
+	apiKey           string
+	baseURL          string
+	defaultModel     string
+	defaultMaxTokens int
+	client           *http.Client
+	retryPolicy      *RetryPolicy
+}
+
+func resolveDefaultAnthropicMaxTokensFromEnv() int {
+	if v := parsePositiveIntEnv("AI_ANTHROPIC_MAX_TOKENS", 0); v > 0 {
+		return v
+	}
+	if v := parsePositiveIntEnv("ANTHROPIC_MAX_TOKENS", 0); v > 0 {
+		return v
+	}
+	return DefaultAnthropicMaxTokens
 }
 
 func NewAnthropicProvider(cfg config.AIConfig, client *http.Client) *AnthropicProvider {
@@ -28,10 +42,11 @@ func NewAnthropicProvider(cfg config.AIConfig, client *http.Client) *AnthropicPr
 		model = config.DefaultAnthropicModel
 	}
 	return &AnthropicProvider{
-		apiKey:       strings.TrimSpace(cfg.AnthropicAPIKey),
-		baseURL:      baseURL,
-		defaultModel: model,
-		client:       client,
+		apiKey:           strings.TrimSpace(cfg.AnthropicAPIKey),
+		baseURL:          baseURL,
+		defaultModel:     model,
+		defaultMaxTokens: resolveDefaultAnthropicMaxTokensFromEnv(),
+		client:           client,
 	}
 }
 
@@ -63,6 +78,28 @@ func (p *AnthropicProvider) GetStatus(isDefault bool) ProviderStatus {
 	return buildProviderStatus(p, isDefault, "API key configured", "ANTHROPIC_API_KEY is not set")
 }
 
+func appendAnthropicUserBlocks(out []map[string]any, newBlocks ...any) []map[string]any {
+	if len(out) > 0 && out[len(out)-1]["role"] == "user" {
+		switch prev := out[len(out)-1]["content"].(type) {
+		case []any:
+			out[len(out)-1]["content"] = append(prev, newBlocks...)
+			return out
+		case string:
+			blocks := make([]any, 0, 1+len(newBlocks))
+			if prev != "" {
+				blocks = append(blocks, map[string]any{"type": "text", "text": prev})
+			}
+			blocks = append(blocks, newBlocks...)
+			out[len(out)-1]["content"] = blocks
+			return out
+		}
+	}
+	return append(out, map[string]any{
+		"role":    "user",
+		"content": newBlocks,
+	})
+}
+
 func serializeAnthropicMessages(messages []Message) []map[string]any {
 	out := make([]map[string]any, 0, len(messages))
 	for _, m := range messages {
@@ -75,16 +112,7 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 				"tool_use_id": m.ToolCallID,
 				"content":     m.Content,
 			}
-			if len(out) > 0 && out[len(out)-1]["role"] == "user" {
-				if blocks, ok := out[len(out)-1]["content"].([]any); ok {
-					out[len(out)-1]["content"] = append(blocks, block)
-					continue
-				}
-			}
-			out = append(out, map[string]any{
-				"role":    "user",
-				"content": []any{block},
-			})
+			out = appendAnthropicUserBlocks(out, block)
 			continue
 		}
 		if m.Role == "assistant" && len(m.ToolCalls) > 0 {
@@ -120,23 +148,12 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 				if m.Content != "" {
 					blocks = append(blocks, map[string]any{"type": "text", "text": m.Content})
 				}
-				if len(out) > 0 && out[len(out)-1]["role"] == "user" {
-					if existingBlocks, ok := out[len(out)-1]["content"].([]any); ok {
-						out[len(out)-1]["content"] = append(existingBlocks, blocks...)
-						continue
-					}
-				}
-				out = append(out, map[string]any{
-					"role":    "user",
-					"content": blocks,
-				})
+				out = appendAnthropicUserBlocks(out, blocks...)
 				continue
 			}
 			if len(out) > 0 && out[len(out)-1]["role"] == "user" {
-				if blocks, ok := out[len(out)-1]["content"].([]any); ok {
-					out[len(out)-1]["content"] = append(blocks, map[string]any{"type": "text", "text": m.Content})
-					continue
-				}
+				out = appendAnthropicUserBlocks(out, map[string]any{"type": "text", "text": m.Content})
+				continue
 			}
 			out = append(out, map[string]any{
 				"role":    "user",
@@ -152,6 +169,16 @@ func serializeAnthropicMessages(messages []Message) []map[string]any {
 	return out
 }
 
+func (p *AnthropicProvider) resolveMaxTokens(req ChatRequest) int {
+	if req.MaxTokens > 0 {
+		return req.MaxTokens
+	}
+	if p.defaultMaxTokens > 0 {
+		return p.defaultMaxTokens
+	}
+	return DefaultAnthropicMaxTokens
+}
+
 func (p *AnthropicProvider) buildBody(req ChatRequest, model string, stream bool) map[string]any {
 	var sysParts []string
 	for _, m := range req.Messages {
@@ -161,7 +188,7 @@ func (p *AnthropicProvider) buildBody(req ChatRequest, model string, stream bool
 	}
 	body := map[string]any{
 		"model":      model,
-		"max_tokens": 2048,
+		"max_tokens": p.resolveMaxTokens(req),
 		"messages":   serializeAnthropicMessages(req.Messages),
 	}
 	if len(sysParts) > 0 {
@@ -260,6 +287,7 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 		Secret:       apiKey,
 		ExtraSecrets: []string{p.apiKey},
 		ErrorLabel:   "Anthropic API error",
+		Retry:        p.retryPolicy,
 	}, &data); err != nil {
 		return InvocationResult{}, err
 	}
@@ -335,6 +363,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		Secret:       apiKey,
 		ExtraSecrets: []string{p.apiKey},
 		ErrorLabel:   "Anthropic API error",
+		Retry:        p.retryPolicy,
 	})
 	if err != nil {
 		return InvocationResult{}, err
@@ -343,12 +372,14 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 
 	var sb strings.Builder
 	var inputTokens, outputTokens int
+	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(dataStr string) {
 		var evt struct {
 			Type  string `json:"type"`
 			Delta *struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type       string `json:"type"`
+				Text       string `json:"text"`
+				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
 			Message *struct {
 				Usage *struct {
@@ -375,6 +406,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 				}
 			}
 		case "message_delta":
+			if evt.Delta != nil && evt.Delta.StopReason == "max_tokens" {
+				finishReason = "length"
+			}
 			if evt.Usage != nil {
 				outputTokens = evt.Usage.OutputTokens
 			}
@@ -388,5 +422,5 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	if reply == "" {
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
-	return buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, "stop"), nil
+	return buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason), nil
 }

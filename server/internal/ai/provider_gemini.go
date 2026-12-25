@@ -17,6 +17,7 @@ type GeminiProvider struct {
 	baseURL      string
 	defaultModel string
 	client       *http.Client
+	retryPolicy  *RetryPolicy
 }
 
 func NewGeminiProvider(cfg config.AIConfig, client *http.Client) *GeminiProvider {
@@ -75,6 +76,28 @@ func wrapGeminiFunctionResponse(content string) map[string]any {
 	return map[string]any{"result": content}
 }
 
+func lastGeminiContentHasFunctionResponse(contents []map[string]any) bool {
+	if len(contents) == 0 {
+		return false
+	}
+	last := contents[len(contents)-1]
+	if last["role"] != "user" {
+		return false
+	}
+	parts, ok := last["parts"].([]any)
+	if !ok || len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if pm, ok := p.(map[string]any); ok {
+			if _, hasFR := pm["functionResponse"]; hasFR {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func serializeGeminiContents(messages []Message) []map[string]any {
 	contents := make([]map[string]any, 0, len(messages))
 	for _, m := range messages {
@@ -94,6 +117,11 @@ func serializeGeminiContents(messages []Message) []map[string]any {
 					"name":     name,
 					"response": wrapGeminiFunctionResponse(m.Content),
 				},
+			}
+			if lastGeminiContentHasFunctionResponse(contents) {
+				parts := contents[len(contents)-1]["parts"].([]any)
+				contents[len(contents)-1]["parts"] = append(parts, part)
+				continue
 			}
 			contents = append(contents, map[string]any{
 				"role":  "user",
@@ -156,6 +184,11 @@ func (p *GeminiProvider) buildRequestBody(req ChatRequest) map[string]any {
 	}
 	body := map[string]any{
 		"contents": serializeGeminiContents(req.Messages),
+	}
+	if req.MaxTokens > 0 {
+		body["generationConfig"] = map[string]any{
+			"maxOutputTokens": req.MaxTokens,
+		}
 	}
 	if len(systemParts) > 0 {
 		body["systemInstruction"] = map[string]any{
@@ -259,6 +292,7 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 		Secret:       apiKey,
 		ExtraSecrets: []string{p.apiKey},
 		ErrorLabel:   "Gemini API error",
+		Retry:        p.retryPolicy,
 	}, &data); err != nil {
 		return InvocationResult{}, err
 	}
@@ -317,6 +351,7 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 		Secret:       apiKey,
 		ExtraSecrets: []string{p.apiKey},
 		ErrorLabel:   "Gemini API error",
+		Retry:        p.retryPolicy,
 	})
 	if err != nil {
 		return InvocationResult{}, err
@@ -325,6 +360,7 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 
 	var sb strings.Builder
 	var pt, ct, tt int
+	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(dataStr string) {
 		var chunk geminiResponsePayload
 		if err := json.Unmarshal([]byte(dataStr), &chunk); err != nil {
@@ -336,6 +372,9 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 			tt = chunk.UsageMetadata.TotalTokenCount
 		}
 		if len(chunk.Candidates) > 0 {
+			if chunk.Candidates[0].FinishReason == "MAX_TOKENS" {
+				finishReason = "length"
+			}
 			for _, part := range chunk.Candidates[0].Content.Parts {
 				if part.Text != "" {
 					sb.WriteString(part.Text)
@@ -354,5 +393,5 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	if reply == "" {
 		return InvocationResult{}, fmt.Errorf("Gemini returned an empty response")
 	}
-	return buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, "stop"), nil
+	return buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, finishReason), nil
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -88,6 +89,7 @@ type aiHTTPRequest struct {
 	ExtraSecrets []string
 	ErrorLabel   string
 	AcceptSSE    bool
+	Retry        *RetryPolicy
 }
 
 func collectRequestSecrets(secret string, extra []string) []string {
@@ -105,24 +107,50 @@ func collectRequestSecrets(secret string, extra []string) []string {
 	return all
 }
 
-func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, secrets ...string) error {
+func buildUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, header http.Header, secrets ...string) *UpstreamHTTPError {
 	errText := SanitizeSecrets(string(rawBody), secrets...)
 	if len(errText) > maxErrorSnippetBytes {
 		errText = errText[:maxErrorSnippetBytes]
 	}
-	return fmt.Errorf("%s (%d): %s", errorLabel, statusCode, errText)
+	var retryAfter time.Duration
+	var hasRetryAfter bool
+	if header != nil {
+		retryAfter, hasRetryAfter = ParseRetryAfter(header.Get("Retry-After"), time.Now())
+	}
+	return &UpstreamHTTPError{
+		Label:         errorLabel,
+		StatusCode:    statusCode,
+		BodySnippet:   errText,
+		RetryAfter:    retryAfter,
+		HasRetryAfter: hasRetryAfter,
+	}
 }
 
-func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
-	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
-	payload, err := json.Marshal(req.Body)
-	if err != nil {
-		return nil, err
-	}
+func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, secrets ...string) error {
+	return buildUpstreamHTTPError(errorLabel, statusCode, rawBody, nil, secrets...)
+}
 
+func wrapTransportError(errorLabel string, err error, secrets []string) error {
+	var ctxErr error
+	if errors.Is(err, context.Canceled) {
+		ctxErr = context.Canceled
+	} else if errors.Is(err, context.DeadlineExceeded) {
+		ctxErr = context.DeadlineExceeded
+	}
+	return &aiRequestError{
+		msg:       fmt.Sprintf("%s: %s", errorLabel, SanitizeSecrets(err.Error(), secrets...)),
+		retryable: ctxErr == nil && isTransientTransportError(err),
+		ctxErr:    ctxErr,
+	}
+}
+
+func sendAIHTTPRequestWithPayload(ctx context.Context, req aiHTTPRequest, payload []byte, secrets []string) (*http.Response, error) {
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, req.Endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...))
+		return nil, &aiRequestError{
+			msg:       fmt.Sprintf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...)),
+			retryable: false,
+		}
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	if req.AcceptSSE {
@@ -136,13 +164,23 @@ func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, 
 
 	resp, err := resolveHTTPClient(req.Client).Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %s", req.ErrorLabel, SanitizeSecrets(err.Error(), secrets...))
+		return nil, wrapTransportError(req.ErrorLabel, err, secrets)
 	}
 	return resp, nil
 }
 
+func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
+	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
+	payload, err := json.Marshal(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	return sendAIHTTPRequestWithPayload(ctx, req, payload, secrets)
+}
+
 // doAIJSONRequest sends a non-streaming JSON POST request with bounded response reading,
-// request-level timeout protection, and sanitized upstream error formatting.
+// request-level timeout protection, unified transient-error retries (429/5xx/network with
+// exponential backoff + full jitter and Retry-After support), and sanitized error formatting.
 func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 	reqCtx := ctx
 	if defaultNonStreamTimeout > 0 {
@@ -151,41 +189,112 @@ func doAIJSONRequest(ctx context.Context, req aiHTTPRequest, dest any) error {
 		defer cancel()
 	}
 
-	resp, err := sendAIHTTPRequest(reqCtx, req)
+	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
+	payload, err := json.Marshal(req.Body)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	policy := normalizeRetryPolicy(req.Retry)
 
-	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
-	if err != nil {
-		return fmt.Errorf("%s: %w", req.ErrorLabel, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawBody, collectRequestSecrets(req.Secret, req.ExtraSecrets)...)
-	}
-	if dest != nil {
-		if err := json.Unmarshal(rawBody, dest); err != nil {
-			return fmt.Errorf("%s: invalid JSON response", req.ErrorLabel)
+	for attempt := 0; attempt <= policy.MaxRetries; attempt++ {
+		if reqCtx != nil && reqCtx.Err() != nil {
+			return wrapTransportError(req.ErrorLabel, reqCtx.Err(), secrets)
 		}
+
+		resp, sendErr := sendAIHTTPRequestWithPayload(reqCtx, req, payload, secrets)
+		if sendErr != nil {
+			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && IsRetryableError(sendErr) {
+				delay := computeRetryDelay(attempt, policy, 0, false)
+				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
+					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				}
+				continue
+			}
+			return sendErr
+		}
+
+		rawBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			wrappedReadErr := wrapTransportError(req.ErrorLabel, readErr, secrets)
+			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && IsRetryableError(wrappedReadErr) {
+				delay := computeRetryDelay(attempt, policy, 0, false)
+				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
+					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				}
+				continue
+			}
+			return wrappedReadErr
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			httpErr := buildUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawBody, resp.Header, secrets...)
+			if attempt < policy.MaxRetries && (reqCtx == nil || reqCtx.Err() == nil) && httpErr.IsRetryable() {
+				delay := computeRetryDelay(attempt, policy, httpErr.RetryAfter, httpErr.HasRetryAfter)
+				if waitErr := sleepWithContext(reqCtx, delay); waitErr != nil {
+					return wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				}
+				continue
+			}
+			return httpErr
+		}
+
+		if dest != nil {
+			if err := json.Unmarshal(rawBody, dest); err != nil {
+				return fmt.Errorf("%s: invalid JSON response", req.ErrorLabel)
+			}
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("%s: request failed after retries", req.ErrorLabel)
 }
 
 // doAIStreamRequest sends a streaming POST request without imposing a hard non-stream timeout.
-// On non-2xx status codes it reads a bounded error snippet, closes the body, and returns a sanitized error.
+// Transient connection or 429/5xx handshake errors are retried with exponential backoff + full jitter
+// and Retry-After support; once a 2xx response is returned, no mid-stream retries are performed.
 func doAIStreamRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
 	req.AcceptSSE = true
-	resp, err := sendAIHTTPRequest(ctx, req)
+	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
+	payload, err := json.Marshal(req.Body)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
-		_ = resp.Body.Close()
-		return nil, formatUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawErr, collectRequestSecrets(req.Secret, req.ExtraSecrets)...)
+	policy := normalizeRetryPolicy(req.Retry)
+
+	for attempt := 0; attempt <= policy.MaxRetries; attempt++ {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, wrapTransportError(req.ErrorLabel, ctx.Err(), secrets)
+		}
+
+		resp, sendErr := sendAIHTTPRequestWithPayload(ctx, req, payload, secrets)
+		if sendErr != nil {
+			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && IsRetryableError(sendErr) {
+				delay := computeRetryDelay(attempt, policy, 0, false)
+				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+					return nil, wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				}
+				continue
+			}
+			return nil, sendErr
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes))
+			_ = resp.Body.Close()
+			httpErr := buildUpstreamHTTPError(req.ErrorLabel, resp.StatusCode, rawErr, resp.Header, secrets...)
+			if attempt < policy.MaxRetries && (ctx == nil || ctx.Err() == nil) && httpErr.IsRetryable() {
+				delay := computeRetryDelay(attempt, policy, httpErr.RetryAfter, httpErr.HasRetryAfter)
+				if waitErr := sleepWithContext(ctx, delay); waitErr != nil {
+					return nil, wrapTransportError(req.ErrorLabel, waitErr, secrets)
+				}
+				continue
+			}
+			return nil, httpErr
+		}
+
+		return resp, nil
 	}
-	return resp, nil
+	return nil, fmt.Errorf("%s: stream connection failed after retries", req.ErrorLabel)
 }
 
 // consumeSSEStream scans SSE lines from r using an enlarged 2 MiB scanner buffer, skipping empty
