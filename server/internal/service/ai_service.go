@@ -191,11 +191,11 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 	}, nil
 }
 
-func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatResponse, error) {
-	resp, err := s.registry.Chat(ctx, prep.Request)
-	if err != nil {
-		return ai.ChatResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), prep.Request.APIKey))
-	}
+func aiBadGatewayError(err error, apiKey string) error {
+	return apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), apiKey))
+}
+
+func (s *AIService) recordChatUsage(ctx context.Context, prep *PreparedChat, resp ai.ChatResponse) {
 	_ = s.aiRepo.RecordAIUsage(ctx, repository.RecordAIUsageInput{
 		SessionID:        resp.SessionID,
 		UserID:           prep.UserID,
@@ -210,6 +210,14 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 		LatencyMs:        resp.Usage.LatencyMs,
 		UsedFallback:     resp.UsedFallback,
 	})
+}
+
+func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatResponse, error) {
+	resp, err := s.registry.Chat(ctx, prep.Request)
+	if err != nil {
+		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
+	}
+	s.recordChatUsage(ctx, prep, resp)
 	return resp, nil
 }
 
@@ -220,22 +228,9 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 		}
 	})
 	if err != nil {
-		return ai.ChatResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), prep.Request.APIKey))
+		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
 	}
-	_ = s.aiRepo.RecordAIUsage(ctx, repository.RecordAIUsageInput{
-		SessionID:        resp.SessionID,
-		UserID:           prep.UserID,
-		Role:             prep.Role,
-		ProviderID:       string(resp.Provider),
-		Model:            resp.Model,
-		Locale:           prep.Locale,
-		Title:            prep.FirstUserMsg,
-		PromptTokens:     resp.Usage.PromptTokens,
-		CompletionTokens: resp.Usage.CompletionTokens,
-		TotalTokens:      resp.Usage.TotalTokens,
-		LatencyMs:        resp.Usage.LatencyMs,
-		UsedFallback:     resp.UsedFallback,
-	})
+	s.recordChatUsage(ctx, prep, resp)
 	return resp, nil
 }
 
@@ -275,7 +270,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 
 	res, err := ai.GenerateStructuredLessonPlan(ctx, s.registry, in)
 	if err != nil {
-		return ai.GenerateLessonPlanResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return ai.GenerateLessonPlanResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 	return res, nil
 }
@@ -302,7 +297,7 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 
 	res, err := ai.GenerateStructuredAssignmentContent(ctx, s.registry, in)
 	if err != nil {
-		return ai.GenerateAssignmentResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return ai.GenerateAssignmentResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 	return res, nil
 }
@@ -354,7 +349,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 		SubmissionContent:     subCtx.Content,
 	})
 	if err != nil {
-		return ai.AIGradeSuggestion{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), cfg.APIKey))
+		return ai.AIGradeSuggestion{}, aiBadGatewayError(err, cfg.APIKey)
 	}
 
 	if err := s.aiRepo.SaveSubmissionAIGrade(ctx, submissionID, suggestion); err != nil {
@@ -421,7 +416,7 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		TextbookContext:       tbCtx,
 	})
 	if err != nil {
-		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 
 	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
@@ -499,7 +494,7 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		TextbookContext:       tbCtx,
 	})
 	if err != nil {
-		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return GeneratePracticeResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 
 	title := gen.Title
@@ -796,7 +791,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn) (SendTutorMessageResponse, error) {
 	aiRes, err := ai.GenerateSocraticTutorReply(ctx, s.registry, turn.Input)
 	if err != nil {
-		return SendTutorMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), turn.Input.APIKey))
+		return SendTutorMessageResponse{}, aiBadGatewayError(err, turn.Input.APIKey)
 	}
 	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
@@ -818,7 +813,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn, onDelta ai.DeltaCallback) (SendTutorMessageResponse, error) {
 	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, onDelta)
 	if err != nil {
-		return SendTutorMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), turn.Input.APIKey))
+		return SendTutorMessageResponse{}, aiBadGatewayError(err, turn.Input.APIKey)
 	}
 	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
 	if err != nil {
@@ -913,7 +908,7 @@ func (s *AIService) GenerateTutorMasteryCheck(
 		TextbookContext:       tbCtx,
 	})
 	if err != nil {
-		return TutorMasteryCheckResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return TutorMasteryCheckResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 	if len(gen.Questions) == 0 {
 		return TutorMasteryCheckResponse{}, apierror.Internal("Failed to generate variant self-check question")
@@ -1247,7 +1242,7 @@ func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth
 		AttendanceNotes:       curAgg.AttendanceNotes,
 	})
 	if err != nil {
-		return repository.ParentWeeklyReportItem{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return repository.ParentWeeklyReportItem{}, aiBadGatewayError(err, in.APIKey)
 	}
 
 	report, err := s.aiRepo.SaveParentWeeklyReport(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)
@@ -1352,7 +1347,7 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		},
 	})
 	if err != nil {
-		return TranslateMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		return TranslateMessageResponse{}, aiBadGatewayError(err, in.APIKey)
 	}
 
 	translated := strings.TrimSpace(aiResp.Reply)
@@ -1420,7 +1415,7 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 			},
 		})
 		if err != nil {
-			return nil, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+			return nil, aiBadGatewayError(err, in.APIKey)
 		}
 		ocrText = strings.TrimSpace(aiResp.Reply)
 	}
