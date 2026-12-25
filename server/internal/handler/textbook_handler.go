@@ -2,24 +2,24 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type TextbookHandler struct {
-	svc           *service.TextbookService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.TextbookService
 }
 
 func NewTextbookHandler(svc *service.TextbookService, authenticator *auth.Authenticator, isProd bool) *TextbookHandler {
-	return &TextbookHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+	return &TextbookHandler{
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
+	}
 }
 
 func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -59,49 +59,33 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *TextbookHandler) listRegions(c *gin.Context) {
 	regions, err := h.svc.ListRegions(c.Request.Context())
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"regions": regions})
+	h.writeJSON(c, http.StatusOK, gin.H{"regions": regions}, err)
 }
 
 func (h *TextbookHandler) listBindings(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	bindings, err := h.svc.ListBindings(c.Request.Context(), user, c.Query("classId"), c.Query("studentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"bindings": bindings})
+	h.writeJSON(c, http.StatusOK, gin.H{"bindings": bindings}, err)
 }
 
 func (h *TextbookHandler) upsertBinding(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.UpsertTextbookBindingInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	binding, err := h.svc.UpsertBinding(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"binding": binding})
+	h.writeJSON(c, http.StatusCreated, gin.H{"binding": binding}, err)
 }
 
 func (h *TextbookHandler) deleteBinding(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteBinding(c.Request.Context(), user, c.Param("id")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteBinding(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *TextbookHandler) listTextbooks(c *gin.Context) {
-	grade, _ := strconv.Atoi(c.Query("grade"))
+	grade := parseIntQuery(c, "grade", 0)
 	schoolSys := c.Query("school_system")
 	if schoolSys == "" {
 		schoolSys = c.Query("schoolSystem")
@@ -116,93 +100,58 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 		Publisher:    c.Query("publisher"),
 		Q:            c.Query("q"),
 	})
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"textbooks": items, "facets": facets})
+	h.writeJSON(c, http.StatusOK, gin.H{"textbooks": items, "facets": facets}, err)
 }
 
 func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
 	detail, err := h.svc.GetTextbookDetail(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *TextbookHandler) getStudentTextbookProgress(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetStudentTextbookProgress(c.Request.Context(), user, c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TextbookHandler) upsertStudentChapterProgress(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.UpsertChapterProgressInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	prog, err := h.svc.UpsertStudentChapterProgress(c.Request.Context(), user, c.Param("textbookId"), c.Param("chapterId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"progress": prog})
+	h.writeJSON(c, http.StatusOK, gin.H{"progress": prog}, err)
 }
 
 func (h *TextbookHandler) getStudentKnowledgeGraph(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetStudentKnowledgeGraph(c.Request.Context(), user, c.Query("subject"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TextbookHandler) createKnowledgeEdge(c *gin.Context) {
 	var in service.CreateKnowledgeEdgeInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	edge, err := h.svc.CreateKnowledgeEdge(c.Request.Context(), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"edge": edge})
+	h.writeJSON(c, http.StatusCreated, gin.H{"edge": edge}, err)
 }
 
 func (h *TextbookHandler) listOERSources(c *gin.Context) {
 	sources, err := h.svc.ListOERSources(c.Request.Context())
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"sources": sources})
+	h.writeJSON(c, http.StatusOK, gin.H{"sources": sources}, err)
 }
 
 func (h *TextbookHandler) importOERSource(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.ImportOERSourceInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.ImportOERSource(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, res)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *TextbookHandler) listOERQuestions(c *gin.Context) {
@@ -211,30 +160,21 @@ func (h *TextbookHandler) listOERQuestions(c *gin.Context) {
 		subj = c.Query("subject")
 	}
 	qs, err := h.svc.ListOERQuestions(c.Request.Context(), subj, c.Query("difficulty"), c.Query("knowledgeNodeId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"questions": qs})
+	h.writeJSON(c, http.StatusOK, gin.H{"questions": qs}, err)
 }
 
 func (h *TextbookHandler) attemptOERQuestion(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.AttemptOERQuestionInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	res, err := h.svc.AttemptOERQuestion(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *TextbookHandler) listDocuments(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var r2Keys []string
 	if raw := strings.TrimSpace(c.Query("r2Keys")); raw != "" {
 		for _, k := range strings.Split(raw, ",") {
@@ -244,82 +184,53 @@ func (h *TextbookHandler) listDocuments(c *gin.Context) {
 		}
 	}
 	docs, err := h.svc.ListDocuments(c.Request.Context(), user, c.Query("textbookId"), c.Query("chapterId"), c.Query("sourceType"), r2Keys)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"documents": docs})
+	h.writeJSON(c, http.StatusOK, gin.H{"documents": docs}, err)
 }
 
 func (h *TextbookHandler) parseDocument(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.ParseDocumentInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	detail, err := h.svc.RegisterAndParseDocument(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, detail)
+	h.writeJSON(c, http.StatusCreated, detail, err)
 }
 
 func (h *TextbookHandler) reparseDocument(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.ParseDocumentInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	detail, err := h.svc.RegisterAndParseDocument(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *TextbookHandler) getDocumentDetail(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	detail, err := h.svc.GetDocumentDetail(c.Request.Context(), user, c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *TextbookHandler) deleteDocument(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteDocument(c.Request.Context(), user, c.Param("id")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteDocument(c.Request.Context(), user, c.Param("id"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *TextbookHandler) createAnnotation(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.CreateAnnotationInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	ann, err := h.svc.CreateAnnotation(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"annotation": ann})
+	h.writeJSON(c, http.StatusCreated, gin.H{"annotation": ann}, err)
 }
 
 func (h *TextbookHandler) deleteAnnotation(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.svc.DeleteAnnotation(c.Request.Context(), user, c.Param("id"), c.Param("annotationId")); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.svc.DeleteAnnotation(c.Request.Context(), user, c.Param("id"), c.Param("annotationId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }

@@ -11,16 +11,14 @@ import (
 
 // TimetableHandler serves class & school timetable CRUD, bulk save, and quota allocation endpoints.
 type TimetableHandler struct {
-	ttSvc         *service.TimetableService
-	authenticator *auth.Authenticator
-	isProduction  bool
+	baseHandler
+	ttSvc *service.TimetableService
 }
 
 func NewTimetableHandler(ttSvc *service.TimetableService, authenticator *auth.Authenticator, isProduction bool) *TimetableHandler {
 	return &TimetableHandler{
-		ttSvc:         ttSvc,
-		authenticator: authenticator,
-		isProduction:  isProduction,
+		baseHandler: newBaseHandler(authenticator, isProduction),
+		ttSvc:       ttSvc,
 	}
 }
 
@@ -35,17 +33,13 @@ func (h *TimetableHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *TimetableHandler) ListClassTimetable(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	slots, err := h.ttSvc.ListClassTimetable(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"slots": slots})
+	h.writeJSON(c, http.StatusOK, gin.H{"slots": slots}, err)
 }
 
 func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	slots, err := h.ttSvc.ListSchoolTimetable(c.Request.Context(), user, service.SchoolTimetableFilters{
 		ClassID:       c.Query("classId"),
 		TeacherUserID: c.Query("teacherUserId"),
@@ -53,7 +47,7 @@ func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {
 		Room:          c.Query("room"),
 	})
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	teachers, rooms := service.ExtractSchoolTimetableFacets(slots)
@@ -65,57 +59,39 @@ func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {
 }
 
 func (h *TimetableHandler) CreateTimetableSlot(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.CreateTimetableSlotInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	slot, err := h.ttSvc.CreateTimetableSlot(c.Request.Context(), user, c.Param("classId"), body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"slot": slot})
+	h.writeJSON(c, http.StatusCreated, gin.H{"slot": slot}, err)
 }
 
 func (h *TimetableHandler) UpdateTimetableSlot(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.UpdateTimetableSlotInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	slot, err := h.ttSvc.UpdateTimetableSlot(c.Request.Context(), user, c.Param("slotId"), body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"slot": slot})
+	h.writeJSON(c, http.StatusOK, gin.H{"slot": slot}, err)
 }
 
 func (h *TimetableHandler) DeleteTimetableSlot(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
-	if err := h.ttSvc.DeleteTimetableSlot(c.Request.Context(), user, c.Param("slotId")); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true})
+	user := h.currentUser(c)
+	err := h.ttSvc.DeleteTimetableSlot(c.Request.Context(), user, c.Param("slotId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
 func (h *TimetableHandler) BulkSaveTimetable(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.TimetableBulkSaveInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	res, err := h.ttSvc.BulkSaveTimetableSlots(c.Request.Context(), user, body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, res)
+	h.writeJSON(c, http.StatusCreated, res, err)
 }
 
 func (h *TimetableHandler) AllocateQuotas(c *gin.Context) {
@@ -123,12 +99,11 @@ func (h *TimetableHandler) AllocateQuotas(c *gin.Context) {
 		Teachers     []service.TeacherQuotaSpec `json:"teachers"`
 		Requirements []service.SubjectQuotaSpec `json:"requirements"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	if body.Teachers == nil || body.Requirements == nil {
-		apierror.WriteError(c, apierror.BadRequest("VALIDATION_ERROR", "teachers and requirements arrays are required"), h.isProduction)
+		h.writeError(c, apierror.BadRequest("VALIDATION_ERROR", "teachers and requirements arrays are required"))
 		return
 	}
 	res := service.AllocateTeacherQuotas(service.TeacherQuotaInput{

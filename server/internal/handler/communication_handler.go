@@ -2,23 +2,23 @@ package handler
 
 import (
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type CommunicationHandler struct {
-	svc           *service.CommunicationService
-	auditSvc      *service.AuditService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc      *service.CommunicationService
+	auditSvc *service.AuditService
 }
 
 func NewCommunicationHandler(svc *service.CommunicationService, authenticator *auth.Authenticator, isProd bool) *CommunicationHandler {
-	return &CommunicationHandler{svc: svc, authenticator: authenticator, isProd: isProd}
+	return &CommunicationHandler{
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
+	}
 }
 
 func (h *CommunicationHandler) SetAuditService(auditSvc *service.AuditService) {
@@ -68,114 +68,78 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *CommunicationHandler) listNotifications(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	unreadParam := c.Query("unreadOnly")
 	unreadOnly := unreadParam == "1" || unreadParam == "true"
 	category := c.Query("category")
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	offset, _ := strconv.Atoi(c.Query("offset"))
+	limit := parseIntQuery(c, "limit", 0)
+	offset := parseIntQuery(c, "offset", 0)
 
 	res, err := h.svc.ListNotifications(c.Request.Context(), user, unreadOnly, category, limit, offset)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) markAllNotificationsRead(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.MarkAllNotificationsRead(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) markNotificationRead(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	item, err := h.svc.MarkNotificationRead(c.Request.Context(), user, c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"notification": item})
+	h.writeJSON(c, http.StatusOK, gin.H{"notification": item}, err)
 }
 
 func (h *CommunicationHandler) getNotificationPreferences(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	pref, err := h.svc.GetNotificationPreferences(c.Request.Context(), user.ID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"preferences": pref})
+	h.writeJSON(c, http.StatusOK, gin.H{"preferences": pref}, err)
 }
 
 func (h *CommunicationHandler) updateNotificationPreferences(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.UpdateNotificationPreferencesInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	pref, err := h.svc.UpdateNotificationPreferences(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"preferences": pref})
+	h.writeJSON(c, http.StatusOK, gin.H{"preferences": pref}, err)
 }
 
 func (h *CommunicationHandler) listAnnouncements(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	items, err := h.svc.ListAnnouncements(c.Request.Context(), user, c.Query("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"announcements": items})
+	h.writeJSON(c, http.StatusOK, gin.H{"announcements": items}, err)
 }
 
 func (h *CommunicationHandler) createAnnouncement(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.CreateAnnouncementInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	created, err := h.svc.CreateAnnouncement(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"announcement": created})
+	h.writeJSON(c, http.StatusCreated, gin.H{"announcement": created}, err)
 }
 
 func (h *CommunicationHandler) updateAnnouncement(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.UpdateAnnouncementInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	updated, err := h.svc.UpdateAnnouncement(c.Request.Context(), user, c.Param("id"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"announcement": updated})
+	h.writeJSON(c, http.StatusOK, gin.H{"announcement": updated}, err)
 }
 
 func (h *CommunicationHandler) remindUnreadParents(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		ParentIDs     *[]string `json:"parentIds"`
 		ParentUserIDs *[]string `json:"parentUserIds"`
 	}
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	var (
@@ -190,32 +154,23 @@ func (h *CommunicationHandler) remindUnreadParents(c *gin.Context) {
 		targetParentIDs = *in.ParentUserIDs
 	}
 	res, err := h.svc.RemindUnreadParents(c.Request.Context(), user, c.Param("id"), targetParentIDs, explicitTargets)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) pinAnnouncement(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in struct {
 		IsPinned *bool `json:"isPinned"`
 	}
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	res, err := h.svc.SetAnnouncementPinned(c.Request.Context(), user, c.Param("id"), in.IsPinned)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) deleteAnnouncement(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	ctx := c.Request.Context()
 	annID := c.Param("id")
 	var beforeSnap map[string]any
@@ -223,7 +178,7 @@ func (h *CommunicationHandler) deleteAnnouncement(c *gin.Context) {
 		beforeSnap = h.auditSvc.LoadAnnouncementSnapshot(ctx, annID)
 	}
 	if err := h.svc.DeleteAnnouncement(ctx, user, annID); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 	if h.auditSvc != nil && user != nil {
@@ -237,7 +192,7 @@ func (h *CommunicationHandler) deleteAnnouncement(c *gin.Context) {
 			BeforeSnapshot: beforeSnap,
 			AfterSnapshot:  map[string]any{"deleted": true},
 		}); err != nil {
-			apierror.WriteError(c, err, h.isProd)
+			h.writeError(c, err)
 			return
 		}
 	}
@@ -245,42 +200,29 @@ func (h *CommunicationHandler) deleteAnnouncement(c *gin.Context) {
 }
 
 func (h *CommunicationHandler) acknowledgeAnnouncement(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.AcknowledgeAnnouncement(c.Request.Context(), user, c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) getAnnouncementReceipts(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetAnnouncementReceipts(c.Request.Context(), user, c.Param("id"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) sendDirectMessage(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.DirectMessageInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	msg, err := h.svc.SendDirectMessage(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"message": msg})
+	h.writeJSON(c, http.StatusCreated, gin.H{"message": msg}, err)
 }
 
 func (h *CommunicationHandler) recallMessage(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	ctx := c.Request.Context()
 	msgID := c.Param("messageId")
 	var beforeSnap map[string]any
@@ -289,7 +231,7 @@ func (h *CommunicationHandler) recallMessage(c *gin.Context) {
 	}
 	res, err := h.svc.RecallMessage(ctx, user, msgID)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 	if h.auditSvc != nil && user != nil {
@@ -303,7 +245,7 @@ func (h *CommunicationHandler) recallMessage(c *gin.Context) {
 			BeforeSnapshot: beforeSnap,
 			AfterSnapshot:  map[string]any{"recalled": true},
 		}); err != nil {
-			apierror.WriteError(c, err, h.isProd)
+			h.writeError(c, err)
 			return
 		}
 	}
@@ -311,121 +253,75 @@ func (h *CommunicationHandler) recallMessage(c *gin.Context) {
 }
 
 func (h *CommunicationHandler) getParentUnreadSummary(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetUnreadSummaryForParent(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) listParentThreads(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.ListParentThreads(c.Request.Context(), user, c.Param("studentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) getParentThreadMessages(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetParentThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("teacherId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) sendParentThreadMessage(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.SendThreadMessageInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	msg, err := h.svc.SendParentThreadMessage(c.Request.Context(), user, c.Param("studentId"), c.Param("teacherId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"message": msg})
+	h.writeJSON(c, http.StatusCreated, gin.H{"message": msg}, err)
 }
 
 func (h *CommunicationHandler) listTeacherThreads(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.ListTeacherThreads(c.Request.Context(), user, c.Query("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) getTeacherThreadMessages(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetTeacherThreadMessages(c.Request.Context(), user, c.Param("studentId"), c.Param("parentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) sendTeacherThreadMessage(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in service.SendThreadMessageInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	msg, err := h.svc.SendTeacherThreadMessage(c.Request.Context(), user, c.Param("studentId"), c.Param("parentId"), in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"message": msg})
+	h.writeJSON(c, http.StatusCreated, gin.H{"message": msg}, err)
 }
 
 func (h *CommunicationHandler) getChildOverview(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetChildOverview(c.Request.Context(), user, c.Param("studentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) getChildHub(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	res, err := h.svc.GetChildHub(c.Request.Context(), user, c.Param("studentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) listWeeklyReports(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	reports, err := h.svc.ListWeeklyReports(c.Request.Context(), user, c.Param("studentId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"reports": reports})
+	h.writeJSON(c, http.StatusOK, gin.H{"reports": reports}, err)
 }
 
 func (h *CommunicationHandler) getWeeklyReport(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	rep, err := h.svc.GetWeeklyReport(c.Request.Context(), user, c.Param("studentId"), c.Param("reportId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"report": rep})
+	h.writeJSON(c, http.StatusOK, gin.H{"report": rep}, err)
 }

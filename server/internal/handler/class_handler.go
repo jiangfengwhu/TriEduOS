@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -12,17 +11,15 @@ import (
 
 // ClassHandler serves /api/classes/*, invite codes, enrollment, and class roster endpoints.
 type ClassHandler struct {
+	baseHandler
 	classSvc        *service.ClassService
-	authenticator   *auth.Authenticator
-	isProduction    bool
 	joinRateLimiter gin.HandlerFunc
 }
 
 func NewClassHandler(classSvc *service.ClassService, authenticator *auth.Authenticator, isProduction bool) *ClassHandler {
 	return &ClassHandler{
+		baseHandler:     newBaseHandler(authenticator, isProduction),
 		classSvc:        classSvc,
-		authenticator:   authenticator,
-		isProduction:    isProduction,
 		joinRateLimiter: middleware.NewDefaultAuthRateLimiters().JoinClass,
 	}
 }
@@ -53,77 +50,54 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *ClassHandler) ListClasses(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	classes, err := h.classSvc.ListClassesForUser(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"classes": classes})
+	h.writeJSON(c, http.StatusOK, gin.H{"classes": classes}, err)
 }
 
 func (h *ClassHandler) CreateClass(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.CreateClassInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	schoolClass, inviteCode, err := h.classSvc.CreateClass(c.Request.Context(), user, body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"class": schoolClass, "inviteCode": inviteCode})
+	h.writeJSON(c, http.StatusCreated, gin.H{"class": schoolClass, "inviteCode": inviteCode}, err)
 }
 
 func (h *ClassHandler) GetInviteCode(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	inviteCode, err := h.classSvc.GetOrCreateClassInviteCode(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"inviteCode": inviteCode})
+	h.writeJSON(c, http.StatusOK, gin.H{"inviteCode": inviteCode}, err)
 }
 
 func (h *ClassHandler) RotateInviteCode(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	inviteCode, err := h.classSvc.RotateClassInviteCode(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"inviteCode": inviteCode})
+	h.writeJSON(c, http.StatusOK, gin.H{"inviteCode": inviteCode}, err)
 }
 
 func (h *ClassHandler) UpdateInviteCode(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.UpdateInviteCodeInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	inviteCode, err := h.classSvc.UpdateClassInviteCode(c.Request.Context(), user, c.Param("classId"), body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"inviteCode": inviteCode})
+	h.writeJSON(c, http.StatusOK, gin.H{"inviteCode": inviteCode}, err)
 }
 
 func (h *ClassHandler) JoinClass(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		Code string `json:"code"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	res, err := h.classSvc.JoinClassByCode(c.Request.Context(), user, body.Code)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -134,39 +108,27 @@ func (h *ClassHandler) JoinClass(c *gin.Context) {
 }
 
 func (h *ClassHandler) ListClassStudents(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	students, err := h.classSvc.ListClassStudents(c.Request.Context(), user, c.Param("classId"))
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"students": students})
+	h.writeJSON(c, http.StatusOK, gin.H{"students": students}, err)
 }
 
 func (h *ClassHandler) RemoveStudentFromClass(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	classID := c.Param("classId")
 	studentID := c.Param("studentId")
-	if err := h.classSvc.RemoveStudentFromClass(c.Request.Context(), user, classID, studentID); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"removed": true, "classId": classID, "studentId": studentID})
+	err := h.classSvc.RemoveStudentFromClass(c.Request.Context(), user, classID, studentID)
+	h.writeJSON(c, http.StatusOK, gin.H{"removed": true, "classId": classID, "studentId": studentID}, err)
 }
 
 func (h *ClassHandler) BatchImportStudents(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		Emails []string `json:"emails"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	res, err := h.classSvc.BatchImportClassStudents(c.Request.Context(), user, c.Param("classId"), body.Emails)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }

@@ -20,9 +20,8 @@ import (
 const maxTelemetryBodyBytes = 32 * 1024 // 32 KiB
 
 type ObservabilityHandler struct {
-	svc           *service.ObservabilityService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.ObservabilityService
 }
 
 func NewObservabilityHandler(
@@ -31,9 +30,8 @@ func NewObservabilityHandler(
 	isProd bool,
 ) *ObservabilityHandler {
 	return &ObservabilityHandler{
-		svc:           svc,
-		authenticator: authenticator,
-		isProd:        isProd,
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
 	}
 }
 
@@ -54,28 +52,28 @@ func (h *ObservabilityHandler) RegisterRoutes(api *gin.RouterGroup) {
 func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	clientIP := strings.TrimSpace(c.ClientIP())
 	if !h.svc.AllowClientIP(clientIP) {
-		apierror.WriteError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Too many telemetry requests"), h.isProd)
+		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Too many telemetry requests"))
 		return
 	}
 
 	if c.Request == nil || c.Request.Body == nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"))
 		return
 	}
 
 	limited := io.LimitReader(c.Request.Body, maxTelemetryBodyBytes+1)
 	raw, err := io.ReadAll(limited)
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_JSON", "Failed to read telemetry payload"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_JSON", "Failed to read telemetry payload"))
 		return
 	}
 	if len(raw) > maxTelemetryBodyBytes {
-		apierror.WriteError(c, apierror.BadRequest("PAYLOAD_TOO_LARGE", "Telemetry payload exceeds 32 KiB limit"), h.isProd)
+		h.writeError(c, apierror.BadRequest("PAYLOAD_TOO_LARGE", "Telemetry payload exceeds 32 KiB limit"))
 		return
 	}
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"))
 		return
 	}
 
@@ -88,18 +86,18 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 	} else {
 		var single service.ClientErrorPayload
 		if err := json.Unmarshal(trimmed, &single); err != nil {
-			apierror.WriteError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"), h.isProd)
+			h.writeError(c, apierror.BadRequest("INVALID_JSON", "Request body must be valid JSON"))
 			return
 		}
 		if strings.TrimSpace(single.Message) == "" && strings.TrimSpace(single.ErrorType) == "" {
-			apierror.WriteError(c, apierror.BadRequest("INVALID_TELEMETRY_PAYLOAD", "Error event must include errorType or message"), h.isProd)
+			h.writeError(c, apierror.BadRequest("INVALID_TELEMETRY_PAYLOAD", "Error event must include errorType or message"))
 			return
 		}
 		events = []service.ClientErrorPayload{single}
 	}
 
 	role := "anonymous"
-	if user, ok := auth.CurrentUser(c); ok && user != nil {
+	if user := h.currentUser(c); user != nil {
 		role = user.Role
 	}
 
@@ -111,11 +109,11 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 		events,
 	)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 	if res.Accepted == 0 && res.Dropped > 0 {
-		apierror.WriteError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Telemetry events rate limited"), h.isProd)
+		h.writeError(c, apierror.TooManyRequests("TELEMETRY_RATE_LIMITED", "Telemetry events rate limited"))
 		return
 	}
 	c.JSON(http.StatusAccepted, res)
@@ -124,12 +122,12 @@ func (h *ObservabilityHandler) ingestClientErrors(c *gin.Context) {
 func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"))
 		return
 	}
 	toTime, err := parseOptionalRFC3339(c.Query("to"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"))
 		return
 	}
 
@@ -146,38 +144,30 @@ func (h *ObservabilityHandler) listErrorGroups(c *gin.Context) {
 	}
 
 	groups, total, err := h.svc.ListErrorGroups(c.Request.Context(), filter)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
+	h.writeJSON(c, http.StatusOK, gin.H{
 		"groups": groups,
 		"total":  total,
 		"limit":  filter.Limit,
 		"offset": filter.Offset,
-	})
+	}, err)
 }
 
 func (h *ObservabilityHandler) getErrorGroupDetail(c *gin.Context) {
 	groupID := strings.TrimSpace(c.Param("groupId"))
 	limit := parseQueryIntBounded(c.Query("limit"), 20, 1, 100)
 	detail, err := h.svc.GetErrorGroupDetail(c.Request.Context(), groupID, limit)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 	fromTime, err := parseOptionalRFC3339(c.Query("from"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'from' timestamp (expected RFC3339)"))
 		return
 	}
 	toTime, err := parseOptionalRFC3339(c.Query("to"))
 	if err != nil {
-		apierror.WriteError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"), h.isProd)
+		h.writeError(c, apierror.BadRequest("INVALID_TIME_RANGE", "Invalid 'to' timestamp (expected RFC3339)"))
 		return
 	}
 
@@ -195,16 +185,12 @@ func (h *ObservabilityHandler) listErrorEvents(c *gin.Context) {
 	}
 
 	events, total, err := h.svc.ListErrorEvents(c.Request.Context(), filter)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{
+	h.writeJSON(c, http.StatusOK, gin.H{
 		"events": events,
 		"total":  total,
 		"limit":  filter.Limit,
 		"offset": filter.Offset,
-	})
+	}, err)
 }
 
 func parseOptionalRFC3339(raw string) (*time.Time, error) {

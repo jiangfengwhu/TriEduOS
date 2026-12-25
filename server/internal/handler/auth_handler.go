@@ -16,9 +16,8 @@ import (
 
 // AuthHandler serves /api/auth/*, /api/parent-links/*, and /api/parent/children*.
 type AuthHandler struct {
+	baseHandler
 	authSvc               *service.AuthService
-	authenticator         *auth.Authenticator
-	isProduction          bool
 	enableDemoLogin       bool
 	mailer                mail.Mailer
 	appBaseURL            string
@@ -35,9 +34,8 @@ func NewAuthHandler(
 	onPasswordResetIssued func(email, token string),
 ) *AuthHandler {
 	return &AuthHandler{
+		baseHandler:           newBaseHandler(authenticator, isProduction),
 		authSvc:               authSvc,
-		authenticator:         authenticator,
-		isProduction:          isProduction,
 		enableDemoLogin:       !isProduction,
 		mailer:                mailer,
 		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
@@ -93,13 +91,12 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 func (h *AuthHandler) Register(c *gin.Context) {
 	var body service.RegisterInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	user, token, err := h.authSvc.Register(c.Request.Context(), body)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
@@ -108,13 +105,12 @@ func (h *AuthHandler) Register(c *gin.Context) {
 
 func (h *AuthHandler) Login(c *gin.Context) {
 	var body service.LoginInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	user, token, err := h.authSvc.Login(c.Request.Context(), body)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
@@ -123,23 +119,21 @@ func (h *AuthHandler) Login(c *gin.Context) {
 
 func (h *AuthHandler) LoginDemo(c *gin.Context) {
 	if !h.enableDemoLogin {
-		apierror.WriteError(
+		h.writeError(
 			c,
 			apierror.Forbidden("DEMO_LOGIN_DISABLED", "Demo login is disabled in this environment"),
-			h.isProduction,
 		)
 		return
 	}
 	var body struct {
 		Role string `json:"role"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	user, token, err := h.authSvc.LoginDemo(c.Request.Context(), body.Role)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	c.Header("Set-Cookie", auth.BuildSessionCookie(h.authenticator.CookieName(), token, c.Request))
@@ -156,14 +150,14 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 }
 
 func (h *AuthHandler) Me(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 
 func (h *AuthHandler) Session(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
-	user, ok := auth.CurrentUser(c)
-	if !ok || user == nil {
+	user := h.currentUser(c)
+	if user == nil {
 		c.JSON(http.StatusOK, gin.H{
 			"authenticated": false,
 			"user":          nil,
@@ -189,13 +183,12 @@ func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
 
 func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	if !h.isEmailResetAvailable() {
-		apierror.WriteError(
+		h.writeError(
 			c,
 			apierror.ServiceUnavailable(
 				"MAIL_SERVICE_UNCONFIGURED",
 				"Self-service email password recovery is currently unavailable. Please contact your teacher or school administrator for a reset token.",
 			),
-			h.isProduction,
 		)
 		return
 	}
@@ -203,8 +196,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 	var body struct {
 		Email string `json:"email"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 
@@ -212,7 +204,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 
 	res, err := h.authSvc.RequestPasswordReset(c.Request.Context(), body.Email, clientIP)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	if res.Issued && res.Token != "" {
@@ -236,13 +228,12 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 					slog.String("recipient", observability.RedactedPlaceholder),
 					slog.String("error", observability.RedactString(sendErr.Error(), observability.DefaultMaxMsgBytes)),
 				)
-				apierror.WriteError(
+				h.writeError(
 					c,
 					apierror.ServiceUnavailable(
 						"MAIL_DELIVERY_FAILED",
 						"Failed to deliver password reset email. Please try again later or contact your teacher or school administrator.",
 					),
-					h.isProduction,
 				)
 				return
 			}
@@ -253,14 +244,10 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 }
 
 func (h *AuthHandler) IssueStudentResetToken(c *gin.Context) {
-	actor, _ := auth.CurrentUser(c)
+	actor := h.currentUser(c)
 	studentID := c.Param("studentId")
 	issued, err := h.authSvc.IssueStudentPasswordResetToken(c.Request.Context(), actor, studentID, h.appBaseURL)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, issued)
+	h.writeJSON(c, http.StatusCreated, issued, err)
 }
 
 func (h *AuthHandler) ResetPassword(c *gin.Context) {
@@ -268,63 +255,46 @@ func (h *AuthHandler) ResetPassword(c *gin.Context) {
 		Token       string `json:"token"`
 		NewPassword string `json:"newPassword"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
-	if err := h.authSvc.ResetPassword(c.Request.Context(), body.Token, body.NewPassword); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	err := h.authSvc.ResetPassword(c.Request.Context(), body.Token, body.NewPassword)
+	h.writeJSON(c, http.StatusOK, gin.H{"ok": true}, err)
 }
 
 func (h *AuthHandler) ChangePassword(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		CurrentPassword string `json:"currentPassword"`
 		NewPassword     string `json:"newPassword"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	currentToken := h.authenticator.ExtractToken(c.Request)
-	if err := h.authSvc.ChangePassword(c.Request.Context(), user, body.CurrentPassword, body.NewPassword, currentToken); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"ok": true})
+	err := h.authSvc.ChangePassword(c.Request.Context(), user, body.CurrentPassword, body.NewPassword, currentToken)
+	h.writeJSON(c, http.StatusOK, gin.H{"ok": true}, err)
 }
 
 func (h *AuthHandler) UpdateProfile(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body service.UpdateProfileInput
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	updated, err := h.authSvc.UpdateUserProfile(c.Request.Context(), user, body)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"user": updated})
+	h.writeJSON(c, http.StatusOK, gin.H{"user": updated}, err)
 }
 
 func (h *AuthHandler) ListSessions(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	currentToken := h.authenticator.ExtractToken(c.Request)
 	res, err := h.authSvc.ListActiveSessions(c.Request.Context(), user, currentToken)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		KeepCurrent bool `json:"keepCurrent"`
 	}
@@ -333,7 +303,7 @@ func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {
 
 	currentToken := h.authenticator.ExtractToken(c.Request)
 	if err := h.authSvc.RevokeAllUserSessions(c.Request.Context(), user, body.KeepCurrent, currentToken); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+		h.writeError(c, err)
 		return
 	}
 	if !body.KeepCurrent {
@@ -343,84 +313,59 @@ func (h *AuthHandler) RevokeAllSessions(c *gin.Context) {
 }
 
 func (h *AuthHandler) CreateParentLinkCode(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		StudentID string `json:"studentId"`
 	}
-	if err := apierror.BindJSON(c, &body, true); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, true) {
 		return
 	}
 	linkCode, err := h.authSvc.CreateParentLinkCode(c.Request.Context(), user, body.StudentID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"linkCode": linkCode})
+	h.writeJSON(c, http.StatusCreated, gin.H{"linkCode": linkCode}, err)
 }
 
 func (h *AuthHandler) ListParentLinkCodes(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	studentID := c.Query("studentId")
 	linkCodes, err := h.authSvc.ListParentLinkCodes(c.Request.Context(), user, studentID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"linkCodes": linkCodes})
+	h.writeJSON(c, http.StatusOK, gin.H{"linkCodes": linkCodes}, err)
 }
 
 func (h *AuthHandler) RedeemParentLinkCode(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var body struct {
 		Code         string `json:"code"`
 		Relationship string `json:"relationship"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
 	child, err := h.authSvc.RedeemParentLinkCode(c.Request.Context(), user, body.Code, body.Relationship)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"child": child, "linked": true})
+	h.writeJSON(c, http.StatusOK, gin.H{"child": child, "linked": true}, err)
 }
 
 func (h *AuthHandler) ListLinkedChildren(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	children, err := h.authSvc.ListLinkedChildren(c.Request.Context(), user)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"children": children})
+	h.writeJSON(c, http.StatusOK, gin.H{"children": children}, err)
 }
 
 func (h *AuthHandler) UpdateChildRelationship(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	studentID := c.Param("studentId")
 	var body struct {
 		Relationship string `json:"relationship"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
+	if !h.bindJSON(c, &body, false) {
 		return
 	}
-	if err := h.authSvc.UpdateParentChildRelationship(c.Request.Context(), user, studentID, body.Relationship); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"studentId": studentID, "relationship": body.Relationship})
+	err := h.authSvc.UpdateParentChildRelationship(c.Request.Context(), user, studentID, body.Relationship)
+	h.writeJSON(c, http.StatusOK, gin.H{"studentId": studentID, "relationship": body.Relationship}, err)
 }
 
 func (h *AuthHandler) UnlinkChild(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	studentID := c.Param("studentId")
-	if err := h.authSvc.UnlinkParentChild(c.Request.Context(), user, studentID); err != nil {
-		apierror.WriteError(c, err, h.isProduction)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"unlinked": true, "studentId": studentID})
+	err := h.authSvc.UnlinkParentChild(c.Request.Context(), user, studentID)
+	h.writeJSON(c, http.StatusOK, gin.H{"unlinked": true, "studentId": studentID}, err)
 }

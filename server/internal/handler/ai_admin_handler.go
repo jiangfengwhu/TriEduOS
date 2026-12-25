@@ -14,16 +14,14 @@ import (
 
 // AIAdminHandler exposes school-isolated AI cost analytics and quota policy management APIs for administrators.
 type AIAdminHandler struct {
-	svc           *service.AIMeteringService
-	authenticator *auth.Authenticator
-	isProd        bool
+	baseHandler
+	svc *service.AIMeteringService
 }
 
 func NewAIAdminHandler(svc *service.AIMeteringService, authenticator *auth.Authenticator, isProd bool) *AIAdminHandler {
 	return &AIAdminHandler{
-		svc:           svc,
-		authenticator: authenticator,
-		isProd:        isProd,
+		baseHandler: newBaseHandler(authenticator, isProd),
+		svc:         svc,
 	}
 }
 
@@ -67,16 +65,16 @@ func firstNonEmptyQuery(c *gin.Context, keys ...string) string {
 }
 
 func (h *AIAdminHandler) getUsageSummary(c *gin.Context) {
-	admin, _ := auth.CurrentUser(c)
+	admin := h.currentUser(c)
 
 	fromTime, err := parseOptionalTimeOrDate(c.Query("from"), false)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 	toTime, err := parseOptionalTimeOrDate(c.Query("to"), true)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 
@@ -93,46 +91,30 @@ func (h *AIAdminHandler) getUsageSummary(c *gin.Context) {
 	}
 
 	report, err := h.svc.QueryUsageReport(c.Request.Context(), admin, filter)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, report)
+	h.writeJSON(c, http.StatusOK, report, err)
 }
 
 func (h *AIAdminHandler) listQuotas(c *gin.Context) {
-	admin, _ := auth.CurrentUser(c)
+	admin := h.currentUser(c)
 	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
 	res, err := h.svc.ListQuotaPolicies(c.Request.Context(), admin, reqSchool)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, res)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AIAdminHandler) upsertQuota(c *gin.Context) {
-	admin, _ := auth.CurrentUser(c)
+	admin := h.currentUser(c)
 	var in service.UpsertQuotaPolicyRequest
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	policy, err := h.svc.UpsertQuotaPolicy(c.Request.Context(), admin, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"policy": policy})
+	h.writeJSON(c, http.StatusOK, gin.H{"policy": policy}, err)
 }
 
 func (h *AIAdminHandler) deleteQuota(c *gin.Context) {
-	admin, _ := auth.CurrentUser(c)
+	admin := h.currentUser(c)
 	reqSchool := firstNonEmptyQuery(c, "schoolId", "school_id")
 	role := strings.TrimSpace(c.Param("role"))
-	if err := h.svc.DeleteQuotaPolicy(c.Request.Context(), admin, reqSchool, role); err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"deleted": true, "role": role})
+	err := h.svc.DeleteQuotaPolicy(c.Request.Context(), admin, reqSchool, role)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "role": role}, err)
 }

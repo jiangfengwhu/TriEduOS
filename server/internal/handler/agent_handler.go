@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -65,21 +64,19 @@ func (w *agentSSEWriter) Close() {
 }
 
 type AgentHandler struct {
+	baseHandler
 	runtime              *agent.RuntimeService
 	streamRuntime        agentStreamRuntime
-	authenticator        *auth.Authenticator
 	governor             *middleware.AIGovernor
-	isProd               bool
 	sseKeepAliveInterval time.Duration
 	sseReconcileInterval time.Duration
 }
 
 func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenticator, isProd bool) *AgentHandler {
 	return &AgentHandler{
+		baseHandler:          newBaseHandler(authenticator, isProd),
 		runtime:              runtime,
 		streamRuntime:        runtime,
-		authenticator:        authenticator,
-		isProd:               isProd,
 		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
 		sseReconcileInterval: defaultAgentSSEReconcileInterval,
 	}
@@ -140,55 +137,38 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 }
 
 func (h *AgentHandler) createSession(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in agent.CreateSessionRequest
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	session, err := h.runtime.CreateSession(c.Request.Context(), user, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusCreated, gin.H{"session": session})
+	h.writeJSON(c, http.StatusCreated, gin.H{"session": session}, err)
 }
 
 func (h *AgentHandler) listSessions(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var studentID *string
 	if raw := strings.TrimSpace(c.Query("studentId")); raw != "" {
 		studentID = &raw
 	}
 	limit := parsePositiveIntQuery(c, "limit", 30)
 	sessions, err := h.runtime.ListSessions(c.Request.Context(), user, studentID, limit)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"sessions": sessions})
+	h.writeJSON(c, http.StatusOK, gin.H{"sessions": sessions}, err)
 }
 
 func (h *AgentHandler) getSessionDetail(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
 	detail, err := h.runtime.GetSessionDetail(c.Request.Context(), user, sessionID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *AgentHandler) archiveSession(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	sessionID := strings.TrimSpace(c.Param("sessionId"))
 	session, err := h.runtime.ArchiveSession(c.Request.Context(), user, sessionID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"session": session})
+	h.writeJSON(c, http.StatusOK, gin.H{"session": session}, err)
 }
 
 func (h *AgentHandler) createRun(c *gin.Context) {
@@ -200,10 +180,9 @@ func (h *AgentHandler) createSessionRun(c *gin.Context) {
 }
 
 func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	var in agent.CreateRunRequest
-	if err := apierror.BindJSON(c, &in, false); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, false) {
 		return
 	}
 	if sessionIDOverride != "" {
@@ -214,7 +193,7 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {
 		norm, ok := ai.NormalizeProviderID(trimmedProvider)
 		if !ok {
-			apierror.WriteError(c, apierror.BadRequest("INVALID_PROVIDER", "不支持的模型提供商。"), h.isProd)
+			h.writeError(c, apierror.BadRequest("INVALID_PROVIDER", "不支持的模型提供商。"))
 			return
 		}
 		providerID = norm
@@ -224,14 +203,14 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 	releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
 	if slotErr != nil {
 		c.Header("Retry-After", "5")
-		apierror.WriteError(c, slotErr, h.isProd)
+		h.writeError(c, slotErr)
 		return
 	}
 
 	res, err := h.runtime.CreateRun(c.Request.Context(), user, in)
 	if err != nil {
 		releaseSlot()
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 
@@ -254,19 +233,15 @@ func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string)
 }
 
 func (h *AgentHandler) getRunDetail(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	runID := strings.TrimSpace(c.Param("runId"))
 	afterSeq := parseNonNegativeIntQuery(c, "afterSeq", 0)
 	detail, err := h.runtime.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, detail)
+	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
 func (h *AgentHandler) streamRunEvents(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	runID := strings.TrimSpace(c.Param("runId"))
 	afterSeq := parseNonNegativeIntQuery(c, "afterSeq", 0)
 	sr := h.getStreamRuntime()
@@ -286,7 +261,7 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 
 	initial, err := sr.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 
@@ -438,51 +413,38 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 }
 
 func (h *AgentHandler) cancelRun(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	runID := strings.TrimSpace(c.Param("runId"))
 	run, err := h.runtime.CancelRun(c.Request.Context(), user, runID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"run": run})
+	h.writeJSON(c, http.StatusOK, gin.H{"run": run}, err)
 }
 
 func (h *AgentHandler) listActions(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	status := strings.TrimSpace(c.Query("status"))
 	runID := strings.TrimSpace(c.Query("runId"))
 	limit := parsePositiveIntQuery(c, "limit", 50)
 	actions, err := h.runtime.ListPendingActions(c.Request.Context(), user, status, runID, limit)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"actions": actions})
+	h.writeJSON(c, http.StatusOK, gin.H{"actions": actions}, err)
 }
 
 func (h *AgentHandler) getAction(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	actionID := strings.TrimSpace(c.Param("actionId"))
 	action, err := h.runtime.GetPendingAction(c.Request.Context(), user, actionID)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"action": action})
+	h.writeJSON(c, http.StatusOK, gin.H{"action": action}, err)
 }
 
 func (h *AgentHandler) confirmAction(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	actionID := strings.TrimSpace(c.Param("actionId"))
 	var in agent.ConfirmActionRequest
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	outcome, err := h.runtime.ConfirmAction(c.Request.Context(), user, actionID, in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		h.writeError(c, err)
 		return
 	}
 	if outcome.ShouldResumeRun && outcome.Run.ID != "" {
@@ -494,32 +456,23 @@ func (h *AgentHandler) confirmAction(c *gin.Context) {
 }
 
 func (h *AgentHandler) cancelAction(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	actionID := strings.TrimSpace(c.Param("actionId"))
 	var in agent.CancelActionRequest
-	if err := apierror.BindJSON(c, &in, true); err != nil {
-		apierror.WriteError(c, err, h.isProd)
+	if !h.bindJSON(c, &in, true) {
 		return
 	}
 	outcome, err := h.runtime.CancelAction(c.Request.Context(), user, actionID, in)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, outcome)
+	h.writeJSON(c, http.StatusOK, outcome, err)
 }
 
 func (h *AgentHandler) listAuditLogs(c *gin.Context) {
-	user, _ := auth.CurrentUser(c)
+	user := h.currentUser(c)
 	runID := strings.TrimSpace(c.Query("runId"))
 	pendingActionID := strings.TrimSpace(c.Query("pendingActionId"))
 	limit := parsePositiveIntQuery(c, "limit", 50)
 	logs, err := h.runtime.ListAuditLogs(c.Request.Context(), user, runID, pendingActionID, limit)
-	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"logs": logs})
+	h.writeJSON(c, http.StatusOK, gin.H{"logs": logs}, err)
 }
 
 func isAgentRunTerminalOrPaused(status string) bool {
@@ -529,28 +482,4 @@ func isAgentRunTerminalOrPaused(status string) bool {
 	default:
 		return false
 	}
-}
-
-func parsePositiveIntQuery(c *gin.Context, key string, fallback int) int {
-	raw := strings.TrimSpace(c.Query(key))
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v <= 0 {
-		return fallback
-	}
-	return v
-}
-
-func parseNonNegativeIntQuery(c *gin.Context, key string, fallback int) int {
-	raw := strings.TrimSpace(c.Query(key))
-	if raw == "" {
-		return fallback
-	}
-	v, err := strconv.Atoi(raw)
-	if err != nil || v < 0 {
-		return fallback
-	}
-	return v
 }
