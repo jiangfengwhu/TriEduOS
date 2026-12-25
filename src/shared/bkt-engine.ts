@@ -27,6 +27,18 @@ export const DEFAULT_BKT_PARAMS: BktParameters = {
   pSlip: 0.1,
 };
 
+export const MASTERY_THRESHOLD_MASTERED = 0.8;
+export const MASTERY_THRESHOLD_DEVELOPING = 0.55;
+export const WEAK_PREREQUISITE_THRESHOLD = 0.6;
+
+export type MasteryBand = "mastered" | "developing" | "weak";
+
+export function classifyMasteryBand(pKnow: number): MasteryBand {
+  if (pKnow >= MASTERY_THRESHOLD_MASTERED) return "mastered";
+  if (pKnow >= MASTERY_THRESHOLD_DEVELOPING) return "developing";
+  return "weak";
+}
+
 function clampProb(value: number): number {
   if (!Number.isFinite(value)) return 0.25;
   return Math.max(0.001, Math.min(0.999, value));
@@ -122,7 +134,7 @@ export function findWeakPrerequisites(
   targetNodeId: string,
   edges: DagEdgeLike[],
   masteryMap: Map<string, number>,
-  threshold = 0.65,
+  threshold = WEAK_PREREQUISITE_THRESHOLD,
 ): string[] {
   const reverseAdj = new Map<string, string[]>();
   for (const edge of edges) {

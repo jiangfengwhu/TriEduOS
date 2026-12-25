@@ -8,19 +8,24 @@ import {
   FileText,
   Highlighter,
   Loader2,
+  MessageSquarePlus,
   ScanEye,
+  Sparkles,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import type {
   AnnotationColor,
+  DocumentAnnotationRect,
+  DocumentAnnotationRectBox,
   TextbookAnnotationItem,
   TextbookDocumentDetailResponse,
 } from "../../../shared/types";
+import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import {
   buildStorageDownloadUrl,
@@ -46,12 +51,83 @@ const PDF_OPTIONS = {
   withCredentials: true,
 };
 
-const COLOR_STYLES: Record<AnnotationColor, { bg: string; border: string; labelZh: string; labelEn: string }> = {
-  yellow: { bg: "bg-amber-100", border: "border-amber-300", labelZh: "重点黄", labelEn: "Yellow" },
-  green: { bg: "bg-emerald-100", border: "border-emerald-300", labelZh: "掌握绿", labelEn: "Green" },
-  blue: { bg: "bg-sky-100", border: "border-sky-300", labelZh: "思路蓝", labelEn: "Blue" },
-  pink: { bg: "bg-rose-100", border: "border-rose-300", labelZh: "疑问粉", labelEn: "Pink" },
+const COLOR_STYLES: Record<
+  AnnotationColor,
+  { bg: string; border: string; overlay: string; dot: string; labelZh: string; labelEn: string }
+> = {
+  yellow: {
+    bg: "bg-amber-100",
+    border: "border-amber-300",
+    overlay: "rgba(250, 204, 21, 0.36)",
+    dot: "bg-amber-400",
+    labelZh: "重点黄",
+    labelEn: "Yellow",
+  },
+  green: {
+    bg: "bg-emerald-100",
+    border: "border-emerald-300",
+    overlay: "rgba(52, 211, 153, 0.34)",
+    dot: "bg-emerald-400",
+    labelZh: "掌握绿",
+    labelEn: "Green",
+  },
+  blue: {
+    bg: "bg-sky-100",
+    border: "border-sky-300",
+    overlay: "rgba(56, 189, 248, 0.34)",
+    dot: "bg-sky-400",
+    labelZh: "思路蓝",
+    labelEn: "Blue",
+  },
+  pink: {
+    bg: "bg-rose-100",
+    border: "border-rose-300",
+    overlay: "rgba(251, 113, 133, 0.34)",
+    dot: "bg-rose-400",
+    labelZh: "疑问粉",
+    labelEn: "Pink",
+  },
 };
+
+interface PendingTextSelection {
+  text: string;
+  rect: DocumentAnnotationRect;
+  toolbarTopPct: number;
+  toolbarLeftPct: number;
+}
+
+export function extractAnnotationBoxes(
+  rect: DocumentAnnotationRect | null | undefined,
+): DocumentAnnotationRectBox[] {
+  if (!rect) return [];
+  if (Array.isArray(rect.rects) && rect.rects.length > 0) {
+    return rect.rects.filter(
+      (b) =>
+        Number.isFinite(b.x) &&
+        Number.isFinite(b.y) &&
+        Number.isFinite(b.width) &&
+        Number.isFinite(b.height) &&
+        b.width > 0 &&
+        b.height > 0,
+    );
+  }
+  if (
+    Number.isFinite(rect.x) &&
+    Number.isFinite(rect.y) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    rect.width > 0 &&
+    rect.height > 0
+  ) {
+    return [{ x: rect.x, y: rect.y, width: rect.width, height: rect.height }];
+  }
+  return [];
+}
+
+function clamp01(val: number): number {
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.min(1, Number(val.toFixed(5))));
+}
 
 export interface PdfAnnotatorViewerProps {
   documentId: string;
@@ -71,6 +147,8 @@ export default function PdfAnnotatorViewer({
   onUpdated,
 }: PdfAnnotatorViewerProps) {
   const isEn = locale === "en";
+  const agent = useOptionalGlobalAgent();
+
   const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +157,18 @@ export default function PdfAnnotatorViewer({
   const [pageNumber, setPageNumber] = useState(1);
   const [scale, setScale] = useState(1.1);
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
+
+  // Selection & highlight state
+  const pageContainerRef = useRef<HTMLDivElement | null>(null);
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const noteInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<PendingTextSelection | null>(null);
+  const [formRect, setFormRect] = useState<DocumentAnnotationRect | null>(null);
+  const [activeAnnotationId, setActiveAnnotationId] = useState<string | null>(null);
+
+  // Annotation sidebar filters
+  const [pageScope, setPageScope] = useState<"page" | "all">("page");
+  const [authorScope, setAuthorScope] = useState<"all" | "mine">("all");
 
   // Annotation form
   const [highlightText, setHighlightText] = useState("");
@@ -108,6 +198,11 @@ export default function PdfAnnotatorViewer({
     void loadDetail();
   }, [loadDetail]);
 
+  // Clear pending selection when changing page or scale
+  useEffect(() => {
+    setPendingSelection(null);
+  }, [pageNumber, scale]);
+
   const isPdf = useMemo(() => {
     if (!detail) return false;
     return (
@@ -126,6 +221,15 @@ export default function PdfAnnotatorViewer({
     return detail.annotations.filter((a) => a.pageNumber === pageNumber);
   }, [detail, pageNumber]);
 
+  const visibleSidebarAnnotations = useMemo(() => {
+    if (!detail) return [];
+    return detail.annotations.filter((a) => {
+      if (pageScope === "page" && a.pageNumber !== pageNumber) return false;
+      if (authorScope === "mine" && currentUserId && a.userId !== currentUserId) return false;
+      return true;
+    });
+  }, [authorScope, currentUserId, detail, pageNumber, pageScope]);
+
   const currentChunk = useMemo(() => {
     if (!detail) return null;
     return (
@@ -138,7 +242,9 @@ export default function PdfAnnotatorViewer({
   const pdfBridgeLayer = useMemo(() => {
     if (!detail) return null;
     const docTitle = detail.document.filename;
-    const excerpt = currentChunk?.content ? currentChunk.content.trim().slice(0, 160) : "";
+    const excerpt =
+      pendingSelection?.text?.slice(0, 180) ||
+      (currentChunk?.content ? currentChunk.content.trim().slice(0, 160) : "");
     return {
       entities: [
         {
@@ -150,14 +256,171 @@ export default function PdfAnnotatorViewer({
             pageNumber,
             numPages,
             annotationCount: pageAnnotations.length,
+            selectedText: pendingSelection?.text ?? undefined,
           },
         },
       ],
-      summary: `PDF 课件阅读：《${docTitle}》第 ${pageNumber}/${numPages} 页（本页批注 ${pageAnnotations.length} 条）${excerpt ? `｜页内摘录：${excerpt}` : ""}`,
+      summary: `PDF 阅读：《${docTitle}》第 ${pageNumber}/${numPages} 页（本页批注 ${pageAnnotations.length} 条）${excerpt ? `｜摘录：${excerpt}` : ""}`,
     };
-  }, [currentChunk?.content, detail, isEn, numPages, pageAnnotations.length, pageNumber]);
+  }, [
+    currentChunk?.content,
+    detail,
+    isEn,
+    numPages,
+    pageAnnotations.length,
+    pageNumber,
+    pendingSelection?.text,
+  ]);
 
   useAgentContextBridge("pdf-annotator", pdfBridgeLayer);
+
+  const captureTextSelection = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const container = pageContainerRef.current;
+    if (!container) return;
+
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setPendingSelection(null);
+      return;
+    }
+
+    const text = sel.toString().replace(/\s+/g, " ").trim();
+    if (!text) {
+      setPendingSelection(null);
+      return;
+    }
+
+    const range = sel.getRangeAt(0);
+    if (
+      !container.contains(range.commonAncestorContainer) &&
+      !container.contains(range.startContainer)
+    ) {
+      return;
+    }
+
+    const pageBox = container.getBoundingClientRect();
+    if (pageBox.width <= 0 || pageBox.height <= 0) return;
+
+    const rawRects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 1 && r.height > 1,
+    );
+    if (rawRects.length === 0) {
+      setPendingSelection(null);
+      return;
+    }
+
+    const normalizedBoxes: DocumentAnnotationRectBox[] = rawRects.map((r) => ({
+      x: clamp01((r.left - pageBox.left) / pageBox.width),
+      y: clamp01((r.top - pageBox.top) / pageBox.height),
+      width: clamp01(r.width / pageBox.width),
+      height: clamp01(r.height / pageBox.height),
+    }));
+
+    const minX = Math.min(...normalizedBoxes.map((b) => b.x));
+    const minY = Math.min(...normalizedBoxes.map((b) => b.y));
+    const maxX = Math.max(...normalizedBoxes.map((b) => b.x + b.width));
+    const maxY = Math.max(...normalizedBoxes.map((b) => b.y + b.height));
+
+    const rect: DocumentAnnotationRect = {
+      x: clamp01(minX),
+      y: clamp01(minY),
+      width: clamp01(maxX - minX),
+      height: clamp01(maxY - minY),
+      rects: normalizedBoxes.length > 1 ? normalizedBoxes : undefined,
+    };
+
+    const centerX = (minX + maxX) / 2;
+    setPendingSelection({
+      text: text.slice(0, 600),
+      rect,
+      toolbarTopPct: Math.max(0.02, minY) * 100,
+      toolbarLeftPct: Math.min(0.86, Math.max(0.14, centerX)) * 100,
+    });
+  }, []);
+
+  function clearBrowserSelection() {
+    if (typeof window !== "undefined") {
+      window.getSelection()?.removeAllRanges();
+    }
+    setPendingSelection(null);
+  }
+
+  async function handleQuickHighlight(chosenColor: AnnotationColor) {
+    if (!detail || !pendingSelection) return;
+    setSavingNote(true);
+    setError(null);
+    try {
+      const res = await createDocumentAnnotationApi(detail.document.id, {
+        pageNumber,
+        highlightText: pendingSelection.text,
+        noteContent: "",
+        color: chosenColor,
+        rect: pendingSelection.rect,
+      });
+      setDetail((prev) =>
+        prev
+          ? {
+              ...prev,
+              annotations: [res.annotation, ...prev.annotations],
+            }
+          : prev,
+      );
+      setActiveAnnotationId(res.annotation.id);
+      clearBrowserSelection();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save highlight");
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  function handleFillNoteFromSelection() {
+    if (!pendingSelection) return;
+    setHighlightText(pendingSelection.text);
+    setFormRect(pendingSelection.rect);
+    clearBrowserSelection();
+    requestAnimationFrame(() => {
+      noteInputRef.current?.focus();
+    });
+  }
+
+  function handleAskAIFromSelection() {
+    if (!detail || !pendingSelection) return;
+    const docTitle = detail.document.filename;
+    const excerpt = pendingSelection.text;
+    const prompt = isEn
+      ? `I'm reading "${docTitle}" (Page ${pageNumber}). Please explain this excerpt and guide me step by step:\n\n"${excerpt}"`
+      : `我正在阅读《${docTitle}》第 ${pageNumber} 页，对下面这段内容有疑问，请结合知识点一步步帮我讲解：\n\n“${excerpt}”`;
+
+    if (agent) {
+      agent.openDrawer({
+        prompt,
+        autoSend: false,
+        transientEntity: {
+          type: "document",
+          id: detail.document.id,
+          label: docTitle,
+          sublabel: isEn ? `Page ${pageNumber}/${numPages}` : `第 ${pageNumber}/${numPages} 页`,
+          metadata: {
+            pageNumber,
+            selectedText: excerpt,
+          },
+        },
+      });
+    }
+    clearBrowserSelection();
+  }
+
+  function handleFocusAnnotationCard(ann: TextbookAnnotationItem) {
+    setActiveAnnotationId(ann.id);
+    if (ann.pageNumber !== pageNumber) {
+      setPageNumber(ann.pageNumber);
+    }
+    requestAnimationFrame(() => {
+      cardRefs.current[ann.id]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
 
   async function handleAddAnnotation(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -169,6 +432,7 @@ export default function PdfAnnotatorViewer({
         highlightText: highlightText.trim(),
         noteContent: noteContent.trim(),
         color,
+        rect: formRect ?? undefined,
       });
       setDetail((prev) =>
         prev
@@ -180,6 +444,8 @@ export default function PdfAnnotatorViewer({
       );
       setHighlightText("");
       setNoteContent("");
+      setFormRect(null);
+      setActiveAnnotationId(res.annotation.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save annotation");
     } finally {
@@ -199,6 +465,9 @@ export default function PdfAnnotatorViewer({
             }
           : prev,
       );
+      if (activeAnnotationId === ann.id) {
+        setActiveAnnotationId(null);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to delete annotation");
     }
@@ -229,6 +498,8 @@ export default function PdfAnnotatorViewer({
       setRunningOcr(false);
     }
   }
+
+  const totalAnnotationsCount = detail?.annotations.length ?? 0;
 
   return (
     <div
@@ -393,29 +664,119 @@ export default function PdfAnnotatorViewer({
             {/* Center: Paginated PDF Reader OR Parsed Text/Slide Reader */}
             <main className="flex min-h-0 flex-col items-center overflow-auto bg-slate-100/80 p-4 lg:col-span-6">
               {isPdf && !pdfLoadError ? (
-                <Document
-                  file={pdfFileUrl}
-                  options={PDF_OPTIONS}
-                  onLoadSuccess={({ numPages: loadedPages }) => {
-                    setNumPages(Math.max(1, loadedPages));
-                    setPdfLoadError(null);
-                  }}
-                  onLoadError={(err) => {
-                    setPdfLoadError(err?.message || "PDF render failed");
-                  }}
-                  loading={
-                    <div className="flex items-center gap-2 py-12 text-xs text-slate-500">
-                      <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                      <span>{isEn ? "Rendering PDF page..." : "正在渲染 PDF 页面…"}</span>
-                    </div>
-                  }
+                <div
+                  ref={pageContainerRef}
+                  onMouseUp={captureTextSelection}
+                  className="relative inline-block"
                 >
-                  <Page
-                    pageNumber={pageNumber}
-                    scale={scale}
-                    className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-md"
-                  />
-                </Document>
+                  <Document
+                    file={pdfFileUrl}
+                    options={PDF_OPTIONS}
+                    onLoadSuccess={({ numPages: loadedPages }) => {
+                      setNumPages(Math.max(1, loadedPages));
+                      setPdfLoadError(null);
+                    }}
+                    onLoadError={(err) => {
+                      setPdfLoadError(err?.message || "PDF render failed");
+                    }}
+                    loading={
+                      <div className="flex items-center gap-2 py-12 text-xs text-slate-500">
+                        <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
+                        <span>{isEn ? "Rendering PDF page..." : "正在渲染 PDF 页面…"}</span>
+                      </div>
+                    }
+                  >
+                    <Page
+                      pageNumber={pageNumber}
+                      scale={scale}
+                      className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-md"
+                    />
+                  </Document>
+
+                  {/* Coordinate Highlight Overlay Layer (pointer-events-none container, clickable highlight boxes) */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 z-10 overflow-hidden rounded-lg"
+                  >
+                    {pageAnnotations.map((ann) => {
+                      const boxes = extractAnnotationBoxes(ann.rect);
+                      if (boxes.length === 0) return null;
+                      const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+                      const isActive = activeAnnotationId === ann.id;
+                      return boxes.map((box, idx) => (
+                        <button
+                          key={`${ann.id}-${idx}`}
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            handleFocusAnnotationCard(ann);
+                          }}
+                          title={ann.noteContent || ann.highlightText || (isEn ? "Highlight" : "高亮批注")}
+                          className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
+                            isActive ? "ring-2 ring-indigo-600" : "hover:brightness-95"
+                          }`}
+                          style={{
+                            left: `${box.x * 100}%`,
+                            top: `${box.y * 100}%`,
+                            width: `${box.width * 100}%`,
+                            height: `${box.height * 100}%`,
+                            backgroundColor: style.overlay,
+                          }}
+                        />
+                      ));
+                    })}
+                  </div>
+
+                  {/* Floating Selection Toolbar */}
+                  {pendingSelection && (
+                    <div
+                      onMouseDown={(ev) => ev.preventDefault()}
+                      style={{
+                        top: `calc(${pendingSelection.toolbarTopPct}% - 44px)`,
+                        left: `${pendingSelection.toolbarLeftPct}%`,
+                      }}
+                      className="absolute z-20 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-slate-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur-xs"
+                    >
+                      {(Object.keys(COLOR_STYLES) as AnnotationColor[]).map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          disabled={savingNote}
+                          onClick={() => void handleQuickHighlight(c)}
+                          title={isEn ? `Highlight ${COLOR_STYLES[c].labelEn}` : `一键高亮：${COLOR_STYLES[c].labelZh}`}
+                          className={`h-5 w-5 rounded-full border border-slate-300 transition hover:scale-110 ${COLOR_STYLES[c].dot}`}
+                        />
+                      ))}
+                      <span className="mx-0.5 h-4 w-px bg-slate-200" />
+                      <button
+                        type="button"
+                        onClick={handleFillNoteFromSelection}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5 text-indigo-600" />
+                        <span>{isEn ? "Note" : "写笔记"}</span>
+                      </button>
+                      {agent && (
+                        <button
+                          type="button"
+                          onClick={handleAskAIFromSelection}
+                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>{isEn ? "Ask AI" : "问 AI"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={clearBrowserSelection}
+                        className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                        aria-label={isEn ? "Dismiss selection" : "关闭划词菜单"}
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               ) : (
                 <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-2">
@@ -453,31 +814,116 @@ export default function PdfAnnotatorViewer({
 
             {/* Right Sidebar: Online Reading Highlights & Annotations */}
             <aside className="flex min-h-0 flex-col border-l border-slate-200 bg-white lg:col-span-3">
-              <div className="border-b border-slate-100 px-3.5 py-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Highlighter className="h-3.5 w-3.5 text-amber-500" />
-                  <span>
-                    {isEn ? `Page ${pageNumber} Annotations` : `第 ${pageNumber} 页批注`} (
-                    {pageAnnotations.length})
+              <div className="space-y-2 border-b border-slate-100 px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Highlighter className="h-3.5 w-3.5 text-amber-500" />
+                    <span>
+                      {pageScope === "page"
+                        ? isEn
+                          ? `Page ${pageNumber} Notes`
+                          : `第 ${pageNumber} 页批注`
+                        : isEn
+                          ? "All Document Notes"
+                          : "整本批注"}{" "}
+                      ({visibleSidebarAnnotations.length})
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {isEn ? `${totalAnnotationsCount} total` : `共 ${totalAnnotationsCount} 条`}
                   </span>
+                </div>
+
+                {/* Page scope & author filters */}
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setPageScope("page")}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        pageScope === "page"
+                          ? "bg-white text-indigo-700 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {isEn ? "This Page" : "仅看当前页"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPageScope("all")}
+                      className={`rounded-md px-2 py-0.5 font-medium transition ${
+                        pageScope === "all"
+                          ? "bg-white text-indigo-700 shadow-2xs"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {isEn ? "All Pages" : "整本批注"}
+                    </button>
+                  </div>
+
+                  {currentUserId && (
+                    <div className="inline-flex rounded-lg bg-slate-100 p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setAuthorScope("all")}
+                        className={`rounded-md px-2 py-0.5 font-medium transition ${
+                          authorScope === "all"
+                            ? "bg-white text-indigo-700 shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {isEn ? "All" : "全部"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuthorScope("mine")}
+                        className={`rounded-md px-2 py-0.5 font-medium transition ${
+                          authorScope === "mine"
+                            ? "bg-white text-indigo-700 shadow-2xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {isEn ? "Mine" : "仅看我的"}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
-                {pageAnnotations.length === 0 ? (
+                {visibleSidebarAnnotations.length === 0 ? (
                   <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-400">
                     {isEn
-                      ? "No annotations on this page yet. Add one below."
-                      : "本页暂无批注，可在下方记录划词高亮或读书笔记。"}
+                      ? "No matching annotations yet. Select text on the PDF or add a note below."
+                      : "暂无符合条件的批注，可在左侧划词高亮或直接在下方添加笔记。"}
                   </p>
                 ) : (
-                  pageAnnotations.map((ann) => {
+                  visibleSidebarAnnotations.map((ann) => {
                     const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
+                    const canDelete = Boolean(currentUserId) && ann.userId === currentUserId;
+                    const isActive = activeAnnotationId === ann.id;
+                    const authorDisplay = ann.authorName || ann.userName || (isEn ? "Note" : "批注");
                     return (
                       <div
                         key={ann.id}
-                        className={`rounded-xl border p-2.5 text-xs ${style.border} ${style.bg}/45`}
+                        ref={(el) => {
+                          cardRefs.current[ann.id] = el;
+                        }}
+                        onClick={() => handleFocusAnnotationCard(ann)}
+                        className={`cursor-pointer rounded-xl border p-2.5 text-xs transition ${style.border} ${style.bg}/45 ${
+                          isActive ? "ring-2 ring-indigo-500" : "hover:brightness-98"
+                        }`}
                       >
+                        <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                            P{ann.pageNumber}
+                          </span>
+                          {ann.rect && (
+                            <span className="text-[10px] text-indigo-600">
+                              {isEn ? "Pinned highlight" : "坐标高亮"}
+                            </span>
+                          )}
+                        </div>
                         {ann.highlightText && (
                           <blockquote className="mb-1.5 border-l-2 border-slate-400 pl-2 italic text-slate-700">
                             “{ann.highlightText}”
@@ -487,11 +933,14 @@ export default function PdfAnnotatorViewer({
                           <p className="whitespace-pre-wrap text-slate-900">{ann.noteContent}</p>
                         )}
                         <div className="mt-2 flex items-center justify-between text-[10px] text-slate-500">
-                          <span>{ann.authorName || (isEn ? "Note" : "批注")}</span>
-                          {(!currentUserId || ann.userId === currentUserId) && (
+                          <span>{authorDisplay}</span>
+                          {canDelete && (
                             <button
                               type="button"
-                              onClick={() => void handleDeleteAnnotation(ann)}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                void handleDeleteAnnotation(ann);
+                              }}
                               className="rounded p-0.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
                               title={isEn ? "Delete annotation" : "删除批注"}
                             >
@@ -525,6 +974,18 @@ export default function PdfAnnotatorViewer({
                     </button>
                   ))}
                 </div>
+                {formRect && (
+                  <div className="flex items-center justify-between rounded-lg bg-indigo-50 px-2 py-1 text-[10px] font-medium text-indigo-700">
+                    <span>{isEn ? "Text selection coordinates attached" : "已关联划词选区坐标"}</span>
+                    <button
+                      type="button"
+                      onClick={() => setFormRect(null)}
+                      className="text-indigo-500 hover:text-indigo-800"
+                    >
+                      {isEn ? "Clear" : "清除"}
+                    </button>
+                  </div>
+                )}
                 <input
                   type="text"
                   value={highlightText}
@@ -533,6 +994,7 @@ export default function PdfAnnotatorViewer({
                   className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
                 <textarea
+                  ref={noteInputRef}
                   rows={2}
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
@@ -549,8 +1011,8 @@ export default function PdfAnnotatorViewer({
                       ? "Saving..."
                       : "保存中…"
                     : isEn
-                      ? "Add Annotation"
-                      : "添加本页批注"}
+                      ? `Save Note on Page ${pageNumber}`
+                      : `保存到第 ${pageNumber} 页批注`}
                 </button>
               </form>
             </aside>

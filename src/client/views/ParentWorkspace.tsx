@@ -754,6 +754,7 @@ export function ParentWorkspace({
       {activeTab === "textbooks" && (
         <TextbookLibraryPanel
           role="parent"
+          currentUserId={dashboard.currentUser.id}
           studentId={activeChildId}
           weakKnowledgePoints={weakKnowledgePoints.map((wp) => wp.knowledgePoint)}
           onParentAskAI={({ textbook, chapter, prompt }) => {

@@ -116,7 +116,7 @@ export default function MathFormulaInput({
       <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold text-indigo-800">
           <Sigma className="h-3.5 w-3.5 text-indigo-600" />
-          <span>{isEn ? "Visual Formula Editor (MathLive)" : "可视化公式键盘（MathLive）"}</span>
+          <span>{isEn ? "Visual Formula Editor" : "可视化公式键盘"}</span>
         </div>
 
         <div className="flex items-center gap-1">

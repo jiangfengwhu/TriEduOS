@@ -22,10 +22,23 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
+import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
 
-export function StudentProgressPanel() {
+interface StudentProgressPanelProps {
+  onOpenTextbookChapter?: (payload: {
+    textbookId?: string | null;
+    chapterId?: string | null;
+    subjectCode?: string | null;
+  }) => void;
+  onStartTutor?: (opts: TutorLaunchContext) => void;
+}
+
+export function StudentProgressPanel({
+  onOpenTextbookChapter,
+  onStartTutor,
+}: StudentProgressPanelProps = {}) {
   const { locale, t, pick } = useI18n();
   const isEn = locale === "en";
   const [activeTab, setActiveTab] = useState<"analytics" | "knowledge">("analytics");
@@ -125,7 +138,7 @@ export function StudentProgressPanel() {
 
   return (
     <div className="space-y-6">
-      {/* View Switcher: Analytics vs Knowledge Graph (BKT) & OER Bank */}
+      {/* View Switcher: Analytics vs Knowledge Map & Practice */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-white px-4 py-3 shadow-2xs">
         <div className="flex items-center gap-2">
           <button
@@ -150,7 +163,7 @@ export function StudentProgressPanel() {
             }`}
           >
             <GitBranch className="h-3.5 w-3.5" />
-            <span>{isEn ? "Knowledge Graph (BKT) & OER" : "知识图谱 (BKT) 与开源题库"}</span>
+            <span>{isEn ? "Knowledge Map & Practice" : "学习路径图与巩固题库"}</span>
           </button>
         </div>
 
@@ -160,10 +173,10 @@ export function StudentProgressPanel() {
               {isEn ? "Median" : "中位数"} {progress.statistics.median}%
             </span>
             <span className="rounded-lg bg-slate-100 px-2 py-0.5">
-              σ={progress.statistics.stdDev}
+              {isEn ? "Spread" : "波动幅度"} {progress.statistics.stdDev}
             </span>
             <span className="rounded-lg bg-slate-100 px-2 py-0.5">
-              IQR={progress.statistics.iqr}
+              {isEn ? "Mid-Range" : "中间分差"} {progress.statistics.iqr}
             </span>
             {progress.scoreTrendStats && (
               <span
@@ -200,7 +213,10 @@ export function StudentProgressPanel() {
             </div>
           }
         >
-          <KnowledgeGraphPanel locale={locale} />
+          <KnowledgeGraphPanel
+            onOpenTextbookChapter={onOpenTextbookChapter}
+            onStartTutor={onStartTutor}
+          />
         </Suspense>
       ) : (
         <>

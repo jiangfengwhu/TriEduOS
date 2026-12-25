@@ -18,6 +18,8 @@ import type {
   AnnouncementReceiptsResponse,
   AssignmentItem,
   AssignmentQuestionAnalyticsResponse,
+  AttemptOerQuestionRequest,
+  AttemptOerQuestionResponse,
   AuthRecoveryStatusResponse,
   AuthSessionResponse,
   AuthUser,
@@ -1568,6 +1570,19 @@ export function fetchOerQuestions(
   if (filters?.knowledgeNodeId) qs.set("knowledgeNodeId", filters.knowledgeNodeId);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ questions: OerQuestionItem[] }>(`/oer/questions${suffix}`, { signal });
+}
+
+export function attemptOerQuestionApi(
+  questionId: string,
+  payload: AttemptOerQuestionRequest,
+): Promise<AttemptOerQuestionResponse> {
+  return requestJson<AttemptOerQuestionResponse>(
+    `/oer/questions/${encodeURIComponent(questionId)}/attempt`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
 }
 
 export function importOerSourceApi(

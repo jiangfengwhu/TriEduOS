@@ -174,8 +174,8 @@ func (s *TextbookService) GetStudentKnowledgeGraphForStudent(ctx context.Context
 	// Weak prerequisites recommendations for weak/developing nodes
 	weakPrereqs := make(map[string][]string)
 	for _, n := range nodes {
-		if n.PKnow < 0.75 {
-			wp := FindWeakPrerequisites(n.ID, dagEdges, masteryMap, 0.6)
+		if n.PKnow < MasteryThresholdMastered {
+			wp := FindWeakPrerequisites(n.ID, dagEdges, masteryMap, WeakPrerequisiteThreshold)
 			if len(wp) > 0 {
 				weakPrereqs[n.ID] = wp
 			}
@@ -256,6 +256,62 @@ func (s *TextbookService) ListOERSources(ctx context.Context) ([]repository.OERS
 
 func (s *TextbookService) ListOERQuestions(ctx context.Context, subjectCode, difficulty, knowledgeNodeID string) ([]repository.OERQuestionItem, error) {
 	return s.repo.ListOERQuestions(ctx, subjectCode, difficulty, knowledgeNodeID)
+}
+
+type AttemptOERQuestionInput struct {
+	Answer          string `json:"answer"`
+	SymbolicMatched *bool  `json:"symbolicMatched,omitempty"`
+}
+
+func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.AuthUser, questionID string, in AttemptOERQuestionInput) (map[string]any, error) {
+	answer := strings.TrimSpace(in.Answer)
+	if answer == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "answer is required")
+	}
+	q, err := s.repo.GetOERQuestionByID(ctx, questionID)
+	if err != nil {
+		return nil, err
+	}
+
+	isCorrect := GradeOERQuestionAnswer(answer, q.AnswerKey, q.Options, in.SymbolicMatched)
+
+	var nodeID string
+	if q.KnowledgeNodeID != nil {
+		nodeID = strings.TrimSpace(*q.KnowledgeNodeID)
+	}
+	var fallbackName string
+	if len(q.KnowledgePointRoutes) > 0 {
+		fallbackName = strings.TrimSpace(q.KnowledgePointRoutes[0])
+	}
+
+	var mastery *MasteryUpdateResult
+	if nodeID != "" || fallbackName != "" {
+		if updated, obsErr := RecordKnowledgeObservation(ctx, s.repo.Pool(), KnowledgeObservationInput{
+			StudentID:          user.ID,
+			SchoolID:           user.SchoolID,
+			NodeID:             nodeID,
+			KnowledgePointName: fallbackName,
+			IsCorrect:          isCorrect,
+		}); obsErr == nil {
+			mastery = updated
+		}
+	}
+
+	res := map[string]any{
+		"questionId":  q.ID,
+		"isCorrect":   isCorrect,
+		"answerKey":   q.AnswerKey,
+		"explanation": q.Explanation,
+	}
+	if mastery != nil {
+		res["mastery"] = mastery
+		res["pKnow"] = mastery.PKnow
+		res["masteryBand"] = mastery.MasteryBand
+		res["attempts"] = mastery.Attempts
+		res["correctCount"] = mastery.CorrectCount
+		res["knowledgeNodeId"] = mastery.NodeID
+	}
+	return res, nil
 }
 
 type ImportOERSourceInput struct {
