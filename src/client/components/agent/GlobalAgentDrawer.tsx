@@ -482,15 +482,47 @@ interface GlobalAgentDrawerProps {
   studentAssignments?: StudentAssignmentDetail[];
 }
 
+interface GlobalAgentDrawerContentProps {
+  studentCourses: CourseItem[];
+  studentAssignments: StudentAssignmentDetail[];
+}
+
 export function GlobalAgentDrawer({
   triggerRef,
   studentCourses = [],
   studentAssignments = [],
 }: GlobalAgentDrawerProps) {
+  const { drawerOpen } = useGlobalAgentShell();
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (drawerOpen) {
+      wasOpenRef.current = true;
+      return;
+    }
+    if (wasOpenRef.current) {
+      wasOpenRef.current = false;
+      triggerRef?.current?.focus();
+    }
+  }, [drawerOpen, triggerRef]);
+
+  if (!drawerOpen) return null;
+
+  return (
+    <GlobalAgentDrawerContent
+      studentCourses={studentCourses}
+      studentAssignments={studentAssignments}
+    />
+  );
+}
+
+function GlobalAgentDrawerContent({
+  studentCourses,
+  studentAssignments,
+}: GlobalAgentDrawerContentProps) {
   const { locale, t } = useI18n();
   const {
     role,
-    drawerOpen,
     drawerMode,
     runningCount,
     pendingActionCount,
@@ -569,7 +601,6 @@ export function GlobalAgentDrawer({
   );
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
-  const wasOpenRef = useRef(false);
   const lastMilestoneSigRef = useRef("");
   const lastAnnouncedAtRef = useRef(0);
 
@@ -679,17 +710,8 @@ export function GlobalAgentDrawer({
     return () => mql.removeListener(onChange);
   }, []);
 
-  // Focus management, mobile scroll lock & Tab trap, focus restoration on close
+  // Focus management, mobile scroll lock & Tab trap (active only while drawer content is mounted)
   useEffect(() => {
-    if (!drawerOpen) {
-      if (wasOpenRef.current) {
-        wasOpenRef.current = false;
-        triggerRef?.current?.focus();
-      }
-      return;
-    }
-    wasOpenRef.current = true;
-
     const isMobile = typeof window !== "undefined" && window.innerWidth < 1024;
     const prevOverflow = document.body.style.overflow;
     if (isMobile) {
@@ -741,11 +763,10 @@ export function GlobalAgentDrawer({
       }
       document.removeEventListener("keydown", handleKeyDown);
     };
-  }, [drawerOpen, triggerRef]);
+  }, []);
 
   // Scroll target HITL action or run into view when deep-linked from notification
   useEffect(() => {
-    if (!drawerOpen) return;
     const behavior = getPreferredScrollBehavior("smooth");
     if (focusedActionId) {
       const target = document.getElementById(`agent-hitl-card-${focusedActionId}`);
@@ -754,11 +775,10 @@ export function GlobalAgentDrawer({
       const target = document.getElementById(`agent-run-${focusedRunId}`);
       safeScrollIntoView(target, { behavior, block: "center" });
     }
-  }, [drawerOpen, focusedActionId, focusedRunId, runs.length, pendingActions.length]);
+  }, [focusedActionId, focusedRunId, runs.length, pendingActions.length]);
 
   // Throttled milestone-only screen reader announcements (never triggered on onDelta tokens)
   useEffect(() => {
-    if (!drawerOpen) return;
     const latestRun = runs[runs.length - 1];
     const pendingList = pendingActions.filter((a) => a.status === "pending");
     const totalCardCount = runs.reduce(
@@ -818,7 +838,7 @@ export function GlobalAgentDrawer({
     lastMilestoneSigRef.current = sig;
     lastAnnouncedAtRef.current = now;
     setLiveAnnouncement(nextMessage);
-  }, [drawerOpen, runs, pendingActions, error, workspaceActionNotice, isEn]);
+  }, [runs, pendingActions, error, workspaceActionNotice, isEn]);
 
   const quickPrompts = useMemo(
     () =>
@@ -973,14 +993,13 @@ export function GlobalAgentDrawer({
 
   // Refresh background tasks or audit logs when switching sub-views
   useEffect(() => {
-    if (!drawerOpen || drawerMode !== "agent") return;
+    if (drawerMode !== "agent") return;
     if (agentSubView === "tasks") {
       void refreshBackgroundRuns();
     } else if (agentSubView === "audit") {
       void loadAuditLogs(auditFilterCurrentRun);
     }
   }, [
-    drawerOpen,
     drawerMode,
     agentSubView,
     auditFilterCurrentRun,
@@ -1024,8 +1043,6 @@ export function GlobalAgentDrawer({
   const handleComposerSubmitted = useCallback(() => {
     scrollToBottom(getPreferredScrollBehavior("smooth"));
   }, [scrollToBottom]);
-
-  if (!drawerOpen) return null;
 
   const drawerSubtitle =
     role === "teacher"

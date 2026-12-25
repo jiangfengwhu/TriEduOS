@@ -31,7 +31,10 @@ import type {
   TutorSessionDetail,
   TutorSessionItem,
 } from "../../../shared/types";
-import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentBridge,
+} from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { getEntityKey } from "../../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
@@ -199,12 +202,13 @@ export function SocraticTutorPanel({
 }: SocraticTutorPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
-  const globalAgent = useOptionalGlobalAgent();
-  const effectiveAgentContext = agentContext ?? globalAgent?.agentContext;
-  const effectiveFocusedKey = focusedEntityKey ?? globalAgent?.focusedEntityKey ?? null;
-  const effectiveDetachedKeys = detachedContextKeys ?? globalAgent?.detachedContextKeys;
-  const tutorSyncVersion = globalAgent?.tutorSyncVersion ?? 0;
-  const notifyTutorSessionsUpdated = globalAgent?.notifyTutorSessionsUpdated;
+  const agentBridge = useOptionalGlobalAgentBridge();
+  const agentActions = useOptionalGlobalAgentActions();
+  const effectiveAgentContext = agentContext ?? agentBridge?.agentContext;
+  const effectiveFocusedKey = focusedEntityKey ?? agentBridge?.focusedEntityKey ?? null;
+  const effectiveDetachedKeys = detachedContextKeys ?? agentBridge?.detachedContextKeys;
+  const tutorSyncVersion = agentBridge?.tutorSyncVersion ?? 0;
+  const notifyTutorSessionsUpdated = agentActions?.notifyTutorSessionsUpdated;
 
   const [sessions, setSessions] = useState<TutorSessionItem[]>([]);
   const [activeDetail, setActiveDetail] = useState<{

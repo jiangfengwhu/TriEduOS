@@ -5,7 +5,7 @@ import {
   type ExternalStoreAdapter,
   type ThreadMessageLike,
 } from "@assistant-ui/react";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type {
   AgentContextPayload,
   AgentRunItem,
@@ -225,38 +225,82 @@ export function extractRunSources(
   return sources.slice(0, 6);
 }
 
+export interface CachedRunExternalMessages {
+  run: AgentRunItem;
+  steps: readonly AgentRunStepItem[] | undefined;
+  streamingDraft: string;
+  context: AgentContextPayload | null | undefined;
+  userMessage: AgentExternalMessage;
+  assistantMessage: AgentExternalMessage;
+}
+
+const serializedToolArgsCache = new WeakMap<Record<string, unknown>, string>();
+const convertedMessageCache = new WeakMap<AgentExternalMessage, ThreadMessageLike>();
+
+/**
+ * Serializes tool call args with WeakMap memoization so repeated renders during
+ * streaming never re-run JSON.stringify on unchanged historical tool arguments.
+ */
+export function serializeToolArgs(args?: Record<string, unknown>): string {
+  if (!args) return "{}";
+  const cached = serializedToolArgsCache.get(args);
+  if (cached !== undefined) return cached;
+  const serialized = JSON.stringify(args);
+  serializedToolArgsCache.set(args, serialized);
+  return serialized;
+}
+
 /**
  * Projects TriEduOS AgentRunItem[] into an alternating user/assistant message array
  * consumed by `@assistant-ui/react`'s ExternalStoreRuntime.
+ * When `cache` is provided, unchanged historical runs reuse previous message references
+ * in O(1) without recomputing reasoning, tool calls, or sources.
  */
 export function buildAgentExternalMessages(
   runs: readonly AgentRunItem[],
   stepsByRunId: Readonly<Record<string, AgentRunStepItem[]>>,
   streamingDraftByRunId: Readonly<Record<string, string>>,
   context?: AgentContextPayload | null,
+  cache?: Map<string, CachedRunExternalMessages>,
 ): AgentExternalMessage[] {
   const messages: AgentExternalMessage[] = [];
+  const activeIds = cache ? new Set<string>() : null;
 
   for (const run of runs) {
-    const createdAt = run.createdAt ? new Date(run.createdAt) : new Date();
-    const steps = stepsByRunId[run.id] ?? [];
-    const streamingDraft = streamingDraftByRunId[run.id] ?? "";
+    activeIds?.add(run.id);
+    const stepsRef = stepsByRunId[run.id];
     const isActive = isRunActiveStatus(run.status);
+    const effectiveStreamingDraft = isActive ? (streamingDraftByRunId[run.id] ?? "") : "";
 
-    messages.push({
+    const cached = cache?.get(run.id);
+    if (
+      cached &&
+      cached.run === run &&
+      cached.steps === stepsRef &&
+      cached.streamingDraft === effectiveStreamingDraft &&
+      cached.context === context
+    ) {
+      messages.push(cached.userMessage, cached.assistantMessage);
+      continue;
+    }
+
+    const createdAt = run.createdAt ? new Date(run.createdAt) : new Date();
+    const steps = stepsRef ?? [];
+
+    const userMessage: AgentExternalMessage = {
       id: `${run.id}:user`,
       runId: run.id,
       role: "user",
       createdAt,
       text: run.inputMessage,
-    });
+    };
 
-    const assistantText = run.finalOutput || (isActive ? streamingDraft : "") || "";
+    const assistantText = run.finalOutput || effectiveStreamingDraft || "";
     const reasoning = extractRunReasoning(steps);
     const toolCalls = extractRunToolCalls(steps);
     const sources = extractRunSources(run, context);
 
-    messages.push({
+    const assistantMessage: AgentExternalMessage = {
       id: `${run.id}:assistant`,
       runId: run.id,
       role: "assistant",
@@ -268,7 +312,26 @@ export function buildAgentExternalMessages(
       isRunning: isActive,
       runStatus: run.status,
       errorMessage: run.errorMessage,
+    };
+
+    cache?.set(run.id, {
+      run,
+      steps: stepsRef,
+      streamingDraft: effectiveStreamingDraft,
+      context,
+      userMessage,
+      assistantMessage,
     });
+
+    messages.push(userMessage, assistantMessage);
+  }
+
+  if (cache && activeIds) {
+    for (const cachedRunId of cache.keys()) {
+      if (!activeIds.has(cachedRunId)) {
+        cache.delete(cachedRunId);
+      }
+    }
   }
 
   return messages;
@@ -278,8 +341,11 @@ export function buildAgentExternalMessages(
  * Converts an AgentExternalMessage into `@assistant-ui/react`'s `ThreadMessageLike`.
  */
 export function convertAgentExternalMessage(msg: AgentExternalMessage): ThreadMessageLike {
+  const cached = convertedMessageCache.get(msg);
+  if (cached) return cached;
+
   if (msg.role === "user") {
-    return {
+    const convertedUser: ThreadMessageLike = {
       id: msg.id,
       role: "user",
       createdAt: msg.createdAt,
@@ -288,6 +354,8 @@ export function convertAgentExternalMessage(msg: AgentExternalMessage): ThreadMe
         custom: { runId: msg.runId },
       },
     };
+    convertedMessageCache.set(msg, convertedUser);
+    return convertedUser;
   }
 
   const contentParts: Array<
@@ -317,7 +385,7 @@ export function convertAgentExternalMessage(msg: AgentExternalMessage): ThreadMe
         type: "tool-call",
         toolCallId: tc.id,
         toolName: tc.toolName,
-        argsText: tc.args ? JSON.stringify(tc.args) : "{}",
+        argsText: serializeToolArgs(tc.args),
         result: tc.result,
         isError: tc.status === "error",
       });
@@ -351,7 +419,7 @@ export function convertAgentExternalMessage(msg: AgentExternalMessage): ThreadMe
         ? { type: "incomplete", reason: "error", error: msg.errorMessage ?? msg.runStatus }
         : { type: "complete", reason: "stop" };
 
-  return {
+  const convertedAssistant: ThreadMessageLike = {
     id: msg.id,
     role: "assistant",
     createdAt: msg.createdAt,
@@ -364,6 +432,8 @@ export function convertAgentExternalMessage(msg: AgentExternalMessage): ThreadMe
       },
     },
   };
+  convertedMessageCache.set(msg, convertedAssistant);
+  return convertedAssistant;
 }
 
 export interface UseAgentExternalStoreRuntimeOptions {
@@ -403,9 +473,16 @@ export function useAgentExternalStoreRuntime({
   startNewSession,
   archiveSession,
 }: UseAgentExternalStoreRuntimeOptions): AssistantRuntime {
+  const runMessageCacheRef = useRef<Map<string, CachedRunExternalMessages>>(new Map());
   const messages = useMemo(
     () =>
-      buildAgentExternalMessages(runs, stepsByRunId, streamingDraftByRunId, agentContext),
+      buildAgentExternalMessages(
+        runs,
+        stepsByRunId,
+        streamingDraftByRunId,
+        agentContext,
+        runMessageCacheRef.current,
+      ),
     [runs, stepsByRunId, streamingDraftByRunId, agentContext],
   );
 
