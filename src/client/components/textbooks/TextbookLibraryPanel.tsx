@@ -436,8 +436,23 @@ export function TextbookLibraryPanel({
     [regionFilter, stageFilter, schoolSystemFilter, gradeFilter, subjectFilter, searchQuery, t],
   );
 
+  const hasLoadedCatalogOnceRef = useRef(false);
+  const prevSearchQueryRef = useRef(searchQuery);
+
   useEffect(() => {
     const controller = new AbortController();
+    const searchChanged = prevSearchQueryRef.current !== searchQuery;
+    prevSearchQueryRef.current = searchQuery;
+    const isInitialEmptyMount = !hasLoadedCatalogOnceRef.current && searchQuery.trim() === "";
+    hasLoadedCatalogOnceRef.current = true;
+
+    if (isInitialEmptyMount || !searchChanged) {
+      void loadCatalog(controller.signal);
+      return () => {
+        controller.abort();
+      };
+    }
+
     const timer = setTimeout(() => {
       void loadCatalog(controller.signal);
     }, 150);
@@ -445,7 +460,7 @@ export function TextbookLibraryPanel({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, searchQuery]);
 
   const loadDetail = useCallback(
     async (tbId: string, signal?: AbortSignal) => {
@@ -634,14 +649,14 @@ export function TextbookLibraryPanel({
   );
 
   useEffect(() => {
-    if (role !== "student" || !detail?.textbook.id) {
+    if (role !== "student" || !selectedTextbookId) {
       setTextbookProgress(null);
       return;
     }
     const controller = new AbortController();
-    void loadStudentProgress(detail.textbook.id, controller.signal);
+    void loadStudentProgress(selectedTextbookId, controller.signal);
     return () => controller.abort();
-  }, [role, detail?.textbook.id, loadStudentProgress]);
+  }, [role, selectedTextbookId, loadStudentProgress]);
 
   async function handleCycleChapterStatus(textbookId: string, chapterId: string) {
     if (role !== "student") return;

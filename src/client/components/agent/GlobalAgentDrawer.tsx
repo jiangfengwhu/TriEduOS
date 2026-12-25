@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -28,8 +29,24 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type RefObject,
 } from "react";
-import type { CourseItem, StudentAssignmentDetail } from "../../../shared/types";
-import { useGlobalAgent } from "../../agent/GlobalAgentProvider";
+import type {
+  AgentPendingActionItem,
+  AgentResultCard,
+  AgentResultCardAction,
+  AgentRunItem,
+  AgentRunStepItem,
+  CourseItem,
+  StudentAssignmentDetail,
+  WorkspaceRole,
+} from "../../../shared/types";
+import {
+  useGlobalAgentActions,
+  useGlobalAgentDraft,
+  useGlobalAgentShell,
+  useGlobalAgentStream,
+  type AgentConnectionState,
+  type CardActionExecutionResult,
+} from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import {
   buildContextActionChips,
@@ -62,6 +79,236 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ");
 
+const EMPTY_STEPS: AgentRunStepItem[] = [];
+const EMPTY_ACTIONS: AgentPendingActionItem[] = [];
+
+export interface AgentRunRowProps {
+  run: AgentRunItem;
+  steps: AgentRunStepItem[];
+  actions: AgentPendingActionItem[];
+  streamingDraft: string;
+  connState: AgentConnectionState;
+  role: WorkspaceRole;
+  accent: "emerald" | "indigo" | "amber";
+  isFocused: boolean;
+  focusedActionId: string | null;
+  onConfirmAction: (actionId: string, editedParams?: Record<string, unknown>) => Promise<boolean>;
+  onCancelAction: (actionId: string, reason?: string) => Promise<boolean>;
+  onOpenInWorkspace: (payload: {
+    action: { id: string; toolName: string };
+    target: { tab: string; formKey: string; labelZh: string; labelEn: string };
+    draftValues: Record<string, unknown>;
+  }) => Promise<boolean>;
+  onExecuteCardAction: (
+    action: AgentResultCardAction,
+    card?: AgentResultCard,
+  ) => Promise<CardActionExecutionResult>;
+  onFollowUp: (prompt: string) => void;
+  onReconnectRun: (runId: string) => void;
+  onCancelRun: (runId: string) => void;
+}
+
+export const AgentRunRow = memo(function AgentRunRow({
+  run,
+  steps,
+  actions,
+  streamingDraft,
+  connState,
+  role,
+  accent,
+  isFocused,
+  focusedActionId,
+  onConfirmAction,
+  onCancelAction,
+  onOpenInWorkspace,
+  onExecuteCardAction,
+  onFollowUp,
+  onReconnectRun,
+  onCancelRun,
+}: AgentRunRowProps) {
+  const { t } = useI18n();
+  const isParent = role === "parent";
+  const isActive = isRunActiveStatus(run.status);
+
+  return (
+    <div
+      id={`agent-run-${run.id}`}
+      data-testid={`agent-run-${run.id}`}
+      className={`space-y-3 rounded-2xl transition ${
+        isFocused ? "ring-2 ring-[var(--role-primary)]/40 ring-offset-2" : ""
+      }`}
+    >
+      {/* User Prompt Bubble */}
+      <div className="flex justify-end gap-2.5">
+        <div
+          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed text-white sm:text-sm ${
+            isParent ? "bg-[var(--parent-accent-bg)]" : "bg-slate-900"
+          }`}
+        >
+          <RichContentRenderer content={run.inputMessage} inverted />
+        </div>
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
+          <User className="h-3.5 w-3.5" />
+        </div>
+      </div>
+
+      {/* Assistant Execution Trace + Result Cards + HITL Cards + Reply */}
+      <div className="flex justify-start gap-2.5">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--role-primary)] text-white">
+          <Bot className="h-3.5 w-3.5" />
+        </div>
+
+        <div className="min-w-0 flex-1 space-y-2.5">
+          {/* Multi-step execution trace */}
+          <AgentExecutionTrace status={run.status} steps={steps} />
+
+          {/* Pending / Resolved HITL Action Cards */}
+          {actions.map((action) => (
+            <AgentHitlActionCard
+              key={action.id}
+              action={action}
+              role={role}
+              highlighted={focusedActionId === action.id}
+              onConfirm={onConfirmAction}
+              onCancel={onCancelAction}
+              onOpenInWorkspace={onOpenInWorkspace}
+            />
+          ))}
+
+          {/* Structured Result Cards */}
+          {run.resultCards && run.resultCards.length > 0 && (
+            <AgentResultCardView
+              cards={run.resultCards}
+              onAction={onExecuteCardAction}
+              onFollowUp={onFollowUp}
+            />
+          )}
+
+          {/* Final Assistant Output or Live Streaming Draft */}
+          {run.finalOutput ? (
+            <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm">
+              <RichContentRenderer content={run.finalOutput} />
+            </div>
+          ) : isActive && streamingDraft ? (
+            <div
+              data-testid={`agent-streaming-draft-${run.id}`}
+              className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm"
+            >
+              <p className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium text-[var(--role-primary)]">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                <span>{t.agent.streamingLabel}</span>
+              </p>
+              <RichContentRenderer content={streamingDraft} />
+            </div>
+          ) : isActive ? (
+            <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
+          ) : run.errorMessage ? (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              {run.errorMessage}
+            </div>
+          ) : null}
+
+          {/* SSE Reconnecting / Disconnected Recovery Banner */}
+          {isActive &&
+            (connState === "reconnecting" || connState === "disconnected") && (
+              <div
+                data-testid={`agent-conn-banner-${run.id}`}
+                data-conn-state={connState}
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
+                  connState === "disconnected"
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  {connState === "disconnected" ? (
+                    <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  )}
+                  <span>
+                    {connState === "disconnected"
+                      ? t.agent.disconnectedBanner
+                      : t.agent.reconnectingBanner}
+                  </span>
+                </span>
+                {connState === "disconnected" && (
+                  <button
+                    type="button"
+                    data-testid={`agent-reconnect-btn-${run.id}`}
+                    onClick={() => onReconnectRun(run.id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-700"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{t.agent.reconnectBtn}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+          {isActive && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => onCancelRun(run.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+              >
+                <StopCircle className="h-3 w-3 text-rose-500" />
+                <span>{t.agent.cancelRunBtn}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+});
+
+interface AgentDrawerComposerProps {
+  placeholder: string;
+  accent: "emerald" | "indigo" | "amber";
+  sending: boolean;
+  latestActiveRunId: string | null;
+  onSubmitted: () => void;
+}
+
+const AgentDrawerComposer = memo(function AgentDrawerComposer({
+  placeholder,
+  accent,
+  sending,
+  latestActiveRunId,
+  onSubmitted,
+}: AgentDrawerComposerProps) {
+  const { t } = useI18n();
+  const draftInput = useGlobalAgentDraft();
+  const { setDraftInput, sendMessage, cancelRun } = useGlobalAgentActions();
+
+  const handleSubmit = useCallback(() => {
+    void sendMessage().then(() => onSubmitted());
+  }, [onSubmitted, sendMessage]);
+
+  const handleStop = useMemo(
+    () => (latestActiveRunId ? () => void cancelRun(latestActiveRunId) : undefined),
+    [cancelRun, latestActiveRunId],
+  );
+
+  return (
+    <ChatComposer
+      value={draftInput}
+      onChange={setDraftInput}
+      onSubmit={handleSubmit}
+      onStop={handleStop}
+      placeholder={placeholder}
+      sendLabel={t.ai.send}
+      sendingLabel={t.ai.sending}
+      stopLabel={t.agent.cancelRunBtn}
+      hintText={t.ai.composerHint}
+      sending={sending || Boolean(latestActiveRunId)}
+      accent={accent}
+    />
+  );
+});
+
 interface GlobalAgentDrawerProps {
   triggerRef?: RefObject<HTMLButtonElement | null>;
   studentCourses?: CourseItem[];
@@ -78,6 +325,12 @@ export function GlobalAgentDrawer({
     role,
     drawerOpen,
     drawerMode,
+    runningCount,
+    pendingActionCount,
+    sharedTutorSessionId,
+    socraticLaunchContext,
+  } = useGlobalAgentShell();
+  const {
     sessions,
     activeSessionId,
     runs,
@@ -85,11 +338,8 @@ export function GlobalAgentDrawer({
     streamingDraftByRunId,
     connectionStateByRunId,
     pendingActions,
-    runningCount,
-    pendingActionCount,
     sending,
     loadingSession,
-    draftInput,
     error,
     restoredNotice,
     workspaceActionNotice,
@@ -99,10 +349,9 @@ export function GlobalAgentDrawer({
     allContextEntities,
     detachedContextKeys,
     focusedEntityKey,
-    sharedTutorSessionId,
-    socraticLaunchContext,
     aiSettings,
-    setDraftInput,
+  } = useGlobalAgentStream();
+  const {
     setDrawerMode,
     closeDrawer,
     sendMessage,
@@ -125,7 +374,7 @@ export function GlobalAgentDrawer({
     setSharedTutorSessionId,
     consumeSocraticLaunchContext,
     expandToFocusMode,
-  } = useGlobalAgent();
+  } = useGlobalAgentActions();
 
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
@@ -158,6 +407,18 @@ export function GlobalAgentDrawer({
     }
     return [];
   }, [runs]);
+
+  // Pre-build pendingActionsByRunId map so each AgentRunRow receives O(1) lookup with stable references
+  const pendingActionsByRunId = useMemo(() => {
+    const map: Record<string, AgentPendingActionItem[]> = {};
+    for (const action of pendingActions) {
+      if (!map[action.runId]) {
+        map[action.runId] = [];
+      }
+      map[action.runId].push(action);
+    }
+    return map;
+  }, [pendingActions]);
 
   // Actions not tied to any currently displayed run (e.g. from another background run)
   const runIdSet = useMemo(() => new Set(runs.map((r) => r.id)), [runs]);
@@ -408,6 +669,24 @@ export function GlobalAgentDrawer({
     [dispatchWorkspaceAction, isEn],
   );
 
+  const handleFollowUp = useCallback(
+    (prompt: string) => {
+      void sendMessage(prompt);
+    },
+    [sendMessage],
+  );
+
+  const handleCancelRun = useCallback(
+    (runId: string) => {
+      void cancelRun(runId);
+    },
+    [cancelRun],
+  );
+
+  const handleComposerSubmitted = useCallback(() => {
+    scrollToBottom(getPreferredScrollBehavior("smooth"));
+  }, [scrollToBottom]);
+
   if (!drawerOpen) return null;
 
   const drawerSubtitle =
@@ -423,10 +702,6 @@ export function GlobalAgentDrawer({
       : role === "student"
         ? t.ai.chatPlaceholderStudent
         : t.ai.chatPlaceholderParent;
-
-  const handleSubmit = () => {
-    void sendMessage().then(() => scrollToBottom(getPreferredScrollBehavior("smooth")));
-  };
 
   return (
     <>
@@ -775,149 +1050,27 @@ export function GlobalAgentDrawer({
                 </div>
               ) : (
                 <>
-                  {runs.map((run) => {
-                    const runSteps = stepsByRunId[run.id] ?? [];
-                    const runActions = pendingActions.filter((a) => a.runId === run.id);
-                    const isActive = isRunActiveStatus(run.status);
-                    const streamingDraft = streamingDraftByRunId[run.id] ?? "";
-                    const connState = connectionStateByRunId[run.id] ?? "idle";
-
-                    return (
-                      <div
-                        key={run.id}
-                        id={`agent-run-${run.id}`}
-                        data-testid={`agent-run-${run.id}`}
-                        className={`space-y-3 rounded-2xl transition ${
-                          focusedRunId === run.id
-                            ? "ring-2 ring-[var(--role-primary)]/40 ring-offset-2"
-                            : ""
-                        }`}
-                      >
-                        {/* User Prompt Bubble */}
-                        <div className="flex justify-end gap-2.5">
-                          <div
-                            className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed text-white sm:text-sm ${
-                              isParent ? "bg-[var(--parent-accent-bg)]" : "bg-slate-900"
-                            }`}
-                          >
-                            <RichContentRenderer content={run.inputMessage} inverted />
-                          </div>
-                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
-                            <User className="h-3.5 w-3.5" />
-                          </div>
-                        </div>
-
-                        {/* Assistant Execution Trace + Result Cards + HITL Cards + Reply */}
-                        <div className="flex justify-start gap-2.5">
-                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--role-primary)] text-white">
-                            <Bot className="h-3.5 w-3.5" />
-                          </div>
-
-                          <div className="min-w-0 flex-1 space-y-2.5">
-                            {/* Multi-step execution trace */}
-                            <AgentExecutionTrace status={run.status} steps={runSteps} />
-
-                            {/* Pending / Resolved HITL Action Cards */}
-                            {runActions.map((action) => (
-                              <AgentHitlActionCard
-                                key={action.id}
-                                action={action}
-                                role={role}
-                                highlighted={focusedActionId === action.id}
-                                onConfirm={confirmAction}
-                                onCancel={cancelAction}
-                                onOpenInWorkspace={handleHitlOpenInWorkspace}
-                              />
-                            ))}
-
-                            {/* Structured Result Cards */}
-                            {run.resultCards && run.resultCards.length > 0 && (
-                              <AgentResultCardView
-                                cards={run.resultCards}
-                                onAction={executeCardAction}
-                                onFollowUp={(prompt) => void sendMessage(prompt)}
-                              />
-                            )}
-
-                            {/* Final Assistant Output or Live Streaming Draft */}
-                            {run.finalOutput ? (
-                              <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm">
-                                <RichContentRenderer content={run.finalOutput} />
-                              </div>
-                            ) : isActive && streamingDraft ? (
-                              <div
-                                data-testid={`agent-streaming-draft-${run.id}`}
-                                className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm"
-                              >
-                                <p className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium text-[var(--role-primary)]">
-                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                  <span>{t.agent.streamingLabel}</span>
-                                </p>
-                                <RichContentRenderer content={streamingDraft} />
-                              </div>
-                            ) : isActive ? (
-                              <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
-                            ) : run.errorMessage ? (
-                              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                                {run.errorMessage}
-                              </div>
-                            ) : null}
-
-                            {/* SSE Reconnecting / Disconnected Recovery Banner */}
-                            {isActive &&
-                              (connState === "reconnecting" || connState === "disconnected") && (
-                                <div
-                                  data-testid={`agent-conn-banner-${run.id}`}
-                                  data-conn-state={connState}
-                                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
-                                    connState === "disconnected"
-                                      ? "border-rose-200 bg-rose-50 text-rose-800"
-                                      : "border-amber-200 bg-amber-50 text-amber-800"
-                                  }`}
-                                >
-                                  <span className="inline-flex items-center gap-1.5 font-medium">
-                                    {connState === "disconnected" ? (
-                                      <WifiOff className="h-3.5 w-3.5 shrink-0" />
-                                    ) : (
-                                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                                    )}
-                                    <span>
-                                      {connState === "disconnected"
-                                        ? t.agent.disconnectedBanner
-                                        : t.agent.reconnectingBanner}
-                                    </span>
-                                  </span>
-                                  {connState === "disconnected" && (
-                                    <button
-                                      type="button"
-                                      data-testid={`agent-reconnect-btn-${run.id}`}
-                                      onClick={() => reconnectRun(run.id)}
-                                      className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-700"
-                                    >
-                                      <RefreshCw className="h-3 w-3" />
-                                      <span>{t.agent.reconnectBtn}</span>
-                                    </button>
-                                  )}
-                                </div>
-                              )}
-
-                            {isActive && (
-                              <div className="flex justify-end">
-                                <button
-                                  type="button"
-                                  onClick={() => void cancelRun(run.id)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
-                                >
-                                  <StopCircle className="h-3 w-3 text-rose-500" />
-                                  <span>{t.agent.cancelRunBtn}</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                  {runs.map((run) => (
+                    <AgentRunRow
+                      key={run.id}
+                      run={run}
+                      steps={stepsByRunId[run.id] ?? EMPTY_STEPS}
+                      actions={pendingActionsByRunId[run.id] ?? EMPTY_ACTIONS}
+                      streamingDraft={streamingDraftByRunId[run.id] ?? ""}
+                      connState={connectionStateByRunId[run.id] ?? "idle"}
+                      role={role}
+                      accent={accent}
+                      isFocused={focusedRunId === run.id}
+                      focusedActionId={focusedActionId}
+                      onConfirmAction={confirmAction}
+                      onCancelAction={cancelAction}
+                      onOpenInWorkspace={handleHitlOpenInWorkspace}
+                      onExecuteCardAction={executeCardAction}
+                      onFollowUp={handleFollowUp}
+                      onReconnectRun={reconnectRun}
+                      onCancelRun={handleCancelRun}
+                    />
+                  ))}
                 </>
               )}
             </div>
@@ -982,18 +1135,12 @@ export function GlobalAgentDrawer({
               <p className="px-4 pt-2 text-[10px] text-[var(--ink-muted)]">
                 {t.agent.backgroundKeptHint}
               </p>
-              <ChatComposer
-                value={draftInput}
-                onChange={setDraftInput}
-                onSubmit={handleSubmit}
-                onStop={latestActiveRun ? () => void cancelRun(latestActiveRun.id) : undefined}
+              <AgentDrawerComposer
                 placeholder={placeholder}
-                sendLabel={t.ai.send}
-                sendingLabel={t.ai.sending}
-                stopLabel={t.agent.cancelRunBtn}
-                hintText={t.ai.composerHint}
-                sending={sending || Boolean(latestActiveRun)}
                 accent={accent}
+                sending={sending}
+                latestActiveRunId={latestActiveRun?.id ?? null}
+                onSubmitted={handleComposerSubmitted}
               />
             </div>
           </>

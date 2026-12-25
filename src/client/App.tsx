@@ -47,20 +47,35 @@ import {
   type NotificationNavigationTarget,
 } from "./lib/notification-router";
 import { isAbortError } from "./lib/useAsyncResource";
+import {
+  clearWorkspacePrefetch,
+  invalidateParentChildHubPrefetch,
+  invalidateStudentHubPrefetch,
+  prefetchParentChildHub,
+  prefetchStudentHub,
+} from "./lib/workspace-prefetch";
 import { ThemeProvider } from "./theme/context";
 
 const LazyAuthScreen = lazy(() =>
   import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
 );
-const LazyTeacherWorkspace = lazy(() =>
-  import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace })),
-);
-const LazyStudentWorkspace = lazy(() =>
-  import("./views/StudentWorkspace").then((m) => ({ default: m.StudentWorkspace })),
-);
-const LazyParentWorkspace = lazy(() =>
-  import("./views/ParentWorkspace").then((m) => ({ default: m.ParentWorkspace })),
-);
+
+export const loadTeacherWorkspaceChunk = () =>
+  import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace }));
+export const loadStudentWorkspaceChunk = () =>
+  import("./views/StudentWorkspace").then((m) => ({ default: m.StudentWorkspace }));
+export const loadParentWorkspaceChunk = () =>
+  import("./views/ParentWorkspace").then((m) => ({ default: m.ParentWorkspace }));
+
+export function preloadWorkspaceChunk(role: WorkspaceRole): Promise<unknown> {
+  if (role === "student") return loadStudentWorkspaceChunk();
+  if (role === "parent") return loadParentWorkspaceChunk();
+  return loadTeacherWorkspaceChunk();
+}
+
+const LazyTeacherWorkspace = lazy(loadTeacherWorkspaceChunk);
+const LazyStudentWorkspace = lazy(loadStudentWorkspaceChunk);
+const LazyParentWorkspace = lazy(loadParentWorkspaceChunk);
 const LazyAIProviderModal = lazy(() =>
   import("./components/AIProviderModal").then((m) => ({ default: m.AIProviderModal })),
 );
@@ -154,6 +169,7 @@ function TriEduOSAppInner() {
       workspaceAbortRef.current?.abort();
       unreadAbortRef.current?.abort();
       clearInFlightRequests();
+      clearWorkspacePrefetch();
       if (authUserRef.current) {
         setReauthRequired(true);
       } else {
@@ -171,19 +187,39 @@ function TriEduOSAppInner() {
     workspaceAbortRef.current = controller;
     const seq = ++workspaceSeqRef.current;
 
+    void preloadWorkspaceChunk(targetRole);
+    const activeUserId = authUserRef.current?.id;
+    if (activeUserId) {
+      if (targetRole === "student") {
+        void prefetchStudentHub(activeUserId).catch(() => {
+          // Handled when StudentWorkspace consumes or retries loadHub
+        });
+      } else if (targetRole === "parent" && studentId) {
+        void prefetchParentChildHub(activeUserId, studentId).catch(() => {
+          // Handled when ParentWorkspace consumes or retries loadChildHub
+        });
+      }
+    }
+
     setLoading(true);
     setError(null);
     try {
       const data = await fetchWorkspace(targetRole, studentId, controller.signal);
       if (seq !== workspaceSeqRef.current || controller.signal.aborted) return;
-      setDashboard(data);
       if (targetRole === "parent") {
-        const resolvedChildId = studentId ?? data.childSummary?.studentId ?? null;
+        const resolvedChildId =
+          studentId ?? data.childSummary?.studentId ?? data.linkedChildren?.[0]?.studentId ?? null;
+        if (activeUserId && resolvedChildId && resolvedChildId !== studentId) {
+          void prefetchParentChildHub(activeUserId, resolvedChildId).catch(() => {
+            // Handled when ParentWorkspace consumes or retries loadChildHub
+          });
+        }
         syncedChildIdRef.current = resolvedChildId;
         if (data.childSummary && !studentId) {
           setSelectedChildId(data.childSummary.studentId);
         }
       }
+      setDashboard(data);
     } catch (err) {
       if (isAbortError(err) || seq !== workspaceSeqRef.current) return;
       setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
@@ -198,7 +234,18 @@ function TriEduOSAppInner() {
   useEffect(() => {
     void fetchOptionalSession()
       .then((res) => {
-        setAuthUser(res.authenticated ? res.user : null);
+        if (res.authenticated && res.user) {
+          const targetRole = toWorkspaceRole(res.user.role);
+          void preloadWorkspaceChunk(targetRole);
+          if (targetRole === "student") {
+            void prefetchStudentHub(res.user.id).catch(() => {
+              // Handled when StudentWorkspace consumes or retries loadHub
+            });
+          }
+          setAuthUser(res.user);
+        } else {
+          setAuthUser(null);
+        }
       })
       .catch(() => {
         setAuthUser(null);
@@ -389,7 +436,15 @@ function TriEduOSAppInner() {
 
   function handleAuthenticated(user: AuthUser) {
     clearInFlightRequests();
+    clearWorkspacePrefetch();
     syncedChildIdRef.current = null;
+    const targetRole = toWorkspaceRole(user.role);
+    void preloadWorkspaceChunk(targetRole);
+    if (targetRole === "student") {
+      void prefetchStudentHub(user.id).catch(() => {
+        // Handled when StudentWorkspace consumes or retries loadHub
+      });
+    }
     setSessionExpired(false);
     setReauthRequired(false);
     setError(null);
@@ -425,6 +480,7 @@ function TriEduOSAppInner() {
     workspaceAbortRef.current?.abort();
     unreadAbortRef.current?.abort();
     clearInFlightRequests();
+    clearWorkspacePrefetch();
     syncedChildIdRef.current = null;
     try {
       await logoutAccount();
@@ -578,7 +634,10 @@ function TriEduOSAppInner() {
                 activeTab={activeTab}
                 dashboard={dashboard}
                 aiSettings={aiSettings}
-                onRefresh={() => loadWorkspace("student")}
+                onRefresh={() => {
+                  invalidateStudentHubPrefetch(authUser.id);
+                  return loadWorkspace("student");
+                }}
                 onChangeTab={setActiveTab}
                 pendingJoinCode={pendingJoinCode}
                 onConsumeJoinCode={() => {
@@ -603,7 +662,11 @@ function TriEduOSAppInner() {
                 aiSettings={aiSettings}
                 selectedChildId={selectedChildId}
                 onSelectChild={(studentId) => setSelectedChildId(studentId)}
-                onRefresh={(studentId) => loadWorkspace("parent", studentId ?? selectedChildId)}
+                onRefresh={(studentId) => {
+                  const targetChildId = studentId ?? selectedChildId;
+                  invalidateParentChildHubPrefetch(authUser.id, targetChildId);
+                  return loadWorkspace("parent", targetChildId);
+                }}
                 onChangeTab={setActiveTab}
                 onUnreadChange={setUnreadMessageCount}
                 onChildUnreadChange={handleParentChildUnreadChange}

@@ -160,37 +160,7 @@ export function projectResultCardStepIntoRun(
   return { ...run, resultCards: nextCards };
 }
 
-export interface GlobalAgentContextValue {
-  scopeKey: string;
-  role: WorkspaceRole;
-  activeTab: string;
-  drawerOpen: boolean;
-  drawerMode: GlobalAgentDrawerMode;
-  sessions: AgentSessionItem[];
-  activeSessionId: string | null;
-  runs: AgentRunItem[];
-  stepsByRunId: Record<string, AgentRunStepItem[]>;
-  streamingDraftByRunId: Record<string, string>;
-  connectionStateByRunId: Record<string, AgentConnectionState>;
-  pendingActions: AgentPendingActionItem[];
-  runningCount: number;
-  pendingActionCount: number;
-  sending: boolean;
-  loadingSession: boolean;
-  draftInput: string;
-  error: string | null;
-  restoredNotice: string | null;
-  focusedRunId: string | null;
-  focusedActionId: string | null;
-  agentContext: AgentContextPayload;
-  allContextEntities: AgentFocusedEntity[];
-  detachedContextKeys: ReadonlySet<string>;
-  focusedEntityKey: string | null;
-  sharedTutorSessionId: string | null;
-  socraticLaunchContext: TutorLaunchContext | null;
-  tutorSyncVersion: number;
-  aiSettings: ClientAISettings;
-
+export interface GlobalAgentActionsContextValue {
   setDraftInput: (value: string) => void;
   setDrawerMode: (mode: GlobalAgentDrawerMode) => void;
   openDrawer: (options?: OpenAgentDrawerOptions) => void;
@@ -229,9 +199,7 @@ export interface GlobalAgentContextValue {
     options?: { targetTab?: string; formKeys?: string[] },
   ) => void;
   unregisterWorkspaceActionHandler: (sourceId: string) => void;
-  pendingWorkspaceDraft: PendingWorkspaceDraft | null;
   consumeWorkspaceDraft: (formKey?: string) => PendingWorkspaceDraft | null;
-  workspaceActionNotice: string | null;
   clearWorkspaceActionNotice: () => void;
 
   setSharedTutorSessionId: (sessionId: string | null) => void;
@@ -240,7 +208,57 @@ export interface GlobalAgentContextValue {
   expandToFocusMode: () => void;
 }
 
-const GlobalAgentContext = createContext<GlobalAgentContextValue | null>(null);
+export interface GlobalAgentShellContextValue {
+  scopeKey: string;
+  role: WorkspaceRole;
+  activeTab: string;
+  drawerOpen: boolean;
+  drawerMode: GlobalAgentDrawerMode;
+  runningCount: number;
+  pendingActionCount: number;
+  sharedTutorSessionId: string | null;
+  socraticLaunchContext: TutorLaunchContext | null;
+  tutorSyncVersion: number;
+}
+
+export interface GlobalAgentStreamContextValue {
+  sessions: AgentSessionItem[];
+  activeSessionId: string | null;
+  runs: AgentRunItem[];
+  stepsByRunId: Record<string, AgentRunStepItem[]>;
+  streamingDraftByRunId: Record<string, string>;
+  connectionStateByRunId: Record<string, AgentConnectionState>;
+  pendingActions: AgentPendingActionItem[];
+  sending: boolean;
+  loadingSession: boolean;
+  error: string | null;
+  restoredNotice: string | null;
+  focusedRunId: string | null;
+  focusedActionId: string | null;
+  agentContext: AgentContextPayload;
+  allContextEntities: AgentFocusedEntity[];
+  detachedContextKeys: ReadonlySet<string>;
+  focusedEntityKey: string | null;
+  pendingWorkspaceDraft: PendingWorkspaceDraft | null;
+  workspaceActionNotice: string | null;
+  aiSettings: ClientAISettings;
+}
+
+export interface GlobalAgentContextValue
+  extends GlobalAgentActionsContextValue,
+    GlobalAgentShellContextValue,
+    GlobalAgentStreamContextValue {
+  draftInput: string;
+}
+
+const GlobalAgentActionsContext = createContext<GlobalAgentActionsContextValue | null>(null);
+const GlobalAgentShellContext = createContext<GlobalAgentShellContextValue | null>(null);
+const GlobalAgentStreamContext = createContext<GlobalAgentStreamContextValue | null>(null);
+const GlobalAgentDraftContext = createContext<string | null>(null);
+
+function isDocumentHidden(): boolean {
+  return typeof document !== "undefined" && document.hidden === true;
+}
 
 interface GlobalAgentProviderProps {
   authUser: AuthUser;
@@ -279,6 +297,8 @@ export function GlobalAgentProvider({
 
   const userIdentityRef = useRef(`${authUser.id}::${role}`);
   const scopeCacheRef = useRef<Map<string, ScopeSnapshot>>(new Map());
+  const bootstrappedScopesRef = useRef<Set<string>>(new Set());
+  const bootstrappingScopeRef = useRef<string | null>(null);
   const workspaceActionBusRef = useRef<AgentWorkspaceActionBus | null>(null);
   if (!workspaceActionBusRef.current) {
     workspaceActionBusRef.current = new AgentWorkspaceActionBus();
@@ -325,21 +345,60 @@ export function GlobalAgentProvider({
   const [detachedContextKeys, setDetachedContextKeys] = useState<Set<string>>(() => new Set());
   const [focusedEntityKey, setFocusedEntityKey] = useState<string | null>(null);
 
+  // Refs for keeping GlobalAgentActionsContext callbacks reference-stable across renders
+  const roleRef = useRef(role);
+  roleRef.current = role;
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
+  const selectedChildIdRef = useRef(selectedChildId);
+  selectedChildIdRef.current = selectedChildId;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const aiSettingsRef = useRef(aiSettings);
+  aiSettingsRef.current = aiSettings;
+  const onChangeTabRef = useRef(onChangeTab);
+  onChangeTabRef.current = onChangeTab;
+  const onSelectChildRef = useRef(onSelectChild);
+  onSelectChildRef.current = onSelectChild;
+  const onOpenAISettingsRef = useRef(onOpenAISettings);
+  onOpenAISettingsRef.current = onOpenAISettings;
+
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+  const activeSessionIdRef = useRef(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
+  const runsRef = useRef(runs);
+  runsRef.current = runs;
+  const pendingActionsRef = useRef(pendingActions);
+  pendingActionsRef.current = pendingActions;
+  const draftInputRef = useRef(draftInput);
+  draftInputRef.current = draftInput;
+  const sendingRef = useRef(sending);
+  sendingRef.current = sending;
   const lastSeqRef = useRef<Record<string, number>>(lastSeqByRunId);
   lastSeqRef.current = lastSeqByRunId;
 
-  const abortAllActiveConnections = useCallback(() => {
-    bootstrapAbortRef.current?.abort();
-    bootstrapAbortRef.current = null;
+  const shouldStreamBeActive = useCallback(() => {
+    return drawerOpenRef.current && !isDocumentHidden();
+  }, []);
+
+  const pauseAllRunStreams = useCallback(() => {
     for (const controller of runAbortControllersRef.current.values()) {
       controller.abort();
     }
     runAbortControllersRef.current.clear();
     for (const timerId of pollTimersRef.current.values()) {
-      window.clearTimeout(timerId);
+      clearTimeout(timerId);
     }
     pollTimersRef.current.clear();
   }, []);
+
+  const abortAllActiveConnections = useCallback(() => {
+    bootstrapAbortRef.current?.abort();
+    bootstrapAbortRef.current = null;
+    bootstrappingScopeRef.current = null;
+    pauseAllRunStreams();
+  }, [pauseAllRunStreams]);
 
   // Cleanup all active streams/timers on unmount (e.g. sign out)
   useEffect(() => {
@@ -348,28 +407,43 @@ export function GlobalAgentProvider({
     };
   }, [abortAllActiveConnections]);
 
+  const updateLastSeq = useCallback((runId: string, seq: number) => {
+    const current = lastSeqRef.current[runId] ?? 0;
+    if (seq <= current) return;
+    lastSeqRef.current = { ...lastSeqRef.current, [runId]: seq };
+    setLastSeqByRunId((prev) => {
+      const prevSeq = prev[runId] ?? 0;
+      return seq > prevSeq ? { ...prev, [runId]: seq } : prev;
+    });
+  }, []);
+
   const upsertRun = useCallback((incoming: AgentRunItem) => {
     setRuns((prev) => {
       const idx = prev.findIndex((r) => r.id === incoming.id);
-      if (idx === -1) return [...prev, incoming];
-      const existing = prev[idx];
-      let mergedRun = incoming;
-      // While active, preserve any locally streamed cards if snapshot hasn't caught up yet
-      if (
-        isRunActiveStatus(incoming.status) &&
-        Array.isArray(existing.resultCards) &&
-        existing.resultCards.length > 0 &&
-        (!Array.isArray(incoming.resultCards) ||
-          incoming.resultCards.length < existing.resultCards.length)
-      ) {
-        let mergedCards = [...existing.resultCards];
-        for (const c of incoming.resultCards ?? []) {
-          mergedCards = mergeResultCardIntoList(mergedCards, c);
+      let next: AgentRunItem[];
+      if (idx === -1) {
+        next = [...prev, incoming];
+      } else {
+        const existing = prev[idx];
+        let mergedRun = incoming;
+        // While active, preserve any locally streamed cards if snapshot hasn't caught up yet
+        if (
+          isRunActiveStatus(incoming.status) &&
+          Array.isArray(existing.resultCards) &&
+          existing.resultCards.length > 0 &&
+          (!Array.isArray(incoming.resultCards) ||
+            incoming.resultCards.length < existing.resultCards.length)
+        ) {
+          let mergedCards = [...existing.resultCards];
+          for (const c of incoming.resultCards ?? []) {
+            mergedCards = mergeResultCardIntoList(mergedCards, c);
+          }
+          mergedRun = { ...incoming, resultCards: mergedCards };
         }
-        mergedRun = { ...incoming, resultCards: mergedCards };
+        next = [...prev];
+        next[idx] = mergedRun;
       }
-      const next = [...prev];
-      next[idx] = mergedRun;
+      runsRef.current = next;
       return next;
     });
     if (incoming.finalOutput || !isRunActiveStatus(incoming.status)) {
@@ -382,32 +456,46 @@ export function GlobalAgentProvider({
     }
   }, []);
 
-  const mergeSteps = useCallback((runId: string, incomingSteps: AgentRunStepItem[]) => {
-    if (incomingSteps.length === 0) return;
-    setStepsByRunId((prev) => {
-      const merged = mergeRunStepsBySeq(prev[runId] ?? [], incomingSteps);
-      setLastSeqByRunId((seqPrev) => ({
-        ...seqPrev,
-        [runId]: Math.max(seqPrev[runId] ?? 0, merged.lastSeq),
-      }));
-      return { ...prev, [runId]: merged.steps };
+  const mergeSteps = useCallback(
+    (runId: string, incomingSteps: AgentRunStepItem[]) => {
+      if (incomingSteps.length === 0) return;
+      let maxIncomingSeq = 0;
+      for (const step of incomingSteps) {
+        if (step.seq > maxIncomingSeq) {
+          maxIncomingSeq = step.seq;
+        }
+      }
+      setStepsByRunId((prev) => {
+        const merged = mergeRunStepsBySeq(prev[runId] ?? [], incomingSteps);
+        return { ...prev, [runId]: merged.steps };
+      });
+      if (maxIncomingSeq > 0) {
+        updateLastSeq(runId, maxIncomingSeq);
+      }
+    },
+    [updateLastSeq],
+  );
+
+  const mergeActions = useCallback((incoming: AgentPendingActionItem[]) => {
+    if (incoming.length === 0) return;
+    const scopedIncoming =
+      roleRef.current === "parent"
+        ? filterParentPendingActions(incoming, selectedChildIdRef.current)
+        : incoming;
+    if (scopedIncoming.length === 0) return;
+    setPendingActions((prev) => {
+      const next = mergePendingActions(prev, scopedIncoming);
+      pendingActionsRef.current = next;
+      return next;
     });
   }, []);
-
-  const mergeActions = useCallback(
-    (incoming: AgentPendingActionItem[]) => {
-      if (incoming.length === 0) return;
-      const scopedIncoming =
-        role === "parent" ? filterParentPendingActions(incoming, selectedChildId) : incoming;
-      if (scopedIncoming.length === 0) return;
-      setPendingActions((prev) => mergePendingActions(prev, scopedIncoming));
-    },
-    [role, selectedChildId],
-  );
 
   // Track a running/queued AgentRun via SSE + incremental afterSeq reconnect until terminal/paused
   const trackRun = useCallback(
     (runId: string, initialSeq?: number) => {
+      if (!shouldStreamBeActive()) {
+        return;
+      }
       const capturedScope = scopeKeyRef.current;
 
       // Cancel any existing tracker for this runId before starting a fresh stream
@@ -417,7 +505,7 @@ export function GlobalAgentProvider({
       }
       const existingTimer = pollTimersRef.current.get(runId);
       if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
+        clearTimeout(existingTimer);
         pollTimersRef.current.delete(runId);
       }
 
@@ -432,7 +520,16 @@ export function GlobalAgentProvider({
       };
 
       const pump = async (cursorSeq: number, attempt: number) => {
-        if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+        if (
+          controller.signal.aborted ||
+          scopeKeyRef.current !== capturedScope ||
+          !shouldStreamBeActive()
+        ) {
+          if (runAbortControllersRef.current.get(runId) === controller) {
+            runAbortControllersRef.current.delete(runId);
+          }
+          return;
+        }
         setConnState(attempt > 0 ? "reconnecting" : "connecting");
         try {
           const result = await streamAgentRunEventsApi(runId, cursorSeq, {
@@ -442,10 +539,7 @@ export function GlobalAgentProvider({
               upsertRun(snap.run);
               if (snap.pendingActions?.length) mergeActions(snap.pendingActions);
               if (typeof snap.lastSeq === "number") {
-                setLastSeqByRunId((prev) => ({
-                  ...prev,
-                  [runId]: Math.max(prev[runId] ?? 0, snap.lastSeq!),
-                }));
+                updateLastSeq(runId, snap.lastSeq);
               }
               setConnState(isRunActiveStatus(snap.run.status) ? "streaming" : "idle");
             },
@@ -462,9 +556,13 @@ export function GlobalAgentProvider({
               setConnState("streaming");
               mergeSteps(runId, [step]);
               if (step.stepType === "result_card") {
-                setRuns((prev) =>
-                  prev.map((r) => (r.id === runId ? projectResultCardStepIntoRun(r, step) : r)),
-                );
+                setRuns((prev) => {
+                  const next = prev.map((r) =>
+                    r.id === runId ? projectResultCardStepIntoRun(r, step) : r,
+                  );
+                  runsRef.current = next;
+                  return next;
+                });
               }
             },
             onSync: (sync) => {
@@ -476,31 +574,45 @@ export function GlobalAgentProvider({
                 }
               }
               if (sync.pendingActions?.length) mergeActions(sync.pendingActions);
-              setLastSeqByRunId((prev) => ({
-                ...prev,
-                [runId]: Math.max(prev[runId] ?? 0, sync.lastSeq),
-              }));
+              updateLastSeq(runId, sync.lastSeq);
             },
             onDone: () => {
               setConnState("idle");
             },
           });
 
-          if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+          if (
+            controller.signal.aborted ||
+            scopeKeyRef.current !== capturedScope ||
+            !shouldStreamBeActive()
+          ) {
+            if (runAbortControllersRef.current.get(runId) === controller) {
+              runAbortControllersRef.current.delete(runId);
+            }
+            return;
+          }
 
-          const nextSeq = Math.max(cursorSeq, result.lastSeq ?? cursorSeq);
+          const nextSeq = Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0, result.lastSeq ?? cursorSeq);
+          updateLastSeq(runId, nextSeq);
           const status = result.status ?? result.run?.status;
 
           if (status && isRunActiveStatus(status)) {
-            if (attempt < 40) {
+            if (attempt < 40 && shouldStreamBeActive()) {
               setConnState("reconnecting");
-              const timerId = window.setTimeout(() => {
+              const timerId = setTimeout(() => {
                 pollTimersRef.current.delete(runId);
-                void pump(nextSeq, attempt + 1);
-              }, 600);
+                if (
+                  controller.signal.aborted ||
+                  scopeKeyRef.current !== capturedScope ||
+                  !shouldStreamBeActive()
+                ) {
+                  return;
+                }
+                void pump(Math.max(nextSeq, lastSeqRef.current[runId] ?? 0), attempt + 1);
+              }, 600) as unknown as number;
               pollTimersRef.current.set(runId, timerId);
             } else {
-              setConnState("disconnected");
+              setConnState(shouldStreamBeActive() ? "disconnected" : "idle");
               runAbortControllersRef.current.delete(runId);
             }
           } else {
@@ -508,32 +620,50 @@ export function GlobalAgentProvider({
             runAbortControllersRef.current.delete(runId);
           }
         } catch (err) {
-          if (isAbortError(err) || controller.signal.aborted || scopeKeyRef.current !== capturedScope) {
+          if (
+            isAbortError(err) ||
+            controller.signal.aborted ||
+            scopeKeyRef.current !== capturedScope ||
+            !shouldStreamBeActive()
+          ) {
+            if (runAbortControllersRef.current.get(runId) === controller) {
+              runAbortControllersRef.current.delete(runId);
+            }
             return;
           }
           // Fallback to incremental GET /api/agent/runs/:runId?afterSeq=... on transient SSE drop
-          if (attempt < 15) {
+          if (attempt < 15 && shouldStreamBeActive()) {
             setConnState("reconnecting");
-            const timerId = window.setTimeout(async () => {
+            const timerId = setTimeout(async () => {
               pollTimersRef.current.delete(runId);
-              if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+              if (
+                controller.signal.aborted ||
+                scopeKeyRef.current !== capturedScope ||
+                !shouldStreamBeActive()
+              ) {
+                return;
+              }
               try {
-                const detail = await fetchAgentRunDetailApi(runId, cursorSeq, controller.signal);
-                if (scopeKeyRef.current !== capturedScope) return;
+                const effectiveCursor = Math.max(cursorSeq, lastSeqRef.current[runId] ?? 0);
+                const detail = await fetchAgentRunDetailApi(runId, effectiveCursor, controller.signal);
+                if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
                 upsertRun(detail.run);
                 mergeSteps(runId, detail.steps);
                 mergeActions(detail.pendingActions);
-                if (isRunActiveStatus(detail.run.status)) {
-                  void pump(Math.max(cursorSeq, detail.lastSeq), attempt + 1);
+                updateLastSeq(runId, detail.lastSeq);
+                if (isRunActiveStatus(detail.run.status) && shouldStreamBeActive()) {
+                  void pump(Math.max(effectiveCursor, detail.lastSeq), attempt + 1);
                 } else {
                   setConnState("idle");
                   runAbortControllersRef.current.delete(runId);
                 }
               } catch {
-                setConnState("disconnected");
+                if (!controller.signal.aborted && shouldStreamBeActive()) {
+                  setConnState("disconnected");
+                }
                 runAbortControllersRef.current.delete(runId);
               }
-            }, 1200);
+            }, 1200) as unknown as number;
             pollTimersRef.current.set(runId, timerId);
           } else {
             setConnState("disconnected");
@@ -545,14 +675,116 @@ export function GlobalAgentProvider({
       const startSeq = initialSeq ?? lastSeqRef.current[runId] ?? 0;
       void pump(startSeq, 0);
     },
-    [mergeActions, mergeSteps, upsertRun],
+    [mergeActions, mergeSteps, shouldStreamBeActive, updateLastSeq, upsertRun],
   );
+
+  const resumeActiveRunStreams = useCallback(() => {
+    if (!shouldStreamBeActive()) return;
+    for (const run of runsRef.current) {
+      if (!isRunActiveStatus(run.status)) continue;
+      if (runAbortControllersRef.current.has(run.id)) continue;
+      trackRun(run.id, lastSeqRef.current[run.id] ?? run.lastSeq ?? 0);
+    }
+  }, [shouldStreamBeActive, trackRun]);
 
   const reconnectRun = useCallback(
     (runId: string) => {
       trackRun(runId, lastSeqRef.current[runId] ?? 0);
     },
     [trackRun],
+  );
+
+  const ensureBootstrapped = useCallback(
+    async (targetScope: string) => {
+      if (
+        bootstrappedScopesRef.current.has(targetScope) ||
+        bootstrappingScopeRef.current === targetScope
+      ) {
+        return;
+      }
+
+      bootstrapAbortRef.current?.abort();
+      const controller = new AbortController();
+      bootstrapAbortRef.current = controller;
+      bootstrappingScopeRef.current = targetScope;
+
+      try {
+        const studentParam = roleRef.current === "parent" ? selectedChildIdRef.current : undefined;
+        const [sessRes, actRes] = await Promise.all([
+          listAgentSessionsApi({ studentId: studentParam, limit: 20 }, controller.signal),
+          listAgentPendingActionsApi({ status: "pending", limit: 20 }, controller.signal),
+        ]);
+        if (controller.signal.aborted || scopeKeyRef.current !== targetScope) return;
+
+        bootstrappedScopesRef.current.add(targetScope);
+        if (bootstrappingScopeRef.current === targetScope) {
+          bootstrappingScopeRef.current = null;
+        }
+
+        setSessions(sessRes.sessions);
+        // Strictly filter pending actions for parent scope: require non-empty studentId === selectedChildId
+        const scopedActions =
+          roleRef.current === "parent"
+            ? filterParentPendingActions(actRes.actions, selectedChildIdRef.current)
+            : actRes.actions;
+        pendingActionsRef.current = scopedActions;
+        setPendingActions(scopedActions);
+
+        // Do not clobber a session that was already opened or created by the user while bootstrapping
+        if (activeSessionIdRef.current || runsRef.current.length > 0) {
+          return;
+        }
+
+        const cached = scopeCacheRef.current.get(targetScope);
+        const targetSession =
+          (cached?.activeSessionId
+            ? sessRes.sessions.find((s) => s.id === cached.activeSessionId)
+            : null) ?? sessRes.sessions[0];
+
+        if (targetSession && targetSession.lastRunId) {
+          const detail = await fetchAgentSessionDetailApi(targetSession.id, controller.signal);
+          if (controller.signal.aborted || scopeKeyRef.current !== targetScope) return;
+          if (activeSessionIdRef.current || runsRef.current.length > 0) return;
+
+          activeSessionIdRef.current = detail.session.id;
+          setActiveSessionId(detail.session.id);
+          runsRef.current = detail.runs;
+          setRuns(detail.runs);
+
+          const grouped: Record<string, AgentRunStepItem[]> = {};
+          const seqMap: Record<string, number> = {};
+          for (const step of detail.steps) {
+            if (!grouped[step.runId]) grouped[step.runId] = [];
+            grouped[step.runId].push(step);
+            seqMap[step.runId] = Math.max(seqMap[step.runId] ?? 0, step.seq);
+          }
+          for (const run of detail.runs) {
+            if (typeof run.lastSeq === "number") {
+              seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
+            }
+          }
+          setStepsByRunId(grouped);
+          lastSeqRef.current = seqMap;
+          setLastSeqByRunId(seqMap);
+          mergeActions(detail.pendingActions);
+
+          if (shouldStreamBeActive()) {
+            for (const run of detail.runs) {
+              if (isRunActiveStatus(run.status)) {
+                trackRun(run.id, seqMap[run.id] ?? run.lastSeq);
+              }
+            }
+          }
+        }
+      } catch (err) {
+        if (bootstrappingScopeRef.current === targetScope) {
+          bootstrappingScopeRef.current = null;
+        }
+        if (isAbortError(err) || controller.signal.aborted) return;
+        // Silent fallback on initial bootstrap (e.g., if offline)
+      }
+    },
+    [mergeActions, shouldStreamBeActive, trackRun],
   );
 
   // Persist current scope snapshot into cache whenever state changes (same identity)
@@ -597,7 +829,10 @@ export function GlobalAgentProvider({
       // Clear all cached scopes & student tutor handles on user/role switch
       userIdentityRef.current = nextIdentity;
       scopeCacheRef.current.clear();
+      bootstrappedScopesRef.current.clear();
+      bootstrappingScopeRef.current = null;
       workspaceActionBusRef.current?.clearAll();
+      drawerOpenRef.current = false;
       setDrawerOpen(false);
       setDrawerMode("agent");
       setSharedTutorSessionId(null);
@@ -608,6 +843,7 @@ export function GlobalAgentProvider({
     } else {
       // Same user+role, different scopeId (e.g., parent switched child)
       // Always clear transient focused-card context so sibling cards never leak across scopes
+      workspaceActionBusRef.current?.rebindScope(scopeKey);
       setContextLayers((prev) => {
         if (!("__transient__" in prev)) return prev;
         const next = { ...prev };
@@ -620,91 +856,63 @@ export function GlobalAgentProvider({
 
     const cached = scopeCacheRef.current.get(scopeKey) ?? createEmptyScopeSnapshot();
     setSessions(cached.sessions);
+    activeSessionIdRef.current = cached.activeSessionId;
     setActiveSessionId(cached.activeSessionId);
+    runsRef.current = cached.runs;
     setRuns(cached.runs);
     setStepsByRunId(cached.stepsByRunId);
     setStreamingDraftByRunId({});
     setConnectionStateByRunId({});
+    lastSeqRef.current = cached.lastSeqByRunId;
     setLastSeqByRunId(cached.lastSeqByRunId);
+    pendingActionsRef.current = cached.pendingActions;
     setPendingActions(cached.pendingActions);
+    draftInputRef.current = cached.draftInput;
     setDraftInput(cached.draftInput);
     setError(null);
     setRestoredNotice(null);
     setFocusedRunId(null);
     setFocusedActionId(null);
+    sendingRef.current = false;
     setSending(false);
 
-    // Bootstrap sessions and pending actions for the new scope from backend
-    const controller = new AbortController();
-    bootstrapAbortRef.current = controller;
-    const capturedScope = scopeKey;
-
-    const bootstrap = async () => {
-      try {
-        const studentParam = role === "parent" ? selectedChildId : undefined;
-        const [sessRes, actRes] = await Promise.all([
-          listAgentSessionsApi({ studentId: studentParam, limit: 20 }, controller.signal),
-          listAgentPendingActionsApi({ status: "pending", limit: 20 }, controller.signal),
-        ]);
-        if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
-
-        setSessions(sessRes.sessions);
-        // Strictly filter pending actions for parent scope: require non-empty studentId === selectedChildId
-        const scopedActions =
-          role === "parent"
-            ? filterParentPendingActions(actRes.actions, selectedChildId)
-            : actRes.actions;
-        setPendingActions(scopedActions);
-
-        // If latest session has an active/awaiting run and no session is currently loaded, restore it
-        const targetSession =
-          (cached.activeSessionId
-            ? sessRes.sessions.find((s) => s.id === cached.activeSessionId)
-            : null) ?? sessRes.sessions[0];
-
-        if (targetSession && targetSession.lastRunId) {
-          const detail = await fetchAgentSessionDetailApi(targetSession.id, controller.signal);
-          if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
-          setActiveSessionId(detail.session.id);
-          setRuns(detail.runs);
-
-          const grouped: Record<string, AgentRunStepItem[]> = {};
-          const seqMap: Record<string, number> = {};
-          for (const step of detail.steps) {
-            if (!grouped[step.runId]) grouped[step.runId] = [];
-            grouped[step.runId].push(step);
-            seqMap[step.runId] = Math.max(seqMap[step.runId] ?? 0, step.seq);
-          }
-          setStepsByRunId(grouped);
-          setLastSeqByRunId(seqMap);
-          mergeActions(detail.pendingActions);
-
-          for (const run of detail.runs) {
-            if (isRunActiveStatus(run.status)) {
-              trackRun(run.id, seqMap[run.id] ?? run.lastSeq);
-            }
-          }
-        }
-      } catch (err) {
-        if (isAbortError(err) || controller.signal.aborted) return;
-        // Silent fallback on initial bootstrap (e.g., if offline)
-      }
-    };
-
-    void bootstrap();
-
-    return () => {
-      controller.abort();
-    };
+    // On-demand bootstrap: only fetch Agent sessions & pending actions when drawer is open
+    if (drawerOpenRef.current) {
+      void ensureBootstrapped(scopeKey);
+    }
   }, [
     authUser.id,
     role,
     selectedChildId,
     scopeKey,
     abortAllActiveConnections,
-    mergeActions,
-    trackRun,
+    ensureBootstrapped,
   ]);
+
+  // On-demand bootstrap when drawer opens + visibility-aware SSE pause & resume
+  useEffect(() => {
+    if (drawerOpen) {
+      void ensureBootstrapped(scopeKey);
+      if (!isDocumentHidden()) {
+        resumeActiveRunStreams();
+      }
+    } else {
+      pauseAllRunStreams();
+    }
+
+    if (typeof document === "undefined") return;
+    const handleVisibilityChange = () => {
+      if (isDocumentHidden() || !drawerOpenRef.current) {
+        pauseAllRunStreams();
+      } else {
+        resumeActiveRunStreams();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [drawerOpen, scopeKey, ensureBootstrapped, pauseAllRunStreams, resumeActiveRunStreams]);
 
   // Compute live merged AgentContextPayload
   const tabLabel = useMemo(() => {
@@ -742,6 +950,8 @@ export function GlobalAgentProvider({
       }),
     [role, activeTab, tabLabel, selectedChildId, contextLayers, detachedContextKeys, focusedEntityKey],
   );
+  const agentContextRef = useRef(agentContext);
+  agentContextRef.current = agentContext;
 
   const registerContextLayer = useCallback((sourceId: string, layer: AgentContextLayer) => {
     setContextLayers((prev) => {
@@ -782,7 +992,9 @@ export function GlobalAgentProvider({
       try {
         const detail = await fetchAgentSessionDetailApi(sessionId);
         if (scopeKeyRef.current !== capturedScope) return;
+        activeSessionIdRef.current = detail.session.id;
         setActiveSessionId(detail.session.id);
+        runsRef.current = detail.runs;
         setRuns(detail.runs);
 
         const grouped: Record<string, AgentRunStepItem[]> = {};
@@ -792,7 +1004,13 @@ export function GlobalAgentProvider({
           grouped[step.runId].push(step);
           seqMap[step.runId] = Math.max(seqMap[step.runId] ?? 0, step.seq);
         }
+        for (const run of detail.runs) {
+          if (typeof run.lastSeq === "number") {
+            seqMap[run.id] = Math.max(seqMap[run.id] ?? 0, run.lastSeq);
+          }
+        }
         setStepsByRunId(grouped);
+        lastSeqRef.current = seqMap;
         setLastSeqByRunId(seqMap);
         mergeActions(detail.pendingActions);
 
@@ -814,7 +1032,9 @@ export function GlobalAgentProvider({
   );
 
   const startNewSession = useCallback(() => {
+    activeSessionIdRef.current = null;
     setActiveSessionId(null);
+    runsRef.current = [];
     setRuns([]);
     setStreamingDraftByRunId({});
     setConnectionStateByRunId({});
@@ -832,7 +1052,7 @@ export function GlobalAgentProvider({
         await archiveAgentSessionApi(sessionId);
         if (scopeKeyRef.current !== capturedScope) return;
         setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-        if (activeSessionId === sessionId) {
+        if (activeSessionIdRef.current === sessionId) {
           startNewSession();
         }
       } catch (err) {
@@ -840,73 +1060,64 @@ export function GlobalAgentProvider({
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
       }
     },
-    [activeSessionId, startNewSession],
+    [startNewSession],
   );
 
   const sendMessage = useCallback(
     async (overrideText?: string) => {
-      const message = (overrideText ?? draftInput).trim();
-      if (!message || sending) return;
+      const message = (overrideText ?? draftInputRef.current).trim();
+      if (!message || sendingRef.current) return;
 
       const capturedScope = scopeKeyRef.current;
+      sendingRef.current = true;
       setSending(true);
       setError(null);
       if (overrideText === undefined) {
+        draftInputRef.current = "";
         setDraftInput("");
       }
 
       try {
-        const providerCfg = getActiveProviderRequestConfig(aiSettings);
+        const providerCfg = getActiveProviderRequestConfig(aiSettingsRef.current);
         const created = await createAgentRunApi({
-          sessionId: activeSessionId ?? undefined,
-          studentId: role === "parent" ? (selectedChildId ?? null) : null,
+          sessionId: activeSessionIdRef.current ?? undefined,
+          studentId: roleRef.current === "parent" ? (selectedChildIdRef.current ?? null) : null,
           message,
-          locale,
+          locale: localeRef.current,
           provider: providerCfg.provider,
           model: providerCfg.model,
           apiKey: providerCfg.apiKey,
           baseUrl: providerCfg.baseUrl,
           allowFallback: true,
-          agentContext,
+          agentContext: agentContextRef.current,
         });
 
         if (scopeKeyRef.current !== capturedScope) return;
 
+        activeSessionIdRef.current = created.session.id;
         setActiveSessionId(created.session.id);
         setSessions((prev) => {
           const filtered = prev.filter((s) => s.id !== created.session.id);
           return [created.session, ...filtered];
         });
         upsertRun(created.run);
-        setLastSeqByRunId((prev) => ({
-          ...prev,
-          [created.run.id]: Math.max(prev[created.run.id] ?? 0, created.lastSeq),
-        }));
+        updateLastSeq(created.run.id, created.lastSeq);
         trackRun(created.run.id, 0);
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return;
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.ai.errorMessage));
         if (overrideText === undefined) {
+          draftInputRef.current = message;
           setDraftInput(message);
         }
       } finally {
         if (scopeKeyRef.current === capturedScope) {
+          sendingRef.current = false;
           setSending(false);
         }
       }
     },
-    [
-      activeSessionId,
-      agentContext,
-      aiSettings,
-      draftInput,
-      locale,
-      role,
-      selectedChildId,
-      sending,
-      trackRun,
-      upsertRun,
-    ],
+    [trackRun, updateLastSeq, upsertRun],
   );
 
   const cancelRun = useCallback(
@@ -916,7 +1127,7 @@ export function GlobalAgentProvider({
       runAbortControllersRef.current.delete(runId);
       const timer = pollTimersRef.current.get(runId);
       if (timer !== undefined) {
-        window.clearTimeout(timer);
+        clearTimeout(timer);
         pollTimersRef.current.delete(runId);
       }
       setConnectionStateByRunId((prev) => ({ ...prev, [runId]: "idle" }));
@@ -941,7 +1152,7 @@ export function GlobalAgentProvider({
       const capturedScope = scopeKeyRef.current;
       setError(null);
       try {
-        const existingAction = pendingActions.find((a) => a.id === actionId);
+        const existingAction = pendingActionsRef.current.find((a) => a.id === actionId);
         const res = await confirmAgentActionApi(actionId, {
           editedParams,
           idempotencyKey: existingAction?.idempotencyKey,
@@ -959,7 +1170,7 @@ export function GlobalAgentProvider({
         return false;
       }
     },
-    [mergeActions, pendingActions, trackRun, upsertRun],
+    [mergeActions, trackRun, upsertRun],
   );
 
   const cancelAction = useCallback(
@@ -1017,7 +1228,7 @@ export function GlobalAgentProvider({
   const dispatchWorkspaceAction = useCallback(
     async (action: AgentWorkspaceAction): Promise<CardActionExecutionResult> => {
       const activeScope = scopeKeyRef.current;
-      const isEn = locale === "en";
+      const isEn = localeRef.current === "en";
 
       switch (action.type) {
         case "runPrompt": {
@@ -1044,14 +1255,14 @@ export function GlobalAgentProvider({
         }
         case "navigate": {
           if (
-            role === "parent" &&
+            roleRef.current === "parent" &&
             action.childStudentId &&
-            action.childStudentId !== selectedChildId
+            action.childStudentId !== selectedChildIdRef.current
           ) {
-            onSelectChild?.(action.childStudentId);
+            onSelectChildRef.current?.(action.childStudentId);
           }
           if (action.targetTab) {
-            onChangeTab(action.targetTab);
+            onChangeTabRef.current(action.targetTab);
           }
           workspaceActionBusRef.current?.dispatch(activeScope, action);
           const msg =
@@ -1064,7 +1275,7 @@ export function GlobalAgentProvider({
         }
         case "focusEntity": {
           if (action.targetTab) {
-            onChangeTab(action.targetTab);
+            onChangeTabRef.current(action.targetTab);
           }
           if (action.entity) {
             registerContextLayer("__transient__", { entities: [action.entity] });
@@ -1081,15 +1292,15 @@ export function GlobalAgentProvider({
         }
         case "prefillForm": {
           if (
-            role === "parent" &&
+            roleRef.current === "parent" &&
             action.childStudentId &&
-            action.childStudentId !== selectedChildId
+            action.childStudentId !== selectedChildIdRef.current
           ) {
-            onSelectChild?.(action.childStudentId);
+            onSelectChildRef.current?.(action.childStudentId);
           }
-          const targetTab = action.targetTab?.trim() || activeTab;
+          const targetTab = action.targetTab?.trim() || activeTabRef.current;
           if (action.targetTab) {
-            onChangeTab(action.targetTab);
+            onChangeTabRef.current(action.targetTab);
           }
           const draft: PendingWorkspaceDraft = {
             id: action.id?.trim() || `draft_${Date.now()}`,
@@ -1115,16 +1326,7 @@ export function GlobalAgentProvider({
           return { ok: false, message: tRef.current.common.actionFailed };
       }
     },
-    [
-      activeTab,
-      locale,
-      onChangeTab,
-      onSelectChild,
-      registerContextLayer,
-      role,
-      selectedChildId,
-      sendMessage,
-    ],
+    [registerContextLayer, sendMessage],
   );
 
   const executeCardAction = useCallback(
@@ -1140,7 +1342,7 @@ export function GlobalAgentProvider({
             typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
           if (sessionId && (tab === "ai-tutor" || card?.cardType === "socratic_tutor")) {
             setSharedTutorSessionId(sessionId);
-            if (role === "student") {
+            if (roleRef.current === "student") {
               setDrawerMode("socratic");
               return { ok: true, message: action.label };
             }
@@ -1209,6 +1411,7 @@ export function GlobalAgentProvider({
               (typeof payload.draft === "string" && payload.draft.trim()) ||
               "";
             if (promptDraft) {
+              draftInputRef.current = promptDraft;
               setDraftInput(promptDraft);
             }
             return res;
@@ -1217,6 +1420,7 @@ export function GlobalAgentProvider({
             (typeof payload.prompt === "string" && payload.prompt.trim()) ||
             (typeof payload.draft === "string" && payload.draft.trim()) ||
             action.label;
+          draftInputRef.current = draft;
           setDraftInput(draft);
           return { ok: true, message: action.label };
         }
@@ -1255,11 +1459,12 @@ export function GlobalAgentProvider({
         }
       }
     },
-    [cancelAction, confirmAction, dispatchWorkspaceAction, role, sendMessage],
+    [cancelAction, confirmAction, dispatchWorkspaceAction, sendMessage],
   );
 
   const openDrawer = useCallback(
     (options?: OpenAgentDrawerOptions) => {
+      drawerOpenRef.current = true;
       setDrawerOpen(true);
       if (options?.mode) {
         setDrawerMode(options.mode);
@@ -1271,7 +1476,7 @@ export function GlobalAgentProvider({
       }
       if (options?.socraticContext) {
         setSocraticLaunchContext(options.socraticContext);
-        if (role === "student") {
+        if (roleRef.current === "student") {
           setDrawerMode("socratic");
         }
       }
@@ -1288,19 +1493,25 @@ export function GlobalAgentProvider({
         if (options.autoSend) {
           void sendMessage(options.prompt);
         } else {
+          draftInputRef.current = options.prompt;
           setDraftInput(options.prompt);
         }
       }
     },
-    [registerContextLayer, role, selectSession, sendMessage],
+    [registerContextLayer, selectSession, sendMessage],
   );
 
   const closeDrawer = useCallback(() => {
+    drawerOpenRef.current = false;
     setDrawerOpen(false);
   }, []);
 
   const toggleDrawer = useCallback(() => {
-    setDrawerOpen((prev) => !prev);
+    setDrawerOpen((prev) => {
+      const next = !prev;
+      drawerOpenRef.current = next;
+      return next;
+    });
   }, []);
 
   const openFromNotification = useCallback(
@@ -1308,11 +1519,16 @@ export function GlobalAgentProvider({
       const target = resolveAgentNotificationTarget(item);
       if (!target.isAgentNotification) return;
 
-      if (role === "parent" && target.childStudentId && target.childStudentId !== selectedChildId) {
-        onSelectChild?.(target.childStudentId);
+      if (
+        roleRef.current === "parent" &&
+        target.childStudentId &&
+        target.childStudentId !== selectedChildIdRef.current
+      ) {
+        onSelectChildRef.current?.(target.childStudentId);
       }
 
       setDrawerMode("agent");
+      drawerOpenRef.current = true;
       setDrawerOpen(true);
       setRestoredNotice(item.title || tRef.current.agent.notificationRestoredBanner);
 
@@ -1341,51 +1557,37 @@ export function GlobalAgentProvider({
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
       }
     },
-    [mergeActions, mergeSteps, onSelectChild, role, selectSession, selectedChildId, upsertRun],
+    [mergeActions, mergeSteps, selectSession, upsertRun],
   );
 
   const expandToFocusMode = useCallback(() => {
+    drawerOpenRef.current = false;
     setDrawerOpen(false);
-    onChangeTab("ai-tutor");
-  }, [onChangeTab]);
+    onChangeTabRef.current("ai-tutor");
+  }, []);
+
+  const setDraftInputStable = useCallback((value: string) => {
+    draftInputRef.current = value;
+    setDraftInput(value);
+  }, []);
+
+  const clearRestoredNotice = useCallback(() => setRestoredNotice(null), []);
+  const clearError = useCallback(() => setError(null), []);
+  const clearWorkspaceActionNotice = useCallback(() => setWorkspaceActionNotice(null), []);
+  const consumeSocraticLaunchContext = useCallback(() => setSocraticLaunchContext(null), []);
+  const openAISettingsStable = useCallback(() => {
+    onOpenAISettingsRef.current?.();
+  }, []);
+  const hasOpenAISettings = Boolean(onOpenAISettings);
 
   const { runningCount, pendingActionCount } = useMemo(
     () => computeAgentBadges(runs, pendingActions),
     [runs, pendingActions],
   );
 
-  const value = useMemo<GlobalAgentContextValue>(
+  const actionsValue = useMemo<GlobalAgentActionsContextValue>(
     () => ({
-      scopeKey,
-      role,
-      activeTab,
-      drawerOpen,
-      drawerMode,
-      sessions,
-      activeSessionId,
-      runs,
-      stepsByRunId,
-      streamingDraftByRunId,
-      connectionStateByRunId,
-      pendingActions,
-      runningCount,
-      pendingActionCount,
-      sending,
-      loadingSession,
-      draftInput,
-      error,
-      restoredNotice,
-      focusedRunId,
-      focusedActionId,
-      agentContext,
-      allContextEntities,
-      detachedContextKeys,
-      focusedEntityKey,
-      sharedTutorSessionId,
-      socraticLaunchContext,
-      tutorSyncVersion,
-      aiSettings,
-      setDraftInput,
+      setDraftInput: setDraftInputStable,
       setDrawerMode,
       openDrawer,
       closeDrawer,
@@ -1396,13 +1598,13 @@ export function GlobalAgentProvider({
       selectSession,
       archiveSession,
       startNewSession,
-      openAISettings: onOpenAISettings,
+      openAISettings: hasOpenAISettings ? openAISettingsStable : undefined,
       confirmAction,
       cancelAction,
       executeCardAction,
       openFromNotification,
-      clearRestoredNotice: () => setRestoredNotice(null),
-      clearError: () => setError(null),
+      clearRestoredNotice,
+      clearError,
       registerContextLayer,
       unregisterContextLayer,
       detachContextKey,
@@ -1411,45 +1613,15 @@ export function GlobalAgentProvider({
       dispatchWorkspaceAction,
       registerWorkspaceActionHandler,
       unregisterWorkspaceActionHandler,
-      pendingWorkspaceDraft,
       consumeWorkspaceDraft,
-      workspaceActionNotice,
-      clearWorkspaceActionNotice: () => setWorkspaceActionNotice(null),
+      clearWorkspaceActionNotice,
       setSharedTutorSessionId,
       notifyTutorSessionsUpdated,
-      consumeSocraticLaunchContext: () => setSocraticLaunchContext(null),
+      consumeSocraticLaunchContext,
       expandToFocusMode,
     }),
     [
-      scopeKey,
-      role,
-      activeTab,
-      drawerOpen,
-      drawerMode,
-      sessions,
-      activeSessionId,
-      runs,
-      stepsByRunId,
-      streamingDraftByRunId,
-      connectionStateByRunId,
-      pendingActions,
-      runningCount,
-      pendingActionCount,
-      sending,
-      loadingSession,
-      draftInput,
-      error,
-      restoredNotice,
-      focusedRunId,
-      focusedActionId,
-      agentContext,
-      allContextEntities,
-      detachedContextKeys,
-      focusedEntityKey,
-      sharedTutorSessionId,
-      socraticLaunchContext,
-      tutorSyncVersion,
-      aiSettings,
+      setDraftInputStable,
       openDrawer,
       closeDrawer,
       toggleDrawer,
@@ -1459,11 +1631,14 @@ export function GlobalAgentProvider({
       selectSession,
       archiveSession,
       startNewSession,
-      onOpenAISettings,
+      hasOpenAISettings,
+      openAISettingsStable,
       confirmAction,
       cancelAction,
       executeCardAction,
       openFromNotification,
+      clearRestoredNotice,
+      clearError,
       registerContextLayer,
       unregisterContextLayer,
       detachContextKey,
@@ -1471,25 +1646,167 @@ export function GlobalAgentProvider({
       dispatchWorkspaceAction,
       registerWorkspaceActionHandler,
       unregisterWorkspaceActionHandler,
-      pendingWorkspaceDraft,
       consumeWorkspaceDraft,
-      workspaceActionNotice,
+      clearWorkspaceActionNotice,
       notifyTutorSessionsUpdated,
+      consumeSocraticLaunchContext,
       expandToFocusMode,
     ],
   );
 
-  return <GlobalAgentContext.Provider value={value}>{children}</GlobalAgentContext.Provider>;
+  const shellValue = useMemo<GlobalAgentShellContextValue>(
+    () => ({
+      scopeKey,
+      role,
+      activeTab,
+      drawerOpen,
+      drawerMode,
+      runningCount,
+      pendingActionCount,
+      sharedTutorSessionId,
+      socraticLaunchContext,
+      tutorSyncVersion,
+    }),
+    [
+      scopeKey,
+      role,
+      activeTab,
+      drawerOpen,
+      drawerMode,
+      runningCount,
+      pendingActionCount,
+      sharedTutorSessionId,
+      socraticLaunchContext,
+      tutorSyncVersion,
+    ],
+  );
+
+  const streamValue = useMemo<GlobalAgentStreamContextValue>(
+    () => ({
+      sessions,
+      activeSessionId,
+      runs,
+      stepsByRunId,
+      streamingDraftByRunId,
+      connectionStateByRunId,
+      pendingActions,
+      sending,
+      loadingSession,
+      error,
+      restoredNotice,
+      focusedRunId,
+      focusedActionId,
+      agentContext,
+      allContextEntities,
+      detachedContextKeys,
+      focusedEntityKey,
+      pendingWorkspaceDraft,
+      workspaceActionNotice,
+      aiSettings,
+    }),
+    [
+      sessions,
+      activeSessionId,
+      runs,
+      stepsByRunId,
+      streamingDraftByRunId,
+      connectionStateByRunId,
+      pendingActions,
+      sending,
+      loadingSession,
+      error,
+      restoredNotice,
+      focusedRunId,
+      focusedActionId,
+      agentContext,
+      allContextEntities,
+      detachedContextKeys,
+      focusedEntityKey,
+      pendingWorkspaceDraft,
+      workspaceActionNotice,
+      aiSettings,
+    ],
+  );
+
+  return (
+    <GlobalAgentActionsContext.Provider value={actionsValue}>
+      <GlobalAgentShellContext.Provider value={shellValue}>
+        <GlobalAgentStreamContext.Provider value={streamValue}>
+          <GlobalAgentDraftContext.Provider value={draftInput}>
+            {children}
+          </GlobalAgentDraftContext.Provider>
+        </GlobalAgentStreamContext.Provider>
+      </GlobalAgentShellContext.Provider>
+    </GlobalAgentActionsContext.Provider>
+  );
 }
 
-export function useGlobalAgent(): GlobalAgentContextValue {
-  const ctx = useContext(GlobalAgentContext);
+export function useGlobalAgentActions(): GlobalAgentActionsContextValue {
+  const ctx = useContext(GlobalAgentActionsContext);
   if (!ctx) {
-    throw new Error("useGlobalAgent must be used inside GlobalAgentProvider");
+    throw new Error("useGlobalAgentActions must be used inside GlobalAgentProvider");
   }
   return ctx;
 }
 
+export function useOptionalGlobalAgentActions(): GlobalAgentActionsContextValue | null {
+  return useContext(GlobalAgentActionsContext);
+}
+
+export function useGlobalAgentShell(): GlobalAgentShellContextValue {
+  const ctx = useContext(GlobalAgentShellContext);
+  if (!ctx) {
+    throw new Error("useGlobalAgentShell must be used inside GlobalAgentProvider");
+  }
+  return ctx;
+}
+
+export function useOptionalGlobalAgentShell(): GlobalAgentShellContextValue | null {
+  return useContext(GlobalAgentShellContext);
+}
+
+export function useGlobalAgentStream(): GlobalAgentStreamContextValue {
+  const ctx = useContext(GlobalAgentStreamContext);
+  if (!ctx) {
+    throw new Error("useGlobalAgentStream must be used inside GlobalAgentProvider");
+  }
+  return ctx;
+}
+
+export function useOptionalGlobalAgentStream(): GlobalAgentStreamContextValue | null {
+  return useContext(GlobalAgentStreamContext);
+}
+
+export function useGlobalAgentDraft(): string {
+  const ctx = useContext(GlobalAgentDraftContext);
+  if (ctx === null) {
+    throw new Error("useGlobalAgentDraft must be used inside GlobalAgentProvider");
+  }
+  return ctx;
+}
+
+export function useOptionalGlobalAgentDraft(): string | null {
+  return useContext(GlobalAgentDraftContext);
+}
+
+export function useGlobalAgent(): GlobalAgentContextValue {
+  const actions = useGlobalAgentActions();
+  const shell = useGlobalAgentShell();
+  const stream = useGlobalAgentStream();
+  const draftInput = useGlobalAgentDraft();
+  return useMemo(
+    () => ({ ...actions, ...shell, ...stream, draftInput }),
+    [actions, shell, stream, draftInput],
+  );
+}
+
 export function useOptionalGlobalAgent(): GlobalAgentContextValue | null {
-  return useContext(GlobalAgentContext);
+  const actions = useContext(GlobalAgentActionsContext);
+  const shell = useContext(GlobalAgentShellContext);
+  const stream = useContext(GlobalAgentStreamContext);
+  const draftInput = useContext(GlobalAgentDraftContext);
+  return useMemo(() => {
+    if (!actions || !shell || !stream || draftInput === null) return null;
+    return { ...actions, ...shell, ...stream, draftInput };
+  }, [actions, shell, stream, draftInput]);
 }

@@ -192,6 +192,14 @@ export class AgentWorkspaceActionBus {
     this.queue = this.queue.filter((item) => item.scopeKey !== scopeKey);
   }
 
+  rebindScope(nextScopeKey: string): void {
+    for (const [sourceId, reg] of this.handlers.entries()) {
+      if (reg.scopeKey !== nextScopeKey) {
+        this.handlers.set(sourceId, { ...reg, scopeKey: nextScopeKey });
+      }
+    }
+  }
+
   clearAll(): void {
     this.handlers.clear();
     this.queue = [];

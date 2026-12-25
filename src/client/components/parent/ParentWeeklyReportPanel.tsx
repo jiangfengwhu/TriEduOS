@@ -26,7 +26,7 @@ import type {
   ParentWeeklyReportMetrics,
   ParentWeeklyReportPreviousMetrics,
 } from "../../../shared/types";
-import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
@@ -309,7 +309,7 @@ export function ParentWeeklyReportPanel({
   onConsumeInitialPrompt,
 }: ParentWeeklyReportPanelProps) {
   const { locale, t } = useI18n();
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
   const defaults = useMemo(() => getThisWeekRange(), []);
   const isEn = locale === "en";
 

@@ -17,7 +17,7 @@ import type {
   ParentChildHubResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
-import { useOptionalGlobalAgent } from "../agent/GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../agent/useAgentContextBridge";
 import { ParentLinkChildCard } from "../components/parent/ParentLinkChildCard";
 import type { ParentMessagingDraft } from "../components/parent/ParentMessagingPanel";
@@ -48,7 +48,6 @@ const TextbookLibraryPanel = lazy(() =>
 );
 import { useI18n } from "../i18n/context";
 import {
-  fetchParentChildHub,
   unlinkParentChildApi,
   updateParentChildRelationshipApi,
 } from "../lib/api";
@@ -57,6 +56,7 @@ import { safeScrollIntoView } from "../lib/motion";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
 import { isAbortError } from "../lib/useAsyncResource";
+import { consumeOrFetchParentChildHub } from "../lib/workspace-prefetch";
 
 interface ParentWorkspaceProps {
   activeTab: string;
@@ -91,7 +91,7 @@ export function ParentWorkspace({
 }: ParentWorkspaceProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
   const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
   const [loadingHub, setLoadingHub] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
@@ -112,12 +112,17 @@ export function ParentWorkspace({
     selectedChildId || dashboard.childSummary?.studentId || linkedChildren[0]?.studentId;
 
   const loadChildHub = useCallback(
-    async (studentId: string, signal?: AbortSignal) => {
+    async (studentId: string, signal?: AbortSignal, forceRefresh = false) => {
       const seq = ++reqSeqRef.current;
       setLoadingHub(true);
       setHubError(null);
       try {
-        const data = await fetchParentChildHub(studentId, signal);
+        const data = await consumeOrFetchParentChildHub(
+          dashboard.currentUser.id,
+          studentId,
+          signal,
+          { forceRefresh },
+        );
         if (signal?.aborted || seq !== reqSeqRef.current) return;
         setHub(data);
       } catch (err) {
@@ -129,7 +134,7 @@ export function ParentWorkspace({
         }
       }
     },
-    [t],
+    [dashboard.currentUser.id, t],
   );
 
   useEffect(() => {
@@ -148,7 +153,7 @@ export function ParentWorkspace({
     setShowBindDrawer(false);
     onSelectChild(studentId);
     await onRefresh(studentId);
-    await loadChildHub(studentId);
+    await loadChildHub(studentId, undefined, true);
   }
 
   async function handleSaveRelationship(studentId: string) {

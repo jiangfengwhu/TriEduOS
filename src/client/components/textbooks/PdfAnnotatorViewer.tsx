@@ -25,7 +25,7 @@ import type {
   TextbookAnnotationItem,
   TextbookDocumentDetailResponse,
 } from "../../../shared/types";
-import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
@@ -148,7 +148,7 @@ export default function PdfAnnotatorViewer({
   onUpdated,
 }: PdfAnnotatorViewerProps) {
   const isEn = locale === "en";
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
 
   const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);

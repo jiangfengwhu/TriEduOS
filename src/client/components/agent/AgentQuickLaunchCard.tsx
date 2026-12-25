@@ -1,6 +1,6 @@
 import { ArrowUpRight, Sparkles } from "lucide-react";
 import type { AgentFocusedEntity, WorkspaceRole } from "../../../shared/types";
-import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
+import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 
 interface AgentQuickLaunchCardProps {
@@ -21,7 +21,7 @@ export function AgentQuickLaunchCard({
   testId = "agent-quick-launch-card",
 }: AgentQuickLaunchCardProps) {
   const { t } = useI18n();
-  const agent = useOptionalGlobalAgent();
+  const agent = useOptionalGlobalAgentActions();
 
   const isParent = role === "parent";
   const isStudent = role === "student";
