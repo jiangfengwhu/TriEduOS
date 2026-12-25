@@ -880,12 +880,12 @@ export function ParentTimetableNoticesPanel({
                 {t.parent.attendanceSummaryTitle}
               </h2>
             </div>
-            <span className="rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)]">
+            <span className="rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)] tabular-nums">
               {hub.attendanceSummary.rate}%
             </span>
           </div>
 
-          <div className="mb-4 grid grid-cols-4 gap-2 text-center text-xs">
+          <div className="mb-4 grid grid-cols-4 gap-2 text-center text-xs tabular-nums">
             <div className="rounded-xl bg-[var(--tone-success-bg)] p-2">
               <p className="text-[11px] text-[var(--tone-success-ink)]">{t.parent.attendanceCountsPresent}</p>
               <p className="font-bold text-[var(--tone-success-ink)]">{hub.attendanceSummary.present}</p>

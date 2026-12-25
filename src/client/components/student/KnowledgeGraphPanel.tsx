@@ -584,7 +584,7 @@ export default function KnowledgeGraphPanel({
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)]">
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-secondary)] tabular-nums">
             <span className="inline-flex items-center gap-1">
               <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
@@ -805,7 +805,7 @@ export default function KnowledgeGraphPanel({
                         key={pre.id}
                         type="button"
                         onClick={() => openNodeDrawer(pre.id)}
-                        className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] hover:opacity-85"
+                        className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums hover:opacity-85"
                       >
                         {isZh ? pre.nameZh : pre.nameEn} ({Math.round(pre.pKnow * 100)}%)
                       </button>

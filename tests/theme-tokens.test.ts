@@ -81,8 +81,71 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
       "--chart-grid",
       "--chart-label",
       "--parent-report-bg",
+      "--shadow-card",
+      "--shadow-elevated",
+      "--surface-highlight-top",
+      "--surface-hairline",
+      "--role-ambient-glow",
+      "--shimmer-base",
+      "--shimmer-highlight",
+      "--font-display",
+      "--text-display",
+      "--text-title",
+      "--text-body",
+      "--text-caption",
     ]) {
       expect(css).toContain(token);
+    }
+  });
+
+  it("maps translucent bg-white surface overlays for both eyecare and dark themes", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    for (const alpha of ["60", "70", "80", "85", "90", "95"]) {
+      expect(css).toContain(`[data-theme="eyecare"] .bg-white\\/${alpha}`);
+      expect(css).toContain(`[data-theme="dark"] .bg-white\\/${alpha}`);
+    }
+  });
+
+  it("keeps cross-role components free of hardcoded teacher/student brand colors", () => {
+    const crossRoleFiles = [
+      "src/client/components/ui/ConfirmDialog.tsx",
+      "src/client/components/agent/GlobalAgentFloatingTrigger.tsx",
+    ];
+    for (const relPath of crossRoleFiles) {
+      const source = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      expect(source).not.toMatch(/\b(?:bg|text|border|ring)-(?:indigo|emerald)-\d{2,3}\b/);
+    }
+  });
+
+  it("keeps AuthScreen free of hardcoded light slate/white utility classes", () => {
+    const source = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/AuthScreen.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\bbg-white(?:\/\d+)?\b/);
+    expect(source).not.toMatch(/\b(?:bg|text|border)-slate-\d{2,3}\b/);
+  });
+
+  it("calibrates all --role-primary tokens to meet WCAG 2.1 AA (>= 4.5:1) against white text", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const matches = [...css.matchAll(/--role-primary:\s*(#[0-9a-fA-F]{6})\s*;/g)];
+    expect(matches.length).toBeGreaterThanOrEqual(9);
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const contrastAgainstWhite = (hex: string) => {
+      const r = parseInt(hex.slice(1, 3), 16);
+      const g = parseInt(hex.slice(3, 5), 16);
+      const b = parseInt(hex.slice(5, 7), 16);
+      const lum = 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+      return (1.0 + 0.05) / (lum + 0.05);
+    };
+
+    for (const match of matches) {
+      const hex = match[1];
+      expect(contrastAgainstWhite(hex), `--role-primary ${hex} must be >= 4.5:1 against #ffffff`).toBeGreaterThanOrEqual(4.5);
     }
   });
 });
