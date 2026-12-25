@@ -176,4 +176,113 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
       expect(contrastAgainstWhite(hex), `--role-primary ${hex} must be >= 4.5:1 against #ffffff`).toBeGreaterThanOrEqual(4.5);
     }
   });
+
+  it("ensures student badges, sidebar active state, and unread badges meet WCAG AA (>= 4.5:1) in both light (#F8F7F4) and dark (#09090B) themes", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const popoverSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/NotificationCenterPopover.tsx"),
+      "utf8",
+    );
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = ([r, g, b]: [number, number, number]) =>
+      0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    const parseColor = (
+      raw: string,
+      backdrop: [number, number, number],
+    ): [number, number, number] => {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("#")) {
+        return [
+          parseInt(trimmed.slice(1, 3), 16),
+          parseInt(trimmed.slice(3, 5), 16),
+          parseInt(trimmed.slice(5, 7), 16),
+        ];
+      }
+      const rgbaMatch = trimmed.match(
+        /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)/,
+      );
+      if (!rgbaMatch) {
+        throw new Error(`Unsupported color token: ${raw}`);
+      }
+      const r = Number(rgbaMatch[1]);
+      const g = Number(rgbaMatch[2]);
+      const b = Number(rgbaMatch[3]);
+      const a = rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1;
+      return [
+        Math.round(r * a + backdrop[0] * (1 - a)),
+        Math.round(g * a + backdrop[1] * (1 - a)),
+        Math.round(b * a + backdrop[2] * (1 - a)),
+      ];
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]) => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const extractBlock = (selectorPattern: RegExp) => {
+      const match = css.match(selectorPattern);
+      expect(match, `Missing CSS block for ${selectorPattern}`).not.toBeNull();
+      return match![1];
+    };
+    const extractVar = (block: string, varName: string) => {
+      const match = block.match(new RegExp(`${varName}:\\s*([^;]+);`));
+      expect(match, `Missing ${varName}`).not.toBeNull();
+      return match![1].trim();
+    };
+
+    const lightRoot = extractBlock(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/);
+    const darkRoot = extractBlock(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/);
+    const studentLight = extractBlock(/\n\[data-role="student"\]\s*\{([\s\S]*?)\n\}/);
+    const studentDark = extractBlock(
+      /\[data-theme="dark"\]\[data-role="student"\][^{]*\{([\s\S]*?)\n\}/,
+    );
+
+    const lightCanvas = parseColor("#f8f7f4", [255, 255, 255]);
+    const lightCard = parseColor("#ffffff", [255, 255, 255]);
+    const darkCanvas = parseColor("#09090b", [0, 0, 0]);
+    const darkCard = parseColor("#111114", [0, 0, 0]);
+
+    // Student badge & sidebar active state (Light & Dark)
+    const studentSoftInkLight = parseColor(extractVar(studentLight, "--role-soft-ink"), lightCard);
+    const studentSoftBgLight = parseColor(extractVar(studentLight, "--role-soft"), lightCard);
+    expect(contrastRatio(studentSoftInkLight, studentSoftBgLight)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(studentSoftInkLight, lightCanvas)).toBeGreaterThanOrEqual(4.5);
+
+    const studentSoftInkDark = parseColor(extractVar(studentDark, "--role-soft-ink"), darkCard);
+    const studentSoftBgDarkOverCard = parseColor(extractVar(studentDark, "--role-soft"), darkCard);
+    const studentSoftBgDarkOverCanvas = parseColor(
+      extractVar(studentDark, "--role-soft"),
+      darkCanvas,
+    );
+    expect(contrastRatio(studentSoftInkDark, studentSoftBgDarkOverCard)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(studentSoftInkDark, studentSoftBgDarkOverCanvas)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+
+    // Sidebar nav unread badge (--tone-danger-ink on --tone-danger-bg)
+    const dangerInkLight = parseColor(extractVar(lightRoot, "--tone-danger-ink"), lightCard);
+    const dangerBgLight = parseColor(extractVar(lightRoot, "--tone-danger-bg"), lightCard);
+    expect(contrastRatio(dangerInkLight, dangerBgLight)).toBeGreaterThanOrEqual(4.5);
+
+    const dangerInkDark = parseColor(extractVar(darkRoot, "--tone-danger-ink"), darkCard);
+    const dangerBgDark = parseColor(extractVar(darkRoot, "--tone-danger-bg"), darkCard);
+    expect(contrastRatio(dangerInkDark, dangerBgDark)).toBeGreaterThanOrEqual(4.5);
+
+    // Notification bell unread badge (--badge-unread-ink on --badge-unread-bg)
+    const unreadInkLight = parseColor(extractVar(lightRoot, "--badge-unread-ink"), lightCard);
+    const unreadBgLight = parseColor(extractVar(lightRoot, "--badge-unread-bg"), lightCard);
+    expect(contrastRatio(unreadInkLight, unreadBgLight)).toBeGreaterThanOrEqual(4.5);
+
+    const unreadInkDark = parseColor(extractVar(darkRoot, "--badge-unread-ink"), darkCard);
+    const unreadBgDark = parseColor(extractVar(darkRoot, "--badge-unread-bg"), darkCard);
+    expect(contrastRatio(unreadInkDark, unreadBgDark)).toBeGreaterThanOrEqual(4.5);
+
+    expect(popoverSrc).toContain("bg-[var(--badge-unread-bg)]");
+    expect(popoverSrc).toContain("text-[var(--badge-unread-ink)]");
+    expect(popoverSrc).not.toContain("bg-rose-500");
+  });
 });

@@ -138,6 +138,8 @@
   --tone-danger-bg: #fbf0f1;
   --tone-danger-ink: #991b1b;
   --tone-danger-border: #ecc8cc;
+  --badge-unread-bg: #be123c;
+  --badge-unread-ink: #ffffff;
   --tone-neutral-bg: #f2f1ed;
   --tone-neutral-ink: #3f3f46;
   --tone-neutral-border: rgba(17, 24, 39, 0.08);
@@ -215,6 +217,8 @@
   --tone-danger-bg: rgba(244, 63, 94, 0.12);
   --tone-danger-ink: #fda4af;
   --tone-danger-border: rgba(251, 113, 133, 0.24);
+  --badge-unread-bg: #be123c;
+  --badge-unread-ink: #ffffff;
   --tone-neutral-bg: rgba(39, 39, 42, 0.72);
   --tone-neutral-ink: #d4d4d8;
   --tone-neutral-border: rgba(255, 255, 255, 0.1);
@@ -281,7 +285,8 @@
 }
 
 /* Role Semantic Palettes — Dark Mode Overrides (WCAG 2.1 AA >= 4.5:1 against #ffffff) */
-[data-theme="dark"][data-role="teacher"] {
+[data-theme="dark"][data-role="teacher"],
+[data-theme="dark"] [data-role="teacher"] {
   --role-primary: #165b96;
   --role-primary-hover: #0f4c81;
   --role-soft: rgba(22, 91, 150, 0.18);
@@ -293,7 +298,8 @@
   --teacher-hero-border: rgba(96, 165, 250, 0.2);
 }
 
-[data-theme="dark"][data-role="student"] {
+[data-theme="dark"][data-role="student"],
+[data-theme="dark"] [data-role="student"] {
   --role-primary: #047857;
   --role-primary-hover: #065f46;
   --role-soft: rgba(16, 185, 129, 0.14);
@@ -303,7 +309,8 @@
   --focus-ring: rgba(52, 211, 153, 0.28);
 }
 
-[data-theme="dark"][data-role="parent"] {
+[data-theme="dark"][data-role="parent"],
+[data-theme="dark"] [data-role="parent"] {
   --role-primary: #9e4f1b;
   --role-primary-hover: #864216;
   --role-soft: rgba(194, 114, 56, 0.16);

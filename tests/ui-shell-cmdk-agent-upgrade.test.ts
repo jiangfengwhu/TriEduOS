@@ -138,6 +138,25 @@ describe("Command Center (⌘K) & Global Shell Contract", () => {
     expect(appShellSrc).toContain('keyLower === "k"');
     expect(appShellSrc).toContain('keyLower === "j"');
   });
+
+  it("keeps desktop TriEduOS brand wordmark non-truncating and hides duplicate sign-out on 390px mobile topbar", () => {
+    const appShellSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/AppShell.tsx"),
+      "utf-8",
+    );
+    expect(appShellSrc).toContain('data-testid="topbar-brand-name"');
+    expect(appShellSrc).toMatch(
+      /data-testid="topbar-brand-name"\s+className="[^"]*shrink-0[^"]*whitespace-nowrap/,
+    );
+    expect(appShellSrc).not.toMatch(
+      /data-testid="topbar-brand-name"\s+className="[^"]*truncate/,
+    );
+    expect(appShellSrc).toContain('data-testid="mobile-drawer-signout-button"');
+    expect(appShellSrc).toContain('data-testid="topbar-signout-button"');
+    expect(appShellSrc).toMatch(
+      /data-testid="topbar-signout-button"[\s\S]*?className=\{`hidden\s+[^`]*sm:inline-flex/,
+    );
+  });
 });
 
 describe("@assistant-ui/react ExternalStoreRuntime Bridge & AI Elements", () => {
