@@ -1,0 +1,235 @@
+package agent
+
+import (
+	"context"
+	"fmt"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+func TestEventBus_RunNotifyAndCleanup(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_notify_test"
+
+	ch, unsub := rt.SubscribeRun(runID)
+
+	start := time.Now()
+	rt.notifyRun(runID)
+
+	select {
+	case <-ch:
+		if time.Since(start) > 100*time.Millisecond {
+			t.Fatalf("expected immediate notification, took %v", time.Since(start))
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for run notification")
+	}
+
+	unsub()
+	unsub() // idempotent
+
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	remaining := len(bus.runSubscribers[runID])
+	bus.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("expected 0 run subscribers after unsub, got %d", remaining)
+	}
+}
+
+func TestEventBus_DeltaMonotonicSeqAndBackpressureCoalescing_NoDrop(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_delta_backpressure"
+
+	// Use a small buffer to deterministically force backpressure and coalescing.
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	bus.deltaBufSize = 8
+	bus.deltaMaxBytes = 64 * 1024
+	bus.mu.Unlock()
+
+	goroutinesBefore := runtime.NumGoroutine()
+	ch, unsub := rt.SubscribeRunDeltaStream(runID)
+
+	// Publish 120 chunks BEFORE consumer reads anything (15x buffer capacity).
+	var expected strings.Builder
+	const totalChunks = 120
+	for i := 1; i <= totalChunks; i++ {
+		chunk := fmt.Sprintf("[%03d]", i)
+		expected.WriteString(chunk)
+		rt.publishRunDelta(runID, RunDeltaEvent{
+			RunID:    runID,
+			Delta:    chunk,
+			Provider: "mock",
+			Model:    "mock-v1",
+		})
+	}
+
+	// Now drain all delivered events until concatenated text matches expected.
+	var received strings.Builder
+	var lastSeq uint64
+	coalescedCount := 0
+	deadline := time.After(2 * time.Second)
+
+	for received.Len() < expected.Len() {
+		select {
+		case ev := <-ch:
+			if ev.Seq <= lastSeq {
+				t.Fatalf("expected strictly monotonic seq, got %d after %d", ev.Seq, lastSeq)
+			}
+			lastSeq = ev.Seq
+			received.WriteString(ev.Delta)
+			coalescedCount += ev.Coalesced
+		case <-deadline:
+			t.Fatalf("timed out waiting for coalesced deltas; got %d/%d bytes", received.Len(), expected.Len())
+		}
+	}
+
+	if received.String() != expected.String() {
+		t.Fatalf("delta content mismatch under backpressure:\ngot len=%d\nwant len=%d", received.Len(), expected.Len())
+	}
+	if lastSeq != totalChunks {
+		t.Fatalf("expected final monotonic seq=%d, got %d", totalChunks, lastSeq)
+	}
+	if coalescedCount == 0 {
+		t.Fatalf("expected backpressure coalescing to occur, got coalescedCount=0")
+	}
+
+	unsub()
+	unsub() // idempotent
+
+	// Verify pump goroutine exited cleanly with no leak.
+	time.Sleep(20 * time.Millisecond)
+	if goroutinesAfter := runtime.NumGoroutine(); goroutinesAfter > goroutinesBefore+2 {
+		t.Fatalf("potential goroutine leak: before=%d after=%d", goroutinesBefore, goroutinesAfter)
+	}
+}
+
+func TestEventBus_DeltaExtremeBackpressureTriggersSync(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_delta_sync_fallback"
+
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	bus.deltaBufSize = 2
+	bus.deltaMaxBytes = 16 // tiny cap to trigger extreme backpressure sync fallback
+	bus.mu.Unlock()
+
+	notifyCh, unsubNotify := rt.SubscribeRun(runID)
+	defer unsubNotify()
+
+	deltaCh, unsubDelta := rt.SubscribeRunDeltaStream(runID)
+	defer unsubDelta()
+
+	// Publish far more bytes than deltaBufSize + deltaMaxBytes without reading.
+	for i := 0; i < 20; i++ {
+		rt.publishRunDelta(runID, RunDeltaEvent{
+			RunID:    runID,
+			Delta:    "0123456789",
+			Provider: "mock",
+			Model:    "mock-v1",
+		})
+	}
+
+	// Expect notifyRun to have been signaled for sync reconciliation.
+	select {
+	case <-notifyCh:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected notifyRun signal on extreme delta backpressure")
+	}
+
+	// Expect at least one received delta event to carry RequiresSync=true.
+	sawSync := false
+	deadline := time.After(500 * time.Millisecond)
+	for !sawSync {
+		select {
+		case ev := <-deltaCh:
+			if ev.RequiresSync {
+				sawSync = true
+			}
+		case <-deadline:
+			t.Fatal("expected RequiresSync=true under extreme backpressure")
+		}
+	}
+}
+
+func TestRuntimeService_BoundedConcurrencyAndGracefulShutdown(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	rt.SetMaxConcurrentRuns(2)
+
+	// Occupy both semaphore slots manually to verify ScheduleRun respects the bound and Shutdown unblocks waiters.
+	sem := rt.getRunSem()
+	sem <- struct{}{}
+	sem <- struct{}{}
+
+	user := &auth.AuthUser{ID: "u1", Role: "teacher", SchoolID: "s1"}
+	var scheduled atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rt.ScheduleRun(fmt.Sprintf("run_bounded_%d", idx), user, RunExecutionOptions{
+				APIKey: "sk-secret-test",
+			})
+			scheduled.Add(1)
+		}(i)
+	}
+	wg.Wait()
+	if scheduled.Load() != 4 {
+		t.Fatalf("expected 4 ScheduleRun calls to enqueue without blocking caller, got %d", scheduled.Load())
+	}
+
+	// Shutdown cancels baseCtx so queued workers waiting on sem exit cleanly without hanging.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := rt.Shutdown(ctx); err != nil {
+		t.Fatalf("expected graceful Shutdown to unblock queued workers, got err: %v", err)
+	}
+	<-sem
+	<-sem
+}
+
+func TestRuntimeService_CleanupEphemeralOptsAndPanicPath(t *testing.T) {
+	rt := NewRuntimeService(nil, nil, nil)
+	const runID = "agrun_cleanup_test"
+
+	rt.mu.Lock()
+	rt.ephemeralOpts[runID] = RunExecutionOptions{APIKey: "sk-sensitive-byok-key"}
+	rt.mu.Unlock()
+	rt.markRunCancelledInMemory(runID)
+	rt.publishRunDelta(runID, RunDeltaEvent{RunID: runID, Delta: "hi"})
+
+	if !rt.isRunCancelledInMemory(runID) {
+		t.Fatal("expected runID to be marked cancelled in memory")
+	}
+
+	// failRunAfterPanic should clean up ephemeralOpts even when repo is nil.
+	rt.failRunAfterPanic(runID, &auth.AuthUser{ID: "u1", Role: "teacher", SchoolID: "s1"}, "boom")
+
+	rt.mu.Lock()
+	_, hasOpts := rt.ephemeralOpts[runID]
+	_, hasCancelled := rt.cancelledRuns[runID]
+	rt.mu.Unlock()
+
+	if hasOpts {
+		t.Fatal("expected ephemeralOpts to be cleaned up after failRunAfterPanic")
+	}
+	if hasCancelled {
+		t.Fatal("expected cancelledRuns to be cleaned up")
+	}
+
+	bus := rt.getEventBus()
+	bus.mu.Lock()
+	_, hasSeq := bus.deltaSeqs[runID]
+	bus.mu.Unlock()
+	if hasSeq {
+		t.Fatal("expected deltaSeqs to be cleaned up")
+	}
+}
