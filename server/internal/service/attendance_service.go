@@ -231,16 +231,43 @@ func (s *AttendanceService) BulkUpsertAttendance(
 		return nil, err
 	}
 
+	// Deduplicate entries by StudentUserID keeping the last entry (matching BulkUpsertAttendance last-write-wins semantics).
+	effectiveEntries := make([]BulkAttendanceEntry, 0, len(entries))
+	entryIdxByStudent := make(map[string]int, len(entries))
+	for _, entry := range entries {
+		if idx, exists := entryIdxByStudent[entry.StudentUserID]; exists {
+			effectiveEntries[idx] = entry
+		} else {
+			entryIdxByStudent[entry.StudentUserID] = len(effectiveEntries)
+			effectiveEntries = append(effectiveEntries, entry)
+		}
+	}
+
+	anomalyEntries := make([]BulkAttendanceEntry, 0)
+	anomalyStudentIDs := make([]string, 0)
+	for _, entry := range effectiveEntries {
+		if entry.Status == "absent" || entry.Status == "late" {
+			anomalyEntries = append(anomalyEntries, entry)
+			anomalyStudentIDs = append(anomalyStudentIDs, entry.StudentUserID)
+		}
+	}
+
+	var parentsByStudent map[string][]string
+	if len(anomalyStudentIDs) > 0 {
+		parentsByStudent, _ = s.attRepo.ListLinkedParentIDsByStudents(ctx, anomalyStudentIDs)
+	}
+
 	notifiedParentsCount := 0
 	now := s.now()
-	if notifyGuardiansOnAnomaly {
+	if notifyGuardiansOnAnomaly && len(anomalyEntries) > 0 {
 		className, _ := s.attRepo.GetClassName(ctx, classID)
-		for _, entry := range entries {
-			if entry.Status != "absent" && entry.Status != "late" {
+		msgs := make([]repository.HomeSchoolMessageInsert, 0, len(anomalyEntries))
+		for _, entry := range anomalyEntries {
+			student := enrolledByID[entry.StudentUserID]
+			parentIDs := parentsByStudent[entry.StudentUserID]
+			if len(parentIDs) == 0 {
 				continue
 			}
-			student := enrolledByID[entry.StudentUserID]
-			parentIDs, _ := s.attRepo.ListLinkedParentIDs(ctx, entry.StudentUserID)
 			statusLabelZh, statusLabelEn := "迟到", "Late"
 			if entry.Status == "absent" {
 				statusLabelZh, statusLabelEn = "缺勤", "Absent"
@@ -249,77 +276,81 @@ func (s *AttendanceService) BulkUpsertAttendance(
 			if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
 				noteSuffix = fmt.Sprintf("（备注：%s）", trimmed)
 			}
+			subject := fmt.Sprintf("考勤提醒 / Attendance Alert (%s)", recordDate)
+			body := fmt.Sprintf("%s 于 %s 在 %s 考勤记录为「%s / %s」%s。如有特殊情况请及时联系班主任。",
+				student.DisplayName, recordDate, className, statusLabelZh, statusLabelEn, noteSuffix)
 			for _, pid := range parentIDs {
-				if err := s.attRepo.InsertHomeSchoolMessage(
-					ctx,
-					user.SchoolID,
-					classID,
-					user.ID,
-					pid,
-					entry.StudentUserID,
-					fmt.Sprintf("考勤提醒 / Attendance Alert (%s)", recordDate),
-					fmt.Sprintf("%s 于 %s 在 %s 考勤记录为「%s / %s」%s。如有特殊情况请及时联系班主任。",
-						student.DisplayName, recordDate, className, statusLabelZh, statusLabelEn, noteSuffix),
-					now,
-				); err == nil {
-					notifiedParentsCount++
-				}
+				msgs = append(msgs, repository.HomeSchoolMessageInsert{
+					ID:              auth.NewID("msg", 12),
+					SchoolID:        user.SchoolID,
+					ClassID:         classID,
+					SenderUserID:    user.ID,
+					RecipientUserID: pid,
+					StudentUserID:   entry.StudentUserID,
+					Subject:         subject,
+					Body:            body,
+					CreatedAt:       now,
+				})
+			}
+		}
+		if len(msgs) > 0 {
+			if inserted, err := s.attRepo.BulkInsertHomeSchoolMessages(ctx, msgs); err == nil {
+				notifiedParentsCount = inserted
 			}
 		}
 	}
 
 	// Non-blocking notification dispatch for absent / late students and their linked parents
-	var notifs []repository.NotificationInput
-	for _, entry := range entries {
-		if entry.Status != "absent" && entry.Status != "late" {
-			continue
-		}
-		stu := enrolledByID[entry.StudentUserID]
-		label := "迟到"
-		stuSev, parentSev := "info", "warning"
-		if entry.Status == "absent" {
-			label = "缺勤"
-			stuSev, parentSev = "warning", "urgent"
-		}
-		bodyText := strings.TrimSpace(entry.NoteZh)
-		if bodyText == "" {
-			bodyText = fmt.Sprintf("%s 考勤记录为%s。", recordDate, label)
-		}
-		cid := classID
-		notifs = append(notifs, repository.NotificationInput{
-			SchoolID:       user.SchoolID,
-			UserID:         entry.StudentUserID,
-			Role:           "student",
-			Category:       "attendance",
-			Severity:       stuSev,
-			Title:          fmt.Sprintf("考勤异常提醒（%s）：%s", recordDate, label),
-			Body:           bodyText,
-			TargetView:     "overview",
-			TargetEntityID: &cid,
-		})
-
-		parentIDs, _ := s.attRepo.ListLinkedParentIDs(ctx, entry.StudentUserID)
-		notePart := ""
-		if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
-			notePart = "：" + trimmed
-		}
-		sid := entry.StudentUserID
-		for _, pid := range parentIDs {
+	if len(anomalyEntries) > 0 {
+		notifs := make([]repository.NotificationInput, 0, len(anomalyEntries)*2)
+		for _, entry := range anomalyEntries {
+			stu := enrolledByID[entry.StudentUserID]
+			label := "迟到"
+			stuSev, parentSev := "info", "warning"
+			if entry.Status == "absent" {
+				label = "缺勤"
+				stuSev, parentSev = "warning", "urgent"
+			}
+			bodyText := strings.TrimSpace(entry.NoteZh)
+			if bodyText == "" {
+				bodyText = fmt.Sprintf("%s 考勤记录为%s。", recordDate, label)
+			}
+			cid := classID
 			notifs = append(notifs, repository.NotificationInput{
 				SchoolID:       user.SchoolID,
-				UserID:         pid,
-				Role:           "parent",
+				UserID:         entry.StudentUserID,
+				Role:           "student",
 				Category:       "attendance",
-				Severity:       parentSev,
-				Title:          fmt.Sprintf("孩子考勤异常：%s（%s）", stu.DisplayName, label),
-				Body:           fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, label, notePart),
-				TargetView:     "attendance",
+				Severity:       stuSev,
+				Title:          fmt.Sprintf("考勤异常提醒（%s）：%s", recordDate, label),
+				Body:           bodyText,
+				TargetView:     "overview",
 				TargetEntityID: &cid,
-				ChildStudentID: &sid,
 			})
+
+			parentIDs := parentsByStudent[entry.StudentUserID]
+			notePart := ""
+			if trimmed := strings.TrimSpace(entry.NoteZh); trimmed != "" {
+				notePart = "：" + trimmed
+			}
+			sid := entry.StudentUserID
+			for _, pid := range parentIDs {
+				notifs = append(notifs, repository.NotificationInput{
+					SchoolID:       user.SchoolID,
+					UserID:         pid,
+					Role:           "parent",
+					Category:       "attendance",
+					Severity:       parentSev,
+					Title:          fmt.Sprintf("孩子考勤异常：%s（%s）", stu.DisplayName, label),
+					Body:           fmt.Sprintf("%s 考勤标记为「%s」%s。", recordDate, label, notePart),
+					TargetView:     "attendance",
+					TargetEntityID: &cid,
+					ChildStudentID: &sid,
+				})
+			}
 		}
+		repository.DispatchNotifications(ctx, s.attRepo.Pool(), notifs)
 	}
-	repository.DispatchNotifications(ctx, s.attRepo.Pool(), notifs)
 
 	res, err := s.GetClassAttendance(ctx, user, classID, AttendanceQueryOptions{Date: recordDate})
 	if err != nil {

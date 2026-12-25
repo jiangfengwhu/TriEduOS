@@ -16,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 type AssignmentService struct {
@@ -2922,123 +2923,155 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		}
 	}
 
-	// 1. School metadata
+	// Phase 1: Concurrently fetch school metadata, current user profile, and role-scoped classes/children
 	school := WorkspaceSchool{
 		ID:     user.SchoolID,
 		Name:   "星辰实验学校（小初高十二年一贯制）",
 		NameEn: "Starlight Experimental K12 School",
 		Code:   "STARLIGHT-K12",
 	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
-		user.SchoolID,
-	).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code); err != nil {
-		_ = pool.QueryRow(
-			ctx,
-			`SELECT id, name, name_en, code FROM schools LIMIT 1`,
-		).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code)
-	}
-
-	// 2. Current user profile + primary class
 	currentUser := WorkspaceCurrentUser{
 		ID:            user.ID,
 		DisplayName:   user.DisplayName,
 		DisplayNameEn: user.DisplayNameEn,
 		Role:          user.Role,
 	}
-	var userClassName, userClassNameEn *string
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
-		 FROM users u
-		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
-		 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
-		 WHERE u.id = $1
-		 LIMIT 1`,
-		user.ID,
-	).Scan(
-		&currentUser.ID, &currentUser.DisplayName, &currentUser.DisplayNameEn, &currentUser.Role,
-		&userClassName, &userClassNameEn,
-	); err == nil {
-		if userClassName != nil {
-			currentUser.ClassName = *userClassName
-		}
-		if userClassNameEn != nil {
-			currentUser.ClassNameEn = *userClassNameEn
-		}
-	}
-
-	// 3. Role-scoped classes, parentLinkCodes, linkedChildren & activeChild
 	classes := make([]repository.SchoolClassSummary, 0)
 	var parentLinkCodesPtr *[]repository.ParentLinkCodeInfo
 	var linkedChildrenPtr *[]repository.LinkedChildSummary
 	var activeChild *repository.LinkedChildSummary
 
+	phase1, phase1Ctx := errgroup.WithContext(ctx)
+	phase1.SetLimit(4)
+
+	// 1. School metadata
+	phase1.Go(func() error {
+		sVal := school
+		if err := pool.QueryRow(
+			phase1Ctx,
+			`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
+			user.SchoolID,
+		).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code); err != nil {
+			_ = pool.QueryRow(
+				phase1Ctx,
+				`SELECT id, name, name_en, code FROM schools LIMIT 1`,
+			).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code)
+		}
+		school = sVal
+		return nil
+	})
+
+	// 2. Current user profile + primary class
+	phase1.Go(func() error {
+		cu := currentUser
+		var userClassName, userClassNameEn *string
+		if err := pool.QueryRow(
+			phase1Ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
+			 FROM users u
+			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+			 WHERE u.id = $1
+			 LIMIT 1`,
+			user.ID,
+		).Scan(
+			&cu.ID, &cu.DisplayName, &cu.DisplayNameEn, &cu.Role,
+			&userClassName, &userClassNameEn,
+		); err == nil {
+			if userClassName != nil {
+				cu.ClassName = *userClassName
+			}
+			if userClassNameEn != nil {
+				cu.ClassNameEn = *userClassNameEn
+			}
+		}
+		currentUser = cu
+		return nil
+	})
+
+	// 3. Role-scoped classes, parentLinkCodes, linkedChildren & activeChild
 	switch role {
 	case "student":
-		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
-			classes = cls
-		}
-		codes, err := authRepo.ListActiveParentLinkCodes(ctx, user.ID, time.Now().UTC())
-		if err != nil || codes == nil {
-			codes = make([]repository.ParentLinkCodeInfo, 0)
-		}
-		parentLinkCodesPtr = &codes
-
-	case "parent":
-		children, err := authRepo.ListLinkedChildren(ctx, user.ID)
-		if err != nil || children == nil {
-			children = make([]repository.LinkedChildSummary, 0)
-		}
-		linkedChildrenPtr = &children
-
-		if selectedStudentID != "" {
-			for i := range children {
-				if children[i].StudentID == selectedStudentID {
-					activeChild = &children[i]
-					break
-				}
-			}
-		} else if len(children) > 0 {
-			activeChild = &children[0]
-		}
-
-		if activeChild != nil {
-			cRows, err := pool.Query(
-				ctx,
-				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
-				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
-				        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
-				 FROM class_enrollments ce
-				 JOIN grades_classes gc ON gc.id = ce.class_id
-				 WHERE ce.student_user_id = $1
-				 ORDER BY gc.grade_level ASC`,
-				activeChild.StudentID,
-			)
-			if err == nil {
-				for cRows.Next() {
-					var c repository.SchoolClassSummary
-					if cRows.Scan(
-						&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
-						&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
-					) == nil {
-						classes = append(classes, c)
-					}
-				}
-				cRows.Close()
-			}
-		} else if isUnrestricted {
-			if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
+		phase1.Go(func() error {
+			if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
 				classes = cls
 			}
-		}
+			return nil
+		})
+		phase1.Go(func() error {
+			codes, err := authRepo.ListActiveParentLinkCodes(phase1Ctx, user.ID, time.Now().UTC())
+			if err != nil || codes == nil {
+				codes = make([]repository.ParentLinkCodeInfo, 0)
+			}
+			parentLinkCodesPtr = &codes
+			return nil
+		})
+
+	case "parent":
+		phase1.Go(func() error {
+			children, err := authRepo.ListLinkedChildren(phase1Ctx, user.ID)
+			if err != nil || children == nil {
+				children = make([]repository.LinkedChildSummary, 0)
+			}
+			linkedChildrenPtr = &children
+
+			var picked *repository.LinkedChildSummary
+			if selectedStudentID != "" {
+				for i := range children {
+					if children[i].StudentID == selectedStudentID {
+						picked = &children[i]
+						break
+					}
+				}
+			} else if len(children) > 0 {
+				picked = &children[0]
+			}
+			activeChild = picked
+
+			if picked != nil {
+				cRows, err := pool.Query(
+					phase1Ctx,
+					`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
+					        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
+					        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
+					 FROM class_enrollments ce
+					 JOIN grades_classes gc ON gc.id = ce.class_id
+					 WHERE ce.student_user_id = $1
+					 ORDER BY gc.grade_level ASC`,
+					picked.StudentID,
+				)
+				if err == nil {
+					localClasses := make([]repository.SchoolClassSummary, 0)
+					for cRows.Next() {
+						var c repository.SchoolClassSummary
+						if cRows.Scan(
+							&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
+							&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
+						) == nil {
+							localClasses = append(localClasses, c)
+						}
+					}
+					cRows.Close()
+					classes = localClasses
+				}
+			} else if isUnrestricted {
+				if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
+					classes = cls
+				}
+			}
+			return nil
+		})
 
 	default: // teacher or admin
-		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
-			classes = cls
-		}
+		phase1.Go(func() error {
+			if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
+				classes = cls
+			}
+			return nil
+		})
 	}
+
+	_ = phase1.Wait()
 
 	if currentUser.ClassName == "" && len(classes) > 0 {
 		currentUser.ClassName = classes[0].ClassName
@@ -3067,9 +3100,19 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		}
 	}
 
-	// 4. Courses
+	// Phase 2: Concurrently fan out courses, assignments, attendance, announcements, messages, and school-scoped materials
 	courses := make([]WorkspaceCourseItem, 0)
-	{
+	assignments := make([]WorkspaceAssignmentItem, 0)
+	attendance := make([]repository.AttendanceItem, 0)
+	announcements := make([]WorkspaceAnnouncementItem, 0)
+	messages := make([]WorkspaceMessageItem, 0)
+	materials := make([]storage.ObjectSummary, 0)
+
+	phase2, phase2Ctx := errgroup.WithContext(ctx)
+	phase2.SetLimit(5)
+
+	// 4. Courses (bounded with LIMIT 100)
+	phase2.Go(func() error {
 		var (
 			cRows pgx.Rows
 			cErr  error
@@ -3082,29 +3125,30 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		`
 		switch {
 		case isUnrestricted:
-			cRows, cErr = pool.Query(ctx, baseCourseSQL+` WHERE sc.school_id = $1 ORDER BY sc.id ASC`, school.ID)
+			cRows, cErr = pool.Query(phase2Ctx, baseCourseSQL+` WHERE sc.school_id = $1 ORDER BY sc.id ASC LIMIT 100`, school.ID)
 		case role == "teacher":
 			if hasScopedClasses {
 				cRows, cErr = pool.Query(
-					ctx,
-					baseCourseSQL+` WHERE sc.school_id = $1 AND (sc.teacher_user_id = $2 OR sc.class_id = ANY($3)) ORDER BY sc.id ASC`,
+					phase2Ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND (sc.teacher_user_id = $2 OR sc.class_id = ANY($3)) ORDER BY sc.id ASC LIMIT 100`,
 					school.ID, user.ID, scopedClassIDs,
 				)
 			} else {
 				cRows, cErr = pool.Query(
-					ctx,
-					baseCourseSQL+` WHERE sc.school_id = $1 AND sc.teacher_user_id = $2 ORDER BY sc.id ASC`,
+					phase2Ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND sc.teacher_user_id = $2 ORDER BY sc.id ASC LIMIT 100`,
 					school.ID, user.ID,
 				)
 			}
 		case hasScopedClasses:
 			cRows, cErr = pool.Query(
-				ctx,
-				baseCourseSQL+` WHERE sc.school_id = $1 AND sc.class_id = ANY($2) ORDER BY sc.id ASC`,
+				phase2Ctx,
+				baseCourseSQL+` WHERE sc.school_id = $1 AND sc.class_id = ANY($2) ORDER BY sc.id ASC LIMIT 100`,
 				school.ID, scopedClassIDs,
 			)
 		}
 		if cErr == nil && cRows != nil {
+			localCourses := make([]WorkspaceCourseItem, 0)
 			for cRows.Next() {
 				var (
 					item         WorkspaceCourseItem
@@ -3122,16 +3166,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 						}
 					}
 					item.Schedule = sched
-					courses = append(courses, item)
+					localCourses = append(localCourses, item)
 				}
 			}
 			cRows.Close()
+			courses = localCourses
 		}
-	}
+		return nil
+	})
 
 	// 5. Assignments (CTE bounded pre-aggregation matching historical TypeScript semantics)
-	assignments := make([]WorkspaceAssignmentItem, 0)
-	{
+	phase2.Go(func() error {
 		buildAsgSQL := func(whereClause string, subParamIdx int) string {
 			return fmt.Sprintf(`
 				WITH scoped_assignments AS (
@@ -3178,29 +3223,30 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		)
 		switch {
 		case isUnrestricted:
-			aRows, aErr = pool.Query(ctx, buildAsgSQL("sc.school_id = $1", 2), school.ID, targetStudentID)
+			aRows, aErr = pool.Query(phase2Ctx, buildAsgSQL("sc.school_id = $1", 2), school.ID, targetStudentID)
 		case role == "teacher":
 			if hasScopedClasses {
 				aRows, aErr = pool.Query(
-					ctx,
+					phase2Ctx,
 					buildAsgSQL("sc.school_id = $1 AND (a.teacher_user_id = $2 OR a.class_id = ANY($3))", 4),
 					school.ID, user.ID, scopedClassIDs, targetStudentID,
 				)
 			} else {
 				aRows, aErr = pool.Query(
-					ctx,
+					phase2Ctx,
 					buildAsgSQL("sc.school_id = $1 AND a.teacher_user_id = $2", 3),
 					school.ID, user.ID, targetStudentID,
 				)
 			}
 		case hasScopedClasses:
 			aRows, aErr = pool.Query(
-				ctx,
+				phase2Ctx,
 				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2)", 3),
 				scopedClassIDs, now, targetStudentID,
 			)
 		}
 		if aErr == nil && aRows != nil {
+			localAssignments := make([]WorkspaceAssignmentItem, 0)
 			for aRows.Next() {
 				var (
 					item          WorkspaceAssignmentItem
@@ -3228,16 +3274,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					} else {
 						item.TotalStudents = item.SubmittedCount
 					}
-					assignments = append(assignments, item)
+					localAssignments = append(localAssignments, item)
 				}
 			}
 			aRows.Close()
+			assignments = localAssignments
 		}
-	}
+		return nil
+	})
 
 	// 6. Attendance (limit 30)
-	attendance := make([]repository.AttendanceItem, 0)
-	{
+	phase2.Go(func() error {
 		var (
 			attRows pgx.Rows
 			attErr  error
@@ -3250,31 +3297,33 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		`
 		switch {
 		case isUnrestricted:
-			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE u.school_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, school.ID)
+			attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE u.school_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, school.ID)
 		case role == "teacher":
 			if hasScopedClasses {
-				attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
+				attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
 			}
 		case targetStudentID != "":
-			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
+			attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
 		}
 		if attErr == nil && attRows != nil {
+			localAtt := make([]repository.AttendanceItem, 0)
 			for attRows.Next() {
 				var item repository.AttendanceItem
 				if attRows.Scan(
 					&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate, &item.Status,
 					&item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
 				) == nil {
-					attendance = append(attendance, item)
+					localAtt = append(localAtt, item)
 				}
 			}
 			attRows.Close()
+			attendance = localAtt
 		}
-	}
+		return nil
+	})
 
 	// 7. Announcements (limit 30)
-	announcements := make([]WorkspaceAnnouncementItem, 0)
-	{
+	phase2.Go(func() error {
 		conds := []string{"an.school_id = $1"}
 		args := []any{school.ID}
 		argIdx := 2
@@ -3302,7 +3351,8 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			WHERE %s
 			ORDER BY an.is_pinned DESC, an.published_at DESC
 			LIMIT 30`, strings.Join(conds, " AND "))
-		if annRows, err := pool.Query(ctx, annQuery, args...); err == nil {
+		if annRows, err := pool.Query(phase2Ctx, annQuery, args...); err == nil {
+			localAnns := make([]WorkspaceAnnouncementItem, 0)
 			for annRows.Next() {
 				var (
 					item           WorkspaceAnnouncementItem
@@ -3321,16 +3371,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					item.PublishedAt = repository.FormatISO(publishedAt)
 					item.UpdatedAt = repository.FormatISOPtr(updatedAt)
 					item.LastRemindedAt = repository.FormatISOPtr(lastRemindedAt)
-					announcements = append(announcements, item)
+					localAnns = append(localAnns, item)
 				}
 			}
 			annRows.Close()
+			announcements = localAnns
 		}
-	}
+		return nil
+	})
 
 	// 8. Home-school messages (limit 20)
-	messages := make([]WorkspaceMessageItem, 0)
-	{
+	phase2.Go(func() error {
 		conds := []string{"m.school_id = $1"}
 		args := []any{school.ID}
 		argIdx := 2
@@ -3354,7 +3405,8 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			WHERE %s
 			ORDER BY m.created_at DESC
 			LIMIT 20`, strings.Join(conds, " AND "))
-		if msgRows, err := pool.Query(ctx, msgQuery, args...); err == nil {
+		if msgRows, err := pool.Query(phase2Ctx, msgQuery, args...); err == nil {
+			localMsgs := make([]WorkspaceMessageItem, 0)
 			for msgRows.Next() {
 				var (
 					item      WorkspaceMessageItem
@@ -3366,20 +3418,27 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					&item.RecipientName, &item.RecipientNameEn,
 				) == nil {
 					item.CreatedAt = repository.FormatISO(createdAt)
-					messages = append(messages, item)
+					localMsgs = append(localMsgs, item)
 				}
 			}
 			msgRows.Close()
+			messages = localMsgs
 		}
+		return nil
+	})
+
+	// 9. Materials from storage (scoped to current school prefix)
+	if s.store != nil {
+		schoolPrefix := storage.BuildSchoolPrefix(school.ID)
+		phase2.Go(func() error {
+			if items, err := s.store.List(phase2Ctx, schoolPrefix); err == nil && items != nil {
+				materials = items
+			}
+			return nil
+		})
 	}
 
-	// 9. Materials from storage
-	materials := make([]storage.ObjectSummary, 0)
-	if s.store != nil {
-		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
-			materials = items
-		}
-	}
+	_ = phase2.Wait()
 
 	// 10. Aggregate stats & parent childSummary
 	var (

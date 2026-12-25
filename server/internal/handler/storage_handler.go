@@ -2,7 +2,6 @@ package handler
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -37,10 +36,16 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 	reqCT := strings.ToLower(c.GetHeader("Content-Type"))
 
 	if strings.Contains(reqCT, "multipart/form-data") {
-		if err := c.Request.ParseMultipartForm(32 << 20); err != nil {
+		if err := c.Request.ParseMultipartForm(2 << 20); err != nil {
 			apierror.WriteError(c, apierror.BadRequest("INVALID_FORM_DATA", "Invalid multipart form data"), h.isProduction)
 			return
 		}
+		defer func() {
+			if c.Request.MultipartForm != nil {
+				_ = c.Request.MultipartForm.RemoveAll()
+			}
+		}()
+
 		file, header, err := c.Request.FormFile("file")
 		if err != nil {
 			apierror.WriteError(c, apierror.BadRequest("VALIDATION_ERROR", "file field is required"), h.isProduction)
@@ -48,25 +53,19 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		}
 		defer func() { _ = file.Close() }()
 
-		body, err := io.ReadAll(file)
-		if err != nil {
-			apierror.WriteError(c, apierror.BadRequest("UPLOAD_ERROR", "Failed to read uploaded file"), h.isProduction)
-			return
-		}
-
 		fileCT := header.Header.Get("Content-Type")
 		if strings.TrimSpace(fileCT) == "" {
 			fileCT = "application/octet-stream"
 		}
 
-		obj, err := h.storageSvc.UploadMultipart(
+		obj, err := h.storageSvc.UploadMultipartStream(
 			c.Request.Context(),
 			user,
 			c.PostForm("category"),
 			c.PostForm("scopeId"),
 			header.Filename,
 			fileCT,
-			body,
+			file,
 		)
 		if err != nil {
 			apierror.WriteError(c, err, h.isProduction)
@@ -114,8 +113,12 @@ func (h *StorageHandler) Download(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProduction)
 		return
 	}
+	defer func() { _ = res.Body.Close() }()
 
 	c.Header("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, res.Disposition, res.Filename))
 	c.Header("X-Content-Type-Options", "nosniff")
-	c.Data(http.StatusOK, res.ContentType, res.Body)
+	if res.ContentType != "" {
+		c.Header("Content-Type", res.ContentType)
+	}
+	http.ServeContent(c.Writer, c.Request, res.Filename, res.ModTime, res.Body)
 }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
@@ -102,27 +104,24 @@ func baseMIME(contentType string) string {
 	return strings.ToLower(strings.TrimSpace(parts[0]))
 }
 
-// UploadMultipart validates category RBAC, MIME type, and delegates to local storage.
-func (s *StorageService) UploadMultipart(
-	ctx context.Context,
+func (s *StorageService) validateUploadMultipart(
 	user *auth.AuthUser,
 	rawCategory, rawScopeID, filename, contentType string,
-	body []byte,
-) (*storage.ObjectSummary, error) {
+) (storage.Category, string, string, string, error) {
 	if s.store == nil {
-		return nil, apierror.New(503, "STORAGE_UNAVAILABLE", "Storage backend is not configured")
+		return "", "", "", "", apierror.New(503, "STORAGE_UNAVAILABLE", "Storage backend is not configured")
 	}
 
 	category := normalizeCategory(rawCategory)
 
 	if (category == storage.CategoryLessonMaterials || category == storage.CategoryTextbookDocs) &&
 		user.Role != "teacher" && user.Role != "admin" {
-		return nil, apierror.Forbidden("FORBIDDEN", fmt.Sprintf("Only teachers can upload %s", category))
+		return "", "", "", "", apierror.Forbidden("FORBIDDEN", fmt.Sprintf("Only teachers can upload %s", category))
 	}
 
 	if (category == storage.CategoryLeaveAttachments || category == storage.CategoryMessages) &&
 		user.Role != "parent" && user.Role != "teacher" && user.Role != "admin" {
-		return nil, apierror.Forbidden("FORBIDDEN", fmt.Sprintf("Not authorized to upload to %s", category))
+		return "", "", "", "", apierror.Forbidden("FORBIDDEN", fmt.Sprintf("Not authorized to upload to %s", category))
 	}
 
 	mimeType := baseMIME(contentType)
@@ -133,12 +132,12 @@ func (s *StorageService) UploadMultipart(
 
 	if category == storage.CategoryMistakePhotos {
 		if _, ok := imageOnlyMIMETypes[mimeType]; !ok {
-			return nil, apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (got %s)", mimeType))
+			return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (got %s)", mimeType))
 		}
 	}
 	if category == storage.CategoryLeaveAttachments {
 		if _, ok := leaveAttachmentMIMETypes[mimeType]; !ok {
-			return nil, apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("leave-attachments only allows JPEG, PNG, WebP, or PDF files (got %s)", mimeType))
+			return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("leave-attachments only allows JPEG, PNG, WebP, or PDF files (got %s)", mimeType))
 		}
 	}
 	if _, ok := allowedMultipartMIMETypes[mimeType]; !ok && !(mimeType == "application/octet-stream" && hasAllowedExtension(lowerName)) {
@@ -146,7 +145,7 @@ func (s *StorageService) UploadMultipart(
 		if display == "" {
 			display = filename
 		}
-		return nil, apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Unsupported file type: %s", display))
+		return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Unsupported file type: %s", display))
 	}
 
 	scopeID := strings.TrimSpace(rawScopeID)
@@ -164,11 +163,56 @@ func (s *StorageService) UploadMultipart(
 		filename = "upload"
 	}
 
+	return category, scopeID, filename, resolvedContentType, nil
+}
+
+// UploadMultipart validates category RBAC, MIME type, and delegates to local storage.
+func (s *StorageService) UploadMultipart(
+	ctx context.Context,
+	user *auth.AuthUser,
+	rawCategory, rawScopeID, filename, contentType string,
+	body []byte,
+) (*storage.ObjectSummary, error) {
+	category, scopeID, resolvedFilename, resolvedContentType, err := s.validateUploadMultipart(
+		user, rawCategory, rawScopeID, filename, contentType,
+	)
+	if err != nil {
+		return nil, err
+	}
+
 	obj, err := s.store.Upload(ctx, storage.UploadInput{
 		SchoolID:    user.SchoolID,
 		Category:    category,
 		ScopeID:     scopeID,
-		Filename:    filename,
+		Filename:    resolvedFilename,
+		ContentType: resolvedContentType,
+		Body:        body,
+	})
+	if err != nil {
+		return nil, apierror.BadRequest("UPLOAD_ERROR", err.Error())
+	}
+	return obj, nil
+}
+
+// UploadMultipartStream validates category RBAC and MIME type, then streams body directly to storage.
+func (s *StorageService) UploadMultipartStream(
+	ctx context.Context,
+	user *auth.AuthUser,
+	rawCategory, rawScopeID, filename, contentType string,
+	body io.Reader,
+) (*storage.ObjectSummary, error) {
+	category, scopeID, resolvedFilename, resolvedContentType, err := s.validateUploadMultipart(
+		user, rawCategory, rawScopeID, filename, contentType,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	obj, err := s.store.UploadStream(ctx, storage.UploadStreamInput{
+		SchoolID:    user.SchoolID,
+		Category:    category,
+		ScopeID:     scopeID,
+		Filename:    resolvedFilename,
 		ContentType: resolvedContentType,
 		Body:        body,
 	})
@@ -221,10 +265,12 @@ func (s *StorageService) UploadJSON(
 }
 
 type DownloadResult struct {
-	Body        []byte
+	Body        io.ReadSeekCloser
 	ContentType string
 	Filename    string
 	Disposition string
+	Size        int64
+	ModTime     time.Time
 }
 
 // Download enforces full RBAC isolation before reading the object from local storage.
@@ -313,7 +359,7 @@ func (s *StorageService) Download(ctx context.Context, user *auth.AuthUser, key,
 		}
 	}
 
-	obj, err := s.store.Get(ctx, key)
+	body, summary, err := s.store.Open(ctx, key)
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
 			return nil, apierror.NotFound("NOT_FOUND", "Object not found")
@@ -326,16 +372,23 @@ func (s *StorageService) Download(ctx context.Context, user *auth.AuthUser, key,
 
 	disposition := "attachment"
 	if requestedDisposition == "inline" {
-		if _, safe := safeInlineMIMETypes[baseMIME(obj.ContentType)]; safe {
+		if _, safe := safeInlineMIMETypes[baseMIME(summary.ContentType)]; safe {
 			disposition = "inline"
 		}
 	}
 
+	var modTime time.Time
+	if parsed, parseErr := time.Parse("2006-01-02T15:04:05.000Z", summary.UploadedAt); parseErr == nil {
+		modTime = parsed
+	}
+
 	return &DownloadResult{
-		Body:        obj.Body,
-		ContentType: obj.ContentType,
-		Filename:    obj.Filename,
+		Body:        body,
+		ContentType: summary.ContentType,
+		Filename:    summary.Filename,
 		Disposition: disposition,
+		Size:        summary.Size,
+		ModTime:     modTime,
 	}, nil
 }
 
