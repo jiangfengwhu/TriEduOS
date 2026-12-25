@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Settings2,
+  ShieldAlert,
   Sparkles,
   Upload,
   User,
@@ -28,6 +29,7 @@ import {
 import { lazy, Suspense, useEffect, useMemo, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
+  AuthUser,
   BatchImportClassStudentsResponse,
   ClassStudentSummary,
   ClientAISettings,
@@ -75,6 +77,10 @@ const loadTextbookLibraryPanel = () =>
   import("../components/textbooks/TextbookLibraryPanel").then((m) => ({
     default: m.TextbookLibraryPanel,
   }));
+const loadAdminErrorDiagnosticsPanel = () =>
+  import("../components/teacher/AdminErrorDiagnosticsPanel").then((m) => ({
+    default: m.AdminErrorDiagnosticsPanel,
+  }));
 
 const AnnouncementsPanel = lazy(loadAnnouncementsPanel);
 const AssignmentsGradingPanel = lazy(loadAssignmentsGradingPanel);
@@ -83,6 +89,7 @@ const GradebookPanel = lazy(loadGradebookPanel);
 const LessonPrepStudio = lazy(loadLessonPrepStudio);
 const TeacherMessagesPanel = lazy(loadTeacherMessagesPanel);
 const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
+const AdminErrorDiagnosticsPanel = lazy(loadAdminErrorDiagnosticsPanel);
 import { useI18n } from "../i18n/context";
 import {
   createClass,
@@ -103,6 +110,7 @@ import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 interface TeacherWorkspaceProps {
   activeTab: string;
   dashboard: WorkspaceDashboardResponse;
+  authUserRole?: AuthUser["role"];
   aiSettings: ClientAISettings;
   onRefresh: () => Promise<void>;
   onChangeTab?: (tab: string) => void;
@@ -114,6 +122,7 @@ interface TeacherWorkspaceProps {
 export function TeacherWorkspace({
   activeTab,
   dashboard,
+  authUserRole,
   aiSettings,
   onRefresh,
   onChangeTab,
@@ -122,6 +131,7 @@ export function TeacherWorkspace({
   onConsumeNotificationFocus,
 }: TeacherWorkspaceProps) {
   const { locale, t, pick } = useI18n();
+  const isAdmin = authUserRole === "admin" || dashboard.currentUser.role === "admin";
   const confirm = useConfirm();
   const [lessonPrepLaunchContext, setLessonPrepLaunchContext] =
     useState<TextbookPrepLaunchPayload | null>(null);
@@ -164,11 +174,12 @@ export function TeacherWorkspace({
   const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(true);
   const [subtabStatsExpanded, setSubtabStatsExpanded] = useState<boolean>(false);
 
-  // Sub-tab state for Classes & Grading
+  // Sub-tab state for Classes, Grading & Admin
   const [classesSubtab, setClassesSubtab] = useState<"roster" | "attendance" | "timetable">(
     "roster",
   );
   const [gradingSubtab, setGradingSubtab] = useState<"assignments" | "gradebook">("assignments");
+  const [adminSubtab, setAdminSubtab] = useState<"announcements" | "diagnostics">("announcements");
 
   useEffect(() => {
     if (activeTab === "classes" && notificationFocus?.tab === "classes" && notificationFocus.classesSubtab) {
@@ -1582,15 +1593,60 @@ export function TeacherWorkspace({
         </div>
       )}
 
-      {/* Class Admin & Announcements */}
+      {/* Class Admin & Announcements (plus Admin-only Error Diagnostics) */}
       {activeTab === "admin" && (
-        <Suspense fallback={<CardListSkeleton count={3} />}>
-          <AnnouncementsPanel
-            classes={dashboard.classes}
-            initialAnnouncements={dashboard.announcements}
-            onRefreshDashboard={onRefresh}
-          />
-        </Suspense>
+        <div className="space-y-3">
+          {isAdmin && (
+            <div className="inline-flex flex-wrap gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-1 shadow-2xs">
+              <button
+                type="button"
+                data-testid="teacher-admin-subtab-announcements"
+                onClick={() => setAdminSubtab("announcements")}
+                onMouseEnter={() => void loadAnnouncementsPanel()}
+                onFocus={() => void loadAnnouncementsPanel()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                  adminSubtab === "announcements"
+                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <Settings2 className="h-3.5 w-3.5" />
+                <span>{locale === "en" ? "Announcements" : "通知公告"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="teacher-admin-subtab-diagnostics"
+                onClick={() => setAdminSubtab("diagnostics")}
+                onMouseEnter={() => void loadAdminErrorDiagnosticsPanel()}
+                onFocus={() => void loadAdminErrorDiagnosticsPanel()}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                  adminSubtab === "diagnostics"
+                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <ShieldAlert className="h-3.5 w-3.5" />
+                <span>{locale === "en" ? "Error Diagnostics" : "异常诊断"}</span>
+              </button>
+            </div>
+          )}
+
+          {(!isAdmin || adminSubtab === "announcements") && (
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AnnouncementsPanel
+                classes={dashboard.classes}
+                initialAnnouncements={dashboard.announcements}
+                onRefreshDashboard={onRefresh}
+              />
+            </Suspense>
+          )}
+
+          {isAdmin && adminSubtab === "diagnostics" && (
+            <Suspense fallback={<CardListSkeleton count={3} />}>
+              <AdminErrorDiagnosticsPanel isAdmin={isAdmin} />
+            </Suspense>
+          )}
+        </div>
       )}
 
       {/* Home-School Messages (Phase 4) */}

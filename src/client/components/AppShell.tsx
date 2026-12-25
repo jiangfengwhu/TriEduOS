@@ -43,6 +43,7 @@ import { CommandCenterDialog } from "./CommandCenterDialog";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
 import { Avatar, AvatarFallback } from "./ui/Avatar";
 import { Badge } from "./ui/Badge";
+import { ErrorBoundary } from "./ui/ErrorBoundary";
 import { Separator } from "./ui/Separator";
 
 const LazyGlobalAgentDrawer = lazy(() =>
@@ -1060,12 +1061,24 @@ export function AppShell({
 
       {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}
       {agentActions && drawerOpen && (
-        <Suspense fallback={null}>
-          <LazyGlobalAgentDrawer
-            triggerRef={agentTriggerRef}
-            studentCourses={dashboard?.courses ?? []}
-          />
-        </Suspense>
+        <ErrorBoundary
+          resetKeys={[drawerOpen, locale]}
+          title={locale === "en" ? "AI Assistant drawer failed to load" : "AI 助手抽屉加载异常"}
+          description={
+            locale === "en"
+              ? "The AI drawer error was safely isolated. Your workspace remains active."
+              : "已隔离 AI 助手抽屉异常，主工作台不受影响。您可以关闭抽屉后重试。"
+          }
+          retryLabel={locale === "en" ? "Close Drawer" : "关闭抽屉"}
+          onReset={() => agentActions.closeDrawer()}
+        >
+          <Suspense fallback={null}>
+            <LazyGlobalAgentDrawer
+              triggerRef={agentTriggerRef}
+              studentCourses={dashboard?.courses ?? []}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
     </div>
   );
