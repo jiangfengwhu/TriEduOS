@@ -396,8 +396,14 @@ export default function PdfAnnotatorViewer({
 
     if (agent) {
       agent.openDrawer({
+        mode: "socratic",
         prompt,
         autoSend: false,
+        socraticContext: {
+          title: docTitle,
+          textbookId: detail.document.id,
+          initialPrompt: prompt,
+        },
         transientEntity: {
           type: "document",
           id: detail.document.id,

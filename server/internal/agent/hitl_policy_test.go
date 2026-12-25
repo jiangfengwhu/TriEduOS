@@ -51,12 +51,21 @@ func TestBuildEditableFields_StructuredWidgetsAndEnumLabelsForAll13WriteTools(t 
 	}
 
 	// Verify all enum fields across all 13 whitelisted write tools expose complete bilingual EnumLabels
-	for toolName := range toolEditableFieldWhitelist {
+	// AND verify every whitelisted field exists in InputSchema.Properties and every tool generates >= 1 editable field.
+	for toolName, whitelist := range toolEditableFieldWhitelist {
 		tool := reg.Get(toolName)
 		if tool == nil {
 			t.Fatalf("whitelisted tool %q not found in registry", toolName)
 		}
+		for _, fieldName := range whitelist {
+			if _, ok := tool.InputSchema.Properties[fieldName]; !ok {
+				t.Fatalf("whitelisted field %q for tool %q does not exist in InputSchema.Properties", fieldName, toolName)
+			}
+		}
 		fields := BuildEditableFields(tool)
+		if len(fields) == 0 {
+			t.Fatalf("whitelisted tool %q generated 0 editable fields", toolName)
+		}
 		for _, f := range fields {
 			if len(f.Enum) == 0 {
 				continue
@@ -72,6 +81,31 @@ func TestBuildEditableFields_StructuredWidgetsAndEnumLabelsForAll13WriteTools(t 
 				}
 			}
 		}
+	}
+
+	// Verify grade_assignment_submission exposes reason with grading-specific label
+	gradeFields := BuildEditableFields(reg.Get("grade_assignment_submission"))
+	gradeByName := map[string]EditableField{}
+	for _, f := range gradeFields {
+		gradeByName[f.Name] = f
+	}
+	if reasonField, ok := gradeByName["reason"]; !ok {
+		t.Fatalf("expected grade_assignment_submission to include editable field 'reason'")
+	} else if reasonField.Label != "打回订正原因" {
+		t.Fatalf("expected grade_assignment_submission reason label='打回订正原因', got %q", reasonField.Label)
+	}
+
+	// Verify remind_missing_submissions exposes studentIds (tag_list) instead of message
+	remindFields := BuildEditableFields(reg.Get("remind_missing_submissions"))
+	remindByName := map[string]EditableField{}
+	for _, f := range remindFields {
+		remindByName[f.Name] = f
+	}
+	if _, hasMsg := remindByName["message"]; hasMsg {
+		t.Fatalf("remind_missing_submissions must not expose non-schema field 'message'")
+	}
+	if stuField, ok := remindByName["studentIds"]; !ok || stuField.Widget != "tag_list" {
+		t.Fatalf("expected remind_missing_submissions to expose studentIds with widget=tag_list, got %+v", stuField)
 	}
 
 	// Verify date/datetime/segmented widgets on key tools

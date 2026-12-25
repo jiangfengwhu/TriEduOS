@@ -233,6 +233,9 @@ func publishAnnouncementTool() *ToolDefinition {
 			if cid := strArg(args, "classId"); cid != "" {
 				return AssertTeacherOwnsClass(ctx, execCtx, cid)
 			}
+			if execCtx.User == nil || execCtx.User.Role != "admin" {
+				return NewGuardError(http.StatusForbidden, "FORBIDDEN", "仅学校管理员可发布全校公告，请指定目标班级（classId）。")
+			}
 			return nil
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {

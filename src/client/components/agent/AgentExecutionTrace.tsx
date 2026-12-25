@@ -28,7 +28,9 @@ export function AgentExecutionTrace({
     defaultExpanded || status === "running" || status === "awaiting_confirmation",
   );
 
-  const visibleSteps = steps.filter((s) => s.stepType !== "assistant_delta");
+  const visibleSteps = steps.filter(
+    (s) => s.stepType !== "assistant_delta" && s.stepType !== "result_card",
+  );
   if (visibleSteps.length === 0 && status === "completed") return null;
 
   const statusMeta = (() => {

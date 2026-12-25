@@ -57,6 +57,36 @@ func TestGuardSocraticOutput_DetectsAndRewritesLeaks(t *testing.T) {
 			opts:   SocraticGuardOptions{Role: "student", Locale: "zh-CN", ScaffoldStage: "plan", ReferenceAnswers: []string{"5"}},
 			leaked: false,
 		},
+		{
+			name:   "zh_latex_boxed_answer_leaked",
+			reply:  "把方程移项化简后得到 $\\boxed{x=9}$，你明白了吗？",
+			opts:   SocraticGuardOptions{Role: "student", Locale: "zh-CN", ScaffoldStage: "derive", Subject: "数学"},
+			leaked: true,
+		},
+		{
+			name:   "zh_display_math_conclusion_leaked",
+			reply:  "综上解得：$$x = 42$$",
+			opts:   SocraticGuardOptions{Role: "student", Locale: "zh-CN", ScaffoldStage: "derive", Subject: "数学"},
+			leaked: true,
+		},
+		{
+			name:   "zh_direct_conclusion_leaked",
+			reply:  "移项后合并同类项，因此 x = 7。",
+			opts:   SocraticGuardOptions{Role: "student", Locale: "zh-CN", ScaffoldStage: "derive", Subject: "数学"},
+			leaked: true,
+		},
+		{
+			name:   "en_direct_conclusion_leaked",
+			reply:  "Subtracting 7 from both sides, therefore x = 5.",
+			opts:   SocraticGuardOptions{Role: "student", Locale: "en", ScaffoldStage: "derive", Subject: "Math"},
+			leaked: true,
+		},
+		{
+			name:   "normal_theorem_formula_not_false_positive",
+			reply:  "我们先复习勾股定理：$$a^2 + b^2 = c^2$$。你能试着把已知的两条直角边代入左边吗？",
+			opts:   SocraticGuardOptions{Role: "student", Locale: "zh-CN", ScaffoldStage: "plan", Subject: "数学"},
+			leaked: false,
+		},
 	}
 
 	for _, tc := range cases {
@@ -105,6 +135,34 @@ func TestStudentStreamGuard_BlocksLeakedAnswerBeforeEmitting(t *testing.T) {
 	}
 	if !strings.Contains(emitted.String(), "张宇涵") {
 		t.Fatalf("expected safe prefix PII placeholder to be restored, got: %q", emitted.String())
+	}
+}
+
+func TestStudentStreamGuard_BuffersUnclosedLatexBoxedLeak(t *testing.T) {
+	var emitted strings.Builder
+	guard := NewStudentStreamGuard(SocraticGuardOptions{
+		Role:          "student",
+		Locale:        "zh-CN",
+		ScaffoldStage: "derive",
+		Subject:       "数学",
+		UserID:        "stu_2",
+	}, nil, func(delta string) {
+		emitted.WriteString(delta)
+	})
+
+	guard.Push("先移项化简，")
+	guard.Push("结果是 $\\box")
+	guard.Push("ed{42}$。")
+	finalReply := guard.Finalize("先移项化简，结果是 $\\boxed{42}$。")
+
+	if !guard.Triggered() {
+		t.Fatalf("expected StudentStreamGuard to trigger on boxed LaTeX leak")
+	}
+	if strings.Contains(emitted.String(), "\\boxed") || strings.Contains(emitted.String(), "42") {
+		t.Fatalf("boxed LaTeX leak was emitted to stream client: %q", emitted.String())
+	}
+	if guard.SafeFinish() != finalReply {
+		t.Fatalf("SafeFinish() mismatch: got %q, want %q", guard.SafeFinish(), finalReply)
 	}
 }
 

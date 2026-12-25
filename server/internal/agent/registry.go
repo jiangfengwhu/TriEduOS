@@ -231,6 +231,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, toolName string, rawArgs any
 		if guardErr := tool.Guard(ctx, validation.Value, execCtx); guardErr != nil {
 			_, code, msg := ExtractErrorInfo(guardErr)
 			card := ResultCard{
+				CardID:    CreateCardID(),
 				CardType:  "error",
 				Title:     "工具执行被拦截或失败",
 				Summary:   msg,

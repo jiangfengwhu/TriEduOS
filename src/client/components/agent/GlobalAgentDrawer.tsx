@@ -217,14 +217,19 @@ export const AgentRunRow = memo(function AgentRunRow({
             />
           ))}
 
-          {/* Structured Result Cards */}
-          {run.resultCards && run.resultCards.length > 0 && (
-            <AgentResultCardView
-              cards={run.resultCards}
-              onAction={onExecuteCardAction}
-              onFollowUp={onFollowUp}
-            />
-          )}
+          {/* Structured Result Cards (defensively exclude legacy confirmation cards rendered via HitlConfirmationCard) */}
+          {(() => {
+            const displayCards = (run.resultCards ?? []).filter(
+              (c) => c.cardType !== "confirmation" && c.type !== "confirmation",
+            );
+            return displayCards.length > 0 ? (
+              <AgentResultCardView
+                cards={displayCards}
+                onAction={onExecuteCardAction}
+                onFollowUp={onFollowUp}
+              />
+            ) : null;
+          })()}
 
           {/* Final Assistant Output or Live Streaming Draft */}
           {run.finalOutput ? (
@@ -516,10 +521,29 @@ export function GlobalAgentDrawer({
     [pendingActions, runIdSet],
   );
 
+  const totalStepsCount = useMemo(
+    () => Object.values(stepsByRunId).reduce((sum, list) => sum + list.length, 0),
+    [stepsByRunId],
+  );
+  const totalCardsCount = useMemo(
+    () =>
+      runs.reduce(
+        (sum, r) => sum + (Array.isArray(r.resultCards) ? r.resultCards.length : 0),
+        0,
+      ),
+    [runs],
+  );
+  const totalStreamingDraftLength = useMemo(
+    () => Object.values(streamingDraftByRunId).reduce((sum, text) => sum + text.length, 0),
+    [streamingDraftByRunId],
+  );
+
   const { containerRef, handleScroll, scrollToBottom } = useChatScroll([
     activeSessionId,
     runs.length,
-    Object.keys(stepsByRunId).length,
+    totalStepsCount,
+    totalCardsCount,
+    totalStreamingDraftLength,
     pendingActions.length,
     sending,
   ]);

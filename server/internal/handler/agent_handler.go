@@ -125,7 +125,8 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.GET("/runs/:runId/events", h.streamRunEvents)
 		g.POST("/runs/:runId/cancel", h.cancelRun)
 
-		// HITL Pending Actions
+		// HITL Pending Actions & Deterministic Card Tool Invocation
+		g.POST("/sessions/:sessionId/actions/invoke", h.invokeCardTool)
 		g.GET("/actions", h.listActions)
 		g.GET("/actions/:actionId", h.getAction)
 		g.POST("/actions/:actionId/confirm", h.confirmAction)
@@ -417,6 +418,17 @@ func (h *AgentHandler) cancelRun(c *gin.Context) {
 	runID := strings.TrimSpace(c.Param("runId"))
 	run, err := h.runtime.CancelRun(c.Request.Context(), user, runID)
 	h.writeJSON(c, http.StatusOK, gin.H{"run": run}, err)
+}
+
+func (h *AgentHandler) invokeCardTool(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	var in agent.InvokeCardToolRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.runtime.InvokeCardTool(c.Request.Context(), user, sessionID, in, observability.RequestIDFromGin(c))
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AgentHandler) listActions(c *gin.Context) {

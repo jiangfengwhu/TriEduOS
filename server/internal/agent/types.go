@@ -509,6 +509,27 @@ type CancelActionOutcome struct {
 	Run              RunItem           `json:"run"`
 }
 
+type InvokeCardToolRequest struct {
+	ToolName     string                  `json:"toolName"`
+	Args         map[string]any          `json:"args,omitempty"`
+	CardID       string                  `json:"cardId,omitempty"`
+	ActionID     string                  `json:"actionId,omitempty"`
+	Label        string                  `json:"label,omitempty"`
+	Locale       string                  `json:"locale,omitempty"`
+	AgentContext *ai.AgentContextPayload `json:"agentContext,omitempty"`
+}
+
+type InvokeCardToolResponse struct {
+	Status        string             `json:"status"` // "completed" | "awaiting_confirmation" | "failed"
+	Session       SessionItem        `json:"session"`
+	Run           RunItem            `json:"run"`
+	Steps         []RunStepItem      `json:"steps"`
+	ResultCard    *ResultCard        `json:"resultCard,omitempty"`
+	PendingAction *PendingActionItem `json:"pendingAction,omitempty"`
+	ErrorCode     string             `json:"errorCode,omitempty"`
+	ErrorMessage  string             `json:"errorMessage,omitempty"`
+}
+
 type RunExecutionOptions struct {
 	Provider      ai.ProviderID
 	Model         string

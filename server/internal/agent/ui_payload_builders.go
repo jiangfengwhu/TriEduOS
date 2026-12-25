@@ -19,6 +19,8 @@ const (
 	UIComponentKnowledgeGraphMini       = "knowledge_graph_mini"
 	UIComponentApprovalAndReminderList  = "approval_and_reminder_list"
 	UIComponentGradebookDistribution    = "gradebook_distribution_chart"
+	UIComponentPracticeAndMistake       = "practice_and_mistake_interactive"
+	UIComponentAssignmentGrading        = "assignment_grading_list"
 
 	maxPayloadTimetableSlots      = 40
 	maxPayloadTimetableConflicts  = 24
@@ -28,6 +30,9 @@ const (
 	maxPayloadAnnouncementItems   = 15
 	maxPayloadAtRiskStudents      = 15
 	maxPayloadWeakPoints          = 10
+	maxPayloadPracticeQuestions   = 10
+	maxPayloadMistakeItems        = 15
+	maxPayloadSubmissionItems     = 30
 )
 
 // GenerativeUIArtifact encapsulates the structured UI contract produced by a payload builder.
@@ -535,7 +540,6 @@ func BuildKnowledgeGraphMiniPayload(
 						"knowledgePoint": targetWeak.nameZh,
 						"questionCount":  3,
 					},
-					"prompt": fmt.Sprintf("请调用 generate_weak_point_practice 为我生成 3 道关于「%s」的变式巩固练习题。", targetWeak.nameZh),
 				},
 			},
 			ResultCardAction{
@@ -549,7 +553,6 @@ func BuildKnowledgeGraphMiniPayload(
 						"subject":        fallbackText(targetWeak.subjectZh, subjectCode),
 						"knowledgePoint": targetWeak.nameZh,
 					},
-					"prompt": fmt.Sprintf("请调用 start_or_resume_socratic_tutor 针对薄弱知识点「%s」开启苏格拉底启发式辅导。", targetWeak.nameZh),
 				},
 			},
 		)
@@ -631,6 +634,22 @@ func BuildApprovalAndReminderPayload(
 		}
 		if lv.Status == "pending" {
 			pendingCount++
+			leaveClassID := strings.TrimSpace(lv.ClassID)
+			if leaveClassID == "" {
+				leaveClassID = strings.TrimSpace(classID)
+			}
+			approveArgs := map[string]any{
+				"requestId": lv.ID,
+				"decision":  "approved",
+			}
+			rejectArgs := map[string]any{
+				"requestId": lv.ID,
+				"decision":  "rejected",
+			}
+			if leaveClassID != "" {
+				approveArgs["classId"] = leaveClassID
+				rejectArgs["classId"] = leaveClassID
+			}
 			entry["actions"] = []ResultCardAction{
 				{
 					ID:      "approve-" + lv.ID,
@@ -639,11 +658,7 @@ func BuildApprovalAndReminderPayload(
 					Variant: "primary",
 					Payload: map[string]any{
 						"toolName": "review_leave_request",
-						"args": map[string]any{
-							"requestId": lv.ID,
-							"decision":  "approved",
-						},
-						"prompt": fmt.Sprintf("请调用 review_leave_request 批准 %s 的请假申请（requestId=%s）。", lv.StudentName, lv.ID),
+						"args":     approveArgs,
 					},
 				},
 				{
@@ -653,11 +668,7 @@ func BuildApprovalAndReminderPayload(
 					Variant: "danger",
 					Payload: map[string]any{
 						"toolName": "review_leave_request",
-						"args": map[string]any{
-							"requestId": lv.ID,
-							"decision":  "rejected",
-						},
-						"prompt": fmt.Sprintf("请调用 review_leave_request 驳回 %s 的请假申请（requestId=%s）。", lv.StudentName, lv.ID),
+						"args":     rejectArgs,
 					},
 				},
 			}
@@ -708,7 +719,6 @@ func BuildApprovalAndReminderPayload(
 						"args": map[string]any{
 							"announcementId": ann.ID,
 						},
-						"prompt": fmt.Sprintf("请调用 remind_unread_parents 对公告「%s」（announcementId=%s）向未读家长发送催读提醒。", ann.TitleZh, ann.ID),
 					},
 				},
 			}
@@ -811,7 +821,6 @@ func BuildGradebookDistributionPayload(
 				Payload: map[string]any{
 					"toolName": "query_student_knowledge_graph",
 					"args":     map[string]any{"studentId": stuID},
-					"prompt":   fmt.Sprintf("请调用 query_student_knowledge_graph 查看学生 %s（studentId=%s）的知识图谱薄弱点。", stuName, stuID),
 				},
 			}
 		}
@@ -885,6 +894,409 @@ func BuildGradebookDistributionPayload(
 			"weakPoints":            payloadWeakPoints,
 			"truncated":             riskTruncated || wpTruncated,
 		},
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildPracticeAndMistakePayload builds the practice_and_mistake_interactive payload for
+// generate_weak_point_practice (mode="practice") and list_due_mistakes (mode="mistake_review").
+func BuildPracticeAndMistakePayload(
+	mode string,
+	subject string,
+	knowledgePoint string,
+	practiceID string,
+	rawQuestions []map[string]any,
+	rawMistakes []map[string]any,
+) GenerativeUIArtifact {
+	truncated := false
+	payload := map[string]any{
+		"mode":           mode,
+		"subject":        subject,
+		"knowledgePoint": knowledgePoint,
+	}
+	if practiceID != "" {
+		payload["practiceId"] = practiceID
+	}
+
+	actions := make([]ResultCardAction, 0, 2)
+	chips := make([]ResultCardFollowUpChip, 0, 2)
+
+	if mode == "practice" {
+		displayQs := rawQuestions
+		if len(displayQs) > maxPayloadPracticeQuestions {
+			displayQs = displayQs[:maxPayloadPracticeQuestions]
+			truncated = true
+		}
+		questions := make([]map[string]any, 0, len(displayQs))
+		for idx, q := range displayQs {
+			qID := mapStr(q, "id")
+			if qID == "" {
+				qID = fmt.Sprintf("q_%d", idx+1)
+			}
+			promptText := truncateRunes(mapStr(q, "prompt"), 1200)
+			qType := mapStr(q, "type")
+			if qType == "" {
+				qType = "choice"
+			}
+			points := mapInt(q, "points")
+			if points <= 0 {
+				points = 10
+			}
+			var options []string
+			if rawOpts, ok := toAnySlice(q["options"]); ok {
+				for _, ro := range rawOpts {
+					if s, ok := ro.(string); ok && strings.TrimSpace(s) != "" {
+						options = append(options, truncateRunes(strings.TrimSpace(s), 240))
+					}
+				}
+			}
+			entry := map[string]any{
+				"id":              qID,
+				"index":           idx + 1,
+				"prompt":          promptText,
+				"type":            qType,
+				"points":          points,
+				"options":         options,
+				"hint":            truncateRunes(mapStr(q, "hint"), 400),
+				"referenceAnswer": truncateRunes(mapStr(q, "referenceAnswer"), 400),
+				"explanation":     truncateRunes(mapStr(q, "explanation"), 800),
+			}
+			entry["addMistakeAction"] = ResultCardAction{
+				ID:      "add-mistake-" + qID,
+				Label:   "加入错题本",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "add_student_mistake",
+					"args": map[string]any{
+						"subject":        fallbackText(subject, "学科练习"),
+						"knowledgePoint": fallbackText(knowledgePoint, "薄弱知识点"),
+						"questionText":   promptText,
+						"correctAnswer":  truncateRunes(mapStr(q, "referenceAnswer"), 400),
+					},
+				},
+			}
+			questions = append(questions, entry)
+		}
+		payload["questions"] = questions
+		if practiceID != "" {
+			actions = append(actions, ResultCardAction{
+				ID:      "open-mistakes-practice",
+				Label:   "前往错题与专项练习",
+				Kind:    "navigate",
+				Variant: "secondary",
+				Payload: map[string]any{"tab": "mistakes", "practiceId": practiceID},
+			})
+		}
+		if knowledgePoint != "" {
+			actions = append(actions, ResultCardAction{
+				ID:      "practice-socratic-tutor",
+				Label:   "开启苏格拉底讲解",
+				Kind:    "invoke_tool",
+				Variant: "secondary",
+				Payload: map[string]any{
+					"toolName": "start_or_resume_socratic_tutor",
+					"args": map[string]any{
+						"subject":        fallbackText(subject, "数学"),
+						"knowledgePoint": knowledgePoint,
+					},
+				},
+			})
+			chips = append(chips,
+				ResultCardFollowUpChip{
+					ID:     "practice-harder",
+					Label:  "再来 2 道进阶变式题",
+					Prompt: fmt.Sprintf("请针对「%s」再生成 2 道难度略高的变式巩固练习题。", knowledgePoint),
+				},
+				ResultCardFollowUpChip{
+					ID:     "practice-summary",
+					Label:  "总结易错点清单",
+					Prompt: fmt.Sprintf("请帮我总结「%s」最常见的 3 个解题易错点与自查步骤。", knowledgePoint),
+				},
+			)
+		}
+	} else {
+		// mode == "mistake_review"
+		displayMs := rawMistakes
+		if len(displayMs) > maxPayloadMistakeItems {
+			displayMs = displayMs[:maxPayloadMistakeItems]
+			truncated = true
+		}
+		ratingDefs := []struct {
+			Rating  int
+			Label   string
+			Variant string
+		}{
+			{1, "重来", "danger"},
+			{2, "困难", "secondary"},
+			{3, "良好", "primary"},
+			{4, "简单", "secondary"},
+		}
+		mistakes := make([]map[string]any, 0, len(displayMs))
+		var firstSubject, firstKP string
+		for _, m := range displayMs {
+			mID := mapStr(m, "id")
+			subj := mapStr(m, "subject")
+			kp := mapStr(m, "knowledgePoint")
+			if firstSubject == "" && subj != "" {
+				firstSubject = subj
+			}
+			if firstKP == "" && kp != "" {
+				firstKP = kp
+			}
+			fsrsMap, _ := m["fsrs"].(map[string]any)
+			dueAt := mapStr(m, "dueAt")
+			reps := 0
+			lapses := 0
+			state := ""
+			if fsrsMap != nil {
+				if d := mapStr(fsrsMap, "dueAt"); d != "" {
+					dueAt = d
+				}
+				reps = mapInt(fsrsMap, "reps")
+				lapses = mapInt(fsrsMap, "lapses")
+				state = mapStr(fsrsMap, "state")
+			}
+			ratingActions := make([]ResultCardAction, 0, len(ratingDefs))
+			if mID != "" {
+				for _, rd := range ratingDefs {
+					ratingActions = append(ratingActions, ResultCardAction{
+						ID:      fmt.Sprintf("rate-%s-%d", mID, rd.Rating),
+						Label:   rd.Label,
+						Kind:    "invoke_tool",
+						Variant: rd.Variant,
+						Payload: map[string]any{
+							"toolName": "schedule_mistake_review",
+							"args": map[string]any{
+								"mistakeId": mID,
+								"rating":    rd.Rating,
+							},
+						},
+					})
+				}
+			}
+			mistakes = append(mistakes, map[string]any{
+				"id":             mID,
+				"subject":        subj,
+				"knowledgePoint": kp,
+				"questionText":   truncateRunes(mapStr(m, "questionText"), 1000),
+				"studentAnswer":  truncateRunes(mapStr(m, "studentAnswer"), 400),
+				"correctAnswer":  truncateRunes(mapStr(m, "correctAnswer"), 600),
+				"errorReason":    truncateRunes(mapStr(m, "errorReason"), 400),
+				"masteryStatus":  mapStr(m, "masteryStatus"),
+				"difficulty":     mapStr(m, "difficulty"),
+				"dueAt":          dueAt,
+				"reps":           reps,
+				"lapses":         lapses,
+				"reviewState":    state,
+				"ratingActions":  ratingActions,
+			})
+		}
+		payload["mistakes"] = mistakes
+		actions = append(actions, ResultCardAction{
+			ID:      "open-mistakes-notebook",
+			Label:   "前往错题本",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{"tab": "mistakes"},
+		})
+		if firstKP != "" {
+			chips = append(chips,
+				ResultCardFollowUpChip{
+					ID:     "mistake-practice-chip",
+					Label:  fmt.Sprintf("针对「%s」生成变式题", truncateRunes(firstKP, 12)),
+					Prompt: fmt.Sprintf("请针对我的到期错题知识点「%s」（%s）生成 3 道变式巩固练习题。", firstKP, fallbackText(firstSubject, "数学")),
+				},
+				ResultCardFollowUpChip{
+					ID:     "mistake-socratic-chip",
+					Label:  "开启苏格拉底复盘",
+					Prompt: fmt.Sprintf("请用苏格拉底引导方式帮我复盘「%s」这道错题的错因与关键思路。", firstKP),
+				},
+			)
+		}
+	}
+
+	payload["truncated"] = truncated
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentPracticeAndMistake,
+		UIPayload:     SanitizeUIPayload(payload),
+		Actions:       actions,
+		FollowUpChips: chips,
+	}
+}
+
+// BuildAssignmentGradingPayload builds the assignment_grading_list payload for
+// list_assignment_submissions with status counts, AI suggestions, and HITL-guarded grading/return/remind actions.
+func BuildAssignmentGradingPayload(
+	assignmentID string,
+	titleZh string,
+	maxScore float64,
+	gradedCount, submittedCount, returnedCount, pendingCount int,
+	rawSubmissions []map[string]any,
+) GenerativeUIArtifact {
+	truncated := false
+	displaySubs := rawSubmissions
+	if len(displaySubs) > maxPayloadSubmissionItems {
+		displaySubs = displaySubs[:maxPayloadSubmissionItems]
+		truncated = true
+	}
+
+	missingStudentIDs := make([]string, 0, pendingCount)
+	payloadSubs := make([]map[string]any, 0, len(displaySubs))
+	for _, s := range displaySubs {
+		subID := mapStr(s, "submissionId")
+		if subID == "" {
+			subID = mapStr(s, "id")
+		}
+		stuID := mapStr(s, "studentId")
+		stuName := mapStr(s, "studentName")
+		if stuName == "" {
+			stuName = stuID
+		}
+		st := mapStr(s, "status")
+		if st == "" {
+			st = "pending"
+		}
+		if st == "pending" && stuID != "" {
+			missingStudentIDs = append(missingStudentIDs, stuID)
+		}
+
+		entry := map[string]any{
+			"submissionId":  subID,
+			"studentId":     stuID,
+			"studentName":   stuName,
+			"status":        st,
+			"score":         s["score"],
+			"submittedAt":   s["submittedAt"],
+			"revisionCount": mapInt(s, "revisionCount"),
+		}
+		if aiScore, ok := toFloat64(s["aiSuggestedScore"]); ok {
+			entry["aiSuggestedScore"] = aiScore
+		}
+		if aiFb := truncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
+			entry["aiFeedback"] = aiFb
+		}
+		if retReason := truncateRunes(mapStr(s, "returnReason"), 300); retReason != "" {
+			entry["returnReason"] = retReason
+		}
+
+		if subID != "" && (st == "submitted" || st == "returned") {
+			subActions := make([]ResultCardAction, 0, 2)
+			if aiScore, ok := toFloat64(s["aiSuggestedScore"]); ok {
+				gradeArgs := map[string]any{
+					"submissionId": subID,
+					"action":       "grade",
+					"score":        aiScore,
+				}
+				if aiFb := truncateRunes(mapStr(s, "aiFeedback"), 400); aiFb != "" {
+					gradeArgs["feedback"] = aiFb
+				}
+				subActions = append(subActions, ResultCardAction{
+					ID:      "adopt-grade-" + subID,
+					Label:   fmt.Sprintf("采纳 AI 评分 (%.0f分)", aiScore),
+					Kind:    "invoke_tool",
+					Variant: "primary",
+					Payload: map[string]any{
+						"toolName": "grade_assignment_submission",
+						"args":     gradeArgs,
+					},
+				})
+			} else {
+				defaultScore := maxScore * 0.85
+				if defaultScore <= 0 {
+					defaultScore = 85
+				}
+				subActions = append(subActions, ResultCardAction{
+					ID:      "quick-grade-" + subID,
+					Label:   "快捷评分",
+					Kind:    "invoke_tool",
+					Variant: "primary",
+					Payload: map[string]any{
+						"toolName": "grade_assignment_submission",
+						"args": map[string]any{
+							"submissionId": subID,
+							"action":       "grade",
+							"score":        math.Round(defaultScore),
+						},
+					},
+				})
+			}
+			subActions = append(subActions, ResultCardAction{
+				ID:      "return-sub-" + subID,
+				Label:   "打回订正",
+				Kind:    "invoke_tool",
+				Variant: "danger",
+				Payload: map[string]any{
+					"toolName": "grade_assignment_submission",
+					"args": map[string]any{
+						"submissionId": subID,
+						"action":       "return",
+						"reason":       "请补充关键解题步骤并订正错误后重新提交。",
+					},
+				},
+			})
+			entry["actions"] = subActions
+		}
+		payloadSubs = append(payloadSubs, entry)
+	}
+
+	actions := []ResultCardAction{
+		{
+			ID:      "open-grading-workspace",
+			Label:   "前往作业批改台",
+			Kind:    "navigate",
+			Variant: "secondary",
+			Payload: map[string]any{"tab": "grading", "assignmentId": assignmentID},
+		},
+	}
+	if pendingCount > 0 && assignmentID != "" {
+		remindArgs := map[string]any{"assignmentId": assignmentID}
+		if len(missingStudentIDs) > 0 {
+			remindArgs["studentIds"] = missingStudentIDs
+		}
+		actions = append(actions, ResultCardAction{
+			ID:      "remind-missing-" + assignmentID,
+			Label:   fmt.Sprintf("一键催交 (%d人)", pendingCount),
+			Kind:    "invoke_tool",
+			Variant: "primary",
+			Payload: map[string]any{
+				"toolName": "remind_missing_submissions",
+				"args":     remindArgs,
+			},
+		})
+	}
+
+	chips := []ResultCardFollowUpChip{
+		{
+			ID:     "grading-common-errors",
+			Label:  "汇总高频错因",
+			Prompt: fmt.Sprintf("请根据作业「%s」（%s）的提交与批改情况，汇总学生最常见的共性错因并给出讲评建议。", fallbackText(titleZh, assignmentID), assignmentID),
+		},
+	}
+
+	payload := map[string]any{
+		"assignment": map[string]any{
+			"assignmentId": assignmentID,
+			"titleZh":      fallbackText(titleZh, assignmentID),
+			"maxScore":     maxScore,
+		},
+		"counts": map[string]any{
+			"total":     gradedCount + submittedCount + returnedCount + pendingCount,
+			"graded":    gradedCount,
+			"submitted": submittedCount,
+			"returned":  returnedCount,
+			"pending":   pendingCount,
+		},
+		"submissions": payloadSubs,
+		"truncated":   truncated,
+	}
+
+	return GenerativeUIArtifact{
+		SchemaVersion: DefaultResultCardSchemaVersion,
+		UIComponent:   UIComponentAssignmentGrading,
+		UIPayload:     SanitizeUIPayload(payload),
 		Actions:       actions,
 		FollowUpChips: chips,
 	}

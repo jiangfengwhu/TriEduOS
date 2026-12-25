@@ -1,4 +1,6 @@
-import { ArrowRight, GitBranch } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronUp, GitBranch } from "lucide-react";
+import { useMemo, useState } from "react";
+import type { AgentResultCardAction } from "../../../../shared/types";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
 
@@ -34,12 +36,57 @@ export default function KnowledgeGraphMiniCard({
   onFollowUp,
 }: SpecializedCardProps) {
   const payload = (card.uiPayload ?? {}) as Record<string, unknown>;
-  const nodes = Array.isArray(payload.nodes) ? (payload.nodes as KGNode[]) : [];
+  const nodes = useMemo(
+    () => (Array.isArray(payload.nodes) ? (payload.nodes as KGNode[]) : []),
+    [payload.nodes],
+  );
   const edges = Array.isArray(payload.edges) ? (payload.edges as KGEdge[]) : [];
+  const truncated = payload.truncated === true;
   const summaryObj =
     payload.summary && typeof payload.summary === "object"
       ? (payload.summary as Record<string, unknown>)
       : {};
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    nodes[0]?.id ?? null,
+  );
+  const [showAllNodes, setShowAllNodes] = useState(false);
+
+  const selectedNode = useMemo(
+    () => nodes.find((n) => n.id === selectedNodeId) ?? nodes[0] ?? null,
+    [nodes, selectedNodeId],
+  );
+
+  // Dynamically retarget student practice / tutor actions to the currently focused node
+  const resolvedActions = useMemo<AgentResultCardAction[] | undefined>(() => {
+    if (!Array.isArray(card.actions) || !selectedNode) return card.actions;
+    return card.actions.map((act) => {
+      if (act.kind !== "invoke_tool" || !act.payload) return act;
+      const toolName = typeof act.payload.toolName === "string" ? act.payload.toolName : "";
+      if (
+        toolName !== "generate_weak_point_practice" &&
+        toolName !== "start_or_resume_socratic_tutor"
+      ) {
+        return act;
+      }
+      const prevArgs =
+        act.payload.args && typeof act.payload.args === "object" && !Array.isArray(act.payload.args)
+          ? (act.payload.args as Record<string, unknown>)
+          : {};
+      return {
+        ...act,
+        payload: {
+          ...act.payload,
+          args: {
+            ...prevArgs,
+            knowledgePoint: selectedNode.nameZh,
+            ...(selectedNode.subjectZh ? { subject: selectedNode.subjectZh } : {}),
+          },
+        },
+      };
+    });
+  }, [card.actions, selectedNode]);
+
   const nodeNameById = new Map<string, string>();
   for (const n of nodes) {
     if (n.id) nodeNameById.set(n.id, n.nameZh || n.id);
@@ -48,6 +95,7 @@ export default function KnowledgeGraphMiniCard({
   const weakCount = typeof summaryObj.weakCount === "number" ? summaryObj.weakCount : 0;
   const masteredCount = typeof summaryObj.masteredCount === "number" ? summaryObj.masteredCount : 0;
   const totalNodes = typeof summaryObj.totalNodes === "number" ? summaryObj.totalNodes : nodes.length;
+  const visibleNodes = showAllNodes ? nodes : nodes.slice(0, 6);
 
   return (
     <div
@@ -73,7 +121,10 @@ export default function KnowledgeGraphMiniCard({
       {nodes.length > 0 && (
         <div className="mt-2 space-y-1.5">
           <div className="flex items-center justify-between text-[10px] text-[var(--ink-muted)]">
-            <span>薄弱优先知识点</span>
+            <span>
+              薄弱优先知识点
+              {selectedNode ? ` · 已聚焦「${selectedNode.nameZh}」` : ""}
+            </span>
             {weakCount > 0 && (
               <span className="font-medium text-[var(--tone-danger-ink)]">
                 {weakCount} 项待突破
@@ -81,12 +132,18 @@ export default function KnowledgeGraphMiniCard({
             )}
           </div>
           <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-            {nodes.slice(0, 6).map((node) => {
+            {visibleNodes.map((node) => {
               const pct = Math.round((node.pKnow ?? 0) * 100);
+              const isSelected = selectedNode?.id === node.id;
               return (
-                <div
+                <button
                   key={node.id || node.nameZh}
-                  className={`rounded-lg border px-2 py-1.5 text-[11px] ${getBandStyle(node.masteryBand)}`}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setSelectedNodeId(node.id)}
+                  className={`w-full rounded-lg border px-2 py-1.5 text-left text-[11px] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${getBandStyle(node.masteryBand)} ${
+                    isSelected ? "ring-2 ring-[var(--role-primary)] ring-offset-1" : "hover:opacity-90"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="min-w-0 truncate font-semibold">{node.nameZh}</span>
@@ -98,10 +155,29 @@ export default function KnowledgeGraphMiniCard({
                       style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
                     />
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
+          {nodes.length > 6 && (
+            <button
+              type="button"
+              onClick={() => setShowAllNodes((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {showAllNodes ? (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  <span>收起部分知识点</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  <span>展开全部 {nodes.length} 个知识点</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
       )}
 
@@ -128,7 +204,18 @@ export default function KnowledgeGraphMiniCard({
         </div>
       )}
 
-      <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />
+      {truncated && (
+        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+          仅展示部分薄弱节点与先修链路，可前往知识图谱页查看完整图谱。
+        </p>
+      )}
+
+      <AgentCardActionBar
+        card={card}
+        actions={resolvedActions}
+        onAction={onAction}
+        onFollowUp={onFollowUp}
+      />
     </div>
   );
 }

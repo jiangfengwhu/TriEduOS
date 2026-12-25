@@ -541,6 +541,12 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 			if err != nil {
 				return ToolHandlerResult{}, err
 			}
+			asgMeta, _ := res["assignment"].(map[string]any)
+			asgTitleZh := mapStr(asgMeta, "titleZh")
+			maxScore, _ := toFloat64(asgMeta["maxScore"])
+			if maxScore <= 0 {
+				maxScore = 100
+			}
 			rawSubs, _ := toAnySlice(res["submissions"])
 			pendingCount, submittedCount, gradedCount, returnedCount := 0, 0, 0, 0
 			filtered := make([]map[string]any, 0, len(rawSubs))
@@ -575,12 +581,16 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 					scoreText = fmt.Sprintf("%.1f 分", sc)
 				}
 				filtered = append(filtered, map[string]any{
-					"submissionId": subID,
-					"studentId":    stuID,
-					"studentName":  stuName,
-					"status":       st,
-					"score":        m["score"],
-					"submittedAt":  m["submittedAt"],
+					"submissionId":     subID,
+					"studentId":        stuID,
+					"studentName":      stuName,
+					"status":           st,
+					"score":            m["score"],
+					"aiSuggestedScore": m["aiSuggestedScore"],
+					"aiFeedback":       m["aiFeedback"],
+					"returnReason":     m["returnReason"],
+					"revisionCount":    m["revisionCount"],
+					"submittedAt":      m["submittedAt"],
 				})
 				mapped = append(mapped, ResultCardItem{
 					ID:       subID,
@@ -603,21 +613,35 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 			if pendingCount > 0 {
 				pendingTone = "warning"
 			}
+			uiArt := BuildAssignmentGradingPayload(
+				asgID, asgTitleZh, maxScore,
+				gradedCount, submittedCount, returnedCount, pendingCount,
+				sliceSubs,
+			)
+			cardTitle := "作业提交明细"
+			if asgTitleZh != "" {
+				cardTitle = fmt.Sprintf("作业批改与提交：%s", asgTitleZh)
+			}
 			return ToolHandlerResult{
-				CardType: "submission_list",
-				Title:    "作业提交明细",
-				Summary:  fmt.Sprintf("作业 %s 共匹配 %d 条提交记录（已批改 %d / 待批改 %d / 待订正 %d / 未交 %d）。", asgID, total, gradedCount, submittedCount, returnedCount, pendingCount),
+				CardType:      "submission_list",
+				UIComponent:   uiArt.UIComponent,
+				UIPayload:     uiArt.UIPayload,
+				Title:         cardTitle,
+				Summary:       fmt.Sprintf("作业 %s 共匹配 %d 条提交记录（已批改 %d / 待批改 %d / 待订正 %d / 未交 %d）。", fallbackText(asgTitleZh, asgID), total, gradedCount, submittedCount, returnedCount, pendingCount),
 				Metrics: []ResultCardMetric{
 					{Label: "已批改", Value: gradedCount, Tone: "success"},
 					{Label: "待批改", Value: submittedCount},
 					{Label: "未提交", Value: pendingCount, Tone: pendingTone},
 					{Label: "待订正", Value: returnedCount},
 				},
-				Items:      items,
-				TotalCount: &tCopy,
-				Truncated:  truncated,
+				Items:         items,
+				Actions:       uiArt.Actions,
+				FollowUpChips: uiArt.FollowUpChips,
+				TotalCount:    &tCopy,
+				Truncated:     truncated,
 				Data: map[string]any{
 					"assignmentId": asgID,
+					"assignment":   asgMeta,
 					"submissions":  sliceSubs,
 					"counts": map[string]int{
 						"graded":    gradedCount,

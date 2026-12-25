@@ -1,4 +1,5 @@
-import { BarChart3, UserRoundSearch } from "lucide-react";
+import { BarChart3, ChevronDown, ChevronUp, UserRoundSearch } from "lucide-react";
+import { useState } from "react";
 import type { AgentResultCardAction } from "../../../../shared/types";
 import { AgentCardActionBar } from "../AgentCardActionBar";
 import type { SpecializedCardProps } from "./TimetableConflictPreviewCard";
@@ -61,6 +62,9 @@ export default function GradebookDistributionCard({
     : [];
   const avg = typeof payload.averagePercent === "number" ? payload.averagePercent : null;
   const passRate = typeof payload.passRatePercent === "number" ? payload.passRatePercent : null;
+  const truncated = payload.truncated === true;
+  const [showAllAtRisk, setShowAllAtRisk] = useState(false);
+  const visibleAtRisk = showAllAtRisk ? atRisk : atRisk.slice(0, 5);
 
   return (
     <div
@@ -117,7 +121,7 @@ export default function GradebookDistributionCard({
             <span>预警学生下钻 ({atRisk.length})</span>
           </p>
           <div className="space-y-1">
-            {atRisk.slice(0, 5).map((stu) => (
+            {visibleAtRisk.map((stu) => (
               <div
                 key={stu.studentId}
                 className="flex items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px]"
@@ -136,7 +140,7 @@ export default function GradebookDistributionCard({
                   <button
                     type="button"
                     onClick={() => void onAction(stu.action!, card)}
-                    className="shrink-0 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-85"
+                    className="shrink-0 rounded-md border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-info-ink)] transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   >
                     {stu.action.label}
                   </button>
@@ -144,7 +148,32 @@ export default function GradebookDistributionCard({
               </div>
             ))}
           </div>
+          {atRisk.length > 5 && (
+            <button
+              type="button"
+              onClick={() => setShowAllAtRisk((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--role-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {showAllAtRisk ? (
+                <>
+                  <ChevronUp className="h-3 w-3" />
+                  <span>收起部分预警学生</span>
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="h-3 w-3" />
+                  <span>展开全部 {atRisk.length} 名预警学生</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
+      )}
+
+      {truncated && (
+        <p className="mt-2 text-[10px] text-[var(--ink-muted)]">
+          预警名单已按上限截断，可前往成绩册工作区查看完整班级名单。
+        </p>
       )}
 
       <AgentCardActionBar card={card} onAction={onAction} onFollowUp={onFollowUp} />

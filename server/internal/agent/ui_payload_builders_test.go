@@ -233,6 +233,15 @@ func TestBuildApprovalAndReminderPayload(t *testing.T) {
 	if len(lv1Actions) != 2 || lv1Actions[0].Payload["toolName"] != "review_leave_request" {
 		t.Fatalf("expected pending leave to have approve & reject actions, got %+v", pLeaves[0]["actions"])
 	}
+	for _, act := range lv1Actions {
+		if _, hasPrompt := act.Payload["prompt"]; hasPrompt {
+			t.Fatalf("invoke_tool action must not contain prompt field: %+v", act.Payload)
+		}
+		args, _ := act.Payload["args"].(map[string]any)
+		if args["classId"] != "cls_1" {
+			t.Fatalf("expected review_leave_request args to include classId=cls_1, got %+v", args)
+		}
+	}
 	if _, hasActions := pLeaves[1]["actions"]; hasActions {
 		t.Fatalf("expected approved leave NOT to have review actions, got %+v", pLeaves[1]["actions"])
 	}
@@ -283,5 +292,144 @@ func TestBuildGradebookDistributionPayload_NormalAndTruncation(t *testing.T) {
 	}
 	if _, ok := riskOut[0]["action"].(ResultCardAction); !ok {
 		t.Fatalf("expected drill-down action on at-risk student, got %+v", riskOut[0])
+	}
+}
+
+func TestBuildPracticeAndMistakePayload_BothModesAndNoPrompts(t *testing.T) {
+	// 1. Practice mode
+	prac := BuildPracticeAndMistakePayload("practice", "math", "一次函数", "prac_1", []map[string]any{
+		{
+			"id":              "q1",
+			"prompt":          "已知 y = 2x + 1，求 x=3 时 y 的值。",
+			"options":         []any{"A. 5", "B. 7", "C. 9"},
+			"hint":            "把 x=3 代入解析式",
+			"referenceAnswer": "B",
+			"explanation":     "2*3+1=7",
+			"type":            "multiple-choice",
+		},
+	}, nil)
+	if prac.UIComponent != UIComponentPracticeAndMistake {
+		t.Fatalf("expected uiComponent=%s, got %q", UIComponentPracticeAndMistake, prac.UIComponent)
+	}
+	if prac.UIPayload["mode"] != "practice" {
+		t.Fatalf("expected mode=practice, got %+v", prac.UIPayload["mode"])
+	}
+	questions, _ := prac.UIPayload["questions"].([]map[string]any)
+	if len(questions) != 1 || questions[0]["referenceAnswer"] != "B" {
+		t.Fatalf("unexpected practice questions: %+v", questions)
+	}
+	addAct, ok := questions[0]["addMistakeAction"].(ResultCardAction)
+	if !ok || addAct.Kind != "invoke_tool" || addAct.Payload["toolName"] != "add_student_mistake" {
+		t.Fatalf("expected add_student_mistake invoke_tool action, got %+v", questions[0]["addMistakeAction"])
+	}
+	if _, hasPrompt := addAct.Payload["prompt"]; hasPrompt {
+		t.Fatalf("addMistakeAction must not contain prompt")
+	}
+
+	// 2. Mistake review mode
+	rev := BuildPracticeAndMistakePayload("mistake_review", "math", "", "", nil, []map[string]any{
+		{
+			"id":             "mk_1",
+			"subject":        "math",
+			"knowledgePoint": "二次函数",
+			"questionText":   "求抛物线顶点坐标",
+			"errorReason":    "配方符号出错",
+			"dueAt":          "2026-05-01T00:00:00Z",
+		},
+	})
+	if rev.UIComponent != UIComponentPracticeAndMistake || rev.UIPayload["mode"] != "mistake_review" {
+		t.Fatalf("unexpected mistake_review payload: %+v", rev)
+	}
+	mistakes, _ := rev.UIPayload["mistakes"].([]map[string]any)
+	if len(mistakes) != 1 {
+		t.Fatalf("expected 1 mistake, got %d", len(mistakes))
+	}
+	ratings, _ := mistakes[0]["ratingActions"].([]ResultCardAction)
+	if len(ratings) != 4 {
+		t.Fatalf("expected 4 spaced-review rating actions, got %d", len(ratings))
+	}
+	for _, r := range ratings {
+		if r.Kind != "invoke_tool" || r.Payload["toolName"] != "schedule_mistake_review" {
+			t.Fatalf("unexpected rating action: %+v", r)
+		}
+		if _, hasPrompt := r.Payload["prompt"]; hasPrompt {
+			t.Fatalf("rating action must not contain prompt")
+		}
+	}
+}
+
+func TestBuildAssignmentGradingPayload_CountsAIFieldsAndActions(t *testing.T) {
+	score92 := 92.0
+	ai85 := 85.0
+	art := BuildAssignmentGradingPayload(
+		"asg_1",
+		"二次函数专题",
+		100,
+		1, 1, 1, 1,
+		[]map[string]any{
+			{
+				"submissionId":     "sub_1",
+				"studentId":        "stu_1",
+				"studentName":      "林小星",
+				"status":           "submitted",
+				"aiSuggestedScore": ai85,
+				"aiFeedback":       "配方准确，建议补充对称轴说明。",
+				"submittedAt":      "2026-05-01T10:00:00Z",
+			},
+			{
+				"submissionId": "sub_2",
+				"studentId":    "stu_2",
+				"studentName":  "陈小宇",
+				"status":       "graded",
+				"score":        score92,
+			},
+			{
+				"submissionId": "sub_3",
+				"studentId":    "stu_3",
+				"studentName":  "周小安",
+				"status":       "returned",
+				"returnReason": "缺少验算步骤",
+			},
+			{
+				"studentId":   "stu_4",
+				"studentName": "沈小禾",
+				"status":      "pending",
+			},
+		},
+	)
+	if art.UIComponent != UIComponentAssignmentGrading {
+		t.Fatalf("expected uiComponent=%s, got %q", UIComponentAssignmentGrading, art.UIComponent)
+	}
+	counts, _ := art.UIPayload["counts"].(map[string]any)
+	if counts["submitted"] != 1 || counts["graded"] != 1 || counts["returned"] != 1 || counts["pending"] != 1 {
+		t.Fatalf("unexpected counts: %+v", counts)
+	}
+	subs, _ := art.UIPayload["submissions"].([]map[string]any)
+	if len(subs) != 4 {
+		t.Fatalf("expected 4 submissions, got %d", len(subs))
+	}
+	if subs[0]["aiSuggestedScore"] != ai85 || subs[0]["aiFeedback"] != "配方准确，建议补充对称轴说明。" {
+		t.Fatalf("expected AI grading fields preserved on submission, got %+v", subs[0])
+	}
+	subActions, _ := subs[0]["actions"].([]ResultCardAction)
+	if len(subActions) < 2 {
+		t.Fatalf("expected adopt AI / grade / return actions on submitted item, got %+v", subActions)
+	}
+	for _, a := range subActions {
+		if _, hasPrompt := a.Payload["prompt"]; hasPrompt {
+			t.Fatalf("submission action must not contain prompt")
+		}
+	}
+	hasRemind := false
+	for _, a := range art.Actions {
+		if a.Kind == "invoke_tool" && a.Payload["toolName"] == "remind_missing_submissions" {
+			hasRemind = true
+			if _, hasPrompt := a.Payload["prompt"]; hasPrompt {
+				t.Fatalf("remind action must not contain prompt")
+			}
+		}
+	}
+	if !hasRemind {
+		t.Fatalf("expected remind_missing_submissions action when pending > 0, got %+v", art.Actions)
 	}
 }

@@ -34,10 +34,19 @@ type SocraticGuardResult struct {
 }
 
 var (
-	reDirectAnswerZh = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|答案[是为：:]\s*[A-Da-d0-9\-xXyY√×对错]|(?:本题|这道题|所以|因此)?(?:应该|直接)?选\s*[A-Da-d](?:[\s，。！？；,.!?]|$)|所以(?:最终)?结果[是为]\s*[^\s，。！？]{1,24}|完整(?:解题)?(?:代码|步骤|解答|答案)[如下：:])`)
-	reDirectAnswerEn = regexp.MustCompile(`(?i)(\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:)\s*\S+|\b(?:therefore|so),?\s*(?:the\s+)?answer\s+is\s+\S+|\bchoose\s+(?:option\s+)?[A-D]\b|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\s*:)`)
-	reCodeSolution   = regexp.MustCompile("(?s)```[a-zA-Z0-9+#-]*\\n.{40,}?```")
+	reDirectAnswerZh         = regexp.MustCompile(`(?i)(最终答案[是为：:]|正确答案[是为：:]|标准答案[是为：:]|参考答案[是为：:]|答案[是为：:]\s*[A-Da-d0-9\-xXyY√×对错]|(?:本题|这道题|所以|因此)?(?:应该|直接)?选\s*[A-Da-d](?:[\s，。！？；,.!?]|$)|所以(?:最终)?结果[是为]\s*[^\s，。！？]{1,24}|完整(?:解题)?(?:代码|步骤|解答|答案)[如下：:])`)
+	reDirectAnswerEn         = regexp.MustCompile(`(?i)(\b(?:the\s+)?(?:final|correct|standard|exact)\s+answer\s*(?:is|:)\s*\S+|\b(?:therefore|so),?\s*(?:the\s+)?answer\s+is\s+\S+|\bchoose\s+(?:option\s+)?[A-D]\b|\boption\s+[A-D]\s+is\s+(?:the\s+)?correct\b|\bcomplete\s+(?:solution|code)\s*:)`)
+	reCodeSolution           = regexp.MustCompile("(?s)```[a-zA-Z0-9+#-]*\\n.{40,}?```")
+	reLatexBoxed             = regexp.MustCompile(`\\boxed\s*\{[^{}]+\}`)
+	reLatexDisplayConclusion = regexp.MustCompile(`(?i)(?:最终答案|正确答案|标准答案|参考答案|答案|结论|结果|所以|因此|解得|综上|therefore|thus|hence|so|final\s+answer|the\s+answer\s+is)[^\n]{0,24}(?:\$\$[^$]{1,120}\$\$|\\\[[^\]]{1,120}\\\])`)
+	reDirectConclusionZh     = regexp.MustCompile(`(?:解得|综上[，,]?可得|因此[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?|所以[，,]?(?:最终)?(?:结果|解|值)?(?:为|是)?)\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?\s*(?:米|厘米|千克|秒|度|%|元|个|人|小时|分钟)?)(?:[\s，。！？；,.!?]|$)`)
+	reDirectConclusionEn     = regexp.MustCompile(`(?i)\b(?:hence|thus|therefore)\s*,?\s*(?:[a-zA-Z]\s*=\s*-?\d+(?:\.\d+)?(?:/\d+)?|the\s+(?:final\s+)?(?:value|result)\s+is\s+\S+)`)
 )
+
+// LogGuardrailAudit records a PII-free structured guardrail audit entry for cross-package callers.
+func LogGuardrailAudit(ctx context.Context, userID, role string, category SafetyCategory, action, ruleName string) {
+	logGuardrailAudit(ctx, userID, role, category, action, ruleName)
+}
 
 // VerifyStudentAssignmentAccess ensures a student may only access assignments that are:
 // 1) Published (status != 'draft' AND (publish_at IS NULL OR publish_at <= NOW())), and
@@ -170,6 +179,20 @@ func detectSocraticAnswerLeak(reply string, referenceAnswers []string) string {
 		return "direct_answer_pattern_en"
 	}
 
+	// 1b. Check LaTeX boxed final answers and conclusion-prefixed display equations / final values.
+	if reLatexBoxed.MatchString(reply) {
+		return "latex_boxed_answer"
+	}
+	if reLatexDisplayConclusion.MatchString(reply) {
+		return "latex_display_conclusion"
+	}
+	if reDirectConclusionZh.MatchString(reply) {
+		return "direct_conclusion_zh"
+	}
+	if reDirectConclusionEn.MatchString(reply) {
+		return "direct_conclusion_en"
+	}
+
 	// 2. Check full solution code dump in student Socratic mode.
 	if reCodeSolution.MatchString(reply) {
 		return "full_code_solution_dump"
@@ -258,7 +281,26 @@ type StudentStreamGuard struct {
 	safeFinish string
 }
 
-const studentStreamMaxWindowRunes = 100
+const (
+	studentStreamMaxWindowRunes     = 100
+	studentStreamHardMaxWindowRunes = 220
+)
+
+// Triggered reports whether the stream guard intercepted a safety or answer-leakage violation.
+func (g *StudentStreamGuard) Triggered() bool {
+	if g == nil {
+		return false
+	}
+	return g.triggered
+}
+
+// SafeFinish returns the safe replacement text when Triggered() is true.
+func (g *StudentStreamGuard) SafeFinish() string {
+	if g == nil {
+		return ""
+	}
+	return g.safeFinish
+}
 
 // NewStudentStreamGuard constructs a streaming output guard for student/minor-safe SSE flows.
 func NewStudentStreamGuard(opts SocraticGuardOptions, sanitizer *PIISanitizer, onDelta func(string)) *StudentStreamGuard {
@@ -372,8 +414,54 @@ func (g *StudentStreamGuard) emit(chunk string) {
 }
 
 func shouldFlushStudentBuffer(buf string) bool {
-	if len([]rune(buf)) >= studentStreamMaxWindowRunes {
+	runeLen := len([]rune(buf))
+	if runeLen >= studentStreamHardMaxWindowRunes {
+		return true
+	}
+	if hasUnclosedLatexOrConclusionPrefix(buf) {
+		return false
+	}
+	if runeLen >= studentStreamMaxWindowRunes {
 		return true
 	}
 	return strings.ContainsAny(buf, "。！？.!?\n")
+}
+
+func hasUnclosedLatexOrConclusionPrefix(buf string) bool {
+	trimmed := strings.TrimSpace(buf)
+	if trimmed == "" {
+		return false
+	}
+	// Hold buffer if LaTeX display/inline delimiters or \boxed{ are not yet closed.
+	if strings.Count(trimmed, "$$")%2 == 1 {
+		return true
+	}
+	withoutDisplay := strings.ReplaceAll(trimmed, "$$", "")
+	withoutEscaped := strings.ReplaceAll(withoutDisplay, `\$`, "")
+	if strings.Count(withoutEscaped, "$")%2 == 1 {
+		return true
+	}
+	if strings.Count(trimmed, `\[`) > strings.Count(trimmed, `\]`) {
+		return true
+	}
+	if strings.Count(trimmed, `\(`) > strings.Count(trimmed, `\)`) {
+		return true
+	}
+	if idx := strings.LastIndex(trimmed, `\boxed{`); idx != -1 {
+		if !strings.Contains(trimmed[idx:], "}") {
+			return true
+		}
+	}
+	// Hold buffer briefly if it ends with a potential conclusion cue before the value arrives.
+	lower := strings.ToLower(trimmed)
+	for _, suffix := range []string{
+		"最终答案", "正确答案", "标准答案", "参考答案", "答案是", "答案：", "答案:",
+		"解得", "结果是", "结果为", "所以选", "因此选", "应该选", `\boxed`,
+		"final answer", "correct answer", "answer is", "answer:", "therefore", "hence", "thus",
+	} {
+		if strings.HasSuffix(lower, suffix) {
+			return true
+		}
+	}
+	return false
 }
