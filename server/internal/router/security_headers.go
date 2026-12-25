@@ -1,0 +1,61 @@
+package router
+
+import (
+	"strings"
+
+	"github.com/gin-gonic/gin"
+)
+
+const (
+	// DefaultContentSecurityPolicy enforces strict same-origin script execution (no 'unsafe-inline')
+	// while remaining compatible with KaTeX, JSXGraph, Mafs, Matter.js, ECharts, PDF.js blob: previews,
+	// MathLive self-hosted fonts, Google Fonts, and data: SVG icons/images.
+	DefaultContentSecurityPolicy = "default-src 'self'; " +
+		"script-src 'self'; " +
+		"style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
+		"img-src 'self' data: blob:; " +
+		"font-src 'self' data: https://fonts.gstatic.com; " +
+		"connect-src 'self' blob: data:; " +
+		"worker-src 'self' blob:; " +
+		"child-src 'self' blob:; " +
+		"frame-src 'self' blob:; " +
+		"object-src 'none'; " +
+		"base-uri 'self'; " +
+		"form-action 'self'; " +
+		"frame-ancestors 'self'"
+
+	DefaultPermissionsPolicy = "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+	DefaultHSTSValue         = "max-age=31536000; includeSubDomains"
+)
+
+// securityHeadersMiddleware applies baseline browser security headers across all responses,
+// covering both /api/* endpoints and SPA index.html / static asset routes.
+func securityHeadersMiddleware(isProd bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Content-Security-Policy", DefaultContentSecurityPolicy)
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "SAMEORIGIN")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Header("Permissions-Policy", DefaultPermissionsPolicy)
+
+		if isProd && isHTTPSRequest(c) {
+			c.Header("Strict-Transport-Security", DefaultHSTSValue)
+		}
+
+		c.Next()
+	}
+}
+
+func isHTTPSRequest(c *gin.Context) bool {
+	if c.Request != nil && c.Request.TLS != nil {
+		return true
+	}
+	forwardedProto := strings.TrimSpace(c.GetHeader("X-Forwarded-Proto"))
+	if forwardedProto != "" {
+		firstProto := strings.TrimSpace(strings.Split(forwardedProto, ",")[0])
+		if strings.EqualFold(firstProto, "https") {
+			return true
+		}
+	}
+	return false
+}

@@ -56,11 +56,18 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     expect(violations).toEqual([]);
   });
 
-  it("initializes theme synchronously in index.html to prevent dark-mode FOUC", () => {
+  it("initializes theme synchronously via external /theme-init.js to prevent dark-mode FOUC without inline scripts", () => {
     const html = fs.readFileSync(path.resolve(process.cwd(), "index.html"), "utf8");
-    expect(html).toContain("trieduos.theme");
+    const themeScript = fs.readFileSync(
+      path.resolve(process.cwd(), "public/theme-init.js"),
+      "utf8",
+    );
+    expect(html).toContain('src="/theme-init.js"');
     expect(html).toContain("data-theme");
-    expect(html).toContain("prefers-color-scheme: dark");
+    expect(html).not.toMatch(/<script(?:\s+[^>]*)?>\s*\(function/);
+    expect(themeScript).toContain("trieduos.theme");
+    expect(themeScript).toContain("dataset.theme");
+    expect(themeScript).toContain("prefers-color-scheme: dark");
   });
 
   it("defines semantic surface, ink, tone, and chart tokens for light, eyecare, and dark themes", () => {

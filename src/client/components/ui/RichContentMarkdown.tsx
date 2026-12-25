@@ -4,9 +4,11 @@ import "katex/contrib/mhchem";
 import { lazy, memo, Suspense } from "react";
 import ReactMarkdown, { type Components, type Options } from "react-markdown";
 import rehypeKatex from "rehype-katex";
+import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import type { JsxGraphCanvasConfig } from "../stem/JsxGraphGeometryCanvas";
+import { validateAndSanitizeJsxGraphConfig } from "../stem/jsxGraphSanitizer";
 import type { MafsCanvasConfig } from "../stem/MafsFunctionCanvas";
 import type { MatterPhysicsConfig } from "../stem/MatterPhysicsCanvas";
 
@@ -53,6 +55,23 @@ function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: str
     );
   }
 
+  let validatedJsxGraphConfig: JsxGraphCanvasConfig | null = null;
+  if (kind === "jsxgraph") {
+    const validation = validateAndSanitizeJsxGraphConfig(parsed);
+    if (!validation.ok) {
+      return (
+        <div
+          role="alert"
+          className="my-2 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900"
+        >
+          <p className="font-semibold">几何画布配置未通过安全校验（已安全降级为只读提示）</p>
+          <p className="mt-1 text-[11px] text-amber-800">{validation.error}</p>
+        </div>
+      );
+    }
+    validatedJsxGraphConfig = validation.config;
+  }
+
   return (
     <Suspense
       fallback={
@@ -63,8 +82,8 @@ function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: str
     >
       {kind === "mafs" ? (
         <LazyMafsCanvas config={parsed as MafsCanvasConfig} />
-      ) : kind === "jsxgraph" ? (
-        <LazyJsxGraphCanvas config={parsed as JsxGraphCanvasConfig} />
+      ) : kind === "jsxgraph" && validatedJsxGraphConfig ? (
+        <LazyJsxGraphCanvas config={validatedJsxGraphConfig} />
       ) : (
         <LazyMatterPhysicsCanvas config={parsed as MatterPhysicsConfig} />
       )}
@@ -72,21 +91,117 @@ function StemCanvasBlock({ kind, rawCode }: { kind: StemCanvasKind; rawCode: str
   );
 }
 
-function isSafeHref(href: string | undefined): boolean {
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isSafeHref(href: string | undefined): boolean {
   if (!href) return false;
-  const trimmed = href.trim().toLowerCase();
+  const trimmed = href.trim();
   if (!trimmed) return false;
+  if (hasControlChar(trimmed)) return false;
+  if (trimmed.startsWith("#")) return true;
+  if (trimmed.startsWith("/")) {
+    const lowerPath = trimmed.toLowerCase();
+    if (
+      lowerPath.startsWith("//") ||
+      lowerPath.startsWith("/\\") ||
+      lowerPath.startsWith("/%5c") ||
+      lowerPath.startsWith("/%2f")
+    ) {
+      return false;
+    }
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
   if (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("mailto:") ||
-    trimmed.startsWith("/") ||
-    trimmed.startsWith("#")
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("mailto:")
   ) {
     return true;
   }
   return false;
 }
+
+const KATEX_MATHML_TAGS = [
+  "math",
+  "semantics",
+  "mrow",
+  "mi",
+  "mo",
+  "mn",
+  "ms",
+  "mtext",
+  "mspace",
+  "msqrt",
+  "mroot",
+  "mfrac",
+  "msup",
+  "msub",
+  "msubsup",
+  "mover",
+  "munder",
+  "munderover",
+  "mtable",
+  "mtr",
+  "mtd",
+  "mpadded",
+  "mphantom",
+  "mstyle",
+  "menclose",
+  "annotation",
+];
+
+const KATEX_SVG_TAGS = ["svg", "path", "line", "rect", "g"];
+
+export const MARKDOWN_SANITIZE_SCHEMA = {
+  ...defaultSchema,
+  tagNames: [
+    ...(defaultSchema.tagNames ?? []),
+    ...KATEX_MATHML_TAGS,
+    ...KATEX_SVG_TAGS,
+  ],
+  protocols: {
+    ...defaultSchema.protocols,
+    href: ["http", "https", "mailto"],
+  },
+  attributes: {
+    ...defaultSchema.attributes,
+    "*": [...(defaultSchema.attributes?.["*"] ?? []), "ariaHidden", "ariaLabel"],
+    code: [
+      ...(defaultSchema.attributes?.code ?? []),
+      ["className", /^language-[a-z0-9_-]+$/i, "math-inline", "math-display"],
+    ],
+    span: [
+      ...(defaultSchema.attributes?.span ?? []),
+      ["className", /^[a-z0-9_-]+$/i],
+      "style",
+    ],
+    div: [
+      ...(defaultSchema.attributes?.div ?? []),
+      ["className", /^(?:katex|math)[a-z0-9_-]*$/i],
+    ],
+    math: ["xmlns", "display"],
+    annotation: ["encoding"],
+    mfrac: ["linethickness"],
+    mspace: ["width", "height", "depth"],
+    mstyle: ["mathvariant", "scriptlevel", "displaystyle"],
+    mo: ["fence", "separator", "stretchy", "symmetric", "lspace", "rspace", "minsize", "maxsize"],
+    mtable: ["columnalign", "rowspacing", "columnspacing"],
+    mtd: ["columnalign", "columnspan", "rowspan"],
+    svg: ["xmlns", "width", "height", "viewBox", "preserveAspectRatio", "focusable"],
+    path: ["d"],
+    line: ["x1", "y1", "x2", "y2", "stroke", "strokeWidth"],
+    rect: ["x", "y", "width", "height", "fill"],
+  },
+};
 
 const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
   remarkGfm,
@@ -94,7 +209,8 @@ const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
 ];
 
 const REHYPE_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
-  [rehypeKatex, { throwOnError: false, strict: false, errorColor: "#b45309" }],
+  [rehypeKatex, { throwOnError: false, strict: false, trust: false, errorColor: "#b45309" }],
+  [rehypeSanitize, MARKDOWN_SANITIZE_SCHEMA],
 ];
 
 const MARKDOWN_COMPONENTS: Components = {

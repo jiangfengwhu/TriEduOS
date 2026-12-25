@@ -1,6 +1,7 @@
 package router
 
 import (
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -86,8 +87,9 @@ func New(deps Dependencies) *gin.Engine {
 		observability.RequestIDMiddleware(),
 		observability.AccessLogMiddleware(),
 		observability.RecoveryMiddleware(isProd, obsSvc),
+		securityHeadersMiddleware(isProd),
 	)
-	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins))
+	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins, isProd))
 
 	if deps.Authenticator == nil {
 		sessionStore := auth.NewPostgresSessionStore(deps.DB)
@@ -225,12 +227,16 @@ func New(deps Dependencies) *gin.Engine {
 	return engine
 }
 
-func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
+func corsMiddleware(allowedOrigins []string, isProd bool) gin.HandlerFunc {
 	allowAll := false
 	originSet := make(map[string]struct{}, len(allowedOrigins))
 	for _, o := range allowedOrigins {
 		trimmed := strings.TrimSpace(o)
 		if trimmed == "*" {
+			if isProd {
+				slog.Warn("CORS_ALLOW_ORIGINS contains wildcard '*' in production; ignoring wildcard and enforcing explicit allowlist")
+				continue
+			}
 			allowAll = true
 			continue
 		}
@@ -242,11 +248,16 @@ func corsMiddleware(allowedOrigins []string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		origin := strings.TrimSpace(c.GetHeader("Origin"))
 		if origin != "" {
-			_, allowed := originSet[origin]
-			if allowAll || allowed {
+			if _, allowed := originSet[origin]; allowed {
 				c.Header("Access-Control-Allow-Origin", origin)
 				c.Header("Vary", "Origin")
 				c.Header("Access-Control-Allow-Credentials", "true")
+				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID")
+				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
+			} else if allowAll {
+				// Never reflect arbitrary Origin or emit Access-Control-Allow-Credentials: true with wildcard '*'.
+				c.Header("Access-Control-Allow-Origin", "*")
 				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Requested-With, X-Request-ID")
 				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
