@@ -9,11 +9,10 @@ import {
   Pin,
   PinOff,
   Trash2,
-  Upload,
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   AnnouncementItem,
@@ -31,12 +30,12 @@ import {
   remindAnnouncementUnread,
   toggleAnnouncementPin,
   updateAnnouncement,
-  uploadStorageFile,
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { CardListSkeleton } from "../ui/Skeleton";
 
 interface AnnouncementsPanelProps {
@@ -71,8 +70,6 @@ export function AnnouncementsPanel({
     name: string;
     mime: string;
   } | null>(null);
-  const [uploadingAttach, setUploadingAttach] = useState(false);
-  const attachInputRef = useRef<HTMLInputElement | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -121,8 +118,6 @@ export function AnnouncementsPanel({
     name: string;
     mime: string;
   } | null>(null);
-  const [uploadingEditAttach, setUploadingEditAttach] = useState(false);
-  const editAttachInputRef = useRef<HTMLInputElement | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadAnnouncements = useCallback(async () => {
@@ -141,37 +136,6 @@ export function AnnouncementsPanel({
   useEffect(() => {
     void loadAnnouncements();
   }, [loadAnnouncements]);
-
-  async function handleUploadAttachment(file: File | null | undefined, target: "create" | "edit") {
-    if (!file) return;
-    setError(null);
-    if (target === "create") setUploadingAttach(true);
-    else setUploadingEditAttach(true);
-    try {
-      const res = await uploadStorageFile({
-        file,
-        category: "announcements",
-        scopeId: (target === "create" ? composeClassId : editingAnn?.classId) || "school",
-      });
-      const meta = {
-        key: res.object.key,
-        name: file.name,
-        mime: file.type || "application/octet-stream",
-      };
-      if (target === "create") setAnnAttach(meta);
-      else setEditAttach(meta);
-    } catch (err) {
-      setError(getLocalizedErrorMessage(err, t));
-    } finally {
-      if (target === "create") {
-        setUploadingAttach(false);
-        if (attachInputRef.current) attachInputRef.current.value = "";
-      } else {
-        setUploadingEditAttach(false);
-        if (editAttachInputRef.current) editAttachInputRef.current.value = "";
-      }
-    }
-  }
 
   async function handlePublish(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -430,49 +394,46 @@ export function AnnouncementsPanel({
 
           {/* Single Attachment Upload (PNG/JPEG/WebP/PDF <= 10MB) */}
           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-2">
               <div>
                 <p className="text-xs font-medium text-slate-700">
                   {t.loop7.announcementAttachmentLabel}
                 </p>
                 <p className="text-[11px] text-slate-500">{t.loop7.announcementAttachmentHint}</p>
               </div>
-              <button
-                type="button"
-                disabled={uploadingAttach}
-                onClick={() => attachInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span>
-                  {uploadingAttach
-                    ? t.loop7.announcementUploading
-                    : t.loop7.announcementUploadBtn}
-                </span>
-              </button>
-              <input
-                ref={attachInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,application/pdf"
-                onChange={(e) => void handleUploadAttachment(e.target.files?.[0], "create")}
-                className="hidden"
-              />
+              {annAttach ? (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5 text-xs">
+                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-indigo-700">
+                    <Paperclip className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{annAttach.name}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setAnnAttach(null)}
+                    className="shrink-0 text-[11px] font-medium text-rose-600 hover:underline"
+                  >
+                    {t.loop7.announcementRemoveAttachment}
+                  </button>
+                </div>
+              ) : (
+                <FileUploadDropzone
+                  category="announcements"
+                  scopeId={composeClassId || "school"}
+                  compact
+                  disabled={publishing}
+                  label={t.loop7.announcementUploadBtn}
+                  onError={(msg) => setError(msg)}
+                  onUploaded={({ object, file }) => {
+                    setAnnAttach({
+                      key: object.key,
+                      name: file.name,
+                      mime: object.contentType || file.type || "application/octet-stream",
+                    });
+                    setError(null);
+                  }}
+                />
+              )}
             </div>
-            {annAttach && (
-              <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-2.5 py-1.5 text-xs">
-                <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-indigo-700">
-                  <Paperclip className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{annAttach.name}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAnnAttach(null)}
-                  className="shrink-0 text-[11px] font-medium text-rose-600 hover:underline"
-                >
-                  {t.loop7.announcementRemoveAttachment}
-                </button>
-              </div>
-            )}
           </div>
 
           {notice && (
@@ -897,34 +858,12 @@ export function AnnouncementsPanel({
                   <option value="urgent">{t.common.priorityUrgent}</option>
                 </select>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-slate-700">
-                    {t.loop7.announcementAttachmentLabel}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={uploadingEditAttach}
-                    onClick={() => editAttachInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
-                  >
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>
-                      {uploadingEditAttach
-                        ? t.loop7.announcementUploading
-                        : t.loop7.announcementUploadBtn}
-                    </span>
-                  </button>
-                  <input
-                    ref={editAttachInputRef}
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,application/pdf"
-                    onChange={(e) => void handleUploadAttachment(e.target.files?.[0], "edit")}
-                    className="hidden"
-                  />
-                </div>
-                {editAttach && (
-                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 text-xs">
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                <span className="block text-xs font-medium text-slate-600">
+                  {t.loop7.announcementAttachmentLabel}
+                </span>
+                {editAttach ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 text-xs">
                     <span className="truncate text-indigo-700">{editAttach.name}</span>
                     <button
                       type="button"
@@ -934,6 +873,23 @@ export function AnnouncementsPanel({
                       {t.loop7.announcementRemoveAttachment}
                     </button>
                   </div>
+                ) : (
+                  <FileUploadDropzone
+                    category="announcements"
+                    scopeId={editingAnn?.classId || "school"}
+                    compact
+                    disabled={savingEdit}
+                    label={t.loop7.announcementUploadBtn}
+                    onError={(msg) => setError(msg)}
+                    onUploaded={({ object, file }) => {
+                      setEditAttach({
+                        key: object.key,
+                        name: file.name,
+                        mime: object.contentType || file.type || "application/octet-stream",
+                      });
+                      setError(null);
+                    }}
+                  />
                 )}
               </div>
               <div className="flex justify-end gap-2 pt-2">

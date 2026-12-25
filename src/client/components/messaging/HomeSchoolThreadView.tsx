@@ -269,6 +269,7 @@ export function HomeSchoolThreadView({
 
       <MessageComposer
         variant={variant}
+        scopeId={currentUserId}
         error={messaging.error}
         subject={messaging.subject}
         onSubjectChange={messaging.setSubject}
@@ -277,6 +278,10 @@ export function HomeSchoolThreadView({
         pendingAttachment={messaging.pendingAttachment}
         onRemoveAttachment={() => messaging.setPendingAttachment(null)}
         onAttachFile={messaging.handleAttachFile}
+        onAttachmentUploaded={(attachment) => {
+          messaging.setError(null);
+          messaging.setPendingAttachment(attachment);
+        }}
         uploadingFile={messaging.uploadingFile}
         sending={messaging.sending}
         onSubmit={messaging.handleSend}

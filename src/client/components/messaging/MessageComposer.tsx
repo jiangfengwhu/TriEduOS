@@ -1,8 +1,8 @@
 import { Paperclip, Send, Sparkles, X } from "lucide-react";
-import { useRef, type SubmitEvent } from "react";
+import { useState, type SubmitEvent } from "react";
 import type { PendingMessageAttachment } from "../../hooks/useHomeSchoolMessaging";
 import { useI18n } from "../../i18n/context";
-import { MESSAGE_ATTACHMENT_ACCEPT } from "../../lib/messaging-utils";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 
 export type MessagingThemeVariant = "parent" | "teacher";
 
@@ -61,6 +61,7 @@ const COMPOSER_THEME_STYLES: Record<MessagingThemeVariant, ComposerThemeStyles> 
 
 export interface MessageComposerProps {
   variant: MessagingThemeVariant;
+  scopeId?: string;
   error: string | null;
   subject: string;
   onSubjectChange: (value: string) => void;
@@ -68,7 +69,8 @@ export interface MessageComposerProps {
   onBodyChange: (value: string) => void;
   pendingAttachment: PendingMessageAttachment | null;
   onRemoveAttachment: () => void;
-  onAttachFile: (file: File) => void | Promise<void>;
+  onAttachFile?: (file: File) => void | Promise<void>;
+  onAttachmentUploaded?: (attachment: PendingMessageAttachment) => void;
   uploadingFile: boolean;
   sending: boolean;
   onSubmit: (e: SubmitEvent<HTMLFormElement>) => void | Promise<void>;
@@ -81,6 +83,7 @@ export interface MessageComposerProps {
 
 export function MessageComposer({
   variant,
+  scopeId = "messages",
   error,
   subject,
   onSubjectChange,
@@ -88,7 +91,7 @@ export function MessageComposer({
   onBodyChange,
   pendingAttachment,
   onRemoveAttachment,
-  onAttachFile,
+  onAttachmentUploaded,
   uploadingFile,
   sending,
   onSubmit,
@@ -100,8 +103,9 @@ export function MessageComposer({
 }: MessageComposerProps) {
   const { t } = useI18n();
   const l9 = t.loop9;
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [dropzoneUploading, setDropzoneUploading] = useState(false);
   const styles = COMPOSER_THEME_STYLES[variant];
+  const isUploading = uploadingFile || dropzoneUploading;
 
   return (
     <form onSubmit={onSubmit} className={styles.form}>
@@ -125,7 +129,7 @@ export function MessageComposer({
           ))}
         </div>
       )}
-      {pendingAttachment && (
+      {pendingAttachment ? (
         <div className={styles.pendingBox}>
           <span className={styles.pendingText}>
             <Paperclip className="h-3.5 w-3.5 shrink-0" />
@@ -140,6 +144,23 @@ export function MessageComposer({
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
+      ) : (
+        <FileUploadDropzone
+          category="messages"
+          scopeId={scopeId}
+          compact
+          disabled={sending}
+          label={l9.msgAttachBtn}
+          onUploadingChange={setDropzoneUploading}
+          onUploaded={({ object, file }) => {
+            onAttachmentUploaded?.({
+              key: object.key,
+              name: file.name,
+              mime: object.contentType || file.type || "application/octet-stream",
+              size: object.size ?? file.size,
+            });
+          }}
+        />
       )}
       <input
         type="text"
@@ -149,27 +170,6 @@ export function MessageComposer({
         className={styles.subjectInput}
       />
       <div className="flex items-end gap-2">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept={MESSAGE_ATTACHMENT_ACCEPT}
-          className="hidden"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void onAttachFile(f);
-            e.target.value = "";
-          }}
-        />
-        <button
-          type="button"
-          disabled={uploadingFile}
-          onClick={() => fileInputRef.current?.click()}
-          title={l9.msgAttachBtn}
-          aria-label={l9.msgAttachBtn}
-          className={styles.attachBtn}
-        >
-          <Paperclip className="h-4 w-4" />
-        </button>
         <textarea
           rows={2}
           value={body}
@@ -179,7 +179,7 @@ export function MessageComposer({
         />
         <button
           type="submit"
-          disabled={sending || uploadingFile || (!body.trim() && !pendingAttachment)}
+          disabled={sending || isUploading || (!body.trim() && !pendingAttachment)}
           className={styles.sendBtn}
         >
           <Send className="h-3.5 w-3.5" />

@@ -1,4 +1,5 @@
 import type { Locale } from "../../shared/types";
+import { getUploadRule, validateUploadFile } from "../../shared/upload-rules";
 
 const PLACEHOLDER_SUBJECTS = new Set([
   "家校沟通",
@@ -49,70 +50,17 @@ export function resolveDefaultTranslationTargetLocale(text: string, uiLocale: Lo
 }
 
 /**
- * Exact accept strings aligned with server/internal/service/storage_service.go whitelists.
+ * Exact accept strings aligned with src/shared/upload-rules.ts & server/internal/service/storage_service.go.
  */
-export const MESSAGE_ATTACHMENT_ACCEPT =
-  "image/png,image/jpeg,image/webp,application/pdf,.doc,.docx,.ppt,.pptx,.txt,.md";
+export const MESSAGE_ATTACHMENT_ACCEPT = getUploadRule("messages").accept;
 
-export const LEAVE_ATTACHMENT_ACCEPT = "image/png,image/jpeg,image/webp,application/pdf";
-
-const MESSAGE_ALLOWED_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "application/pdf",
-  "application/msword",
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  "application/vnd.ms-powerpoint",
-  "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "text/plain",
-  "text/markdown",
-]);
-
-const MESSAGE_ALLOWED_EXTS = [
-  ".png",
-  ".jpg",
-  ".jpeg",
-  ".webp",
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".ppt",
-  ".pptx",
-  ".txt",
-  ".md",
-];
-
-const LEAVE_ALLOWED_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "application/pdf",
-]);
-
-const LEAVE_ALLOWED_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".pdf"];
+export const LEAVE_ATTACHMENT_ACCEPT = getUploadRule("leave-attachments").accept;
 
 export function validateAttachmentFile(
-  file: Pick<File, "name" | "type">,
+  file: Pick<File, "name" | "type"> & { size?: number },
   kind: "message" | "leave",
-): { valid: boolean; reason?: "unsupported_type" } {
-  const allowedMimes = kind === "leave" ? LEAVE_ALLOWED_MIMES : MESSAGE_ALLOWED_MIMES;
-  const allowedExts = kind === "leave" ? LEAVE_ALLOWED_EXTS : MESSAGE_ALLOWED_EXTS;
-
-  const mime = (file.type || "").split(";")[0].trim().toLowerCase();
-  const lowerName = (file.name || "").trim().toLowerCase();
-  const extMatch = allowedExts.some((ext) => lowerName.endsWith(ext));
-
-  if (mime) {
-    if (allowedMimes.has(mime)) {
-      return { valid: true };
-    }
-    // Some browsers report empty or generic octet-stream for .md / .doc files
-    if ((mime === "application/octet-stream" || mime === "") && extMatch) {
-      return { valid: true };
-    }
-    return { valid: false, reason: "unsupported_type" };
-  }
-
-  return extMatch ? { valid: true } : { valid: false, reason: "unsupported_type" };
+): { valid: boolean; reason?: "unsupported_type" | "file_too_large" | "empty_file" } {
+  const category = kind === "leave" ? "leave-attachments" : "messages";
+  const result = validateUploadFile(file, category);
+  return result.valid ? { valid: true } : { valid: false, reason: result.reason };
 }

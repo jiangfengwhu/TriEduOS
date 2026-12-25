@@ -7,6 +7,7 @@ export const API_ERROR_CODES = [
   // Client / generic fallbacks
   "GENERIC",
   "NETWORK_ERROR",
+  "REQUEST_TIMEOUT",
   // Auth & security
   "INVALID_JSON",
   "INVALID_EMAIL",
@@ -62,6 +63,7 @@ export const API_ERROR_CODES = [
   "INVALID_PROVIDER",
   // File upload / object storage
   "UNSUPPORTED_MEDIA_TYPE",
+  "FILE_TOO_LARGE",
   "UPLOAD_ERROR",
   "INVALID_FORM_DATA",
   "MISSING_KEY",

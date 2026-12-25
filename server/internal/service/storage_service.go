@@ -395,7 +395,7 @@ func mapStorageUploadError(err error) error {
 		return nil
 	}
 	if errors.Is(err, storage.ErrFileTooLarge) {
-		return apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", err.Error())
+		return apierror.PayloadTooLarge("FILE_TOO_LARGE", err.Error())
 	}
 	return apierror.BadRequest("UPLOAD_ERROR", err.Error())
 }
@@ -497,7 +497,7 @@ func (s *StorageService) UploadMultipartStream(
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(readErr, &maxBytesErr) {
-			return nil, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size")
+			return nil, apierror.PayloadTooLarge("FILE_TOO_LARGE", "Upload payload exceeds maximum allowed size")
 		}
 		return nil, apierror.BadRequest("UPLOAD_ERROR", "Failed to read upload stream")
 	}

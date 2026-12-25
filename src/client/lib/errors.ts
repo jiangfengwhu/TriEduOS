@@ -14,6 +14,8 @@ export function getLocalizedErrorMessage(
     if (error.status === 401) return t.errors.UNAUTHORIZED;
     if (error.status === 403) return t.errors.FORBIDDEN;
     if (error.status === 404) return t.errors.NOT_FOUND;
+    if (error.status === 408) return t.errors.REQUEST_TIMEOUT;
+    if (error.status === 413) return t.errors.FILE_TOO_LARGE;
     if (error.status === 429) return t.errors.RATE_LIMITED;
     if (error.status >= 500) return t.errors.INTERNAL_ERROR;
     return fallback ?? t.errors.GENERIC;

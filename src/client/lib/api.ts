@@ -141,10 +141,93 @@ import type {
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../../shared/types";
+import type { StorageCategory } from "../../shared/upload-rules";
 import { reportApiError } from "./errorReporter";
 
 const API_BASE =
   (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+
+export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const DEFAULT_UPLOAD_TIMEOUT_MS = 120_000;
+export const DEFAULT_GET_MAX_RETRIES = 2;
+export const DEFAULT_RETRY_BASE_DELAY_MS = 300;
+const RETRYABLE_GET_STATUSES = new Set([502, 503, 504]);
+
+export interface RequestJsonInit extends RequestInit {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+}
+
+function createAbortError(message = "The operation was aborted"): Error {
+  if (typeof DOMException !== "undefined") {
+    return new DOMException(message, "AbortError");
+  }
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const name = (err as { name?: unknown }).name;
+  return name === "AbortError";
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+  });
+}
+
+function parseErrorPayload(
+  text: string,
+  fallbackMessage: string,
+): {
+  message: string;
+  code?: string;
+  details?: Record<string, unknown>;
+} {
+  let message = text || fallbackMessage;
+  let code: string | undefined;
+  let details: Record<string, unknown> | undefined;
+  try {
+    const parsed = JSON.parse(text) as {
+      error?: string | { code?: string; message?: string; [key: string]: unknown };
+      message?: string;
+      code?: string;
+    };
+    if (typeof parsed.error === "string" && parsed.error.trim()) {
+      message = parsed.error;
+      code = parsed.code;
+    } else if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
+      message = parsed.error.message;
+      code = parsed.error.code;
+      details = parsed.error;
+    } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+      message = parsed.message;
+      code = parsed.code;
+    }
+  } catch {
+    // keep raw text
+  }
+  return { message, code, details };
+}
 
 const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/login",
@@ -200,83 +283,141 @@ function extractResponseRequestId(
   return undefined;
 }
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(path: string, init?: RequestJsonInit): Promise<T> {
   const startedAt = Date.now();
   const method = (init?.method ?? "GET").toUpperCase();
-  let response: Response;
-  try {
-    response = await fetch(`${API_BASE}${path}`, {
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
-      ...init,
-    });
-  } catch (err) {
-    reportApiError({
-      path: `${API_BASE}${path}`,
-      method,
-      message: err instanceof Error ? err.message : "Network request failed",
-      durationMs: Date.now() - startedAt,
-      error: err,
-    });
-    throw err;
-  }
+  const isIdempotentGet = method === "GET";
+  const timeoutMs = init?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const maxRetries = isIdempotentGet ? Math.max(0, init?.maxRetries ?? DEFAULT_GET_MAX_RETRIES) : 0;
+  const retryBaseDelayMs = init?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+  const externalSignal = init?.signal ?? null;
 
-  if (!response.ok) {
-    const text = await response.text();
-    let message = text || `Request failed with status ${response.status}`;
-    let code: string | undefined;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const parsed = JSON.parse(text) as {
-        error?: string | { code?: string; message?: string; [key: string]: unknown };
-        message?: string;
-        code?: string;
-      };
-      if (typeof parsed.error === "string" && parsed.error.trim()) {
-        message = parsed.error;
-        code = parsed.code;
-      } else if (parsed.error && typeof parsed.error === "object" && parsed.error.message) {
-        message = parsed.error.message;
-        code = parsed.error.code;
-        details = parsed.error;
-      } else if (typeof parsed.message === "string" && parsed.message.trim()) {
-        message = parsed.message;
-        code = parsed.code;
-      }
-    } catch {
-      // keep raw text
+  const {
+    timeoutMs: _timeoutMs,
+    maxRetries: _maxRetries,
+    retryBaseDelayMs: _retryBaseDelayMs,
+    signal: _externalSignal,
+    ...fetchInit
+  } = init ?? {};
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (externalSignal?.aborted) {
+      throw createAbortError();
     }
 
-    const requestId = extractResponseRequestId(response, details);
-    const apiErr = new ApiError(response.status, message, code, details, requestId);
+    const attemptController = new AbortController();
+    let timedOut = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-    if (response.status >= 500) {
+    const onExternalAbort = () => {
+      attemptController.abort();
+    };
+    if (externalSignal) {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+      timeoutId = setTimeout(() => {
+        timedOut = true;
+        attemptController.abort();
+      }, timeoutMs);
+    }
+
+    const cleanupAttempt = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      if (externalSignal) {
+        externalSignal.removeEventListener("abort", onExternalAbort);
+      }
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE}${path}`, {
+        credentials: "include",
+        ...fetchInit,
+        headers: {
+          "Content-Type": "application/json",
+          ...(fetchInit.headers ?? {}),
+        },
+        signal: attemptController.signal,
+      });
+    } catch (err) {
+      cleanupAttempt();
+      if (timedOut && !externalSignal?.aborted) {
+        const timeoutErr = new ApiError(408, "Request timed out", "REQUEST_TIMEOUT");
+        reportApiError({
+          path: `${API_BASE}${path}`,
+          method,
+          status: 408,
+          code: "REQUEST_TIMEOUT",
+          message: timeoutErr.message,
+          durationMs: Date.now() - startedAt,
+          error: timeoutErr,
+        });
+        throw timeoutErr;
+      }
+      if (externalSignal?.aborted || isAbortLikeError(err)) {
+        throw err;
+      }
+      if (isIdempotentGet && attempt < maxRetries) {
+        await sleepWithAbort(retryBaseDelayMs * 2 ** attempt, externalSignal);
+        continue;
+      }
       reportApiError({
         path: `${API_BASE}${path}`,
         method,
-        status: response.status,
-        code,
-        message,
-        requestId,
+        message: err instanceof Error ? err.message : "Network request failed",
         durationMs: Date.now() - startedAt,
-        error: apiErr,
+        error: err,
       });
+      throw err;
     }
 
-    if (
-      response.status === 401 &&
-      unauthorizedHandler &&
-      !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
-    ) {
-      unauthorizedHandler();
-    }
+    cleanupAttempt();
 
-    throw apiErr;
+    if (!response.ok) {
+      if (isIdempotentGet && RETRYABLE_GET_STATUSES.has(response.status) && attempt < maxRetries) {
+        await sleepWithAbort(retryBaseDelayMs * 2 ** attempt, externalSignal);
+        continue;
+      }
+
+      const text = await response.text();
+      const { message, code, details } = parseErrorPayload(
+        text,
+        `Request failed with status ${response.status}`,
+      );
+      const requestId = extractResponseRequestId(response, details);
+      const apiErr = new ApiError(response.status, message, code, details, requestId);
+
+      if (response.status >= 500) {
+        reportApiError({
+          path: `${API_BASE}${path}`,
+          method,
+          status: response.status,
+          code,
+          message,
+          requestId,
+          durationMs: Date.now() - startedAt,
+          error: apiErr,
+        });
+      }
+
+      if (
+        response.status === 401 &&
+        unauthorizedHandler &&
+        !UNAUTHORIZED_EXCLUDED_PATHS.some((excluded) => path === excluded || path.startsWith(`${excluded}?`))
+      ) {
+        unauthorizedHandler();
+      }
+
+      throw apiErr;
+    }
+    return (await response.json()) as T;
   }
-  return (await response.json()) as T;
+
+  throw new ApiError(503, "Request failed after retries", "NETWORK_ERROR");
 }
 
 async function streamSSEPost<TDone>(
@@ -750,33 +891,214 @@ export function uploadStorageMaterial(payload: {
   });
 }
 
-export async function uploadStorageFile(payload: {
+export interface UploadStorageFilePayload {
   file: File;
-  category:
-    | "homework"
-    | "lesson-materials"
-    | "textbook-docs"
-    | "avatars"
-    | "announcements"
-    | "mistake-photos"
-    | "leave-attachments"
-    | "messages";
+  category: StorageCategory;
   scopeId: string;
-}): Promise<{ object: StorageObjectSummary }> {
+  onProgress?: (percent: number) => void;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+function uploadStorageFileViaXHR(
+  formData: FormData,
+  options: {
+    onProgress?: (percent: number) => void;
+    signal?: AbortSignal;
+    timeoutMs: number;
+    startedAt: number;
+  },
+): Promise<{ object: StorageObjectSummary }> {
+  const { onProgress, signal, timeoutMs, startedAt } = options;
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+
+  return new Promise<{ object: StorageObjectSummary }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbortSignal);
+      }
+    };
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = (data: { object: StorageObjectSummary }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(data);
+    };
+
+    const onAbortSignal = () => {
+      xhr.abort();
+      fail(createAbortError());
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbortSignal, { once: true });
+    }
+
+    xhr.open("POST", `${API_BASE}/storage/upload`, true);
+    xhr.withCredentials = true;
+    if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+      xhr.timeout = timeoutMs;
+    }
+
+    if (xhr.upload) {
+      xhr.upload.onprogress = (event: ProgressEvent) => {
+        if (!onProgress) return;
+        if (event.lengthComputable && event.total > 0) {
+          const percent = Math.min(100, Math.max(0, Math.round((event.loaded / event.total) * 100)));
+          onProgress(percent);
+        }
+      };
+    }
+
+    xhr.ontimeout = () => {
+      const timeoutErr = new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+      reportApiError({
+        path: `${API_BASE}/storage/upload`,
+        method: "POST",
+        status: 408,
+        code: "REQUEST_TIMEOUT",
+        message: timeoutErr.message,
+        durationMs: Date.now() - startedAt,
+        error: timeoutErr,
+      });
+      fail(timeoutErr);
+    };
+
+    xhr.onabort = () => {
+      fail(createAbortError());
+    };
+
+    xhr.onerror = () => {
+      const netErr = new TypeError("File upload network error");
+      reportApiError({
+        path: `${API_BASE}/storage/upload`,
+        method: "POST",
+        message: netErr.message,
+        durationMs: Date.now() - startedAt,
+        error: netErr,
+      });
+      fail(netErr);
+    };
+
+    xhr.onload = () => {
+      const status = xhr.status;
+      const text = typeof xhr.responseText === "string" ? xhr.responseText : "";
+
+      if (status < 200 || status >= 300) {
+        const { message, code, details } = parseErrorPayload(
+          text,
+          `Upload failed with status ${status}`,
+        );
+        const headerId =
+          xhr.getResponseHeader?.("X-Request-ID") || xhr.getResponseHeader?.("x-request-id");
+        const detailId = typeof details?.requestId === "string" ? details.requestId.trim() : undefined;
+        const requestId = headerId?.trim() || detailId || undefined;
+        const apiErr = new ApiError(status, message, code, details, requestId);
+
+        if (status >= 500) {
+          reportApiError({
+            path: `${API_BASE}/storage/upload`,
+            method: "POST",
+            status,
+            code,
+            message,
+            requestId,
+            durationMs: Date.now() - startedAt,
+            error: apiErr,
+          });
+        }
+        if (status === 401 && unauthorizedHandler) {
+          unauthorizedHandler();
+        }
+        fail(apiErr);
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(text) as { object: StorageObjectSummary };
+        onProgress?.(100);
+        succeed(parsed);
+      } catch {
+        fail(new ApiError(status, "Invalid upload response payload", "UPLOAD_ERROR"));
+      }
+    };
+
+    xhr.send(formData);
+  });
+}
+
+export async function uploadStorageFile(
+  payload: UploadStorageFilePayload,
+): Promise<{ object: StorageObjectSummary }> {
   const formData = new FormData();
   formData.append("file", payload.file);
   formData.append("category", payload.category);
   formData.append("scopeId", payload.scopeId);
 
   const startedAt = Date.now();
+  const timeoutMs = payload.timeoutMs ?? DEFAULT_UPLOAD_TIMEOUT_MS;
+
+  if (typeof XMLHttpRequest !== "undefined") {
+    return uploadStorageFileViaXHR(formData, {
+      onProgress: payload.onProgress,
+      signal: payload.signal,
+      timeoutMs,
+      startedAt,
+    });
+  }
+
+  // Fallback for non-browser environments (e.g. Node unit tests mocking globalThis.fetch)
+  if (payload.signal?.aborted) {
+    throw createAbortError();
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const onExternalAbort = () => controller.abort();
+  if (payload.signal) {
+    payload.signal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+  if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+  }
+
+  const cleanup = () => {
+    if (timeoutId !== null) clearTimeout(timeoutId);
+    if (payload.signal) payload.signal.removeEventListener("abort", onExternalAbort);
+  };
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE}/storage/upload`, {
       method: "POST",
       credentials: "include",
       body: formData,
+      signal: controller.signal,
     });
   } catch (err) {
+    cleanup();
+    if (timedOut && !payload.signal?.aborted) {
+      throw new ApiError(408, "File upload timed out", "REQUEST_TIMEOUT");
+    }
+    if (payload.signal?.aborted || isAbortLikeError(err)) {
+      throw err;
+    }
     reportApiError({
       path: `${API_BASE}/storage/upload`,
       method: "POST",
@@ -786,22 +1108,14 @@ export async function uploadStorageFile(payload: {
     });
     throw err;
   }
+  cleanup();
 
   if (!response.ok) {
     const text = await response.text();
-    let message = text || `Upload failed with status ${response.status}`;
-    let code: string | undefined;
-    let details: Record<string, unknown> | undefined;
-    try {
-      const parsed = JSON.parse(text) as { error?: { code?: string; message?: string; [key: string]: unknown } };
-      if (parsed.error?.message) {
-        message = parsed.error.message;
-        code = parsed.error.code;
-        details = parsed.error;
-      }
-    } catch {
-      // keep raw text
-    }
+    const { message, code, details } = parseErrorPayload(
+      text,
+      `Upload failed with status ${response.status}`,
+    );
     const requestId = extractResponseRequestId(response, details);
     const apiErr = new ApiError(response.status, message, code, details, requestId);
     if (response.status >= 500) {
@@ -822,6 +1136,7 @@ export async function uploadStorageFile(payload: {
     throw apiErr;
   }
 
+  payload.onProgress?.(100);
   return (await response.json()) as { object: StorageObjectSummary };
 }
 

@@ -20,7 +20,7 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type SubmitEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   AssignmentQuestion,
@@ -47,7 +47,6 @@ import {
   registerAndParseDocumentApi,
   reparseDocumentApi,
   updateLessonPlan,
-  uploadStorageFile,
   uploadStorageMaterial,
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
@@ -57,6 +56,7 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
 
@@ -75,8 +75,6 @@ interface LessonPrepStudioProps {
   onConsumeRemediationContext?: () => void;
   onConvertToAssignment?: (draft: LessonPlanToAssignmentDraft) => void;
 }
-
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 function inferStage(grade: number): K12Stage {
   if (grade <= 6) return "elementary";
@@ -241,8 +239,6 @@ export function LessonPrepStudio({
 
   // Material Upload State
   const [uploadMode, setUploadMode] = useState<"file" | "text">("file");
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [filename, setFilename] = useState("");
   const [fileContent, setFileContent] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -565,72 +561,54 @@ export function LessonPrepStudio({
     );
   }
 
-  async function handleFileUpload(file: File | null | undefined) {
-    if (!file) return;
+  async function handleUploadedMaterial(uploaded: { object: StorageObjectSummary; file: File }) {
+    const { object, file } = uploaded;
     setUploadNotice(null);
     setUploadError(null);
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setUploadError(t.teacher.uploadFileTooLarge);
-      return;
-    }
-    setUploading(true);
+    let preparsed = null;
     try {
-      let preparsed = null;
-      try {
-        preparsed = await maybePreparseFileInBrowser(file);
-      } catch {
-        preparsed = null;
-      }
-
-      const res = await uploadStorageFile({
-        file,
-        category: "lesson-materials",
-        scopeId: classId || "general",
-      });
-
-      let statusText = t.teacher.uploadSuccess;
-      try {
-        const parsed = await registerAndParseDocumentApi({
-          r2Key: res.object.key,
-          filename: res.object.filename,
-          mimeType: res.object.contentType,
-          fileSize: res.object.size,
-          sourceType: "courseware",
-          classId: classId || null,
-          textbookId: textbookId || null,
-          chapterId: chapterId || null,
-          preparsedChunks: preparsed?.chunks,
-          preparsedOutline: preparsed?.outline,
-          preparsedSummary: preparsed?.summaryText,
-          pageCount: preparsed?.pageCount,
-        });
-        setParsedDocsByKey((prev) => ({ ...prev, [parsed.document.r2Key]: parsed.document }));
-        if (parsed.document.parseStatus === "ready") {
-          statusText =
-            locale === "en"
-              ? `Uploaded & parsed (${parsed.document.wordCount} words ready for AI)`
-              : `已上传并解析完成（提取 ${parsed.document.wordCount} 字，可直接注入 AI 备课）`;
-        } else if (parsed.document.parseStatus === "needs_ocr") {
-          statusText =
-            locale === "en"
-              ? "Scanned PDF detected. Click Preview to run Vision OCR."
-              : "检测到扫描版 PDF，点击「预览/识别」可调用视觉模型提取正文。";
-        }
-      } catch {
-        // Non-fatal: raw file is already uploaded to object storage
-      }
-
-      setUploadNotice(statusText);
-      setAttachmentKeys((prev) =>
-        prev.includes(res.object.key) ? prev : [...prev, res.object.key],
-      );
-      await onRefreshDashboard();
-    } catch (err) {
-      setUploadError(getLocalizedErrorMessage(err, t));
-    } finally {
-      setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      preparsed = await maybePreparseFileInBrowser(file);
+    } catch {
+      preparsed = null;
     }
+
+    let statusText = t.teacher.uploadSuccess;
+    try {
+      const parsed = await registerAndParseDocumentApi({
+        r2Key: object.key,
+        filename: object.filename,
+        mimeType: object.contentType,
+        fileSize: object.size,
+        sourceType: "courseware",
+        classId: classId || null,
+        textbookId: textbookId || null,
+        chapterId: chapterId || null,
+        preparsedChunks: preparsed?.chunks,
+        preparsedOutline: preparsed?.outline,
+        preparsedSummary: preparsed?.summaryText,
+        pageCount: preparsed?.pageCount,
+      });
+      setParsedDocsByKey((prev) => ({ ...prev, [parsed.document.r2Key]: parsed.document }));
+      if (parsed.document.parseStatus === "ready") {
+        statusText =
+          locale === "en"
+            ? `Uploaded & parsed (${parsed.document.wordCount} words ready for AI)`
+            : `已上传并解析完成（提取 ${parsed.document.wordCount} 字，可直接注入 AI 备课）`;
+      } else if (parsed.document.parseStatus === "needs_ocr") {
+        statusText =
+          locale === "en"
+            ? "Scanned PDF detected. Click Preview to run Vision OCR."
+            : "检测到扫描版 PDF，点击「预览/识别」可调用视觉模型提取正文。";
+      }
+    } catch {
+      // Non-fatal: raw file is already uploaded to object storage
+    }
+
+    setUploadNotice(statusText);
+    setAttachmentKeys((prev) =>
+      prev.includes(object.key) ? prev : [...prev, object.key],
+    );
+    await onRefreshDashboard();
   }
 
   async function handleReparseMaterial(mat: StorageObjectSummary) {
@@ -650,13 +628,6 @@ export function LessonPrepStudio({
     } finally {
       setReparsingKey(null);
     }
-  }
-
-  function handleDropFile(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    void handleFileUpload(file);
   }
 
   function updateLayerContent(
@@ -1775,33 +1746,14 @@ export function LessonPrepStudio({
 
             {uploadMode === "file" ? (
               <div className="space-y-3">
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    setIsDragging(true);
-                  }}
-                  onDragLeave={() => setIsDragging(false)}
-                  onDrop={handleDropFile}
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-5 text-center transition ${
-                    isDragging
-                      ? "border-indigo-500 bg-indigo-50/70"
-                      : "border-slate-200 bg-slate-50/70 hover:border-indigo-300 hover:bg-indigo-50/30"
-                  }`}
-                >
-                  <Upload className="h-6 w-6 text-indigo-500" />
-                  <p className="mt-2 text-xs font-medium text-slate-700">
-                    {uploading ? t.teacher.uploading : t.teacher.uploadDropzoneHint}
-                  </p>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.doc,.docx,.ppt,.pptx,.csv,.json"
-                    disabled={uploading}
-                    onChange={(e) => void handleFileUpload(e.target.files?.[0])}
-                    className="hidden"
-                  />
-                </div>
+                <FileUploadDropzone
+                  category="lesson-materials"
+                  scopeId={classId || "general"}
+                  label={t.teacher.uploadDropzoneHint}
+                  onUploadingChange={setUploading}
+                  onError={(msg) => setUploadError(msg)}
+                  onUploaded={handleUploadedMaterial}
+                />
                 {uploadNotice && (
                   <p className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
                     <CheckCircle2 className="h-4 w-4" />
