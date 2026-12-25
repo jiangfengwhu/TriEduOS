@@ -111,6 +111,8 @@ export interface QueuedWorkspaceAction {
   action: AgentWorkspaceAction;
   createdAt: number;
   expiresAt: number;
+  onDelivered?: (action: AgentWorkspaceAction) => void;
+  onExpired?: (action: AgentWorkspaceAction) => void;
 }
 
 export type AgentWorkspaceActionHandler = (
@@ -151,7 +153,12 @@ export class AgentWorkspaceActionBus {
   dispatch(
     scopeKey: string,
     action: AgentWorkspaceAction,
-    options?: { ttlMs?: number; now?: number },
+    options?: {
+      ttlMs?: number;
+      now?: number;
+      onDelivered?: (action: AgentWorkspaceAction) => void;
+      onExpired?: (action: AgentWorkspaceAction) => void;
+    },
   ): { delivered: boolean; queuedId?: string } {
     const now = options?.now ?? Date.now();
     this.pruneExpired(now);
@@ -161,22 +168,40 @@ export class AgentWorkspaceActionBus {
       if (!this.matchesRegistration(reg, action)) continue;
       const result = reg.handler(action);
       if (result !== false) {
+        options?.onDelivered?.(action);
         return { delivered: true };
       }
     }
 
     const ttlMs = options?.ttlMs ?? DEFAULT_WORKSPACE_ACTION_TTL_MS;
     const queuedId = action.id?.trim() || `wsact_${now}_${++this.seq}`;
+    const actionWithId: AgentWorkspaceAction = { ...action, id: queuedId };
     // Idempotently replace any existing queued entry with the same id in the same scope
     this.queue = this.queue.filter((item) => !(item.scopeKey === scopeKey && item.id === queuedId));
     this.queue.push({
       id: queuedId,
       scopeKey,
-      action: { ...action, id: queuedId },
+      action: actionWithId,
       createdAt: now,
       expiresAt: now + ttlMs,
+      onDelivered: options?.onDelivered,
+      onExpired: options?.onExpired,
     });
     return { delivered: false, queuedId };
+  }
+
+  markDelivered(scopeKey: string, actionId: string): boolean {
+    const idx = this.queue.findIndex(
+      (item) => item.scopeKey === scopeKey && item.id === actionId,
+    );
+    if (idx === -1) return false;
+    const [matched] = this.queue.splice(idx, 1);
+    matched.onDelivered?.(matched.action);
+    return true;
+  }
+
+  pruneExpiredNow(now = Date.now()): number {
+    return this.pruneExpired(now);
   }
 
   getQueuedActions(scopeKey: string, now = Date.now()): QueuedWorkspaceAction[] {
@@ -205,8 +230,21 @@ export class AgentWorkspaceActionBus {
     this.queue = [];
   }
 
-  private pruneExpired(now: number): void {
-    this.queue = this.queue.filter((item) => item.expiresAt > now);
+  private pruneExpired(now: number): number {
+    const active: QueuedWorkspaceAction[] = [];
+    const expired: QueuedWorkspaceAction[] = [];
+    for (const item of this.queue) {
+      if (item.expiresAt > now) {
+        active.push(item);
+      } else {
+        expired.push(item);
+      }
+    }
+    this.queue = active;
+    for (const item of expired) {
+      item.onExpired?.(item.action);
+    }
+    return expired.length;
   }
 
   private matchesRegistration(
@@ -236,6 +274,7 @@ export class AgentWorkspaceActionBus {
         const result = reg.handler(item.action);
         if (result !== false) {
           deliveredCount++;
+          item.onDelivered?.(item.action);
           continue;
         }
       }
@@ -535,7 +574,7 @@ const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
     supportsDraft: true,
   },
   record_class_attendance: {
-    tab: "admin",
+    tab: "classes",
     formKey: "attendance",
     labelZh: "班级考勤录入",
     labelEn: "Class Attendance Form",
@@ -549,7 +588,7 @@ const FALLBACK_WORKSPACE_TARGETS: Record<string, HitlWorkspacePrefillTarget> = {
     supportsDraft: true,
   },
   review_leave_request: {
-    tab: "admin",
+    tab: "classes",
     formKey: "leave_review",
     labelZh: "请假审批工作区",
     labelEn: "Leave Review Panel",

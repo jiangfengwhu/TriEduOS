@@ -55,7 +55,10 @@ export function AgentReasoningBlock({
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           )}
           {isStreaming ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--role-primary)]" />
+            <Loader2
+              className="h-3.5 w-3.5 shrink-0 animate-spin text-[var(--role-primary)] motion-reduce:animate-none"
+              aria-hidden="true"
+            />
           ) : (
             <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
           )}

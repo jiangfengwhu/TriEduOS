@@ -46,7 +46,8 @@ import type {
   SubmissionItem,
   TeacherCommentTemplate,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import { EmptyState } from "../ui/EmptyState";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
@@ -301,7 +302,109 @@ export function AssignmentsGradingPanel({
       entities,
     };
   }, [classes, selectedClassId, activeAssignment, editingId, titleZh, titleEn, submissions, selectedSubId, pick]);
-  useAgentContextBridge("teacher-assignments-grading", gradingAgentContext);
+  const asgDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "teacher-assignments-grading",
+    contextLayer: gradingAgentContext,
+    targetTab: "grading",
+    formKeys: ["assignment"],
+    captureSnapshot: () => ({
+      drawerOpen,
+      editingId,
+      assignmentType,
+      titleZh,
+      titleEn,
+      descriptionZh,
+      descriptionEn,
+      dueDate,
+      publishAtInput,
+      targetClassIds,
+      maxScore,
+      knowledgePointsText,
+    }),
+    restoreSnapshot: (snap) => {
+      setDrawerOpen(snap.drawerOpen);
+      setEditingId(snap.editingId);
+      setAssignmentType(snap.assignmentType);
+      setTitleZh(snap.titleZh);
+      setTitleEn(snap.titleEn);
+      setDescriptionZh(snap.descriptionZh);
+      setDescriptionEn(snap.descriptionEn);
+      setDueDate(snap.dueDate);
+      setPublishAtInput(snap.publishAtInput);
+      setTargetClassIds(snap.targetClassIds);
+      setMaxScore(snap.maxScore);
+      setKnowledgePointsText(snap.knowledgePointsText);
+    },
+    onApplyDraft: (values) => {
+      if (typeof values.classId === "string" && values.classId.trim()) {
+        setSelectedClassId(values.classId.trim());
+      }
+      setEditingId(null);
+      setDrawerOpen(true);
+      if (typeof values.titleZh === "string" && values.titleZh.trim()) {
+        setTitleZh(values.titleZh.trim());
+      } else if (typeof values.title === "string" && values.title.trim()) {
+        setTitleZh(values.title.trim());
+      }
+      if (typeof values.titleEn === "string" && values.titleEn.trim()) {
+        setTitleEn(values.titleEn.trim());
+        setShowBilingualFields(true);
+      }
+      if (typeof values.descriptionZh === "string" && values.descriptionZh.trim()) {
+        setDescriptionZh(values.descriptionZh.trim());
+      } else if (typeof values.description === "string" && values.description.trim()) {
+        setDescriptionZh(values.description.trim());
+      }
+      if (typeof values.descriptionEn === "string" && values.descriptionEn.trim()) {
+        setDescriptionEn(values.descriptionEn.trim());
+        setShowBilingualFields(true);
+      }
+      if (typeof values.dueAt === "string" && values.dueAt.trim()) {
+        setDueDate(values.dueAt.trim().slice(0, 10));
+      }
+      if (typeof values.publishAt === "string" && values.publishAt.trim()) {
+        setPublishAtInput(values.publishAt.trim().slice(0, 16));
+      }
+      if (
+        values.assignmentType === "homework" ||
+        values.assignmentType === "quiz" ||
+        values.assignmentType === "midterm" ||
+        values.assignmentType === "final" ||
+        values.assignmentType === "participation"
+      ) {
+        setAssignmentType(values.assignmentType);
+      }
+      if (typeof values.maxScore === "number" && Number.isFinite(values.maxScore)) {
+        setMaxScore(values.maxScore);
+      }
+      if (Array.isArray(values.targetClassIds)) {
+        setTargetClassIds(values.targetClassIds.map(String));
+      }
+      if (Array.isArray(values.knowledgePoints)) {
+        setKnowledgePointsText(values.knowledgePoints.map(String).join(", "));
+      }
+      return true;
+    },
+    onOtherWorkspaceAction: (action) => {
+      if (action.type === "focusEntity") {
+        if (action.entity?.type === "assignment" && action.entity.id) {
+          const found = assignments.find((a) => a.id === action.entity?.id);
+          if (found) {
+            setActiveAssignment(found);
+            return true;
+          }
+        }
+        if (action.entity?.type === "student" && action.entity.id) {
+          const sub = submissions.find((s) => s.studentUserId === action.entity?.id);
+          if (sub) {
+            setSelectedSubId(sub.id);
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+  });
   const [subFilter, setSubFilter] = useState<SubmissionFilter>("all");
   const [subSearch, setSubSearch] = useState("");
   const [loadingSubs, setLoadingSubs] = useState(false);
@@ -1479,6 +1582,12 @@ export function AssignmentsGradingPanel({
 
   return (
     <div className="space-y-3">
+      <AiPrefillBanner
+        appliedDraft={asgDraftConsumer.appliedDraft}
+        canUndo={asgDraftConsumer.canUndo}
+        onUndo={asgDraftConsumer.undoDraft}
+        onDismiss={asgDraftConsumer.dismissBanner}
+      />
       {/* Compact Command Bar: Class Selector + Batch AI + New Assignment */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2.5">

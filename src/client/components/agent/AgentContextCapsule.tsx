@@ -8,7 +8,7 @@ import {
   UserCheck,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { AgentContextPayload, AgentFocusedEntity } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { getEntityKey } from "../../lib/agent-store";
@@ -33,6 +33,7 @@ export function AgentContextCapsule({
   onFocusEntity,
 }: AgentContextCapsuleProps) {
   const { t } = useI18n();
+  const contentId = useId();
   const [expanded, setExpanded] = useState(true);
 
   const attachedCount =
@@ -50,8 +51,10 @@ export function AgentContextCapsule({
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
+          aria-expanded={expanded}
+          aria-controls={contentId}
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex min-w-0 items-center gap-1.5 text-left text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+          className="inline-flex min-w-0 items-center gap-1.5 rounded-md text-left text-xs font-semibold text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
         >
           <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--role-primary)]" />
           <span className="truncate">{t.agent.contextCapsuleTitle}</span>
@@ -70,7 +73,7 @@ export function AgentContextCapsule({
             type="button"
             onClick={onRestoreAll}
             data-testid="agent-context-restore-all"
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)]"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           >
             <RotateCcw className="h-3 w-3" />
             <span>{t.agent.contextRestoreAllBtn}</span>
@@ -79,7 +82,7 @@ export function AgentContextCapsule({
       </div>
 
       {expanded && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <div id={contentId} className="mt-2 flex flex-wrap items-center gap-1.5">
           {/* Active Page Pill (always attached) */}
           <span
             data-testid="agent-context-page-pill"
@@ -106,7 +109,7 @@ export function AgentContextCapsule({
                 onClick={() => onDetach(`class:${context.classId}`)}
                 aria-label={t.agent.contextDetachBtn}
                 title={t.agent.contextDetachBtn}
-                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)]"
+                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -128,7 +131,7 @@ export function AgentContextCapsule({
                 onClick={() => onDetach(`student:${context.studentId}`)}
                 aria-label={t.agent.contextDetachBtn}
                 title={t.agent.contextDetachBtn}
-                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)]"
+                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -152,13 +155,13 @@ export function AgentContextCapsule({
                 <button
                   type="button"
                   onClick={() => onFocusEntity(isFocused ? null : key)}
-                  className="max-w-[180px] truncate text-left hover:underline"
+                  className="max-w-[180px] truncate rounded text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   title={ent.sublabel ? `${ent.label} (${ent.sublabel})` : ent.label}
                 >
                   {ent.label}
                 </button>
                 {isFocused && (
-                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-[9px] font-bold text-white">
+                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-[9px] font-bold text-[var(--ink-inverse)]">
                     {t.agent.contextFocusedBadge}
                   </span>
                 )}
@@ -167,7 +170,7 @@ export function AgentContextCapsule({
                   onClick={() => onDetach(key)}
                   aria-label={t.agent.contextDetachBtn}
                   title={t.agent.contextDetachBtn}
-                  className="ml-0.5 rounded-full p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="ml-0.5 rounded-full p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
                   <X className="h-2.5 w-2.5" />
                 </button>

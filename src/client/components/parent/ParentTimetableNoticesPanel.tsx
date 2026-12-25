@@ -16,6 +16,8 @@ import type {
   LeaveType,
   ParentChildHubResponse,
 } from "../../../shared/types";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import {
   acknowledgeAnnouncement,
@@ -114,6 +116,48 @@ export function ParentTimetableNoticesPanel({
   useEffect(() => {
     setSelectedLeaveClassId(enrolledClasses[0]?.id ?? "");
   }, [enrolledClasses]);
+
+  const leaveDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "parent-timetable-notices",
+    contextLayer: null,
+    targetTab: "attendance",
+    formKeys: ["leave_request"],
+    captureSnapshot: () => ({
+      leaveModalOpen,
+      leaveType,
+      startDate,
+      endDate,
+      reason,
+      selectedLeaveClassId,
+    }),
+    restoreSnapshot: (snap) => {
+      setLeaveModalOpen(snap.leaveModalOpen);
+      setLeaveType(snap.leaveType);
+      setStartDate(snap.startDate);
+      setEndDate(snap.endDate);
+      setReason(snap.reason);
+      setSelectedLeaveClassId(snap.selectedLeaveClassId);
+    },
+    onApplyDraft: (values) => {
+      setLeaveModalOpen(true);
+      if (values.leaveType === "sick" || values.leaveType === "personal") {
+        setLeaveType(values.leaveType);
+      }
+      if (typeof values.startDate === "string" && values.startDate.trim()) {
+        setStartDate(values.startDate.trim().slice(0, 10));
+      }
+      if (typeof values.endDate === "string" && values.endDate.trim()) {
+        setEndDate(values.endDate.trim().slice(0, 10));
+      }
+      if (typeof values.reason === "string") {
+        setReason(values.reason);
+      }
+      if (typeof values.classId === "string" && values.classId.trim()) {
+        setSelectedLeaveClassId(values.classId.trim());
+      }
+      return true;
+    },
+  });
 
   useEffect(() => {
     if (!focusEntityId) return;
@@ -510,6 +554,12 @@ export function ParentTimetableNoticesPanel({
 
   return (
     <div className="space-y-6">
+      <AiPrefillBanner
+        appliedDraft={leaveDraftConsumer.appliedDraft}
+        canUndo={leaveDraftConsumer.canUndo}
+        onUndo={leaveDraftConsumer.undoDraft}
+        onDismiss={leaveDraftConsumer.dismissBanner}
+      />
       {hubError && (
         <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
       )}

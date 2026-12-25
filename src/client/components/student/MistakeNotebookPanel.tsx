@@ -52,7 +52,8 @@ import type {
   StudentAssignmentDetail,
   StudentPracticeSession,
 } from "../../../shared/types";
-import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
+import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
+import { AiPrefillBanner } from "../agent/AiPrefillBanner";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -1304,7 +1305,66 @@ export function MistakeNotebookPanel({
     };
   }, [dueSummary?.dueCount, editingMistake, masteryFilter, mistakes, revealedIds, subjectFilter, viewMode]);
 
-  useAgentContextBridge("mistake-notebook", mistakeBridgeLayer);
+  const mistakeDraftConsumer = useWorkspaceDraftConsumer({
+    sourceId: "mistake-notebook",
+    contextLayer: mistakeBridgeLayer,
+    targetTab: "mistakes",
+    formKeys: ["student_mistake"],
+    captureSnapshot: () => ({
+      showCreateForm,
+      subject,
+      knowledgePoint,
+      questionText,
+      studentAnswer,
+      correctAnswer,
+      errorReason,
+      difficulty,
+      notes,
+    }),
+    restoreSnapshot: (snap) => {
+      setShowCreateForm(snap.showCreateForm);
+      setSubject(snap.subject);
+      setKnowledgePoint(snap.knowledgePoint);
+      setQuestionText(snap.questionText);
+      setStudentAnswer(snap.studentAnswer);
+      setCorrectAnswer(snap.correctAnswer);
+      setErrorReason(snap.errorReason);
+      setDifficulty(snap.difficulty);
+      setNotes(snap.notes);
+    },
+    onApplyDraft: (values) => {
+      setShowCreateForm(true);
+      if (typeof values.subject === "string" && values.subject.trim()) {
+        setSubject(values.subject.trim());
+      }
+      if (typeof values.knowledgePoint === "string" && values.knowledgePoint.trim()) {
+        setKnowledgePoint(values.knowledgePoint.trim());
+      }
+      if (typeof values.questionText === "string" && values.questionText.trim()) {
+        setQuestionText(values.questionText.trim());
+      }
+      if (typeof values.studentAnswer === "string") {
+        setStudentAnswer(values.studentAnswer);
+      }
+      if (typeof values.correctAnswer === "string") {
+        setCorrectAnswer(values.correctAnswer);
+      }
+      if (typeof values.errorReason === "string") {
+        setErrorReason(values.errorReason);
+      }
+      if (
+        values.difficulty === "easy" ||
+        values.difficulty === "medium" ||
+        values.difficulty === "hard"
+      ) {
+        setDifficulty(values.difficulty);
+      }
+      if (typeof values.notes === "string") {
+        setNotes(values.notes);
+      }
+      return true;
+    },
+  });
   const [lastReviewedMistake, setLastReviewedMistake] = useState<MistakeNotebookItem | null>(null);
   const [editForm, setEditForm] = useState({
     subject: "",
@@ -2255,6 +2315,12 @@ export function MistakeNotebookPanel({
 
   return (
     <div className={immersiveMode || focusMode ? "space-y-4" : "space-y-6"}>
+      <AiPrefillBanner
+        appliedDraft={mistakeDraftConsumer.appliedDraft}
+        canUndo={mistakeDraftConsumer.canUndo}
+        onUndo={mistakeDraftConsumer.undoDraft}
+        onDismiss={mistakeDraftConsumer.dismissBanner}
+      />
       {/* Header & Controls (collapsed completely during immersive single-card review so 1280x800 fits card + 1-4 rating above the fold) */}
       {!immersiveMode && (
       <section

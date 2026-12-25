@@ -642,3 +642,16 @@ export function useHomeSchoolMessaging({
     handleSend,
   };
 }
+
+export function applyHomeSchoolDraftFields(
+  values: Record<string, unknown>,
+  setSubject: (value: string) => void,
+  setBody: (value: string) => void,
+): void {
+  if (typeof values.subject === "string" && values.subject.trim()) {
+    setSubject(values.subject.trim());
+  }
+  if (typeof values.body === "string" && values.body.trim()) {
+    setBody(values.body.trim());
+  }
+}

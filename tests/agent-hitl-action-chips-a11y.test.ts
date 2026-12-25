@@ -426,8 +426,8 @@ describe("Solution 2: Scoped Workspace Action Bus, Dynamic Action Chips & Access
       ),
     );
     expect(cardHtml).toContain('role="region"');
-    expect(cardHtml).toContain('aria-live="polite"');
-    expect(cardHtml).toContain('aria-atomic="false"');
+    expect(cardHtml).toContain('data-testid="agent-result-cards-live-status"');
+    expect(cardHtml).not.toContain('aria-live="polite"');
     expect(cardHtml).toContain("<article");
   });
 });

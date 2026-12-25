@@ -216,12 +216,7 @@ export function AgentResultCardView({ cards, onAction, onFollowUp }: AgentResult
       data-testid="agent-result-cards"
       className="space-y-2"
     >
-      <span
-        className="sr-only"
-        aria-live="polite"
-        aria-atomic="false"
-        data-testid="agent-result-cards-live-status"
-      >
+      <span className="sr-only" data-testid="agent-result-cards-live-status">
         {announcement}
       </span>
       <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-muted)]">

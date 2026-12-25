@@ -280,7 +280,44 @@ export function StudentWorkspace({
     };
   }, [assignments, pick, targetAssignmentId, taskCounts.pendingCount]);
 
-  useAgentContextBridge("student-workspace", studentAgentContext);
+  const handleStudentWorkspaceAction = useCallback(
+    (action: import("../lib/agent-store").AgentWorkspaceAction): boolean | void => {
+      const formKey = action.targetFormKey?.trim();
+      const targetTab = action.targetTab?.trim();
+
+      if (action.type === "prefillForm") {
+        if (formKey === "student_mistake") {
+          onChangeTab?.("mistakes");
+        } else if (targetTab) {
+          onChangeTab?.(targetTab);
+        }
+        return false;
+      }
+
+      if (action.type === "focusEntity") {
+        if (action.entity?.type === "assignment" && action.entity.id) {
+          setTargetAssignmentId(action.entity.id);
+          onChangeTab?.("homework");
+          return true;
+        }
+        if (action.entity?.type === "mistake") {
+          onChangeTab?.("mistakes");
+          return false;
+        }
+      }
+
+      if (action.type === "navigate" && targetTab) {
+        onChangeTab?.(targetTab);
+        return true;
+      }
+      return false;
+    },
+    [onChangeTab],
+  );
+
+  useAgentContextBridge("student-workspace", studentAgentContext, {
+    onWorkspaceAction: handleStudentWorkspaceAction,
+  });
   const pendingCount = hub ? taskCounts.pendingCount : dashboard.stats.secondaryCount;
 
   // Real multi-source daily streak and same-day goal progress from backend GetStudentHub

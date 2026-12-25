@@ -309,7 +309,45 @@ export function ParentWorkspace({
     weakKnowledgePoints,
   ]);
 
-  useAgentContextBridge("parent-workspace", parentAgentContext);
+  const handleParentWorkspaceAction = useCallback(
+    (action: import("../lib/agent-store").AgentWorkspaceAction): boolean | void => {
+      if (action.childStudentId && action.childStudentId !== activeChildId) {
+        onSelectChild?.(action.childStudentId);
+      }
+      const formKey = action.targetFormKey?.trim();
+      const targetTab = action.targetTab?.trim();
+
+      if (action.type === "prefillForm") {
+        if (formKey === "leave_request") {
+          onChangeTab?.("attendance");
+          setAutoOpenLeaveModal(true);
+        } else if (formKey === "home_school_message") {
+          onChangeTab?.("communication");
+        } else if (targetTab) {
+          onChangeTab?.(targetTab === "messages" ? "communication" : targetTab);
+        }
+        // Return false so the target child form panel receives and confirms delivery
+        return false;
+      }
+
+      if (action.type === "navigate") {
+        if (targetTab === "messages") {
+          onChangeTab?.("communication");
+          return true;
+        }
+        if (targetTab) {
+          onChangeTab?.(targetTab);
+          return true;
+        }
+      }
+      return false;
+    },
+    [activeChildId, onChangeTab, onSelectChild],
+  );
+
+  useAgentContextBridge("parent-workspace", parentAgentContext, {
+    onWorkspaceAction: handleParentWorkspaceAction,
+  });
 
   const avgScoreDisplay = hub
     ? hub.assignmentSummary.averageScore !== null

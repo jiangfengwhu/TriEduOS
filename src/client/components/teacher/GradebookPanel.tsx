@@ -150,7 +150,34 @@ export function GradebookPanel({
       entities,
     };
   }, [classes, selectedClassId, gradebook, profile360StudentId, analyticsAssignmentId, pick]);
-  useAgentContextBridge("teacher-gradebook", gradebookAgentContext);
+  const handleGradebookWorkspaceAction = useCallback(
+    (action: import("../../lib/agent-store").AgentWorkspaceAction): boolean | void => {
+      const classIdFromDraft =
+        typeof action.draftValues?.classId === "string" ? action.draftValues.classId.trim() : "";
+      if (classIdFromDraft && classes.some((c) => c.id === classIdFromDraft)) {
+        setSelectedClassId(classIdFromDraft);
+      }
+      if (action.type === "focusEntity") {
+        if (action.entity?.type === "student" && action.entity.id) {
+          setProfile360StudentId(action.entity.id);
+          return true;
+        }
+        if (action.entity?.type === "assignment" && action.entity.id) {
+          setAnalyticsAssignmentId(action.entity.id);
+          return true;
+        }
+      }
+      if (action.type === "navigate" && action.targetTab === "gradebook") {
+        return true;
+      }
+      return false;
+    },
+    [classes, setSelectedClassId],
+  );
+  useAgentContextBridge("teacher-gradebook", gradebookAgentContext, {
+    targetTab: "gradebook",
+    onWorkspaceAction: handleGradebookWorkspaceAction,
+  });
 
   // Filter / sort state
   const [searchQuery, setSearchQuery] = useState("");

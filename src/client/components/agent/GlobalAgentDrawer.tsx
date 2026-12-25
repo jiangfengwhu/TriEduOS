@@ -149,7 +149,7 @@ export interface AgentRunRowProps {
     action: { id: string; toolName: string };
     target: { tab: string; formKey: string; labelZh: string; labelEn: string };
     draftValues: Record<string, unknown>;
-  }) => Promise<boolean>;
+  }) => Promise<boolean | CardActionExecutionResult>;
   onExecuteCardAction: (
     action: AgentResultCardAction,
     card?: AgentResultCard,
@@ -214,7 +214,7 @@ export const AgentRunRow = memo(function AgentRunRow({
     >
       {/* User Prompt Bubble */}
       <div className="flex justify-end gap-2.5">
-        <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-white sm:text-sm">
+        <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-inverse)] sm:text-sm">
           <RichContentRenderer content={run.inputMessage} inverted />
         </div>
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
@@ -332,7 +332,10 @@ export const AgentRunRow = memo(function AgentRunRow({
               className="rounded-2xl border border-[var(--role-border)] bg-[var(--surface-card)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm"
             >
               <p className="mb-1 inline-flex items-center gap-1 text-[10px] font-medium text-[var(--role-primary)]">
-                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                <Loader2
+                  className="h-2.5 w-2.5 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
                 <span>{t.agent.streamingLabel}</span>
               </p>
               <RichContentRenderer content={streamingDraft} />
@@ -340,7 +343,10 @@ export const AgentRunRow = memo(function AgentRunRow({
           ) : isActive ? (
             <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
           ) : run.errorMessage ? (
-            <div className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
+            >
               {run.errorMessage}
             </div>
           ) : null}
@@ -349,6 +355,7 @@ export const AgentRunRow = memo(function AgentRunRow({
           {isActive &&
             (connState === "reconnecting" || connState === "disconnected") && (
               <div
+                role={connState === "disconnected" ? "alert" : "status"}
                 data-testid={`agent-conn-banner-${run.id}`}
                 data-conn-state={connState}
                 className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
@@ -359,9 +366,12 @@ export const AgentRunRow = memo(function AgentRunRow({
               >
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   {connState === "disconnected" ? (
-                    <WifiOff className="h-3.5 w-3.5 shrink-0" />
+                    <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   ) : (
-                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                    <Loader2
+                      className="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
                   )}
                   <span>
                     {connState === "disconnected"
@@ -404,7 +414,10 @@ export const AgentRunRow = memo(function AgentRunRow({
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55"
               >
                 {retrying ? (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  <Loader2
+                    className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
                 ) : (
                   <RotateCcw className="h-3 w-3" aria-hidden="true" />
                 )}
@@ -551,6 +564,9 @@ export function GlobalAgentDrawer({
   const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
   const [auditFilterCurrentRun, setAuditFilterCurrentRun] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth < 1024 : false,
+  );
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
   const wasOpenRef = useRef(false);
@@ -644,6 +660,24 @@ export function GlobalAgentDrawer({
     pendingActions.length,
     sending,
   ]);
+
+  // Track mobile (<1024px) breakpoint dynamically so aria-modal matches visual modal backdrop
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mql = window.matchMedia("(max-width: 1023px)");
+    setIsMobileViewport(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsMobileViewport(event.matches);
+    };
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, []);
 
   // Focus management, mobile scroll lock & Tab trap, focus restoration on close
   useEffect(() => {
@@ -874,7 +908,7 @@ export function GlobalAgentDrawer({
       if (res.message) {
         setLiveAnnouncement(res.message);
       }
-      return res.ok;
+      return res;
     },
     [dispatchWorkspaceAction, isEn],
   );
@@ -1022,7 +1056,7 @@ export function GlobalAgentDrawer({
         data-testid="global-agent-drawer"
         data-assistant-runtime="external-store"
         role="dialog"
-        aria-modal="false"
+        aria-modal={isMobileViewport}
         aria-label={t.agent.drawerTitle}
         tabIndex={-1}
         className="print-hidden fixed inset-0 z-50 flex flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]"
@@ -1030,8 +1064,8 @@ export function GlobalAgentDrawer({
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5">
           <div className="flex min-w-0 items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-white">
-              <Sparkles className="h-4 w-4" />
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--ink-inverse)]">
+              <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1043,18 +1077,21 @@ export function GlobalAgentDrawer({
                 </span>
                 {runningCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)] tabular-nums">
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    <Loader2
+                      className="h-2.5 w-2.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
                     {runningCount}
                   </span>
                 )}
                 {pendingActionCount > 0 && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--tone-warning-ink)] tabular-nums">
-                    <ShieldAlert className="h-2.5 w-2.5" />
+                    <ShieldAlert className="h-2.5 w-2.5" aria-hidden="true" />
                     {pendingActionCount}
                   </span>
                 )}
               </div>
-              <p className="mt-0.5 line-clamp-1 text-[11px] text-[var(--ink-muted)]">
+              <p className="mt-0.5 text-[11px] leading-snug text-[var(--ink-muted)]">
                 {drawerSubtitle}
               </p>
             </div>
@@ -1068,9 +1105,9 @@ export function GlobalAgentDrawer({
                 onClick={openAISettings}
                 title={t.agent.aiSettingsShortcut}
                 aria-label={t.agent.aiSettingsShortcut}
-                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
-                <Settings2 className="h-4 w-4" />
+                <Settings2 className="h-4 w-4" aria-hidden="true" />
               </button>
             )}
             {drawerMode === "agent" && (
@@ -1080,11 +1117,13 @@ export function GlobalAgentDrawer({
                   onClick={() => setShowSessionsMenu((v) => !v)}
                   title={t.agent.sessionHistoryLabel}
                   aria-label={t.agent.sessionHistoryLabel}
-                  className={`rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] ${
+                  aria-expanded={showSessionsMenu}
+                  aria-controls="agent-sessions-menu"
+                  className={`rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                     showSessionsMenu ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]" : ""
                   }`}
                 >
-                  <History className="h-4 w-4" />
+                  <History className="h-4 w-4" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -1094,9 +1133,9 @@ export function GlobalAgentDrawer({
                   }}
                   title={t.agent.newSessionBtn}
                   aria-label={t.agent.newSessionBtn}
-                  className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 >
-                  <MessageSquarePlus className="h-4 w-4" />
+                  <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
                 </button>
               </>
             )}
@@ -1106,9 +1145,9 @@ export function GlobalAgentDrawer({
               onClick={closeDrawer}
               title={t.ai.close}
               aria-label={t.ai.close}
-              className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="rounded-lg p-1.5 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -1116,14 +1155,26 @@ export function GlobalAgentDrawer({
         {/* Student Mode Switcher (Agent vs Socratic Tutor + Expand to Focus Mode) */}
         {isStudent && (
           <div className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-4 py-2">
-            <div className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-xs font-medium">
+            <div
+              role="tablist"
+              aria-label={isEn ? "Assistant mode" : "助手模式"}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  setDrawerMode(drawerMode === "agent" ? "socratic" : "agent");
+                }
+              }}
+              className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-0.5 text-xs font-medium"
+            >
               <button
                 type="button"
+                role="tab"
+                aria-selected={drawerMode === "agent"}
                 data-testid="agent-mode-tab-agent"
                 onClick={() => setDrawerMode("agent")}
-                className={`rounded-lg px-2.5 py-1 transition ${
+                className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   drawerMode === "agent"
-                    ? "bg-[var(--role-primary)] text-white"
+                    ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -1131,11 +1182,13 @@ export function GlobalAgentDrawer({
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={drawerMode === "socratic"}
                 data-testid="agent-mode-tab-socratic"
                 onClick={() => setDrawerMode("socratic")}
-                className={`rounded-lg px-2.5 py-1 transition ${
+                className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   drawerMode === "socratic"
-                    ? "bg-[var(--role-primary)] text-white"
+                    ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -1147,9 +1200,9 @@ export function GlobalAgentDrawer({
               type="button"
               data-testid="agent-expand-focus-mode"
               onClick={expandToFocusMode}
-              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
-              <Maximize2 className="h-3 w-3" />
+              <Maximize2 className="h-3 w-3" aria-hidden="true" />
               <span>{t.agent.expandToFocusModeBtn}</span>
             </button>
           </div>
@@ -1235,13 +1288,19 @@ export function GlobalAgentDrawer({
 
         {/* Session Switcher Dropdown (Agent Mode) */}
         {drawerMode === "agent" && showSessionsMenu && (
-          <div className="max-h-64 overflow-y-auto border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
+          <div
+            id="agent-sessions-menu"
+            className="max-h-64 overflow-y-auto border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3"
+          >
             <div className="mb-2 flex items-center justify-between gap-2">
               <p className="text-[11px] font-semibold text-[var(--ink-muted)]">
                 {t.agent.sessionHistoryLabel}
               </p>
               {searchingSessions && (
-                <Loader2 className="h-3 w-3 animate-spin text-[var(--ink-muted)]" />
+                <Loader2
+                  className="h-3 w-3 animate-spin text-[var(--ink-muted)] motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
               )}
             </div>
             <div className="relative mb-2">
@@ -1490,7 +1549,7 @@ export function GlobalAgentDrawer({
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`h-3 w-3 ${loadingBackgroundRuns ? "animate-spin" : ""}`}
+                  className={`h-3 w-3 ${loadingBackgroundRuns ? "animate-spin motion-reduce:animate-none" : ""}`}
                   aria-hidden="true"
                 />
                 <span>{t.agent.tasksRefreshBtn}</span>
@@ -1568,7 +1627,10 @@ export function GlobalAgentDrawer({
                               className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
                             >
                               {isRetrying ? (
-                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                                <Loader2
+                                  className="h-3 w-3 animate-spin motion-reduce:animate-none"
+                                  aria-hidden="true"
+                                />
                               ) : (
                                 <RotateCcw className="h-3 w-3" aria-hidden="true" />
                               )}
@@ -1626,7 +1688,7 @@ export function GlobalAgentDrawer({
                 className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
               >
                 <RefreshCw
-                  className={`h-3 w-3 ${loadingAuditLogs ? "animate-spin" : ""}`}
+                  className={`h-3 w-3 ${loadingAuditLogs ? "animate-spin motion-reduce:animate-none" : ""}`}
                   aria-hidden="true"
                 />
                 <span>{t.agent.auditRefreshBtn}</span>
@@ -1799,21 +1861,24 @@ export function GlobalAgentDrawer({
             </div>
 
             {error && (
-              <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
+              <div
+                role="alert"
+                className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
+              >
                 <span>{error}</span>
                 <button
                   type="button"
                   onClick={clearError}
-                  className="rounded p-0.5 hover:bg-[var(--surface-hover)]"
+                  className="rounded p-0.5 hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                   aria-label={t.common.dismiss}
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               </div>
             )}
 
             <div className="border-t border-[var(--surface-border)] bg-[var(--surface-card)]">
-              {/* Dynamic Context Quick Action Chips Bar (visible in both empty & active conversations) */}
+              {/* Dynamic Context Quick Action Chips Bar (shown when runs/cards/focused context exist) */}
               {contextActionChips.length > 0 && (
                 <div
                   ref={chipToolbarRef}
@@ -1821,7 +1886,7 @@ export function GlobalAgentDrawer({
                   aria-label={isEn ? "Contextual quick actions" : "上下文快捷动作"}
                   data-testid="agent-context-action-chips"
                   onKeyDown={handleChipToolbarKeyDown}
-                  className="flex min-h-[38px] items-center gap-1.5 overflow-x-auto border-b border-[var(--surface-border)]/70 px-3 py-1.5"
+                  className="flex min-h-[38px] flex-wrap items-center gap-1.5 border-b border-[var(--surface-border)]/70 px-3 py-1.5"
                 >
                   {contextActionChips.map((chip) => (
                     <button
