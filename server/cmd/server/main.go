@@ -23,35 +23,39 @@ func main() {
 		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
 	}
 
-	database, err := db.OpenSQLite(cfg.SQLitePath)
+	startupCtx, startupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	pool, err := db.OpenPostgres(startupCtx, cfg.DatabaseURL, db.PoolOptions{
+		MaxConns:          cfg.DBMaxConns,
+		MinConns:          cfg.DBMinConns,
+		MaxConnLifetime:   cfg.DBMaxConnLifetime,
+		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
+		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
+	})
+	startupCancel()
 	if err != nil {
-		log.Fatalf("failed to open sqlite database (%s): %v", cfg.SQLitePath, err)
+		log.Fatalf("failed to connect to PostgreSQL: %v", err)
 	}
-	defer func() {
-		if closeErr := database.Close(); closeErr != nil {
-			log.Printf("error closing sqlite database: %v", closeErr)
-		}
-	}()
+	defer pool.Close()
 
-	migCtx, migCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	migRes, err := db.RunMigrations(migCtx, database, cfg.MigrationsDir)
+	migCtx, migCancel := context.WithTimeout(context.Background(), 90*time.Second)
+	migRes, err := db.RunMigrations(migCtx, pool, cfg.MigrationsDir)
 	migCancel()
 	if err != nil {
-		log.Fatalf("failed to run database migrations from %s: %v", cfg.MigrationsDir, err)
+		log.Fatalf("failed to run PostgreSQL migrations from %s: %v", cfg.MigrationsDir, err)
 	}
-	log.Printf("sqlite migrations ready: total=%d applied=%d skipped=%d", migRes.Total, len(migRes.Applied), len(migRes.Skipped))
+	log.Printf("postgresql migrations ready: total=%d applied=%d skipped=%d", migRes.Total, len(migRes.Applied), len(migRes.Skipped))
 
 	localStore, err := storage.NewLocalStorage(cfg.StorageDir)
 	if err != nil {
 		log.Fatalf("failed to initialize local storage (%s): %v", cfg.StorageDir, err)
 	}
 
-	sessionStore := auth.NewSQLiteSessionStore(database)
+	sessionStore := auth.NewPostgresSessionStore(pool)
 	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
 
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
-		DB:            database,
+		DB:            pool,
 		Storage:       localStore,
 		Authenticator: authenticator,
 	})
@@ -66,7 +70,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, static=%s, storage=%s)",
+		log.Printf("TriEduOS Go+Gin server listening on %s (env=%s, db=postgresql, static=%s, storage=%s)",
 			cfg.ListenAddr, cfg.AppEnv, cfg.StaticDir, localStore.BaseDir())
 		if serveErr := srv.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			log.Fatalf("http server error: %v", serveErr)

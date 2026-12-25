@@ -2,7 +2,6 @@ package router
 
 import (
 	"context"
-	"database/sql"
 	"net/http"
 	"time"
 
@@ -17,6 +16,7 @@ type HealthResponse struct {
 	Status      string `json:"status"`
 	Service     string `json:"service"`
 	Runtime     string `json:"runtime"`
+	Database    string `json:"database"`
 	Domain      string `json:"domain"`
 	Environment string `json:"environment"`
 	DB          bool   `json:"db"`
@@ -24,12 +24,12 @@ type HealthResponse struct {
 	Timestamp   string `json:"timestamp"`
 }
 
-func healthHandler(cfg config.Config, database *sql.DB, store storage.Store) gin.HandlerFunc {
+func healthHandler(cfg config.Config, pinger db.Pinger, store storage.Store) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 		defer cancel()
 
-		dbOK := db.CheckHealth(ctx, database) == nil
+		dbOK := db.CheckHealth(ctx, pinger) == nil
 		storageOK := store != nil && store.CheckWritable(ctx) == nil
 
 		status := "ok"
@@ -43,6 +43,7 @@ func healthHandler(cfg config.Config, database *sql.DB, store storage.Store) gin
 			Status:      status,
 			Service:     "TriEduOS",
 			Runtime:     "go-gin",
+			Database:    "postgresql",
 			Domain:      cfg.AppDomain,
 			Environment: cfg.AppEnv,
 			DB:          dbOK,

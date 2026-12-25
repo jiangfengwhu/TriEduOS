@@ -2,24 +2,24 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// migrationLockID is a fixed advisory lock key preventing concurrent migration races across instances.
+const migrationLockID int64 = 7482910462819
 
 const createMigrationsTableSQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version TEXT PRIMARY KEY,
-  applied_at TEXT NOT NULL
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 `
-
-var foreignKeysOffPattern = regexp.MustCompile(`(?i)PRAGMA\s+foreign_keys\s*=\s*(OFF|0)\b`)
 
 // MigrationResult summarizes a migration run.
 type MigrationResult struct {
@@ -28,13 +28,8 @@ type MigrationResult struct {
 	Total   int
 }
 
-// RunMigrations scans migrationsDir for *.sql files, sorts them lexicographically by filename,
-// and executes any unapplied migrations idempotently while recording them in schema_migrations.
-func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) (*MigrationResult, error) {
-	if database == nil {
-		return nil, fmt.Errorf("database handle is nil")
-	}
-
+// ListMigrationFiles returns all *.sql filenames in migrationsDir sorted lexicographically.
+func ListMigrationFiles(migrationsDir string) ([]string, error) {
 	entries, err := os.ReadDir(migrationsDir)
 	if err != nil {
 		return nil, fmt.Errorf("read migrations directory %q: %w", migrationsDir, err)
@@ -51,17 +46,36 @@ func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) 
 		}
 	}
 	sort.Strings(files)
+	return files, nil
+}
 
-	conn, err := database.Conn(ctx)
+// RunMigrations scans migrationsDir for *.sql files, sorts them lexicographically by filename,
+// and executes any unapplied migrations idempotently inside PostgreSQL transactions while
+// tracking applied versions in schema_migrations.
+func RunMigrations(ctx context.Context, pool *pgxpool.Pool, migrationsDir string) (*MigrationResult, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("database pool is nil")
+	}
+
+	files, err := ListMigrationFiles(migrationsDir)
 	if err != nil {
-		return nil, fmt.Errorf("acquire sqlite connection for migrations: %w", err)
+		return nil, err
+	}
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("acquire postgres connection for migrations: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", migrationLockID); err != nil {
+		return nil, fmt.Errorf("acquire migration advisory lock: %w", err)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON;")
-		_ = conn.Close()
+		_, _ = conn.Exec(context.Background(), "SELECT pg_advisory_unlock($1)", migrationLockID)
 	}()
 
-	if _, err := conn.ExecContext(ctx, createMigrationsTableSQL); err != nil {
+	if _, err := conn.Exec(ctx, createMigrationsTableSQL); err != nil {
 		return nil, fmt.Errorf("create schema_migrations table: %w", err)
 	}
 
@@ -96,8 +110,8 @@ func RunMigrations(ctx context.Context, database *sql.DB, migrationsDir string) 
 	return result, nil
 }
 
-func loadAppliedMigrations(ctx context.Context, conn *sql.Conn) (map[string]bool, error) {
-	rows, err := conn.QueryContext(ctx, "SELECT version FROM schema_migrations")
+func loadAppliedMigrations(ctx context.Context, conn *pgxpool.Conn) (map[string]bool, error) {
+	rows, err := conn.Query(ctx, "SELECT version FROM schema_migrations")
 	if err != nil {
 		return nil, fmt.Errorf("query applied migrations: %w", err)
 	}
@@ -117,71 +131,31 @@ func loadAppliedMigrations(ctx context.Context, conn *sql.Conn) (map[string]bool
 	return applied, nil
 }
 
-func applySingleMigration(ctx context.Context, conn *sql.Conn, version, sqlContent string) error {
-	// SQLite ignores PRAGMA foreign_keys = OFF inside a transaction.
-	// If a migration rebuilds a table with PRAGMA foreign_keys = OFF (e.g. 0013_submission_revision_state.sql),
-	// toggle foreign keys outside the transaction and verify integrity after commit.
-	disablesFK := foreignKeysOffPattern.MatchString(sqlContent)
-	if disablesFK {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = OFF;"); err != nil {
-			return fmt.Errorf("disable foreign keys before migration: %w", err)
-		}
-		defer func() {
-			_, _ = conn.ExecContext(context.Background(), "PRAGMA foreign_keys = ON;")
-		}()
-	}
-
-	tx, err := conn.BeginTx(ctx, nil)
+func applySingleMigration(ctx context.Context, conn *pgxpool.Conn, version, sqlContent string) error {
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, sqlContent); err != nil {
-		_ = tx.Rollback()
+	// Passing no query arguments uses PostgreSQL's simple query protocol, allowing
+	// multi-statement migration scripts (DDL + functions + triggers + seed inserts) in one tx.
+	if _, err := tx.Exec(ctx, sqlContent); err != nil {
+		_ = tx.Rollback(ctx)
 		return fmt.Errorf("execute sql: %w", err)
 	}
 
-	appliedAt := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	if _, err := tx.ExecContext(
+	if _, err := tx.Exec(
 		ctx,
-		"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+		"INSERT INTO schema_migrations (version, applied_at) VALUES ($1, NOW())",
 		version,
-		appliedAt,
 	); err != nil {
-		_ = tx.Rollback()
+		_ = tx.Rollback(ctx)
 		return fmt.Errorf("record schema_migrations entry: %w", err)
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 
-	if disablesFK {
-		if _, err := conn.ExecContext(ctx, "PRAGMA foreign_keys = ON;"); err != nil {
-			return fmt.Errorf("re-enable foreign keys after migration: %w", err)
-		}
-		if err := verifyForeignKeys(ctx, conn); err != nil {
-			return err
-		}
-	}
-
 	return nil
-}
-
-func verifyForeignKeys(ctx context.Context, conn *sql.Conn) error {
-	rows, err := conn.QueryContext(ctx, "PRAGMA foreign_key_check;")
-	if err != nil {
-		return fmt.Errorf("foreign_key_check: %w", err)
-	}
-	defer rows.Close()
-
-	if rows.Next() {
-		var table, parent string
-		var rowID, fkID sql.NullInt64
-		if scanErr := rows.Scan(&table, &rowID, &parent, &fkID); scanErr != nil {
-			return fmt.Errorf("foreign key violation detected after migration")
-		}
-		return fmt.Errorf("foreign key violation in table %q referencing %q (rowid=%d)", table, parent, rowID.Int64)
-	}
-	return rows.Err()
 }

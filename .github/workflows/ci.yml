@@ -35,3 +35,44 @@ jobs:
 
       - name: Production Build Verification
         run: npm run build
+
+  server-verify:
+    name: Go Server Tests & PostgreSQL 16 Migrations
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trieduos
+          POSTGRES_PASSWORD: trieduos_ci_password
+          POSTGRES_DB: trieduos_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U trieduos -d trieduos_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Go Vet & Tests (with PostgreSQL 16 Integration)
+        working-directory: server
+        env:
+          TEST_DATABASE_URL: postgres://trieduos:trieduos_ci_password@127.0.0.1:5432/trieduos_test?sslmode=disable
+        run: |
+          go vet ./...
+          go test -v -race ./...
+
+      - name: Verify Static Linux Cross-Compile
+        working-directory: server
+        run: GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/trieduos-server ./cmd/server

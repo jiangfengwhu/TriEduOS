@@ -18,7 +18,7 @@ const (
 	DefaultSessionCookieName = "trieduos_session"
 )
 
-// Authenticator validates both signed HS256 JWTs and opaque SQLite session tokens.
+// Authenticator validates both signed HS256 JWTs and opaque PostgreSQL session tokens.
 type Authenticator struct {
 	jwtSecret  string
 	cookieName string

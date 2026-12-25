@@ -1,0 +1,126 @@
+name: Deploy to Baremetal Server
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-baremetal-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    name: Build Frontend & Go Binary and Deploy to Baremetal
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Build Frontend (dist/client)
+        run: |
+          npm ci
+          npm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Cross-compile Go + Gin Server (linux/amd64, CGO_ENABLED=0)
+        run: |
+          mkdir -p dist
+          cd server
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../dist/trieduos-server ./cmd/server
+          chmod +x ../dist/trieduos-server
+          ls -lh ../dist/trieduos-server
+
+      - name: Check Baremetal Deployment Secrets
+        id: check_secrets
+        env:
+          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
+          BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
+          BAREMETAL_SSH_KEY: ${{ secrets.BAREMETAL_SSH_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          missing=()
+          [[ -z "${BAREMETAL_HOST}" ]] && missing+=("BAREMETAL_HOST")
+          [[ -z "${BAREMETAL_USER}" ]] && missing+=("BAREMETAL_USER")
+          [[ -z "${BAREMETAL_SSH_KEY}" ]] && missing+=("BAREMETAL_SSH_KEY")
+
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "missing_secrets=${missing[*]}"
+            if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+              echo "::error::手动触发物理机部署失败：缺少必需 GitHub Secrets: ${missing[*]}（可选：BAREMETAL_PORT，默认 22）"
+              exit 1
+            fi
+            echo "::notice::跳过物理机远端部署：尚未配置 GitHub Secrets (${missing[*]})。构建产物已验证通过；配置 Secrets 后推送到 main 将自动部署至 /opt/trieduos。"
+            echo "can_deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "can_deploy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure SSH for Baremetal Host
+        if: steps.check_secrets.outputs.can_deploy == 'true'
+        env:
+          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
+          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+          BAREMETAL_SSH_KEY: ${{ secrets.BAREMETAL_SSH_KEY }}
+        run: |
+          SSH_PORT="${BAREMETAL_PORT:-22}"
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${BAREMETAL_SSH_KEY}" > ~/.ssh/id_baremetal
+          chmod 600 ~/.ssh/id_baremetal
+          ssh-keyscan -p "${SSH_PORT}" -H "${BAREMETAL_HOST}" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      - name: Sync Artifacts to /opt/trieduos via rsync
+        if: steps.check_secrets.outputs.can_deploy == 'true'
+        env:
+          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
+          BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
+          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+        run: |
+          SSH_PORT="${BAREMETAL_PORT:-22}"
+          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          REMOTE="${BAREMETAL_USER}@${BAREMETAL_HOST}"
+
+          ssh ${SSH_OPTS} "${REMOTE}" "mkdir -p /opt/trieduos/bin /opt/trieduos/dist/client.staging /opt/trieduos/migrations /opt/trieduos/deploy/baremetal"
+
+          # 1. 上传预编译 Go 二进制到暂存路径，由 deploy.sh 原子切换
+          rsync -az -e "ssh ${SSH_OPTS}" dist/trieduos-server "${REMOTE}:/opt/trieduos/bin/trieduos-server.new"
+
+          # 2. 同步前端静态资源到暂存目录
+          rsync -az --delete -e "ssh ${SSH_OPTS}" dist/client/ "${REMOTE}:/opt/trieduos/dist/client.staging/"
+
+          # 3. 同步 PostgreSQL 16 迁移脚本
+          rsync -az --delete -e "ssh ${SSH_OPTS}" server/migrations/ "${REMOTE}:/opt/trieduos/migrations/"
+
+          # 4. 同步无 Docker 物理机部署脚本与模板
+          rsync -az --delete -e "ssh ${SSH_OPTS}" deploy/baremetal/ "${REMOTE}:/opt/trieduos/deploy/baremetal/"
+
+      - name: Smooth Restart & Health Check on Baremetal Host
+        if: steps.check_secrets.outputs.can_deploy == 'true'
+        env:
+          BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
+          BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
+          BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+        run: |
+          SSH_PORT="${BAREMETAL_PORT:-22}"
+          SSH_OPTS="-i ~/.ssh/id_baremetal -p ${SSH_PORT} -o StrictHostKeyChecking=accept-new -o BatchMode=yes"
+          REMOTE="${BAREMETAL_USER}@${BAREMETAL_HOST}"
+
+          ssh ${SSH_OPTS} "${REMOTE}" \
+            "chmod +x /opt/trieduos/deploy/baremetal/deploy.sh && \
+             APP_DIR=/opt/trieduos \
+             STAGED_BIN=/opt/trieduos/bin/trieduos-server.new \
+             STAGED_CLIENT_DIR=/opt/trieduos/dist/client.staging \
+             bash /opt/trieduos/deploy/baremetal/deploy.sh"

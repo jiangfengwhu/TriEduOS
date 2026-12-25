@@ -1,20 +1,22 @@
 package router
 
 import (
-	"database/sql"
 	"net/http"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 // Dependencies groups the core services injected into the Gin router.
 type Dependencies struct {
 	Config        config.Config
-	DB            *sql.DB
+	DB            *pgxpool.Pool
+	HealthPinger  db.Pinger
 	Storage       storage.Store
 	Authenticator *auth.Authenticator
 }
@@ -31,7 +33,7 @@ func New(deps Dependencies) *gin.Engine {
 	engine.Use(corsMiddleware(deps.Config.CORSAllowOrigins))
 
 	if deps.Authenticator == nil {
-		sessionStore := auth.NewSQLiteSessionStore(deps.DB)
+		sessionStore := auth.NewPostgresSessionStore(deps.DB)
 		deps.Authenticator = auth.NewAuthenticator(
 			deps.Config.JWTSecret,
 			deps.Config.SessionCookieName,
@@ -39,9 +41,14 @@ func New(deps Dependencies) *gin.Engine {
 		)
 	}
 
+	pinger := deps.HealthPinger
+	if pinger == nil && deps.DB != nil {
+		pinger = deps.DB
+	}
+
 	api := engine.Group("/api")
 	{
-		api.GET("/health", healthHandler(deps.Config, deps.DB, deps.Storage))
+		api.GET("/health", healthHandler(deps.Config, pinger, deps.Storage))
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.

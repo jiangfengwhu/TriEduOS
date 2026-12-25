@@ -3,9 +3,13 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,20 +21,15 @@ func init() {
 	gin.SetMode(gin.TestMode)
 }
 
-func setupAuthTestDB(t *testing.T) *SQLiteSessionStore {
-	t.Helper()
-	database, err := db.OpenSQLite(filepath.Join(t.TempDir(), "auth_test.db"))
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+type memorySessionStore struct {
+	sessions map[string]*AuthUser
+}
 
-	migrationsDir := filepath.Join("..", "..", "..", "migrations")
-	if _, err := db.RunMigrations(context.Background(), database, migrationsDir); err != nil {
-		t.Fatalf("RunMigrations: %v", err)
+func (m *memorySessionStore) ResolveSession(_ context.Context, rawToken string) (*AuthUser, error) {
+	if u, ok := m.sessions[HashSessionToken(rawToken)]; ok {
+		return u, nil
 	}
-
-	return NewSQLiteSessionStore(database)
+	return nil, nil
 }
 
 func TestAuthMiddlewareJWT(t *testing.T) {
@@ -130,28 +129,119 @@ func TestAuthMiddlewareJWT(t *testing.T) {
 	}
 }
 
-func TestAuthMiddlewareSQLiteSessions(t *testing.T) {
-	sessionStore := setupAuthTestDB(t)
+func TestAuthMiddlewareSessionResolverUnit(t *testing.T) {
+	activeToken := "opaque-session-token-active-123"
+	store := &memorySessionStore{
+		sessions: map[string]*AuthUser{
+			HashSessionToken(activeToken): {
+				ID:          "usr_teacher_01",
+				SchoolID:    "sch_triedu_01",
+				Email:       "lin.mei@trieduos.edu",
+				DisplayName: "林梅老师",
+				Role:        "teacher",
+			},
+		},
+	}
+
+	authenticator := NewAuthenticator("jwt-secret", DefaultSessionCookieName, store)
+	r := gin.New()
+	r.GET("/me", authenticator.RequireAuth("teacher"), func(c *gin.Context) {
+		user, _ := CurrentUser(c)
+		c.JSON(http.StatusOK, user)
+	})
+	r.GET("/optional", authenticator.OptionalAuth(), func(c *gin.Context) {
+		user, ok := CurrentUser(c)
+		c.JSON(http.StatusOK, gin.H{"authenticated": ok, "user": user})
+	})
+
+	// Active session via cookie -> 200
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: activeToken})
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("active session cookie: expected 200, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	// Unknown session -> 401
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/me", nil)
+	req.Header.Set("Authorization", "Bearer unknown-opaque-token")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown session: expected 401, got %d", w.Code)
+	}
+
+	// OptionalAuth without token -> 200
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/optional", nil)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("optional auth without token: expected 200, got %d", w.Code)
+	}
+}
+
+func TestAuthMiddlewarePostgresSessionsIntegration(t *testing.T) {
+	baseURL := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if baseURL == "" {
+		t.Skip("skipping PostgreSQL session integration test: TEST_DATABASE_URL is not set")
+	}
+
 	ctx := context.Background()
+	adminPool, err := db.OpenPostgres(ctx, baseURL, db.PoolOptions{MaxConns: 2, MinConns: 0})
+	if err != nil {
+		t.Fatalf("OpenPostgres admin: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_auth_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		dropCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = adminPool.Exec(dropCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", schemaName)
+	u.RawQuery = q.Encode()
+
+	pool, err := db.OpenPostgres(ctx, u.String(), db.PoolOptions{MaxConns: 4, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres scoped: %v", err)
+	}
+	defer pool.Close()
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("RunMigrations: %v", err)
+	}
+
+	sessionStore := NewPostgresSessionStore(pool)
 
 	activeToken := "opaque-session-token-active-123"
 	expiredToken := "opaque-session-token-expired-456"
 	revokedToken := "opaque-session-token-revoked-789"
 
-	futureISO := time.Now().UTC().Add(24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
-	pastISO := time.Now().UTC().Add(-24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
-	nowISO := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
+	futureTime := time.Now().UTC().Add(24 * time.Hour)
+	pastTime := time.Now().UTC().Add(-24 * time.Hour)
+	nowTime := time.Now().UTC()
 
-	// Insert sessions referencing seeded demo teacher usr_teacher_01
-	_, err := sessionStore.db.ExecContext(ctx, `
+	_, err = pool.Exec(ctx, `
 INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALUES
-  ('sess_active', 'usr_teacher_01', ?, ?, NULL),
-  ('sess_expired', 'usr_teacher_01', ?, ?, NULL),
-  ('sess_revoked', 'usr_teacher_01', ?, ?, ?)
+  ('sess_active', 'usr_teacher_01', $1, $2, NULL),
+  ('sess_expired', 'usr_teacher_01', $3, $4, NULL),
+  ('sess_revoked', 'usr_teacher_01', $5, $6, $7)
 `,
-		HashSessionToken(activeToken), futureISO,
-		HashSessionToken(expiredToken), pastISO,
-		HashSessionToken(revokedToken), futureISO, nowISO,
+		HashSessionToken(activeToken), futureTime,
+		HashSessionToken(expiredToken), pastTime,
+		HashSessionToken(revokedToken), futureTime, nowTime,
 	)
 	if err != nil {
 		t.Fatalf("insert test sessions: %v", err)
@@ -162,10 +252,6 @@ INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALU
 	r.GET("/me", authenticator.RequireAuth("teacher"), func(c *gin.Context) {
 		user, _ := CurrentUser(c)
 		c.JSON(http.StatusOK, user)
-	})
-	r.GET("/optional", authenticator.OptionalAuth(), func(c *gin.Context) {
-		user, ok := CurrentUser(c)
-		c.JSON(http.StatusOK, gin.H{"authenticated": ok, "user": user})
 	})
 
 	// Active session via cookie -> 200
@@ -193,13 +279,5 @@ INSERT INTO user_sessions (id, user_id, token_hash, expires_at, revoked_at) VALU
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked session: expected 401, got %d", w.Code)
-	}
-
-	// OptionalAuth without token -> 200 with authenticated=false
-	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/optional", nil)
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("optional auth without token: expected 200, got %d", w.Code)
 	}
 }

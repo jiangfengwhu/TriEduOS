@@ -2,6 +2,7 @@ package config
 
 import (
 	"testing"
+	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -9,8 +10,13 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("PORT", "")
 	t.Setenv("APP_ENV", "")
 	t.Setenv("APP_DOMAIN", "")
-	t.Setenv("SQLITE_PATH", "")
-	t.Setenv("DB_PATH", "")
+	t.Setenv("DATABASE_URL", "")
+	t.Setenv("POSTGRES_URL", "")
+	t.Setenv("DB_MAX_CONNS", "")
+	t.Setenv("DB_MIN_CONNS", "")
+	t.Setenv("DB_MAX_CONN_LIFETIME", "")
+	t.Setenv("DB_MAX_CONN_IDLE_TIME", "")
+	t.Setenv("DB_HEALTH_CHECK_PERIOD", "")
 	t.Setenv("MIGRATIONS_DIR", "")
 	t.Setenv("STORAGE_DIR", "")
 	t.Setenv("STATIC_DIR", "")
@@ -30,8 +36,17 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.AppDomain != DefaultAppDomain {
 		t.Fatalf("expected default AppDomain %q, got %q", DefaultAppDomain, cfg.AppDomain)
 	}
-	if cfg.SQLitePath != DefaultSQLitePath {
-		t.Fatalf("expected default SQLitePath %q, got %q", DefaultSQLitePath, cfg.SQLitePath)
+	if cfg.DatabaseURL != DefaultDatabaseURL {
+		t.Fatalf("expected default DatabaseURL %q, got %q", DefaultDatabaseURL, cfg.DatabaseURL)
+	}
+	if cfg.DBMaxConns != DefaultDBMaxConns {
+		t.Fatalf("expected default DBMaxConns %d, got %d", DefaultDBMaxConns, cfg.DBMaxConns)
+	}
+	if cfg.DBMinConns != DefaultDBMinConns {
+		t.Fatalf("expected default DBMinConns %d, got %d", DefaultDBMinConns, cfg.DBMinConns)
+	}
+	if cfg.DBMaxConnLifetime != DefaultDBMaxConnLifetime {
+		t.Fatalf("expected default DBMaxConnLifetime %v, got %v", DefaultDBMaxConnLifetime, cfg.DBMaxConnLifetime)
 	}
 	if cfg.MigrationsDir != DefaultMigrationsDir {
 		t.Fatalf("expected default MigrationsDir %q, got %q", DefaultMigrationsDir, cfg.MigrationsDir)
@@ -58,7 +73,11 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("PORT", "9090")
 	t.Setenv("APP_ENV", "production")
 	t.Setenv("APP_DOMAIN", "297782.xyz")
-	t.Setenv("SQLITE_PATH", "/var/lib/trieduos/db/prod.sqlite")
+	t.Setenv("DATABASE_URL", "postgres://prod:secret@127.0.0.1:5432/trieduos_prod?sslmode=disable")
+	t.Setenv("DB_MAX_CONNS", "30")
+	t.Setenv("DB_MIN_CONNS", "5")
+	t.Setenv("DB_MAX_CONN_LIFETIME", "45m")
+	t.Setenv("DB_MAX_CONN_IDLE_TIME", "10m")
 	t.Setenv("MIGRATIONS_DIR", "/opt/trieduos/migrations")
 	t.Setenv("STORAGE_DIR", "/var/lib/trieduos/storage")
 	t.Setenv("STATIC_DIR", "/opt/trieduos/dist/client")
@@ -73,8 +92,14 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if !cfg.IsProduction() {
 		t.Fatalf("expected IsProduction() to be true")
 	}
-	if cfg.SQLitePath != "/var/lib/trieduos/db/prod.sqlite" {
-		t.Fatalf("unexpected SQLitePath: %q", cfg.SQLitePath)
+	if cfg.DatabaseURL != "postgres://prod:secret@127.0.0.1:5432/trieduos_prod?sslmode=disable" {
+		t.Fatalf("unexpected DatabaseURL: %q", cfg.DatabaseURL)
+	}
+	if cfg.DBMaxConns != 30 || cfg.DBMinConns != 5 {
+		t.Fatalf("unexpected pool bounds: max=%d min=%d", cfg.DBMaxConns, cfg.DBMinConns)
+	}
+	if cfg.DBMaxConnLifetime != 45*time.Minute || cfg.DBMaxConnIdleTime != 10*time.Minute {
+		t.Fatalf("unexpected pool durations: lifetime=%v idle=%v", cfg.DBMaxConnLifetime, cfg.DBMaxConnIdleTime)
 	}
 	if cfg.JWTSecret != "super-secret-prod-key" {
 		t.Fatalf("unexpected JWTSecret: %q", cfg.JWTSecret)

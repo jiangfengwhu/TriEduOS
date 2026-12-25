@@ -13,12 +13,19 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
-	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 func init() {
 	gin.SetMode(gin.TestMode)
+}
+
+type fakePinger struct {
+	err error
+}
+
+func (f *fakePinger) Ping(_ context.Context) error {
+	return f.err
 }
 
 type failingStorage struct {
@@ -31,11 +38,7 @@ func (f failingStorage) CheckWritable(_ context.Context) error {
 
 func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 	tmpDir := t.TempDir()
-	database, err := db.OpenSQLite(filepath.Join(tmpDir, "health.db"))
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	defer database.Close()
+	pinger := &fakePinger{}
 
 	store, err := storage.NewLocalStorage(filepath.Join(tmpDir, "storage"))
 	if err != nil {
@@ -43,17 +46,17 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 	}
 
 	cfg := config.Config{
-		AppEnv:     "test",
-		AppDomain:  "297782.xyz",
-		StaticDir:  filepath.Join(tmpDir, "static"),
-		JWTSecret:  "test-secret",
+		AppEnv:    "test",
+		AppDomain: "297782.xyz",
+		StaticDir: filepath.Join(tmpDir, "static"),
+		JWTSecret: "test-secret",
 	}
 
-	// 1. Healthy DB + Storage -> 200 with db: true, storage: true
+	// 1. Healthy PostgreSQL + Storage -> 200 with db: true, storage: true
 	engine := New(Dependencies{
-		Config:  cfg,
-		DB:      database,
-		Storage: store,
+		Config:       cfg,
+		HealthPinger: pinger,
+		Storage:      store,
 	})
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -66,15 +69,15 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("unmarshal health response: %v", err)
 	}
-	if !resp.DB || !resp.Storage || resp.Status != "ok" {
-		t.Fatalf("expected db=true, storage=true, status=ok; got %+v", resp)
+	if !resp.DB || !resp.Storage || resp.Status != "ok" || resp.Database != "postgresql" {
+		t.Fatalf("expected db=true, storage=true, status=ok, database=postgresql; got %+v", resp)
 	}
 
 	// 2. Unhealthy Storage -> 503 with db: true, storage: false
 	badStorageEngine := New(Dependencies{
-		Config:  cfg,
-		DB:      database,
-		Storage: failingStorage{Store: store},
+		Config:       cfg,
+		HealthPinger: pinger,
+		Storage:      failingStorage{Store: store},
 	})
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -91,14 +94,14 @@ func TestHealthEndpointHealthyAndUnhealthy(t *testing.T) {
 		t.Fatalf("expected db=true, storage=false, status=degraded; got %+v", resp)
 	}
 
-	// 3. Closed DB -> 503 with db: false, storage: true
-	_ = database.Close()
+	// 3. Unreachable PostgreSQL -> 503 with db: false, storage: true
+	pinger.err = errors.New("connection refused")
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/health", nil)
 	engine.ServeHTTP(w, req)
 
 	if w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("closed DB /api/health: expected 503, got %d", w.Code)
+		t.Fatalf("unreachable DB /api/health: expected 503, got %d", w.Code)
 	}
 	resp = HealthResponse{}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
@@ -126,12 +129,6 @@ func TestSPAStaticHostingAndHistoryFallback(t *testing.T) {
 		t.Fatalf("write app.js: %v", err)
 	}
 
-	database, err := db.OpenSQLite(":memory:")
-	if err != nil {
-		t.Fatalf("OpenSQLite: %v", err)
-	}
-	defer database.Close()
-
 	store, err := storage.NewLocalStorage(filepath.Join(tmpDir, "storage"))
 	if err != nil {
 		t.Fatalf("NewLocalStorage: %v", err)
@@ -144,8 +141,8 @@ func TestSPAStaticHostingAndHistoryFallback(t *testing.T) {
 			StaticDir: staticDir,
 			JWTSecret: "test-secret",
 		},
-		DB:      database,
-		Storage: store,
+		HealthPinger: &fakePinger{},
+		Storage:      store,
 	})
 
 	// 1. Static asset file served directly with immutable cache header
