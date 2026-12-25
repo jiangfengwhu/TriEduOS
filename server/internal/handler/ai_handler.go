@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
@@ -101,6 +103,7 @@ type AIHandler struct {
 	isProd        bool
 	testLimiter   *aiUserRateLimiter
 	chatLimiter   *aiUserRateLimiter
+	governor      *middleware.AIGovernor
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -110,6 +113,34 @@ func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isP
 		isProd:        isProd,
 		testLimiter:   newAIUserRateLimiter(defaultAITestRateLimit, defaultAIRateWindow),
 		chatLimiter:   newAIUserRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow),
+	}
+}
+
+// SetGovernor attaches the multi-dimensional AI quota & concurrency governance middleware.
+func (h *AIHandler) SetGovernor(gov *middleware.AIGovernor) {
+	if h == nil {
+		return
+	}
+	h.governor = gov
+}
+
+func (h *AIHandler) governMiddleware(endpoint string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if h.governor != nil {
+			h.governor.Middleware(endpoint)(c)
+			return
+		}
+		// Even without a governor attached (e.g. standalone unit tests), still enrich CallMeta.
+		if c.Request != nil {
+			meta := ai.CallMeta{Endpoint: endpoint}
+			if user, ok := auth.CurrentUser(c); ok && user != nil {
+				meta.SchoolID = user.SchoolID
+				meta.UserID = user.ID
+				meta.Role = user.Role
+			}
+			c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), meta))
+		}
+		c.Next()
 	}
 }
 
@@ -130,7 +161,12 @@ func (h *AIHandler) rateLimitMiddleware(limiter *aiUserRateLimiter) gin.HandlerF
 			key = "user:" + strings.TrimSpace(user.ID)
 		}
 		if !limiter.Allow(key) {
-			apierror.WriteError(c, apierror.TooManyRequests("RATE_LIMITED", "Too many AI requests, please try again later"), h.isProd)
+			secs := int(limiter.window.Seconds())
+			if secs < 1 {
+				secs = 1
+			}
+			c.Header("Retry-After", strconv.Itoa(secs))
+			apierror.WriteError(c, apierror.TooManyRequests("RATE_LIMITED", "AI 请求过于频繁，请稍后再试。"), h.isProd)
 			return
 		}
 		c.Next()
@@ -170,34 +206,34 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Core AI provider discovery, connectivity check, and general chat (JSON + SSE)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
-	api.POST("/ai/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.testConnection)
-	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.chat)
+	api.POST("/ai/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
+	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 
 	// Teacher AI endpoints
-	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.generateLessonPlan)
-	api.POST("/teacher/assignments/generate", teacherOrAdmin, h.generateAssignment)
-	api.POST("/submissions/:submissionId/ai-grade", teacherOrAdmin, h.aiGradeSubmission)
+	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.governMiddleware("teacher.lesson_plan"), h.generateLessonPlan)
+	api.POST("/teacher/assignments/generate", teacherOrAdmin, h.governMiddleware("teacher.assignment"), h.generateAssignment)
+	api.POST("/submissions/:submissionId/ai-grade", teacherOrAdmin, h.governMiddleware("teacher.ai_grade"), h.aiGradeSubmission)
 
 	// Student Mistake Photo Vision & Targeted Practice
-	api.POST("/student/mistakes/recognize-photo", studentOnly, h.recognizeMistakePhoto)
-	api.POST("/student/mistakes/:id/practice", studentOnly, h.generateMistakePractice)
-	api.POST("/student/textbooks/:textbookId/chapters/:chapterId/practice", studentOnly, h.generateChapterPractice)
+	api.POST("/student/mistakes/recognize-photo", studentOnly, h.governMiddleware("student.mistake_photo"), h.recognizeMistakePhoto)
+	api.POST("/student/mistakes/:id/practice", studentOnly, h.governMiddleware("student.mistake_practice"), h.generateMistakePractice)
+	api.POST("/student/textbooks/:textbookId/chapters/:chapterId/practice", studentOnly, h.governMiddleware("student.chapter_practice"), h.generateChapterPractice)
 
 	// Student Socratic AI Tutor (CRUD + JSON/SSE message turn + Mastery Variant Self-Check)
 	api.GET("/student/tutor/sessions", studentOnly, h.listTutorSessions)
 	api.POST("/student/tutor/sessions", studentOnly, h.createTutorSession)
 	api.GET("/student/tutor/sessions/:id", studentOnly, h.getTutorSessionDetail)
-	api.POST("/student/tutor/sessions/:id/messages", studentOnly, h.sendTutorMessage)
-	api.POST("/student/tutor/sessions/:id/mastery-check", studentOnly, h.createTutorMasteryCheck)
-	api.POST("/student/tutor/sessions/:id/mastery-check/:practiceId/submit", studentOnly, h.submitTutorMasteryCheck)
+	api.POST("/student/tutor/sessions/:id/messages", studentOnly, h.governMiddleware("student.tutor.message"), h.sendTutorMessage)
+	api.POST("/student/tutor/sessions/:id/mastery-check", studentOnly, h.governMiddleware("student.tutor.mastery_check"), h.createTutorMasteryCheck)
+	api.POST("/student/tutor/sessions/:id/mastery-check/:practiceId/submit", studentOnly, h.governMiddleware("student.tutor.mastery_submit"), h.submitTutorMasteryCheck)
 	api.DELETE("/student/tutor/sessions/:id", studentOnly, h.deleteTutorSession)
 
 	// Parent Weekly Report AI Generation & Home-School Message AI Translation
-	api.POST("/parent/children/:studentId/reports/generate", parentOnly, h.generateParentWeeklyReport)
-	api.POST("/messages/:messageId/translate", msgRoles, h.translateMessage)
+	api.POST("/parent/children/:studentId/reports/generate", parentOnly, h.governMiddleware("parent.weekly_report"), h.generateParentWeeklyReport)
+	api.POST("/messages/:messageId/translate", msgRoles, h.governMiddleware("message.translate"), h.translateMessage)
 
 	// Document OCR Page Recognition & Persistence
-	api.POST("/documents/:id/ocr-page", teacherOrAdmin, h.submitDocumentOCRPage)
+	api.POST("/documents/:id/ocr-page", teacherOrAdmin, h.governMiddleware("document.ocr_page"), h.submitDocumentOCRPage)
 }
 
 func wantsSSEStream(c *gin.Context, streamFlag bool) bool {
@@ -472,7 +508,7 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 
 func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 	var in ai.RecognizeMistakePhotoInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
+	if err := apierror.BindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
@@ -699,7 +735,7 @@ func (h *AIHandler) translateMessage(c *gin.Context) {
 func (h *AIHandler) submitDocumentOCRPage(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
 	var in service.SubmitOCRPageInput
-	if err := apierror.BindJSON(c, &in, false); err != nil {
+	if err := apierror.BindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}

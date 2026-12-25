@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
@@ -344,6 +345,7 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 }
 
 func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
+	streamStartedAt := time.Now()
 	apiKey, model, endpoint, err := p.resolveEndpoint(req)
 	if err != nil {
 		return InvocationResult{}, err
@@ -370,6 +372,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var inputTokens, outputTokens int
+	var ttftMs int64
 	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(eventType, dataStr string) error {
 		var evt struct {
@@ -416,6 +419,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			}
 		case "content_block_delta":
 			if evt.Delta != nil && evt.Delta.Text != "" {
+				if ttftMs == 0 {
+					ttftMs = elapsedTTFTMs(streamStartedAt)
+				}
 				sb.WriteString(evt.Delta.Text)
 				if onDelta != nil {
 					onDelta(evt.Delta.Text)
@@ -439,7 +445,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	if reply == "" {
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
-	return buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason), nil
+	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason)
+	res.TTFTMs = ttftMs
+	return res, nil
 }
 
 func mapAnthropicStopReason(raw string, hasToolCalls bool) string {

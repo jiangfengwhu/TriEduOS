@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
@@ -372,6 +373,7 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 }
 
 func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error) {
+	streamStartedAt := time.Now()
 	apiKey, model, baseURL, err := p.resolveParams(req)
 	if err != nil {
 		return InvocationResult{}, err
@@ -395,6 +397,7 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var pt, ct, tt int
+	var ttftMs int64
 	finishReason := "stop"
 	err = consumeSSEStream(ctx, resp.Body, "Gemini stream error", func(eventType, dataStr string) error {
 		var chunk geminiResponsePayload
@@ -428,6 +431,9 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 			}
 			for _, part := range chunk.Candidates[0].Content.Parts {
 				if part.Text != "" {
+					if ttftMs == 0 {
+						ttftMs = elapsedTTFTMs(streamStartedAt)
+					}
 					sb.WriteString(part.Text)
 					if onDelta != nil {
 						onDelta(part.Text)
@@ -445,7 +451,9 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 	if reply == "" {
 		return InvocationResult{}, fmt.Errorf("Gemini returned an empty response")
 	}
-	return buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, finishReason), nil
+	res := buildInvocationResult(reply, model, req.Messages, pt, ct, tt, nil, finishReason)
+	res.TTFTMs = ttftMs
+	return res, nil
 }
 
 func mapGeminiFinishReason(raw string, hasToolCalls bool) string {

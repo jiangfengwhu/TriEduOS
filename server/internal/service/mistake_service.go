@@ -822,7 +822,13 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 		} else {
 			usedAI := false
 			if s.aiRegistry != nil && strings.TrimSpace(studentAns) != "" {
-				if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(ctx, s.aiRegistry, ai.PracticeSubjectiveGradeInput{
+				gradeCtx := ai.WithCallMeta(ctx, ai.CallMeta{
+					SchoolID: student.SchoolID,
+					UserID:   student.ID,
+					Role:     student.Role,
+					Endpoint: "student.practice.subjective_grade",
+				})
+				if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(gradeCtx, s.aiRegistry, ai.PracticeSubjectiveGradeInput{
 					RequestProviderConfig: in.RequestProviderConfig,
 					Subject:               sess.Subject,
 					QuestionPrompt:        q.Prompt,

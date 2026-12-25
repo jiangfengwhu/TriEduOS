@@ -94,6 +94,7 @@ func main() {
 
 	var agentRuntime *agent.RuntimeService
 	var obsService *service.ObservabilityService
+	var aiMeteringService *service.AIMeteringService
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
@@ -105,6 +106,9 @@ func main() {
 		},
 		OnObservabilityReady: func(obs *service.ObservabilityService) {
 			obsService = obs
+		},
+		OnAIMeteringReady: func(metering *service.AIMeteringService) {
+			aiMeteringService = metering
 		},
 	})
 
@@ -155,6 +159,11 @@ func main() {
 	if obsService != nil {
 		if err := obsService.Shutdown(shutdownCtx); err != nil {
 			logger.Error("observability service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+	}
+	if aiMeteringService != nil {
+		if err := aiMeteringService.Shutdown(shutdownCtx); err != nil {
+			logger.Error("ai metering service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 	}
 }

@@ -80,6 +80,16 @@ func validateOptionalProvider(raw string) (ai.ProviderID, error) {
 	return id, nil
 }
 
+func withUserCallMeta(ctx context.Context, user *auth.AuthUser, endpoint string) context.Context {
+	meta := ai.CallMeta{Endpoint: endpoint}
+	if user != nil {
+		meta.SchoolID = user.SchoolID
+		meta.UserID = user.ID
+		meta.Role = user.Role
+	}
+	return ai.WithCallMeta(ctx, meta)
+}
+
 // ==================== Core AI Endpoints ====================
 
 func (s *AIService) ListProviders() ai.ProvidersResponse {
@@ -93,6 +103,7 @@ func (s *AIService) TestConnection(ctx context.Context, req ai.TestConnectionReq
 	if _, err := validateOptionalProvider(req.Provider); err != nil {
 		return ai.TestConnectionResponse{}, err
 	}
+	ctx = ai.WithCallMeta(ctx, ai.CallMeta{Endpoint: "ai.test"})
 	return s.registry.TestConnection(ctx, req), nil
 }
 
@@ -102,6 +113,7 @@ type PreparedChat struct {
 	Locale            string
 	FirstUserMsg      string
 	UserID            *string
+	SchoolID          string
 	GuardrailInjected bool               `json:"-"`
 	PIISanitizer      *PIISanitizer      `json:"-"`
 	BlockedSafety     *MinorSafetyResult `json:"-"`
@@ -119,12 +131,26 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		req.Provider = norm
 	}
 
+	// Defense-in-depth: never allow unauthenticated callers without their own BYOK apiKey
+	// to consume server-configured default LLM API keys.
+	if authUser == nil && strings.TrimSpace(req.APIKey) == "" {
+		if req.Provider != "" && req.Provider != ai.ProviderMock && req.AllowFallback != nil && !*req.AllowFallback {
+			return nil, apierror.Unauthorized("UNAUTHORIZED", "未登录请求禁止使用服务端默认密钥，请先登录或提供自有 API Key")
+		}
+		req.Provider = ai.ProviderMock
+		req.AllowFallback = ai.BoolPtr(false)
+	}
+
 	var uid *string
 	uidStr := ""
-	if authUser != nil && authUser.ID != "" {
-		v := authUser.ID
-		uid = &v
-		uidStr = v
+	schoolID := ""
+	if authUser != nil {
+		schoolID = strings.TrimSpace(authUser.SchoolID)
+		if authUser.ID != "" {
+			v := authUser.ID
+			uid = &v
+			uidStr = v
+		}
 	}
 
 	role, spoofed := ResolveAuthoritativeChatRole(authUser, req.Role)
@@ -260,6 +286,7 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 		Locale:            locale,
 		FirstUserMsg:      firstUser,
 		UserID:            uid,
+		SchoolID:          schoolID,
 		GuardrailInjected: true,
 		PIISanitizer:      pii,
 	}, nil
@@ -295,6 +322,14 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 			UsedFallback: false,
 		}, nil
 	}
+	ctx = ai.WithCallMeta(ctx, ai.CallMeta{
+		SchoolID: prep.SchoolID,
+		UserID:   derefStr(prep.UserID),
+		Role:     prep.Role,
+		Endpoint: "ai.chat",
+		Title:    prep.FirstUserMsg,
+		Locale:   prep.Locale,
+	})
 	resp, err := s.registry.Chat(ctx, prep.Request)
 	if err != nil {
 		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
@@ -315,7 +350,7 @@ func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatRespon
 			resp.Reply = soc.Reply
 		}
 	}
-	if s.aiRepo != nil {
+	if s.aiRepo != nil && !s.registry.HasUsageHook() {
 		s.recordChatUsage(ctx, prep, resp)
 	}
 	return resp, nil
@@ -340,6 +375,14 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 		UserID: derefStr(prep.UserID),
 	}, prep.PIISanitizer, onDelta)
 
+	ctx = ai.WithCallMeta(ctx, ai.CallMeta{
+		SchoolID: prep.SchoolID,
+		UserID:   derefStr(prep.UserID),
+		Role:     prep.Role,
+		Endpoint: "ai.chat.stream",
+		Title:    prep.FirstUserMsg,
+		Locale:   prep.Locale,
+	})
 	resp, err := s.registry.ChatStream(ctx, prep.Request, func(delta string, _ ai.StreamDeltaMeta) {
 		guard.Push(delta)
 	})
@@ -347,7 +390,7 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 		return ai.ChatResponse{}, aiBadGatewayError(err, prep.Request.APIKey)
 	}
 	resp.Reply = guard.Finalize(resp.Reply)
-	if s.aiRepo != nil {
+	if s.aiRepo != nil && !s.registry.HasUsageHook() {
 		s.recordChatUsage(ctx, prep, resp)
 	}
 	return resp, nil
@@ -356,6 +399,7 @@ func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta 
 // ==================== Teacher AI Endpoints ====================
 
 func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser, in ai.GenerateLessonPlanInput) (ai.GenerateLessonPlanResponse, error) {
+	ctx = withUserCallMeta(ctx, user, "teacher.lesson_plan")
 	if strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Topic) == "" {
 		return ai.GenerateLessonPlanResponse{}, apierror.BadRequest("VALIDATION_ERROR", "subject and topic are required")
 	}
@@ -395,6 +439,7 @@ func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser,
 }
 
 func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser, in ai.GenerateAssignmentInput) (ai.GenerateAssignmentResponse, error) {
+	ctx = withUserCallMeta(ctx, user, "teacher.assignment")
 	if strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Topic) == "" {
 		return ai.GenerateAssignmentResponse{}, apierror.BadRequest("VALIDATION_ERROR", "subject and topic are required")
 	}
@@ -422,6 +467,7 @@ func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser,
 }
 
 func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.AuthUser, submissionID string, cfg ai.RequestProviderConfig) (ai.AIGradeSuggestion, error) {
+	ctx = withUserCallMeta(ctx, user, "teacher.ai_grade")
 	if _, err := validateOptionalProvider(cfg.Provider); err != nil {
 		return ai.AIGradeSuggestion{}, err
 	}
@@ -496,6 +542,7 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 // ==================== Student Mistake & Practice AI Endpoints ====================
 
 func (s *AIService) RecognizeMistakePhoto(ctx context.Context, in ai.RecognizeMistakePhotoInput) ai.RecognizeMistakePhotoResult {
+	ctx = ai.WithCallMeta(ctx, ai.CallMeta{Endpoint: "student.mistake_photo"})
 	return ai.RecognizeMistakePhoto(ctx, s.registry, in)
 }
 
@@ -515,6 +562,7 @@ type GeneratePracticeResponse struct {
 }
 
 func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.AuthUser, mistakeID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.mistake_practice")
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -580,6 +628,7 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 }
 
 func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.AuthUser, textbookID, chapterID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.chapter_practice")
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return GeneratePracticeResponse{}, err
 	}
@@ -1048,6 +1097,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 }
 
 func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn) (SendTutorMessageResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.tutor.message")
 	if turn.BlockedSafety != nil && turn.BlockedSafety.Blocked {
 		reply := turn.BlockedSafety.SafeResponse
 		sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, reply, turn.HintLevel, string(ai.ProviderMock), "trieduos-safety-guardrail")
@@ -1112,6 +1162,7 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 }
 
 func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn, onDelta ai.DeltaCallback) (SendTutorMessageResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.tutor.message.stream")
 	if turn.BlockedSafety != nil && turn.BlockedSafety.Blocked {
 		reply := turn.BlockedSafety.SafeResponse
 		if onDelta != nil {
@@ -1229,6 +1280,7 @@ func (s *AIService) GenerateTutorMasteryCheck(
 	sessionID string,
 	in TutorMasteryCheckRequest,
 ) (TutorMasteryCheckResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.tutor.mastery_check")
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return TutorMasteryCheckResponse{}, err
 	}
@@ -1339,6 +1391,7 @@ func (s *AIService) SubmitTutorMasteryCheck(
 	sessionID, practiceID string,
 	in SubmitTutorMasteryCheckRequest,
 ) (SubmitTutorMasteryCheckResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.tutor.mastery_submit")
 	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
 	if err != nil {
 		return SubmitTutorMasteryCheckResponse{}, err
@@ -1468,6 +1521,7 @@ func (s *AIService) GenerateWeakPointPractice(
 	questionCount int,
 	locale string,
 ) (GeneratePracticeResponse, error) {
+	ctx = withUserCallMeta(ctx, student, "student.weak_point_practice")
 	subj := strings.TrimSpace(subject)
 	if subj == "" {
 		subj = "数学"
@@ -1532,6 +1586,7 @@ type GenerateWeeklyReportInput struct {
 }
 
 func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+	ctx = withUserCallMeta(ctx, parent, "parent.weekly_report")
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return repository.ParentWeeklyReportItem{}, err
 	}
@@ -1669,6 +1724,7 @@ type TranslateMessageResponse struct {
 }
 
 func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, messageID string, in TranslateMessageInput) (TranslateMessageResponse, error) {
+	ctx = withUserCallMeta(ctx, user, "message.translate")
 	if in.TargetLocale != "zh-CN" && in.TargetLocale != "en" {
 		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "targetLocale must be 'zh-CN' or 'en'")
 	}
@@ -1782,6 +1838,7 @@ type SubmitOCRPageInput struct {
 }
 
 func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUser, docID string, in SubmitOCRPageInput) (map[string]any, error) {
+	ctx = withUserCallMeta(ctx, user, "document.ocr_page")
 	if _, err := validateOptionalProvider(in.Provider); err != nil {
 		return nil, err
 	}
