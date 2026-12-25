@@ -314,7 +314,7 @@ export function FileUploadDropzone({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className={`group flex cursor-pointer rounded-xl border-2 border-dashed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
+          className={`group flex cursor-pointer rounded-xl border border-dashed transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${
             compact
               ? "items-center justify-between gap-2.5 px-3 py-2 text-left"
               : "flex-col items-center justify-center px-4 py-4 text-center"
@@ -323,7 +323,7 @@ export function FileUploadDropzone({
               ? "cursor-not-allowed border-[var(--surface-border)] bg-[var(--surface-muted)] opacity-60"
               : isDragging
                 ? "border-[var(--role-primary)] bg-[var(--role-soft)]"
-                : "border-[var(--surface-border)] bg-[var(--surface-card)] hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)]"
+                : "border-[var(--surface-border)] bg-[var(--surface-input)] hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)]/60"
           }`}
         >
           {compact ? (

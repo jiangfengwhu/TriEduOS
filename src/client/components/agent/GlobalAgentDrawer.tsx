@@ -1,13 +1,17 @@
+import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
   Archive,
   ArrowUpRight,
   Bot,
+  Check,
+  Copy,
   Crosshair,
   History,
   Loader2,
   Maximize2,
   MessageSquarePlus,
   RefreshCw,
+  RotateCcw,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
@@ -30,6 +34,7 @@ import {
   type RefObject,
 } from "react";
 import type {
+  AgentContextPayload,
   AgentPendingActionItem,
   AgentResultCard,
   AgentResultCardAction,
@@ -65,6 +70,15 @@ import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
 import { AgentResultCardView } from "./AgentResultCardView";
+import { AgentReasoningBlock } from "./elements/AgentReasoningBlock";
+import { AgentSourcesBar } from "./elements/AgentSourcesBar";
+import { AgentToolCallCard } from "./elements/AgentToolCallCard";
+import {
+  extractRunReasoning,
+  extractRunSources,
+  extractRunToolCalls,
+  useAgentExternalStoreRuntime,
+} from "./useAgentExternalStoreRuntime";
 
 const LazySocraticTutorPanel = lazy(() =>
   import("../student/SocraticTutorPanel").then((m) => ({ default: m.SocraticTutorPanel })),
@@ -88,6 +102,7 @@ export interface AgentRunRowProps {
   actions: AgentPendingActionItem[];
   streamingDraft: string;
   connState: AgentConnectionState;
+  agentContext?: AgentContextPayload | null;
   role: WorkspaceRole;
   accent: "emerald" | "indigo" | "amber";
   isFocused: boolean;
@@ -114,6 +129,7 @@ export const AgentRunRow = memo(function AgentRunRow({
   actions,
   streamingDraft,
   connState,
+  agentContext,
   role,
   accent,
   isFocused,
@@ -127,8 +143,24 @@ export const AgentRunRow = memo(function AgentRunRow({
   onCancelRun,
 }: AgentRunRowProps) {
   const { t } = useI18n();
-  const isParent = role === "parent";
+  const [copied, setCopied] = useState(false);
   const isActive = isRunActiveStatus(run.status);
+
+  const reasoningText = useMemo(() => extractRunReasoning(steps), [steps]);
+  const toolCalls = useMemo(() => extractRunToolCalls(steps), [steps]);
+  const sources = useMemo(
+    () => extractRunSources(run, agentContext),
+    [run, agentContext],
+  );
+
+  function handleCopyReply() {
+    const text = run.finalOutput?.trim();
+    if (!text || typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    });
+  }
 
   return (
     <div
@@ -140,25 +172,35 @@ export const AgentRunRow = memo(function AgentRunRow({
     >
       {/* User Prompt Bubble */}
       <div className="flex justify-end gap-2.5">
-        <div
-          className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed text-white sm:text-sm ${
-            isParent ? "bg-[var(--parent-accent-bg)]" : "bg-slate-900"
-          }`}
-        >
+        <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-white sm:text-sm">
           <RichContentRenderer content={run.inputMessage} inverted />
         </div>
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-slate-200 text-slate-700">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
           <User className="h-3.5 w-3.5" />
         </div>
       </div>
 
-      {/* Assistant Execution Trace + Result Cards + HITL Cards + Reply */}
+      {/* Assistant Reasoning + Tool Cards + Execution Trace + Result Cards + HITL Cards + Reply */}
       <div className="flex justify-start gap-2.5">
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--role-primary)] text-white">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
           <Bot className="h-3.5 w-3.5" />
         </div>
 
-        <div className="min-w-0 flex-1 space-y-2.5">
+        <div className="min-w-0 flex-1 space-y-2">
+          {/* Vercel AI Elements: Collapsible Reasoning Block */}
+          {(reasoningText || (isActive && steps.some((s) => s.stepType === "plan"))) && (
+            <AgentReasoningBlock content={reasoningText} isStreaming={isActive && !run.finalOutput} />
+          )}
+
+          {/* Vercel AI Elements: Structured Tool Call Cards */}
+          {toolCalls.length > 0 && (
+            <div className="space-y-1.5">
+              {toolCalls.map((tc) => (
+                <AgentToolCallCard key={tc.id} toolCall={tc} />
+              ))}
+            </div>
+          )}
+
           {/* Multi-step execution trace */}
           <AgentExecutionTrace status={run.status} steps={steps} />
 
@@ -186,8 +228,37 @@ export const AgentRunRow = memo(function AgentRunRow({
 
           {/* Final Assistant Output or Live Streaming Draft */}
           {run.finalOutput ? (
-            <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/40 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm">
-              <RichContentRenderer content={run.finalOutput} />
+            <div className="space-y-2">
+              <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/45 px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-primary)] sm:text-sm">
+                <RichContentRenderer content={run.finalOutput} />
+              </div>
+
+              {/* Vercel AI Elements: Sources / Grounding Pills */}
+              {sources.length > 0 && <AgentSourcesBar sources={sources} />}
+
+              {/* Matte Reply Actions (Copy / Regenerate) */}
+              <div className="flex items-center gap-1.5 px-0.5">
+                <button
+                  type="button"
+                  onClick={handleCopyReply}
+                  className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  {copied ? (
+                    <Check className="h-3 w-3 text-[var(--tone-success-ink)]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>{copied ? t.agent.copiedNotice : t.agent.copyReplyBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onFollowUp(run.inputMessage)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-medium text-[var(--ink-muted)] transition hover:border-[var(--surface-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{t.agent.retryRunBtn}</span>
+                </button>
+              </div>
             </div>
           ) : isActive && streamingDraft ? (
             <div
@@ -203,7 +274,7 @@ export const AgentRunRow = memo(function AgentRunRow({
           ) : isActive ? (
             <ThinkingBubble label={t.ai.thinkingLabel} accent={accent} />
           ) : run.errorMessage ? (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+            <div className="rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
               {run.errorMessage}
             </div>
           ) : null}
@@ -216,8 +287,8 @@ export const AgentRunRow = memo(function AgentRunRow({
                 data-conn-state={connState}
                 className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] ${
                   connState === "disconnected"
-                    ? "border-rose-200 bg-rose-50 text-rose-800"
-                    : "border-amber-200 bg-amber-50 text-amber-800"
+                    ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                    : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                 }`}
               >
                 <span className="inline-flex items-center gap-1.5 font-medium">
@@ -237,7 +308,7 @@ export const AgentRunRow = memo(function AgentRunRow({
                     type="button"
                     data-testid={`agent-reconnect-btn-${run.id}`}
                     onClick={() => onReconnectRun(run.id)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-rose-700"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-danger-ink)] transition hover:bg-[var(--surface-hover)]"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>{t.agent.reconnectBtn}</span>
@@ -251,9 +322,9 @@ export const AgentRunRow = memo(function AgentRunRow({
               <button
                 type="button"
                 onClick={() => onCancelRun(run.id)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                <StopCircle className="h-3 w-3 text-rose-500" />
+                <StopCircle className="h-3 w-3 text-[var(--tone-danger-ink)]" />
                 <span>{t.agent.cancelRunBtn}</span>
               </button>
             </div>
@@ -397,6 +468,24 @@ export function GlobalAgentDrawer({
     () => [...runs].reverse().find((r) => isRunActiveStatus(r.status)) ?? null,
     [runs],
   );
+
+  // Bridge TriEduOS Go /api/agent/* SSE state machine to @assistant-ui/react ExternalStoreRuntime
+  const assistantRuntime = useAgentExternalStoreRuntime({
+    runs,
+    stepsByRunId,
+    streamingDraftByRunId,
+    sessions,
+    activeSessionId,
+    sending,
+    loadingSession,
+    latestActiveRunId: latestActiveRun?.id ?? null,
+    agentContext,
+    sendMessage,
+    cancelRun,
+    selectSession,
+    startNewSession,
+    archiveSession,
+  });
 
   const latestResultCards = useMemo(() => {
     for (let i = runs.length - 1; i >= 0; i--) {
@@ -704,10 +793,10 @@ export function GlobalAgentDrawer({
         : t.ai.chatPlaceholderParent;
 
   return (
-    <>
+    <AssistantRuntimeProvider runtime={assistantRuntime}>
       {/* Mobile-only backdrop so desktop users can still interact with workspace alongside drawer */}
       <div
-        className="print-hidden fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-xs lg:hidden"
+        className="print-hidden fixed inset-0 z-40 bg-black/45 backdrop-blur-xs lg:hidden"
         aria-hidden="true"
         onClick={closeDrawer}
       />
@@ -716,24 +805,17 @@ export function GlobalAgentDrawer({
         ref={drawerRef}
         id="global-agent-drawer"
         data-testid="global-agent-drawer"
+        data-assistant-runtime="external-store"
         role="dialog"
         aria-modal="false"
         aria-label={t.agent.drawerTitle}
         tabIndex={-1}
-        className="print-hidden fixed inset-0 z-50 flex flex-col bg-[var(--surface-card)] shadow-2xl outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]"
+        className="print-hidden fixed inset-0 z-50 flex flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] outline-none lg:inset-y-0 lg:right-0 lg:left-auto lg:w-[460px] lg:max-w-[92vw] lg:border-l lg:border-[var(--surface-border)]"
       >
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5">
           <div className="flex min-w-0 items-start gap-2.5">
-            <div
-              className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white ${
-                isStudent
-                  ? "bg-emerald-600"
-                  : isParent
-                    ? "bg-[var(--role-primary)]"
-                    : "bg-indigo-600"
-              }`}
-            >
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-white">
               <Sparkles className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -745,13 +827,13 @@ export function GlobalAgentDrawer({
                   {t.roles[role]}
                 </span>
                 {runningCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 tabular-nums">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)] tabular-nums">
                     <Loader2 className="h-2.5 w-2.5 animate-spin" />
                     {runningCount}
                   </span>
                 )}
                 {pendingActionCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900 tabular-nums">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-bold text-[var(--tone-warning-ink)] tabular-nums">
                     <ShieldAlert className="h-2.5 w-2.5" />
                     {pendingActionCount}
                   </span>
@@ -826,7 +908,7 @@ export function GlobalAgentDrawer({
                 onClick={() => setDrawerMode("agent")}
                 className={`rounded-lg px-2.5 py-1 transition ${
                   drawerMode === "agent"
-                    ? "bg-emerald-600 text-white shadow-2xs"
+                    ? "bg-[var(--role-primary)] text-white"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -838,7 +920,7 @@ export function GlobalAgentDrawer({
                 onClick={() => setDrawerMode("socratic")}
                 className={`rounded-lg px-2.5 py-1 transition ${
                   drawerMode === "socratic"
-                    ? "bg-emerald-600 text-white shadow-2xs"
+                    ? "bg-[var(--role-primary)] text-white"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -850,7 +932,7 @@ export function GlobalAgentDrawer({
               type="button"
               data-testid="agent-expand-focus-mode"
               onClick={expandToFocusMode}
-              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
             >
               <Maximize2 className="h-3 w-3" />
               <span>{t.agent.expandToFocusModeBtn}</span>
@@ -1051,37 +1133,38 @@ export function GlobalAgentDrawer({
               ) : (
                 <>
                   {runs.map((run) => (
-                    <AgentRunRow
-                      key={run.id}
-                      run={run}
-                      steps={stepsByRunId[run.id] ?? EMPTY_STEPS}
-                      actions={pendingActionsByRunId[run.id] ?? EMPTY_ACTIONS}
-                      streamingDraft={streamingDraftByRunId[run.id] ?? ""}
-                      connState={connectionStateByRunId[run.id] ?? "idle"}
-                      role={role}
-                      accent={accent}
-                      isFocused={focusedRunId === run.id}
-                      focusedActionId={focusedActionId}
-                      onConfirmAction={confirmAction}
-                      onCancelAction={cancelAction}
-                      onOpenInWorkspace={handleHitlOpenInWorkspace}
-                      onExecuteCardAction={executeCardAction}
-                      onFollowUp={handleFollowUp}
-                      onReconnectRun={reconnectRun}
-                      onCancelRun={handleCancelRun}
-                    />
+                      <AgentRunRow
+                        key={run.id}
+                        run={run}
+                        steps={stepsByRunId[run.id] ?? EMPTY_STEPS}
+                        actions={pendingActionsByRunId[run.id] ?? EMPTY_ACTIONS}
+                        streamingDraft={streamingDraftByRunId[run.id] ?? ""}
+                        connState={connectionStateByRunId[run.id] ?? "idle"}
+                        agentContext={agentContext}
+                        role={role}
+                        accent={accent}
+                        isFocused={focusedRunId === run.id}
+                        focusedActionId={focusedActionId}
+                        onConfirmAction={confirmAction}
+                        onCancelAction={cancelAction}
+                        onOpenInWorkspace={handleHitlOpenInWorkspace}
+                        onExecuteCardAction={executeCardAction}
+                        onFollowUp={handleFollowUp}
+                        onReconnectRun={reconnectRun}
+                        onCancelRun={handleCancelRun}
+                      />
                   ))}
                 </>
               )}
             </div>
 
             {error && (
-              <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <div className="mx-4 mb-2 flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]">
                 <span>{error}</span>
                 <button
                   type="button"
                   onClick={clearError}
-                  className="rounded p-0.5 hover:bg-rose-100"
+                  className="rounded p-0.5 hover:bg-[var(--surface-hover)]"
                   aria-label={t.common.dismiss}
                 >
                   <X className="h-3.5 w-3.5" />
@@ -1146,6 +1229,6 @@ export function GlobalAgentDrawer({
           </>
         )}
       </aside>
-    </>
+    </AssistantRuntimeProvider>
   );
 }

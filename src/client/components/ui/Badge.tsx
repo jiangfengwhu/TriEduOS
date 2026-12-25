@@ -3,11 +3,12 @@ import type { HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap transition-colors",
+  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap tabular-nums transition-colors",
   {
     variants: {
       variant: {
         default: "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]",
+        role: "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]",
         info: "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
         success:
           "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]",

@@ -36,44 +36,51 @@ export function AgentExecutionTrace({
       case "running":
         return {
           label: t.agent.traceStatusRunning,
-          icon: <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600" />,
-          pillClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
+          icon: <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />,
+          pillClass:
+            "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] border-[var(--tone-info-border)]",
         };
       case "queued":
         return {
           label: t.agent.traceStatusQueued,
-          icon: <Clock className="h-3.5 w-3.5 text-slate-500" />,
-          pillClass: "bg-slate-100 text-slate-700 border-slate-200",
+          icon: <Clock className="h-3.5 w-3.5 text-[var(--ink-muted)]" />,
+          pillClass:
+            "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)] border-[var(--tone-neutral-border)]",
         };
       case "awaiting_confirmation":
         return {
           label: t.agent.traceStatusAwaiting,
-          icon: <ShieldAlert className="h-3.5 w-3.5 text-amber-600" />,
-          pillClass: "bg-amber-50 text-amber-800 border-amber-200",
+          icon: <ShieldAlert className="h-3.5 w-3.5 text-[var(--tone-warning-ink)]" />,
+          pillClass:
+            "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)] border-[var(--tone-warning-border)]",
         };
       case "completed":
         return {
           label: t.agent.traceStatusCompleted,
-          icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />,
-          pillClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+          icon: <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-success-ink)]" />,
+          pillClass:
+            "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)] border-[var(--tone-success-border)]",
         };
       case "failed":
         return {
           label: t.agent.traceStatusFailed,
-          icon: <AlertTriangle className="h-3.5 w-3.5 text-rose-600" />,
-          pillClass: "bg-rose-50 text-rose-700 border-rose-200",
+          icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--tone-danger-ink)]" />,
+          pillClass:
+            "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] border-[var(--tone-danger-border)]",
         };
       case "cancelled":
         return {
           label: t.agent.traceStatusCancelled,
-          icon: <AlertTriangle className="h-3.5 w-3.5 text-slate-500" />,
-          pillClass: "bg-slate-100 text-slate-600 border-slate-200",
+          icon: <AlertTriangle className="h-3.5 w-3.5 text-[var(--ink-muted)]" />,
+          pillClass:
+            "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)] border-[var(--tone-neutral-border)]",
         };
       case "timed_out":
         return {
           label: t.agent.traceStatusTimedOut,
-          icon: <Clock className="h-3.5 w-3.5 text-rose-600" />,
-          pillClass: "bg-rose-50 text-rose-700 border-rose-200",
+          icon: <Clock className="h-3.5 w-3.5 text-[var(--tone-danger-ink)]" />,
+          pillClass:
+            "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] border-[var(--tone-danger-border)]",
         };
     }
   })();

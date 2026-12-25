@@ -49,13 +49,13 @@ export function GlobalAgentFloatingTrigger({
       <span className="hidden sm:inline">{t.agent.floatingBtnLabel}</span>
 
       <kbd
-        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold md:inline-block ${
+        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium md:inline-block ${
           isOnAiTutorPage
-            ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
-            : "border border-white/25 bg-slate-950/35 text-white"
+            ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
+            : "border border-white/20 bg-black/20 text-white/90"
         }`}
       >
-        ⌘K
+        ⌘J
       </kbd>
 
       {runningCount > 0 && (
@@ -70,7 +70,7 @@ export function GlobalAgentFloatingTrigger({
       {pendingActionCount > 0 && (
         <span
           data-testid="global-agent-pending-badge"
-          className="hidden items-center gap-1 rounded-full bg-amber-300 px-1.5 py-0.5 text-[10px] font-bold text-slate-950 shadow-xs tabular-nums sm:inline-flex"
+          className="hidden items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-warning-ink)] tabular-nums sm:inline-flex"
         >
           <ShieldAlert className="h-3 w-3" />
           {pendingActionCount}
@@ -80,7 +80,7 @@ export function GlobalAgentFloatingTrigger({
       {totalBadgeCount > 0 && (
         <span
           aria-hidden="true"
-          className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-bold text-slate-950 shadow-xs tabular-nums sm:hidden"
+          className="absolute -top-1 -right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1 text-[9px] font-bold text-[var(--tone-warning-ink)] tabular-nums sm:hidden"
         >
           {totalBadgeCount > 9 ? "9+" : totalBadgeCount}
         </span>

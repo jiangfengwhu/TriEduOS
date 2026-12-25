@@ -95,7 +95,7 @@ export function AgentContextCapsule({
           {context.classId && (
             <span
               data-testid="agent-context-class-pill"
-              className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-800"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-info-ink)]"
             >
               <School className="h-3 w-3 shrink-0" />
               <span className="max-w-[160px] truncate">
@@ -106,7 +106,7 @@ export function AgentContextCapsule({
                 onClick={() => onDetach(`class:${context.classId}`)}
                 aria-label={t.agent.contextDetachBtn}
                 title={t.agent.contextDetachBtn}
-                className="ml-0.5 rounded-full p-0.5 hover:bg-indigo-200/70"
+                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)]"
               >
                 <X className="h-2.5 w-2.5" />
               </button>
@@ -117,7 +117,7 @@ export function AgentContextCapsule({
           {context.studentId && (
             <span
               data-testid="agent-context-child-pill"
-              className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)]"
             >
               <UserCheck className="h-3 w-3 shrink-0" />
               <span className="max-w-[160px] truncate">
@@ -128,7 +128,7 @@ export function AgentContextCapsule({
                 onClick={() => onDetach(`student:${context.studentId}`)}
                 aria-label={t.agent.contextDetachBtn}
                 title={t.agent.contextDetachBtn}
-                className="ml-0.5 rounded-full p-0.5 hover:bg-amber-200/70"
+                className="ml-0.5 rounded-full p-0.5 transition hover:bg-[var(--surface-hover)]"
               >
                 <X className="h-2.5 w-2.5" />
               </button>

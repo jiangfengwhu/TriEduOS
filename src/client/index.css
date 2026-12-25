@@ -1363,3 +1363,28 @@
 .lesson-plan-print-only {
   display: none;
 }
+
+/* Architectural Matte ScrollArea & Command Palette Helpers */
+.k12-scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: var(--surface-border) transparent;
+}
+
+.k12-scroll-area::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.k12-scroll-area::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.k12-scroll-area::-webkit-scrollbar-thumb {
+  background-color: var(--surface-border);
+  border-radius: 9999px;
+}
+
+.k12-scroll-area::-webkit-scrollbar-thumb:hover {
+  background-color: var(--ink-muted);
+}
+

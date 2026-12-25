@@ -154,23 +154,23 @@ export function Dialog({
 
   const defaultBackdropClass =
     variant === "drawer"
-      ? "flex justify-end bg-slate-950/55 backdrop-blur-xs"
+      ? "flex justify-end bg-black/45 backdrop-blur-xs"
       : variant === "lightbox"
-        ? "flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-sm"
-        : "flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-xs";
+        ? "flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        : "flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs";
 
   const panelMotionClass =
     variant === "drawer" ? "k12-drawer-enter-right" : "k12-modal-enter";
 
   const focusRingClass =
-    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-card)]";
+    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-elevated)]";
 
   const defaultPanelClass =
     variant === "drawer"
-      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl ${focusRingClass}`
+      ? `flex h-full w-full ${maxWidthClassName} flex-col border-l border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] ${focusRingClass}`
       : variant === "lightbox"
         ? `relative flex max-h-[92vh] w-full ${maxWidthClassName} flex-col items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]`
-        : `flex max-h-[90vh] w-full ${maxWidthClassName} flex-col rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl ${focusRingClass}`;
+        : `k12-elevated-surface flex max-h-[90vh] w-full ${maxWidthClassName} flex-col overflow-hidden rounded-2xl ${focusRingClass}`;
 
   const dialogNode = (
     <div

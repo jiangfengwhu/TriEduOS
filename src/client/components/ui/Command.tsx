@@ -1,0 +1,160 @@
+import { Command as CommandPrimitive } from "cmdk";
+import { Search } from "lucide-react";
+import {
+  forwardRef,
+  type ComponentPropsWithoutRef,
+  type ElementRef,
+  type HTMLAttributes,
+  type ReactNode,
+} from "react";
+import { cn } from "../../lib/utils";
+import { Dialog } from "./Dialog";
+
+export const Command = forwardRef<
+  ElementRef<typeof CommandPrimitive>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive
+    ref={ref}
+    className={cn(
+      "flex h-full w-full flex-col overflow-hidden rounded-2xl bg-[var(--surface-elevated)] text-[var(--ink-primary)]",
+      className,
+    )}
+    {...props}
+  />
+));
+Command.displayName = "Command";
+
+export interface CommandDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  ariaLabel?: string;
+  children: ReactNode;
+  className?: string;
+}
+
+export function CommandDialog({
+  open,
+  onOpenChange,
+  ariaLabel = "Command Menu",
+  children,
+  className,
+}: CommandDialogProps) {
+  return (
+    <Dialog
+      open={open}
+      onClose={() => onOpenChange(false)}
+      ariaLabel={ariaLabel}
+      zIndexClassName="z-[65]"
+      maxWidthClassName="max-w-xl"
+      backdropClassName="flex items-start justify-center bg-black/45 px-4 pt-[12vh] backdrop-blur-xs"
+      panelClassName={cn(
+        "k12-elevated-surface flex max-h-[72vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+        className,
+      )}
+    >
+      <Command className="[&_[cmdk-group-heading]]:px-3 [&_[cmdk-group-heading]]:py-1.5 [&_[cmdk-group-heading]]:text-[11px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:tracking-wide [&_[cmdk-group-heading]]:text-[var(--ink-muted)] [&_[cmdk-group-heading]]:uppercase">
+        {children}
+      </Command>
+    </Dialog>
+  );
+}
+
+export const CommandInput = forwardRef<
+  ElementRef<typeof CommandPrimitive.Input>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Input>
+>(({ className, ...props }, ref) => (
+  <div
+    className="flex items-center gap-2.5 border-b border-[var(--surface-border)] px-4"
+    cmdk-input-wrapper=""
+  >
+    <Search className="h-4 w-4 shrink-0 text-[var(--ink-muted)]" aria-hidden="true" />
+    <CommandPrimitive.Input
+      ref={ref}
+      className={cn(
+        "flex h-12 w-full bg-transparent text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+        className,
+      )}
+      {...props}
+    />
+  </div>
+));
+CommandInput.displayName = "CommandInput";
+
+export const CommandList = forwardRef<
+  ElementRef<typeof CommandPrimitive.List>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.List>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.List
+    ref={ref}
+    className={cn("k12-scroll-area max-h-[360px] overflow-y-auto overflow-x-hidden p-2", className)}
+    {...props}
+  />
+));
+CommandList.displayName = "CommandList";
+
+export const CommandEmpty = forwardRef<
+  ElementRef<typeof CommandPrimitive.Empty>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Empty>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.Empty
+    ref={ref}
+    className={cn("py-8 text-center text-xs text-[var(--ink-muted)]", className)}
+    {...props}
+  />
+));
+CommandEmpty.displayName = "CommandEmpty";
+
+export const CommandGroup = forwardRef<
+  ElementRef<typeof CommandPrimitive.Group>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Group>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.Group
+    ref={ref}
+    className={cn("overflow-hidden py-1 text-[var(--ink-primary)]", className)}
+    {...props}
+  />
+));
+CommandGroup.displayName = "CommandGroup";
+
+export const CommandSeparator = forwardRef<
+  ElementRef<typeof CommandPrimitive.Separator>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Separator>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.Separator
+    ref={ref}
+    className={cn("my-1.5 h-px bg-[var(--surface-border)]", className)}
+    {...props}
+  />
+));
+CommandSeparator.displayName = "CommandSeparator";
+
+export const CommandItem = forwardRef<
+  ElementRef<typeof CommandPrimitive.Item>,
+  ComponentPropsWithoutRef<typeof CommandPrimitive.Item>
+>(({ className, ...props }, ref) => (
+  <CommandPrimitive.Item
+    ref={ref}
+    className={cn(
+      "relative flex cursor-pointer items-center justify-between gap-2.5 rounded-xl px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] transition-colors select-none outline-none",
+      "data-[selected=true]:bg-[var(--surface-hover)] data-[selected=true]:text-[var(--ink-primary)]",
+      "data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50",
+      className,
+    )}
+    {...props}
+  />
+));
+CommandItem.displayName = "CommandItem";
+
+export function CommandShortcut({ className, ...props }: HTMLAttributes<HTMLSpanElement>) {
+  return (
+    <kbd
+      className={cn(
+        "ml-auto inline-flex items-center gap-0.5 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-muted)] tabular-nums",
+        className,
+      )}
+      {...props}
+    />
+  );
+}

@@ -14,6 +14,7 @@ import {
   MessageSquareHeart,
   Moon,
   School,
+  Search,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -38,7 +39,11 @@ import { useI18n } from "../i18n/context";
 import { isBrowserConfigured } from "../lib/ai-settings";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { GlobalAgentFloatingTrigger } from "./agent/GlobalAgentFloatingTrigger";
+import { CommandCenterDialog } from "./CommandCenterDialog";
 import { NotificationCenterPopover } from "./NotificationCenterPopover";
+import { Avatar, AvatarFallback } from "./ui/Avatar";
+import { Badge } from "./ui/Badge";
+import { Separator } from "./ui/Separator";
 
 const LazyGlobalAgentDrawer = lazy(() =>
   import("./agent/GlobalAgentDrawer").then((m) => ({ default: m.GlobalAgentDrawer })),
@@ -114,6 +119,9 @@ export function AppShell({
   drawerOpenRef.current = drawerOpen;
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [commandCenterOpen, setCommandCenterOpen] = useState(false);
+  const commandCenterOpenRef = useRef(commandCenterOpen);
+  commandCenterOpenRef.current = commandCenterOpen;
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const drawerRef = useRef<HTMLElement | null>(null);
   const agentTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -122,7 +130,7 @@ export function AppShell({
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const selectedProvider = aiSettings.activeProvider;
 
-  // Mutual exclusion between mobile nav drawer, account dropdown, and global agent drawer
+  // Mutual exclusion between mobile nav drawer, account dropdown, command center, and global agent drawer
   useEffect(() => {
     if (drawerOpen && mobileMenuOpen) {
       setMobileMenuOpen(false);
@@ -130,11 +138,15 @@ export function AppShell({
     if (drawerOpen && accountMenuOpen) {
       setAccountMenuOpen(false);
     }
-  }, [drawerOpen, mobileMenuOpen, accountMenuOpen]);
+    if (drawerOpen && commandCenterOpen) {
+      setCommandCenterOpen(false);
+    }
+  }, [drawerOpen, mobileMenuOpen, accountMenuOpen, commandCenterOpen]);
 
-  // Close teacher account menu when switching roles
+  // Close menus when switching roles
   useEffect(() => {
     setAccountMenuOpen(false);
+    setCommandCenterOpen(false);
   }, [role]);
 
   // Keyboard navigation (Escape, ArrowUp/Down, Home/End) & outside-click close for teacher account menu
@@ -197,25 +209,35 @@ export function AppShell({
     };
   }, [accountMenuOpen]);
 
-  // Global Cmd/Ctrl+K shortcut & layered Escape priority for GlobalAgentDrawer
+  // Global Cmd/Ctrl+K (Command Center), Cmd/Ctrl+J (Global AI Agent), & layered Escape priority
   useEffect(() => {
-    if (!agentActions) return;
     function handleGlobalShortcut(e: KeyboardEvent) {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const keyLower = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && keyLower === "k") {
         e.preventDefault();
         setMobileMenuOpen(false);
+        setAccountMenuOpen(false);
+        setCommandCenterOpen((open) => !open);
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && keyLower === "j" && agentActions) {
+        e.preventDefault();
+        setMobileMenuOpen(false);
+        setAccountMenuOpen(false);
+        setCommandCenterOpen(false);
         if (drawerOpenRef.current) {
           const textarea = document.querySelector<HTMLTextAreaElement>(
             "#global-agent-drawer textarea:not([disabled])",
           );
           textarea?.focus();
         } else {
-          agentActions?.openDrawer();
+          agentActions.openDrawer();
         }
         return;
       }
 
-      if (e.key === "Escape" && drawerOpenRef.current) {
+      if (e.key === "Escape" && drawerOpenRef.current && !commandCenterOpenRef.current) {
         // Respect any higher modal dialog (e.g. ConfirmDialog, AIProviderModal, NotificationPopover)
         const modalDialogs = Array.from(
           document.querySelectorAll<HTMLElement>(
@@ -371,15 +393,17 @@ export function AppShell({
 
   const roleAccent: Record<WorkspaceRole, string> = {
     teacher: "bg-[var(--role-primary)] text-white",
-    student: "bg-emerald-600 text-white",
+    student: "bg-[var(--role-primary)] text-white",
     parent: "bg-[var(--role-primary)] text-white",
   };
 
   const navActiveAccent: Record<WorkspaceRole, string> = {
     teacher:
       "bg-[var(--role-soft)] text-[var(--role-soft-ink)] border border-[var(--role-border)] font-semibold",
-    student: "bg-emerald-600 text-white",
-    parent: "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)]",
+    student:
+      "bg-[var(--role-soft)] text-[var(--role-soft-ink)] border border-[var(--role-border)] font-semibold",
+    parent:
+      "bg-[var(--role-soft)] text-[var(--role-soft-ink)] border border-[var(--role-border)] font-semibold",
   };
 
   const roleBrandSurface: Record<WorkspaceRole, string> = {
@@ -414,44 +438,50 @@ export function AppShell({
   }
 
   const sidebarContent = (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {/* School & Persona Card */}
-      <div className="k12-card-surface rounded-2xl p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
-              {t.roles[role]}
-            </span>
-            {authUser.isDemo && (
-              <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-warning-ink)]">
-                {t.auth.demoBadge}
-              </span>
-            )}
+      <div className="k12-card-surface rounded-2xl p-3.5">
+        <div className="flex items-start gap-2.5">
+          <Avatar size="md" className="border-[var(--role-border)] bg-[var(--role-soft)]">
+            <AvatarFallback className="bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+              {avatarInitial}
+            </AvatarFallback>
+          </Avatar>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="role">{t.roles[role]}</Badge>
+              {authUser.isDemo && (
+                <Badge variant="warning" className="text-[10px]">
+                  {t.auth.demoBadge}
+                </Badge>
+              )}
+            </div>
+            <p className="mt-1.5 truncate text-sm font-semibold tracking-tight text-[var(--ink-primary)]">
+              {displayName}
+            </p>
+            <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
+              {dashboard
+                ? pick(dashboard.school.name, dashboard.school.nameEn)
+                : t.brand.subtitle}
+            </p>
           </div>
         </div>
-        <p className="mt-2.5 truncate text-sm font-semibold text-[var(--ink-primary)]">
-          {dashboard
-            ? pick(dashboard.currentUser.displayName, dashboard.currentUser.displayNameEn)
-            : t.roles[role]}
-        </p>
-        <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
-          {dashboard
-            ? pick(dashboard.school.name, dashboard.school.nameEn)
-            : t.brand.subtitle}
-        </p>
         {dashboard?.currentUser.className && (
-          <p className="mt-2 inline-block max-w-full truncate rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
-            {pick(
-              dashboard.currentUser.className,
-              dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
-            )}
-          </p>
+          <>
+            <Separator className="my-2.5" />
+            <p className="inline-block max-w-full truncate rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]">
+              {pick(
+                dashboard.currentUser.className,
+                dashboard.currentUser.classNameEn ?? dashboard.currentUser.className,
+              )}
+            </p>
+          </>
         )}
       </div>
 
       {/* Role Navigation */}
-      <nav aria-label={t.roles[role]} className="k12-card-surface rounded-2xl p-2">
-        <ul className="space-y-1">
+      <nav aria-label={t.roles[role]} className="k12-card-surface rounded-2xl p-1.5">
+        <ul className="space-y-0.5">
           {navItems.map((item) => {
             const active = activeTab === item.id;
             return (
@@ -463,10 +493,10 @@ export function AppShell({
                     onChangeTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-sm font-medium transition ${
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                     active
-                      ? `${navActiveAccent[role]} shadow-xs`
-                      : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? navActiveAccent[role]
+                      : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
@@ -476,7 +506,7 @@ export function AppShell({
                   {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
                     <span
                       data-testid={`nav-badge-${item.id}`}
-                      className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold leading-none text-white tabular-nums"
+                      className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
                     >
                       {item.badgeCount > 99 ? "99+" : item.badgeCount}
                     </span>
@@ -673,8 +703,29 @@ export function AppShell({
             </div>
           )}
 
-          {/* Right Controls: Global AI Trigger + Scoped AI Settings (Teacher) + Theme + Locale + Notifications + Security + Sign Out */}
+          {/* Right Controls: ⌘K Command Center + Global AI Trigger + AI Settings + Theme + Locale + Notifications + Account */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Restrained Architectural Matte ⌘K Command Center Trigger */}
+            <button
+              type="button"
+              data-testid="command-center-trigger"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                setAccountMenuOpen(false);
+                setCommandCenterOpen(true);
+              }}
+              title={`${t.commandCenter.triggerLabel} (⌘K)`}
+              aria-label={`${t.commandCenter.triggerLabel} (⌘K)`}
+              aria-keyshortcuts="Meta+K Control+K"
+              className="inline-flex h-8 shrink-0 items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-muted)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden xl:inline">{t.commandCenter.triggerPlaceholder}</span>
+              <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
+                ⌘K
+              </kbd>
+            </button>
+
             {agentActions && agentShell && (
               <GlobalAgentFloatingTrigger
                 buttonRef={agentTriggerRef}
@@ -688,9 +739,11 @@ export function AppShell({
               onClick={onOpenAIModal}
               title={t.ai.friendlyEngineName}
               aria-label={t.ai.friendlyEngineName}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
             >
-              {providerIsReady && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
+              {providerIsReady && (
+                <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
+              )}
               <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-primary)]" />
               <span className="hidden md:inline">{t.ai.friendlyEngineName}</span>
             </button>
@@ -1028,7 +1081,19 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Lazy Global Agent Drawer (Triggered from Top Bar or Cmd/Ctrl+K) */}
+      {/* Global ⌘K Command Center Dialog */}
+      <CommandCenterDialog
+        open={commandCenterOpen}
+        onOpenChange={setCommandCenterOpen}
+        role={role}
+        activeTab={activeTab}
+        navItems={navItems}
+        onChangeTab={onChangeTab}
+        onOpenAIModal={onOpenAIModal}
+        onOpenChangePassword={onOpenChangePassword}
+      />
+
+      {/* Lazy Global Agent Drawer (Triggered from Top Bar, Command Center, or Cmd/Ctrl+J) */}
       {agentActions && drawerOpen && (
         <Suspense fallback={null}>
           <LazyGlobalAgentDrawer
