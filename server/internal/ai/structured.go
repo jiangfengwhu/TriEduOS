@@ -25,9 +25,10 @@ type structuredChatParams struct {
 }
 
 type structuredMeta struct {
-	Provider     ProviderID
-	Model        string
-	UsedFallback bool
+	Provider       ProviderID
+	Model          string
+	UsedFallback   bool
+	FallbackReason string
 }
 
 func buildStructuredChatRequest(cfg RequestProviderConfig, role, locale string, allowFallback bool, messages []Message) ChatRequest {
@@ -90,9 +91,10 @@ func runStructuredJSON[T any](
 
 	out := cloneStructuredValue(fallback)
 	meta := structuredMeta{
-		Provider:     aiResp.Provider,
-		Model:        aiResp.Model,
-		UsedFallback: aiResp.UsedFallback,
+		Provider:       aiResp.Provider,
+		Model:          aiResp.Model,
+		UsedFallback:   aiResp.UsedFallback,
+		FallbackReason: aiResp.FallbackReason,
 	}
 
 	if aiResp.Provider != ProviderMock && merge != nil {
@@ -128,6 +130,7 @@ func runStructuredJSON[T any](
 					meta.Provider = retryResp.Provider
 					meta.Model = retryResp.Model
 					meta.UsedFallback = retryResp.UsedFallback
+					meta.FallbackReason = retryResp.FallbackReason
 				}
 			}
 		}
@@ -137,6 +140,9 @@ func runStructuredJSON[T any](
 		} else {
 			// Transparently signal that template fallback was retained because model output was invalid.
 			meta.UsedFallback = true
+			if meta.FallbackReason == "" {
+				meta.FallbackReason = "模型返回结构化格式异常，已安全回退至标准模板。"
+			}
 		}
 	}
 
@@ -270,10 +276,12 @@ type GenerateLessonPlanInput struct {
 }
 
 type GenerateLessonPlanResponse struct {
-	Draft        LessonPlanDraft `json:"draft"`
-	Provider     ProviderID      `json:"provider"`
-	Model        string          `json:"model"`
-	UsedFallback bool            `json:"usedFallback"`
+	Draft         LessonPlanDraft `json:"draft"`
+	Provider      ProviderID      `json:"provider"`
+	Model         string          `json:"model"`
+	UsedFallback  bool            `json:"usedFallback"`
+	Degraded      bool            `json:"degraded"`
+	DegradeReason string          `json:"degradeReason,omitempty"`
 }
 
 func buildFallbackLessonPlan(in GenerateLessonPlanInput, locale string) LessonPlanDraft {
@@ -458,6 +466,8 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 			target.Provider = meta.Provider
 			target.Model = meta.Model
 			target.UsedFallback = meta.UsedFallback
+			target.Degraded = meta.UsedFallback
+			target.DegradeReason = meta.FallbackReason
 		},
 		func(target *GenerateLessonPlanResponse, parsed map[string]any) {
 			draft := &target.Draft
@@ -603,6 +613,8 @@ type GenerateAssignmentResponse struct {
 	Provider      ProviderID                      `json:"provider"`
 	Model         string                          `json:"model"`
 	UsedFallback  bool                            `json:"usedFallback"`
+	Degraded      bool                            `json:"degraded"`
+	DegradeReason string                          `json:"degradeReason,omitempty"`
 }
 
 func buildFallbackAssignment(in GenerateAssignmentInput) GenerateAssignmentResponse {
@@ -753,6 +765,8 @@ func GenerateStructuredAssignmentContent(ctx context.Context, registry *Registry
 			target.Provider = meta.Provider
 			target.Model = meta.Model
 			target.UsedFallback = meta.UsedFallback
+			target.Degraded = meta.UsedFallback
+			target.DegradeReason = meta.FallbackReason
 		},
 		func(out *GenerateAssignmentResponse, parsed map[string]any) {
 			if v := strVal(parsed["titleZh"]); v != "" {
@@ -857,6 +871,8 @@ type AIGradeSuggestion struct {
 	Provider       ProviderID                `json:"provider"`
 	Model          string                    `json:"model"`
 	UsedFallback   bool                      `json:"usedFallback"`
+	Degraded       bool                      `json:"degraded"`
+	DegradeReason  string                    `json:"degradeReason,omitempty"`
 }
 
 func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
@@ -1056,6 +1072,8 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 			target.Provider = meta.Provider
 			target.Model = meta.Model
 			target.UsedFallback = meta.UsedFallback
+			target.Degraded = meta.UsedFallback
+			target.DegradeReason = meta.FallbackReason
 		},
 		func(out *AIGradeSuggestion, parsed map[string]any) {
 			if rawScore, ok := floatVal(parsed["suggestedScore"]); ok {
@@ -1147,10 +1165,12 @@ type TargetedPracticeInput struct {
 
 type TargetedPracticeResult struct {
 	Title        string                 `json:"title"`
-	Questions    []PracticeQuestionItem `json:"questions"`
-	Provider     ProviderID             `json:"provider"`
-	Model        string                 `json:"model"`
-	UsedFallback bool                   `json:"usedFallback"`
+	Questions     []PracticeQuestionItem `json:"questions"`
+	Provider      ProviderID             `json:"provider"`
+	Model         string                 `json:"model"`
+	UsedFallback  bool                   `json:"usedFallback"`
+	Degraded      bool                   `json:"degraded"`
+	DegradeReason string                 `json:"degradeReason,omitempty"`
 }
 
 func buildFallbackPractice(in TargetedPracticeInput, locale string) TargetedPracticeResult {
@@ -1289,6 +1309,8 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 			target.Provider = meta.Provider
 			target.Model = meta.Model
 			target.UsedFallback = meta.UsedFallback
+			target.Degraded = meta.UsedFallback
+			target.DegradeReason = meta.FallbackReason
 		},
 		func(out *TargetedPracticeResult, parsed map[string]any) {
 			if t := strVal(parsed["title"]); t != "" {
@@ -1374,12 +1396,13 @@ type SocraticTutorInput struct {
 }
 
 type SocraticTutorResult struct {
-	Reply        string
-	Provider     ProviderID
-	Model        string
-	UsedFallback bool
-	FinishReason string
-	Truncated    bool
+	Reply          string
+	Provider       ProviderID
+	Model          string
+	UsedFallback   bool
+	FallbackReason string
+	FinishReason   string
+	Truncated      bool
 }
 
 func socraticStageLabel(stage, locale string) (string, string) {
@@ -1537,12 +1560,13 @@ func GenerateSocraticTutorReply(ctx context.Context, registry *Registry, in Socr
 		reply = buildFallbackSocraticReply(in, locale)
 	}
 	return SocraticTutorResult{
-		Reply:        reply,
-		Provider:     aiResp.Provider,
-		Model:        aiResp.Model,
-		UsedFallback: aiResp.UsedFallback,
-		FinishReason: aiResp.FinishReason,
-		Truncated:    aiResp.Truncated,
+		Reply:          reply,
+		Provider:       aiResp.Provider,
+		Model:          aiResp.Model,
+		UsedFallback:   aiResp.UsedFallback,
+		FallbackReason: aiResp.FallbackReason,
+		FinishReason:   aiResp.FinishReason,
+		Truncated:      aiResp.Truncated,
 	}, nil
 }
 
@@ -1575,22 +1599,24 @@ func GenerateSocraticTutorReplyStream(
 			EmitTextInChunks(ctx, rich, 18, onDelta)
 		}
 		return SocraticTutorResult{
-			Reply:        rich,
-			Provider:     aiResp.Provider,
-			Model:        aiResp.Model,
-			UsedFallback: aiResp.UsedFallback,
-			FinishReason: aiResp.FinishReason,
-			Truncated:    aiResp.Truncated,
+			Reply:          rich,
+			Provider:       aiResp.Provider,
+			Model:          aiResp.Model,
+			UsedFallback:   aiResp.UsedFallback,
+			FallbackReason: aiResp.FallbackReason,
+			FinishReason:   aiResp.FinishReason,
+			Truncated:      aiResp.Truncated,
 		}, nil
 	}
 
 	return SocraticTutorResult{
-		Reply:        aiResp.Reply,
-		Provider:     aiResp.Provider,
-		Model:        aiResp.Model,
-		UsedFallback: aiResp.UsedFallback,
-		FinishReason: aiResp.FinishReason,
-		Truncated:    aiResp.Truncated,
+		Reply:          aiResp.Reply,
+		Provider:       aiResp.Provider,
+		Model:          aiResp.Model,
+		UsedFallback:   aiResp.UsedFallback,
+		FallbackReason: aiResp.FallbackReason,
+		FinishReason:   aiResp.FinishReason,
+		Truncated:      aiResp.Truncated,
 	}, nil
 }
 
@@ -1674,6 +1700,8 @@ type ParentWeeklyReportAIResult struct {
 	Provider          ProviderID               `json:"provider"`
 	Model             string                   `json:"model"`
 	UsedFallback      bool                     `json:"usedFallback"`
+	Degraded          bool                     `json:"degraded"`
+	DegradeReason     string                   `json:"degradeReason,omitempty"`
 }
 
 func buildFallbackWeeklyReport(in ParentWeeklyReportInput, locale string) ParentWeeklyReportAIResult {
@@ -1922,6 +1950,8 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 			target.Provider = meta.Provider
 			target.Model = meta.Model
 			target.UsedFallback = meta.UsedFallback
+			target.Degraded = meta.UsedFallback
+			target.DegradeReason = meta.FallbackReason
 		},
 		func(out *ParentWeeklyReportAIResult, parsed map[string]any) {
 			if v := strVal(parsed["title"]); v != "" {

@@ -45,6 +45,8 @@ type Registry struct {
 	allowLoopbackForTest bool
 	usageHookMu          sync.RWMutex
 	usageHook            UsageHook
+	schoolResolverMu     sync.RWMutex
+	schoolResolver       SchoolAIConfigResolver
 }
 
 type customEndpointChecker interface {
@@ -169,6 +171,67 @@ func (r *Registry) HasUsageHook() bool {
 	has := r.usageHook != nil
 	r.usageHookMu.RUnlock()
 	return has
+}
+
+// SetSchoolConfigResolver 注册学校级加密 AI 配置解析器，用于统一后端路由优先级。
+func (r *Registry) SetSchoolConfigResolver(resolver SchoolAIConfigResolver) {
+	if r == nil {
+		return
+	}
+	r.schoolResolverMu.Lock()
+	r.schoolResolver = resolver
+	r.schoolResolverMu.Unlock()
+}
+
+func (r *Registry) resolveSchoolConfig(ctx context.Context) *SchoolAIConfig {
+	if r == nil || ctx == nil {
+		return nil
+	}
+	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
+	if schoolID == "" {
+		return nil
+	}
+	r.schoolResolverMu.RLock()
+	resolver := r.schoolResolver
+	r.schoolResolverMu.RUnlock()
+	if resolver == nil {
+		return nil
+	}
+	cfg, err := resolver(ctx, schoolID)
+	if err != nil || cfg == nil || strings.TrimSpace(cfg.APIKey) == "" {
+		return nil
+	}
+	if _, ok := NormalizeProviderID(string(cfg.Provider)); !ok || cfg.Provider == ProviderMock {
+		return nil
+	}
+	return cfg
+}
+
+// HasConfiguredExternalEnvProvider 检查服务端环境变量中是否已配置可用的外部真实 AI 提供商。
+func (r *Registry) HasConfiguredExternalEnvProvider() (ProviderID, string, bool) {
+	if r == nil {
+		return "", "", false
+	}
+	if pref, ok := r.providers[r.defaultProvider]; ok && pref != nil && pref.ID() != ProviderMock && pref.IsConfigured() {
+		return pref.ID(), pref.DefaultModel(), true
+	}
+	for _, id := range r.fallbackOrder {
+		if id == ProviderMock {
+			continue
+		}
+		if adapter := r.providers[id]; adapter != nil && adapter.IsConfigured() {
+			return adapter.ID(), adapter.DefaultModel(), true
+		}
+	}
+	for _, id := range r.order {
+		if id == ProviderMock {
+			continue
+		}
+		if adapter := r.providers[id]; adapter != nil && adapter.IsConfigured() {
+			return adapter.ID(), adapter.DefaultModel(), true
+		}
+	}
+	return "", "", false
 }
 
 func (r *Registry) emitUsage(ctx context.Context, ev UsageEvent, reqAPIKey string) {
@@ -330,15 +393,16 @@ func (r *Registry) buildChatUsageEvent(
 	}
 }
 
-func (r *Registry) sanitizeErrorText(text, reqAPIKey string) string {
-	return SanitizeSecrets(
-		text,
-		reqAPIKey,
+func (r *Registry) sanitizeErrorText(text string, extraSecrets ...string) string {
+	secrets := make([]string, 0, len(extraSecrets)+4)
+	secrets = append(secrets, extraSecrets...)
+	secrets = append(secrets,
 		r.cfg.OpenAIAPIKey,
 		r.cfg.GeminiAPIKey,
 		r.cfg.AnthropicAPIKey,
 		r.cfg.CustomAIAPIKey,
 	)
+	return SanitizeSecrets(text, secrets...)
 }
 
 func (r *Registry) validateRequestEndpoint(adapter ProviderAdapter, apiKey, baseURL string) error {
@@ -451,17 +515,35 @@ func (r *Registry) ListProviders() ProvidersResponse {
 }
 
 type preparedRequest struct {
-	startedAt         time.Time
-	requestedProvider ProviderID
-	adapter           ProviderAdapter
-	allowFallback     bool
-	sessionID         string
-	normalized        ChatRequest
-	isConfigured      bool
+	startedAt           time.Time
+	requestedProvider   ProviderID
+	adapter             ProviderAdapter
+	allowFallback       bool
+	sessionID           string
+	normalized          ChatRequest
+	isConfigured        bool
+	appliedSchoolAPIKey string
 }
 
-func (r *Registry) prepareChatRequest(req ChatRequest) (preparedRequest, error) {
+func (r *Registry) prepareChatRequest(ctx context.Context, req ChatRequest) (preparedRequest, error) {
 	startedAt := time.Now()
+	appliedSchoolAPIKey := ""
+
+	// 统一路由优先级：请求显式凭据覆盖 > 学校级已启用加密配置 > 服务端环境变量 > 显式 Mock 降级
+	if !hasRequestCredentialsOverride(req) && req.Provider != ProviderMock {
+		if schoolCfg := r.resolveSchoolConfig(ctx); schoolCfg != nil {
+			req.Provider = schoolCfg.Provider
+			req.APIKey = schoolCfg.APIKey
+			if strings.TrimSpace(schoolCfg.BaseURL) != "" {
+				req.BaseURL = strings.TrimSpace(schoolCfg.BaseURL)
+			}
+			if strings.TrimSpace(schoolCfg.Model) != "" {
+				req.Model = strings.TrimSpace(schoolCfg.Model)
+			}
+			appliedSchoolAPIKey = schoolCfg.APIKey
+		}
+	}
+
 	requested := req.Provider
 	if requested == "" {
 		requested = r.defaultProvider
@@ -508,13 +590,14 @@ func (r *Registry) prepareChatRequest(req ChatRequest) (preparedRequest, error) 
 	isConfigured := adapter.IsConfiguredForRequest(req.APIKey, req.BaseURL)
 
 	return preparedRequest{
-		startedAt:         startedAt,
-		requestedProvider: requested,
-		adapter:           adapter,
-		allowFallback:     allowFallback,
-		sessionID:         sessionID,
-		normalized:        normalized,
-		isConfigured:      isConfigured,
+		startedAt:           startedAt,
+		requestedProvider:   requested,
+		adapter:             adapter,
+		allowFallback:       allowFallback,
+		sessionID:           sessionID,
+		normalized:          normalized,
+		isConfigured:        isConfigured,
+		appliedSchoolAPIKey: appliedSchoolAPIKey,
 	}, nil
 }
 
@@ -542,6 +625,8 @@ func buildChatResponse(
 		ToolTrace:         toolTrace,
 		UsedFallback:      usedFallback,
 		FallbackReason:    fallbackReason,
+		Degraded:          usedFallback,
+		DegradeReason:     fallbackReason,
 		Usage: UsageMetrics{
 			PromptTokens:     res.PromptTokens,
 			CompletionTokens: res.CompletionTokens,
@@ -586,7 +671,7 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 		adapter:      prep.adapter,
 		req:          prep.normalized,
 		isPrimary:    true,
-		hasOverride:  hasRequestCredentialsOverride(origReq),
+		hasOverride:  hasRequestCredentialsOverride(origReq) || prep.appliedSchoolAPIKey != "",
 		isConfigured: prep.isConfigured,
 	})
 
@@ -622,15 +707,20 @@ func (r *Registry) buildFailoverCandidates(prep preparedRequest, origReq ChatReq
 
 func (r *Registry) Chat(ctx context.Context, req ChatRequest) (resp ChatResponse, err error) {
 	startedAt := time.Now()
+	var schoolSecret string
 	defer func() {
 		ev := r.buildChatUsageEvent(ctx, "ai.chat", req, resp, err, startedAt)
 		r.emitUsage(ctx, ev, req.APIKey)
+		if schoolSecret != "" && err != nil {
+			err = fmt.Errorf("%s", r.sanitizeErrorText(err.Error(), req.APIKey, schoolSecret))
+		}
 	}()
 
-	prep, err := r.prepareChatRequest(req)
+	prep, err := r.prepareChatRequest(ctx, req)
 	if err != nil {
 		return ChatResponse{}, err
 	}
+	schoolSecret = prep.appliedSchoolAPIKey
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
@@ -749,15 +839,20 @@ func (r *Registry) ChatStream(
 	onDelta func(delta string, meta StreamDeltaMeta),
 ) (resp ChatResponse, err error) {
 	startedAt := time.Now()
+	var schoolSecret string
 	defer func() {
 		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, resp, err, startedAt)
 		r.emitUsage(ctx, ev, req.APIKey)
+		if schoolSecret != "" && err != nil {
+			err = fmt.Errorf("%s", r.sanitizeErrorText(err.Error(), req.APIKey, schoolSecret))
+		}
 	}()
 
-	prep, err := r.prepareChatRequest(req)
+	prep, err := r.prepareChatRequest(ctx, req)
 	if err != nil {
 		return ChatResponse{}, err
 	}
+	schoolSecret = prep.appliedSchoolAPIKey
 
 	candidates := r.buildFailoverCandidates(prep, req)
 	var failureReasons []string
@@ -1031,7 +1126,7 @@ func (r *Registry) chatToolStep(
 	forceReactByProvider map[ProviderID]bool,
 	onDelta func(delta string, meta StreamDeltaMeta),
 ) (ChatResponse, bool, bool, error) {
-	prep, err := r.prepareChatRequest(req)
+	prep, err := r.prepareChatRequest(ctx, req)
 	if err != nil {
 		return ChatResponse{}, false, false, err
 	}

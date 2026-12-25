@@ -30,6 +30,7 @@ import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import { AIFallbackBanner } from "../AIFallbackBanner";
 import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
@@ -1108,18 +1109,21 @@ export function ParentWeeklyReportPanel({
               </div>
 
               {/* Gentle Fallback Notice when AI narrative service was unavailable */}
-              {activeReport.usedFallback && (
-                <div
-                  role="status"
-                  data-testid="parent-weekly-report-fallback-note"
-                  className="flex items-start gap-2.5 rounded-xl border border-amber-200/80 bg-amber-50/60 px-4 py-3 text-xs leading-relaxed text-amber-900"
-                >
-                  <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <span>
-                    {isEn
-                      ? "Gentle note: This report was assembled directly from your child's real weekly attendance, assignment, and mistake records while AI narrative generation was unavailable. You can regenerate anytime for richer commentary."
-                      : "温馨提示：本次周报由系统基于孩子本周真实出勤、作业与错题数据自动汇总生成（AI 深度解读服务暂未就绪），待网络或模型恢复后可随时重新生成个性化解读。"}
-                  </span>
+              {(activeReport.usedFallback || activeReport.degraded) && (
+                <div data-testid="parent-weekly-report-fallback-note">
+                  <AIFallbackBanner
+                    usedFallback={activeReport.usedFallback}
+                    degraded={activeReport.degraded}
+                    reason={
+                      activeReport.degradeReason ||
+                      (isEn
+                        ? "Gentle note: This report was assembled directly from your child's real weekly attendance, assignment, and mistake records while AI narrative generation was unavailable. You can regenerate anytime for richer commentary."
+                        : "温馨提示：本次周报由系统基于孩子本周真实出勤、作业与错题数据自动汇总生成（AI 深度解读服务暂未就绪），待网络或模型恢复后可随时重新生成个性化解读。")
+                    }
+                    provider={activeReport.aiProvider}
+                    model={activeReport.aiModel}
+                    variant="warm"
+                  />
                 </div>
               )}
 

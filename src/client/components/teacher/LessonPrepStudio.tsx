@@ -39,7 +39,10 @@ import type {
 } from "../../../shared/types";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
-import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import { getActiveProviderRequestConfig, saveClientAISettings } from "../../lib/ai-settings";
+import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
+import { AIFallbackBanner } from "../AIFallbackBanner";
+import { AIProviderModal } from "../AIProviderModal";
 import {
   createLessonPlan,
   deleteLessonPlan,
@@ -173,6 +176,8 @@ export function LessonPrepStudio({
   } | null>(null);
   const [attachmentKeys, setAttachmentKeys] = useState<string[]>([]);
   const [aiMeta, setAiMeta] = useState<{ provider?: string | null; model?: string | null }>({});
+  const [aiDegradation, setAiDegradation] = useState<AIDegradationInfo | null>(null);
+  const [aiConfigModalOpen, setAiConfigModalOpen] = useState(false);
 
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -480,6 +485,7 @@ export function LessonPrepStudio({
       setExercises(res.draft.differentiatedExercises);
       setLayeredPlan(res.draft.layeredPlan ?? null);
       setAiMeta({ provider: res.provider, model: res.model });
+      setAiDegradation(extractAIDegradation(res));
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t, t.ai.errorMessage));
     } finally {
@@ -1123,6 +1129,25 @@ export function LessonPrepStudio({
                 <span>{generating ? t.teacher.lpGeneratingBtn : t.teacher.lpGenerateBtn}</span>
               </button>
             </div>
+
+            <AIFallbackBanner
+              degraded={aiDegradation?.degraded}
+              reason={aiDegradation?.reason}
+              provider={aiDegradation?.provider}
+              model={aiDegradation?.model}
+              canConfigure
+              onOpenConfig={() => setAiConfigModalOpen(true)}
+            />
+
+            {aiConfigModalOpen && (
+              <AIProviderModal
+                open={aiConfigModalOpen}
+                onClose={() => setAiConfigModalOpen(false)}
+                providersData={null}
+                aiSettings={aiSettings}
+                onSaveSettings={(next) => saveClientAISettings(next)}
+              />
+            )}
 
             {/* Layered Lesson Plan Tabs (General / Basic / Standard / Challenge) */}
             <div className="rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/45 px-3 py-2">

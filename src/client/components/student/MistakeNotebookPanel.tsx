@@ -55,6 +55,8 @@ import type {
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
+import { AIFallbackBanner } from "../AIFallbackBanner";
 import {
   buildStorageDownloadUrl,
   createStudentMistake,
@@ -1330,6 +1332,7 @@ export function MistakeNotebookPanel({
 
   // Active practice runner
   const [activePractice, setActivePractice] = useState<StudentPracticeSession | null>(null);
+  const [practiceDegradation, setPracticeDegradation] = useState<AIDegradationInfo | null>(null);
   const [practiceAnswers, setPracticeAnswers] = useState<Record<string, string>>({});
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [generatingForId, setGeneratingForId] = useState<string | null>(null);
@@ -1962,6 +1965,11 @@ export function MistakeNotebookPanel({
 
   function restorePracticeSession(ps: StudentPracticeSession) {
     setActivePractice(ps);
+    setPracticeDegradation(
+      ps.aiProvider === "mock"
+        ? { degraded: true, provider: ps.aiProvider, model: ps.aiModel ?? undefined }
+        : null,
+    );
     const restored: Record<string, string> = {};
     for (const ans of ps.answers ?? []) {
       restored[ans.questionId] = ans.studentAnswer;
@@ -2074,6 +2082,7 @@ export function MistakeNotebookPanel({
         chapterId: mistake.chapterId ?? undefined,
       });
       setActivePractice(res.session);
+      setPracticeDegradation(extractAIDegradation(res));
       setPracticeAnswers({});
       setRevealedHints({});
       setPracticeFsrsFeedback(null);
@@ -2778,6 +2787,14 @@ export function MistakeNotebookPanel({
               </span>
             )}
           </div>
+
+          <AIFallbackBanner
+            degraded={practiceDegradation?.degraded}
+            reason={practiceDegradation?.reason}
+            provider={practiceDegradation?.provider}
+            model={practiceDegradation?.model}
+            className="mt-3"
+          />
 
           {activePractice.status === "completed" && practiceFsrsFeedback && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">

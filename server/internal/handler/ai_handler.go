@@ -100,10 +100,11 @@ func (l *aiUserRateLimiter) Allow(key string) bool {
 
 type AIHandler struct {
 	baseHandler
-	svc         *service.AIService
-	testLimiter *aiUserRateLimiter
-	chatLimiter *aiUserRateLimiter
-	governor    *middleware.AIGovernor
+	svc               *service.AIService
+	schoolSettingsSvc *service.SchoolAISettingsService
+	testLimiter       *aiUserRateLimiter
+	chatLimiter       *aiUserRateLimiter
+	governor          *middleware.AIGovernor
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -112,6 +113,31 @@ func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isP
 		svc:         svc,
 		testLimiter: newAIUserRateLimiter(defaultAITestRateLimit, defaultAIRateWindow),
 		chatLimiter: newAIUserRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow),
+	}
+}
+
+// SetSchoolSettingsService 注入学校级加密 AI 配置服务。
+func (h *AIHandler) SetSchoolSettingsService(svc *service.SchoolAISettingsService) {
+	if h == nil {
+		return
+	}
+	h.schoolSettingsSvc = svc
+}
+
+func setAIObservabilityHeaders(c *gin.Context, provider, model string, degraded bool) {
+	if c == nil {
+		return
+	}
+	if degraded {
+		c.Header("X-AI-Degraded", "true")
+	} else {
+		c.Header("X-AI-Degraded", "false")
+	}
+	if strings.TrimSpace(provider) != "" {
+		c.Header("X-AI-Provider", strings.TrimSpace(provider))
+	}
+	if strings.TrimSpace(model) != "" {
+		c.Header("X-AI-Model", strings.TrimSpace(model))
 	}
 }
 
@@ -200,8 +226,13 @@ func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
 	parentOnly := h.authenticator.RequireAuth("parent")
 	msgRoles := h.authenticator.RequireAuth("parent", "teacher", "admin")
 
-	// Core AI provider discovery, connectivity check, and general chat (JSON + SSE)
+	// Core AI provider discovery, public/auth status, school encrypted settings, connectivity check, and general chat (JSON + SSE)
+	api.GET("/ai/status", h.authenticator.OptionalAuth(), h.getAIStatus)
 	api.GET("/ai/providers", requireAuth, h.listProviders)
+	api.GET("/school/ai-settings", teacherOrAdmin, h.getSchoolAISettings)
+	api.PUT("/school/ai-settings", teacherOrAdmin, h.upsertSchoolAISettings)
+	api.DELETE("/school/ai-settings", teacherOrAdmin, h.deleteSchoolAISettings)
+	api.POST("/school/ai-settings/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.testSchoolAISettings)
 	api.POST("/ai/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.governMiddleware("ai.test"), h.testConnection)
 	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.governMiddleware("ai.chat"), h.chat)
 
@@ -351,6 +382,88 @@ func (w *sseWriter) Close() {
 
 // ==================== Core AI Handlers ====================
 
+func (h *AIHandler) getAIStatus(c *gin.Context) {
+	if h.schoolSettingsSvc != nil {
+		status := h.schoolSettingsSvc.GetPublicStatus(c.Request.Context(), h.currentUser(c))
+		setAIObservabilityHeaders(c, status.Provider, status.Model, status.Degraded)
+		c.JSON(http.StatusOK, status)
+		return
+	}
+	providers := h.svc.ListProviders()
+	isMock := providers.ActiveProvider == ai.ProviderMock
+	model := ""
+	for _, p := range providers.Providers {
+		if p.ID == providers.ActiveProvider {
+			model = p.Model
+			break
+		}
+	}
+	status := service.AIStatusResponse{
+		Ready:            !isMock,
+		Mode:             "live",
+		Source:           "env",
+		Degraded:         isMock,
+		Provider:         string(providers.ActiveProvider),
+		Model:            model,
+		SchoolConfigured: false,
+	}
+	if isMock {
+		status.Mode = "mock"
+		status.Source = "mock"
+		status.DegradeReason = "未配置真实外部 AI 密钥，当前运行于本地演示降级模式。"
+	}
+	setAIObservabilityHeaders(c, status.Provider, status.Model, status.Degraded)
+	c.JSON(http.StatusOK, status)
+}
+
+func (h *AIHandler) getSchoolAISettings(c *gin.Context) {
+	if h.schoolSettingsSvc == nil {
+		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
+		return
+	}
+	view, err := h.schoolSettingsSvc.GetSchoolSettings(c.Request.Context(), h.currentUser(c))
+	h.writeJSON(c, http.StatusOK, view, err)
+}
+
+func (h *AIHandler) upsertSchoolAISettings(c *gin.Context) {
+	if h.schoolSettingsSvc == nil {
+		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
+		return
+	}
+	var in service.UpsertSchoolAISettingsInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	view, err := h.schoolSettingsSvc.UpsertSchoolSettings(c.Request.Context(), h.currentUser(c), in)
+	h.writeJSON(c, http.StatusOK, view, mapAISecurityError(err))
+}
+
+func (h *AIHandler) deleteSchoolAISettings(c *gin.Context) {
+	if h.schoolSettingsSvc == nil {
+		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
+		return
+	}
+	err := h.schoolSettingsSvc.DeleteSchoolSettings(c.Request.Context(), h.currentUser(c))
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
+}
+
+func (h *AIHandler) testSchoolAISettings(c *gin.Context) {
+	if h.schoolSettingsSvc == nil {
+		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
+		return
+	}
+	var in service.TestSchoolAISettingsInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.schoolSettingsSvc.TestSchoolSettings(c.Request.Context(), h.currentUser(c), in)
+	if err != nil {
+		h.writeError(c, mapAISecurityError(err))
+		return
+	}
+	c.JSON(http.StatusOK, res)
+}
+
 func (h *AIHandler) listProviders(c *gin.Context) {
 	c.JSON(http.StatusOK, h.svc.ListProviders())
 }
@@ -432,6 +545,9 @@ func (h *AIHandler) chat(c *gin.Context) {
 	}
 
 	resp, err := h.svc.Chat(c.Request.Context(), prep)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
+	}
 	h.writeJSON(c, http.StatusOK, resp, mapAISecurityError(err))
 }
 
@@ -448,6 +564,9 @@ func (h *AIHandler) generateLessonPlan(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.GenerateLessonPlan(c.Request.Context(), user, in)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(res.Provider), res.Model, res.UsedFallback)
+	}
 	h.writeJSON(c, http.StatusOK, res, mapAISecurityError(err))
 }
 
@@ -462,6 +581,9 @@ func (h *AIHandler) generateAssignment(c *gin.Context) {
 		return
 	}
 	res, err := h.svc.GenerateAssignment(c.Request.Context(), user, in)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(res.Provider), res.Model, res.UsedFallback)
+	}
 	h.writeJSON(c, http.StatusOK, res, mapAISecurityError(err))
 }
 
@@ -476,6 +598,9 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 		return
 	}
 	suggestion, err := h.svc.GenerateSubmissionAIGrade(c.Request.Context(), user, c.Param("submissionId"), in)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(suggestion.Provider), suggestion.Model, suggestion.UsedFallback)
+	}
 	h.writeJSON(c, http.StatusOK, gin.H{"suggestion": suggestion}, mapAISecurityError(err))
 }
 
@@ -586,6 +711,9 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 	}
 
 	resp, err := h.svc.SendTutorMessage(c.Request.Context(), user, turn)
+	if err == nil {
+		setAIObservabilityHeaders(c, string(resp.Provider), resp.Model, resp.UsedFallback)
+	}
 	h.writeJSON(c, http.StatusCreated, resp, mapAISecurityError(err))
 }
 

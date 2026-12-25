@@ -37,6 +37,7 @@ type Dependencies struct {
 	OnObservabilityReady  func(*service.ObservabilityService) // Optional hook to capture ObservabilityService for TTL cleanup & graceful shutdown.
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
 	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
+	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
 	BatchSendRateLimiter  *middleware.BoundedRateLimiter    // Optional override for teacher batch messaging rate limiter.
@@ -174,6 +175,14 @@ func New(deps Dependencies) *gin.Engine {
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
 
 	// Phase 3A AI service & unified metering/quota governance
+	var schoolAIStore repository.SchoolAISettingsStore = deps.SchoolAISettingsStore
+	if schoolAIStore == nil && deps.DB != nil {
+		schoolAIStore = repository.NewSchoolAISettingsRepository(deps.DB)
+	}
+	aiSecretCipher := ai.NewSecretCipher(deps.Config.AI.SettingsEncryptionKey, deps.Config.JWTSecret)
+	schoolAISvc := service.NewSchoolAISettingsService(schoolAIStore, aiSecretCipher, aiRegistry, isProd)
+	aiRegistry.SetSchoolConfigResolver(schoolAISvc.ResolveSchoolAIConfig)
+
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
 	var aiMeteringStore repository.AIMeteringStore = deps.AIMeteringStore
 	if aiMeteringStore == nil {
@@ -226,6 +235,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
 	aiHandler.SetGovernor(aiGovernor)
+	aiHandler.SetSchoolSettingsService(schoolAISvc)
 	aiAdminHandler := handler.NewAIAdminHandler(aiMeteringSvc, deps.Authenticator, isProd)
 
 	// Phase 3B Agent runtime & handler

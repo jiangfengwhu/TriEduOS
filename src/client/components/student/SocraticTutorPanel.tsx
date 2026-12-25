@@ -35,6 +35,8 @@ import { useOptionalGlobalAgent } from "../../agent/GlobalAgentProvider";
 import { useI18n } from "../../i18n/context";
 import { getEntityKey } from "../../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
+import { type AIDegradationInfo, extractAIDegradation } from "../../lib/ai-settings-api";
+import { AIFallbackBanner } from "../AIFallbackBanner";
 import {
   createTutorMasteryCheck,
   createTutorSession,
@@ -216,6 +218,7 @@ export function SocraticTutorPanel({
   const [loading, setLoading] = useState(true);
   const [sessionsReady, setSessionsReady] = useState(false);
   const [showSessionsInFocus, setShowSessionsInFocus] = useState(false);
+  const [aiDegradation, setAiDegradation] = useState<AIDegradationInfo | null>(null);
 
   // Mastery variant self-check state ("学会了 · 变式自测")
   const [masteryCheck, setMasteryCheck] = useState<TutorMasteryCheckResponse | null>(null);
@@ -608,6 +611,7 @@ export function SocraticTutorPanel({
       );
 
       batcher.flush();
+      setAiDegradation(extractAIDegradation(res));
       setActiveDetail((prev) => {
         if (prev && prev.session.id !== targetSessionId) return prev;
         return {
@@ -1110,6 +1114,12 @@ export function SocraticTutorPanel({
           onScroll={handleScroll}
           className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4"
         >
+          <AIFallbackBanner
+            degraded={aiDegradation?.degraded}
+            reason={aiDegradation?.reason}
+            provider={aiDegradation?.provider}
+            model={aiDegradation?.model}
+          />
           {!activeDetail || activeDetail.messages.length === 0 ? (
             <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-xl bg-[var(--student-soft-card)] p-5 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-700">
