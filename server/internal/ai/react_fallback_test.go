@@ -271,3 +271,34 @@ func TestChatWithToolsStream_EmitsIncrementalDeltas(t *testing.T) {
 		t.Fatalf("expected joined deltas (%q) to equal final reply (%q)", joined, resp.Reply)
 	}
 }
+
+func TestBuildMockReactPlanWithContext_NoBlindToolsZeroFallback(t *testing.T) {
+	tools := []ToolDefinition{
+		{
+			Name:        "create_announcement",
+			Description: "发布全校或班级公告通知",
+			Parameters: ToolParameterSchema{
+				Type:     "object",
+				Required: []string{"title"},
+				Properties: map[string]map[string]any{
+					"title": {"type": "string"},
+				},
+			},
+		},
+	}
+
+	parsed := BuildMockReactPlanWithContext(
+		[]Message{{Role: "user", Content: "你好，今天天气真不错"}},
+		tools,
+		nil,
+		"zh-CN",
+		nil,
+	)
+	if len(parsed.ToolCalls) != 0 {
+		t.Fatalf("expected zero tool calls for unmatched prompt, got %+v", parsed.ToolCalls)
+	}
+	if parsed.FinishReason != "stop" || strings.TrimSpace(parsed.Reply) == "" {
+		t.Fatalf("expected plain-text stop reply for unmatched prompt, got %+v", parsed)
+	}
+}
+

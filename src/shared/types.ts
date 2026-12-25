@@ -2419,6 +2419,7 @@ export interface AgentResultCard {
 export interface AgentRunItem {
   id: string;
   sessionId: string;
+  sessionTitle?: string;
   schoolId: string;
   userId: string;
   role: UserRole;
@@ -2426,6 +2427,8 @@ export interface AgentRunItem {
   status: AgentRunStatus;
   provider: string | null;
   model: string | null;
+  usedFallback?: boolean;
+  fallbackReason?: string;
   locale: Locale;
   inputMessage: string;
   finalOutput: string;
@@ -2532,6 +2535,37 @@ export interface CancelAgentActionResponse {
   idempotentReplay: boolean;
   action: AgentPendingActionItem;
   run: AgentRunItem;
+}
+
+export interface AgentRunsListResponse {
+  runs: AgentRunItem[];
+  runningCount: number;
+}
+
+export interface RetryAgentRunRequest extends AIRequestProviderConfig {
+  allowFallback?: boolean;
+  maxSteps?: number;
+  agentContext?: AgentContextPayload;
+}
+
+export interface AgentAuditLogItem {
+  id: string;
+  schoolId: string;
+  actorUserId: string;
+  actorRole: UserRole;
+  sessionId: string | null;
+  runId: string | null;
+  pendingActionId: string | null;
+  toolName: string;
+  riskLevel: "read" | "write" | "high_risk";
+  decision: string;
+  paramsBefore: Record<string, unknown> | null;
+  paramsAfter: Record<string, unknown> | null;
+  outcomeStatus: string;
+  errorCode: string | null;
+  errorMessage: string | null;
+  idempotencyKey: string | null;
+  createdAt: string;
 }
 
 // ==================== Wave 1 Teacher Core Workflows ====================

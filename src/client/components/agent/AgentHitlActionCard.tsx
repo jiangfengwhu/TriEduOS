@@ -2,13 +2,15 @@ import {
   AlertTriangle,
   ArrowUpRight,
   CheckCircle2,
+  Clock,
   Loader2,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Trash2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentPendingActionItem, WorkspaceRole } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
@@ -31,11 +33,29 @@ interface AgentHitlActionCardProps {
   highlighted?: boolean;
   onConfirm: (actionId: string, editedParams?: Record<string, unknown>) => Promise<boolean>;
   onCancel: (actionId: string, reason?: string) => Promise<boolean>;
+  onExpired?: (actionId: string) => void;
+  onReinitiate?: (payload: {
+    action: AgentPendingActionItem;
+    editedParams: Record<string, unknown>;
+  }) => Promise<boolean | void> | boolean | void;
   onOpenInWorkspace?: (payload: {
     action: AgentPendingActionItem;
     target: HitlWorkspacePrefillTarget;
     draftValues: Record<string, unknown>;
   }) => Promise<boolean | void> | boolean | void;
+}
+
+export function formatHitlCountdown(remainingMs: number): string {
+  const clampedSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const mins = Math.floor(clampedSec / 60);
+  const secs = clampedSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function parseExpiresAtMs(expiresAt?: string): number | null {
+  if (!expiresAt) return null;
+  const ts = Date.parse(expiresAt);
+  return Number.isFinite(ts) ? ts : null;
 }
 
 const READONLY_FIELD_LABELS: Record<string, { zh: string; en: string }> = {
@@ -128,6 +148,8 @@ export function AgentHitlActionCard({
   highlighted = false,
   onConfirm,
   onCancel,
+  onExpired,
+  onReinitiate,
   onOpenInWorkspace,
 }: AgentHitlActionCardProps) {
   const { locale, t } = useI18n();
@@ -139,16 +161,54 @@ export function AgentHitlActionCard({
     buildInitialHitlDraftValues(typedAction),
   );
   const [newTagInputs, setNewTagInputs] = useState<Record<string, string>>({});
-  const [submitting, setSubmitting] = useState<"confirm" | "cancel" | "workspace" | null>(null);
+  const [submitting, setSubmitting] = useState<
+    "confirm" | "cancel" | "workspace" | "reinitiate" | null
+  >(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [prefillNotice, setPrefillNotice] = useState<string | null>(null);
+  const expiresAtMs = useMemo(() => parseExpiresAtMs(action.expiresAt), [action.expiresAt]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [hasHydratedClock, setHasHydratedClock] = useState(false);
+  const expiredNotifiedRef = useRef<string | null>(null);
 
   useEffect(() => {
     setDraftValues(buildInitialHitlDraftValues(typedAction));
     setNewTagInputs({});
     setValidationError(null);
     setPrefillNotice(null);
+    expiredNotifiedRef.current = null;
   }, [action.id, action.updatedAt, typedAction]);
+
+  useEffect(() => {
+    if (action.status !== "pending" || expiresAtMs === null) return;
+    setHasHydratedClock(true);
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [action.status, expiresAtMs]);
+
+  const remainingMs =
+    action.status === "pending" && expiresAtMs !== null
+      ? expiresAtMs > nowMs
+        ? expiresAtMs - nowMs
+        : hasHydratedClock
+          ? 0
+          : null
+      : null;
+  const isLocallyExpired =
+    hasHydratedClock && action.status === "pending" && remainingMs !== null && remainingMs <= 0;
+  const effectiveStatus = isLocallyExpired ? "expired" : action.status;
+  const isExpiringSoon =
+    effectiveStatus === "pending" && remainingMs !== null && remainingMs > 0 && remainingMs < 120_000;
+
+  useEffect(() => {
+    if (isLocallyExpired && onExpired && expiredNotifiedRef.current !== action.id) {
+      expiredNotifiedRef.current = action.id;
+      onExpired(action.id);
+    }
+  }, [action.id, isLocallyExpired, onExpired]);
 
   const editableNameSet = useMemo(
     () => new Set(editableFields.map((f) => f.name)),
@@ -168,9 +228,26 @@ export function AgentHitlActionCard({
     [action.toolName, role, typedAction.workspaceTarget],
   );
 
-  const isPending = action.status === "pending";
+  const isPending = effectiveStatus === "pending";
+  const isExpired = effectiveStatus === "expired";
   const isHighRisk = action.riskLevel === "high_risk";
   const disabledAll = !isPending || submitting !== null;
+
+  async function handleReinitiateClick() {
+    if (!onReinitiate) return;
+    setValidationError(null);
+    const parsed = parseHitlEditedParams(editableFields, draftValues);
+    const mergedParams: Record<string, unknown> = {
+      ...action.paramsSnapshot,
+      ...(parsed.ok ? parsed.editedParams : {}),
+    };
+    setSubmitting("reinitiate");
+    try {
+      await onReinitiate({ action, editedParams: mergedParams });
+    } finally {
+      setSubmitting(null);
+    }
+  }
 
   async function handleConfirmClick() {
     setValidationError(null);
@@ -289,7 +366,7 @@ export function AgentHitlActionCard({
   }
 
   const statusBadge = (() => {
-    switch (action.status) {
+    switch (effectiveStatus) {
       case "pending":
         return (
           <span
@@ -345,7 +422,7 @@ export function AgentHitlActionCard({
     <article
       id={`agent-hitl-card-${action.id}`}
       data-testid={`agent-hitl-card-${action.id}`}
-      data-hitl-status={action.status}
+      data-hitl-status={effectiveStatus}
       data-hitl-risk={action.riskLevel}
       aria-label={action.title}
       className={`rounded-2xl border p-3.5 text-xs shadow-xs transition ${
@@ -358,7 +435,27 @@ export function AgentHitlActionCard({
           <p className="text-xs font-bold text-[var(--ink-primary)]">{action.title}</p>
           <p className="mt-0.5 text-[11px] text-[var(--ink-secondary)]">{action.summary}</p>
         </div>
-        {statusBadge}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isPending && remainingMs !== null && (
+            <span
+              data-testid={`hitl-countdown-${action.id}`}
+              data-expiring-soon={isExpiringSoon ? "true" : "false"}
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                isExpiringSoon
+                  ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
+              }`}
+              title={t.agent.hitlCountdownLabel}
+            >
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              <span>
+                {isExpiringSoon ? `${t.agent.hitlExpiringSoonLabel} ` : `${t.agent.hitlCountdownLabel} `}
+                {formatHitlCountdown(remainingMs)}
+              </span>
+            </span>
+          )}
+          {statusBadge}
+        </div>
       </div>
 
       {/* Impact Summary */}
@@ -957,11 +1054,38 @@ export function AgentHitlActionCard({
             </button>
           </div>
         </div>
+      ) : isExpired ? (
+        <div
+          data-testid={`hitl-expired-panel-${action.id}`}
+          className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]/60 px-3 py-2 text-[11px] text-[var(--tone-warning-ink)]"
+        >
+          <span className="min-w-0 flex-1">{t.agent.hitlExpiredBanner}</span>
+          {onReinitiate && (
+            <button
+              type="button"
+              data-testid={`hitl-reinitiate-btn-${action.id}`}
+              disabled={submitting !== null}
+              onClick={() => void handleReinitiateClick()}
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+            >
+              {submitting === "reinitiate" ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {submitting === "reinitiate"
+                  ? t.agent.hitlReinitiatingBtn
+                  : t.agent.hitlReinitiateBtn}
+              </span>
+            </button>
+          )}
+        </div>
       ) : (
         <div className="mt-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 px-3 py-2 text-[11px] text-[var(--ink-secondary)]">
-          {action.status === "executed" || action.status === "confirmed"
+          {effectiveStatus === "executed" || effectiveStatus === "confirmed"
             ? t.agent.hitlConfirmedNotice
-            : action.status === "rejected"
+            : effectiveStatus === "rejected"
               ? t.agent.hitlCancelledNotice
               : action.errorMessage || t.agent.hitlStatusFailed}
         </div>

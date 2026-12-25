@@ -1,17 +1,22 @@
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
+  AlertTriangle,
   Archive,
   ArrowUpRight,
   Bot,
   Check,
   Copy,
   Crosshair,
+  FileText,
   History,
+  ListTodo,
   Loader2,
   Maximize2,
   MessageSquarePlus,
+  Pencil,
   RefreshCw,
   RotateCcw,
+  Search,
   Settings2,
   ShieldAlert,
   SlidersHorizontal,
@@ -34,6 +39,7 @@ import {
   type RefObject,
 } from "react";
 import type {
+  AgentAuditLogItem,
   AgentContextPayload,
   AgentPendingActionItem,
   AgentResultCard,
@@ -59,6 +65,7 @@ import {
   type AgentContextActionChip,
 } from "../../lib/agent-prompts";
 import { isRunActiveStatus } from "../../lib/agent-store";
+import { listAgentAuditLogsApi } from "../../lib/api";
 import { safeScrollIntoView } from "../../lib/motion";
 import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
@@ -96,6 +103,29 @@ const FOCUSABLE_SELECTOR = [
 const EMPTY_STEPS: AgentRunStepItem[] = [];
 const EMPTY_ACTIONS: AgentPendingActionItem[] = [];
 
+type AgentDrawerSubView = "chat" | "tasks" | "audit";
+
+function isRetryableRunStatus(status: AgentRunItem["status"]): boolean {
+  return status === "failed" || status === "timed_out" || status === "cancelled";
+}
+
+function getRunStatusToneClass(status: AgentRunItem["status"]): string {
+  switch (status) {
+    case "running":
+    case "queued":
+      return "border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]";
+    case "awaiting_confirmation":
+      return "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]";
+    case "completed":
+      return "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]";
+    case "failed":
+    case "timed_out":
+      return "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]";
+    default:
+      return "border-[var(--tone-neutral-border)] bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]";
+  }
+}
+
 export interface AgentRunRowProps {
   run: AgentRunItem;
   steps: AgentRunStepItem[];
@@ -107,8 +137,14 @@ export interface AgentRunRowProps {
   accent: "emerald" | "indigo" | "amber";
   isFocused: boolean;
   focusedActionId: string | null;
+  retrying?: boolean;
   onConfirmAction: (actionId: string, editedParams?: Record<string, unknown>) => Promise<boolean>;
   onCancelAction: (actionId: string, reason?: string) => Promise<boolean>;
+  onExpiredAction?: (actionId: string) => void;
+  onReinitiateAction?: (payload: {
+    action: AgentPendingActionItem;
+    editedParams: Record<string, unknown>;
+  }) => Promise<boolean>;
   onOpenInWorkspace: (payload: {
     action: { id: string; toolName: string };
     target: { tab: string; formKey: string; labelZh: string; labelEn: string };
@@ -121,6 +157,7 @@ export interface AgentRunRowProps {
   onFollowUp: (prompt: string) => void;
   onReconnectRun: (runId: string) => void;
   onCancelRun: (runId: string) => void;
+  onRetryRun?: (runId: string) => void;
 }
 
 export const AgentRunRow = memo(function AgentRunRow({
@@ -134,17 +171,22 @@ export const AgentRunRow = memo(function AgentRunRow({
   accent,
   isFocused,
   focusedActionId,
+  retrying = false,
   onConfirmAction,
   onCancelAction,
+  onExpiredAction,
+  onReinitiateAction,
   onOpenInWorkspace,
   onExecuteCardAction,
   onFollowUp,
   onReconnectRun,
   onCancelRun,
+  onRetryRun,
 }: AgentRunRowProps) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const isActive = isRunActiveStatus(run.status);
+  const canRetry = isRetryableRunStatus(run.status);
 
   const reasoningText = useMemo(() => extractRunReasoning(steps), [steps]);
   const toolCalls = useMemo(() => extractRunToolCalls(steps), [steps]);
@@ -213,9 +255,28 @@ export const AgentRunRow = memo(function AgentRunRow({
               highlighted={focusedActionId === action.id}
               onConfirm={onConfirmAction}
               onCancel={onCancelAction}
+              onExpired={onExpiredAction}
+              onReinitiate={onReinitiateAction}
               onOpenInWorkspace={onOpenInWorkspace}
             />
           ))}
+
+          {/* Explicit Fallback Transparency Banner */}
+          {run.usedFallback && (
+            <div
+              data-testid={`agent-fallback-banner-${run.id}`}
+              role="status"
+              className="flex items-start gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-[11px] text-[var(--tone-warning-ink)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0 flex-1">
+                <p className="font-semibold">{t.agent.fallbackBannerTitle}</p>
+                <p className="mt-0.5 leading-relaxed opacity-90">
+                  {run.fallbackReason || t.agent.fallbackBannerDefaultReason}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Structured Result Cards (defensively exclude legacy confirmation cards rendered via HitlConfirmationCard) */}
           {(() => {
@@ -322,18 +383,35 @@ export const AgentRunRow = memo(function AgentRunRow({
               </div>
             )}
 
-          {isActive && (
+          {isActive ? (
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={() => onCancelRun(run.id)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <StopCircle className="h-3 w-3 text-[var(--tone-danger-ink)]" />
                 <span>{t.agent.cancelRunBtn}</span>
               </button>
             </div>
-          )}
+          ) : canRetry && onRetryRun ? (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                data-testid={`agent-retry-run-btn-${run.id}`}
+                disabled={retrying}
+                onClick={() => onRetryRun(run.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                {retrying ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>{retrying ? t.agent.retryingRunBtn : t.agent.retryFailedRunBtn}</span>
+              </button>
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -410,6 +488,10 @@ export function GlobalAgentDrawer({
     sessions,
     activeSessionId,
     runs,
+    backgroundRuns,
+    loadingBackgroundRuns,
+    retryingRunIds,
+    searchingSessions,
     stepsByRunId,
     streamingDraftByRunId,
     connectionStateByRunId,
@@ -432,13 +514,20 @@ export function GlobalAgentDrawer({
     closeDrawer,
     sendMessage,
     cancelRun,
+    retryRun,
+    refreshBackgroundRuns,
+    jumpToRun,
     reconnectRun,
     selectSession,
+    renameSession,
+    searchSessions,
     archiveSession,
     startNewSession,
     openAISettings,
     confirmAction,
     cancelAction,
+    syncActionExpiry,
+    reinitiateExpiredAction,
     executeCardAction,
     dispatchWorkspaceAction,
     clearRestoredNotice,
@@ -453,6 +542,14 @@ export function GlobalAgentDrawer({
   } = useGlobalAgentActions();
 
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
+  const [agentSubView, setAgentSubView] = useState<AgentDrawerSubView>("chat");
+  const [sessionSearchInput, setSessionSearchInput] = useState("");
+  const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [confirmArchiveId, setConfirmArchiveId] = useState<string | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AgentAuditLogItem[]>([]);
+  const [loadingAuditLogs, setLoadingAuditLogs] = useState(false);
+  const [auditFilterCurrentRun, setAuditFilterCurrentRun] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   const drawerRef = useRef<HTMLElement | null>(null);
   const chipToolbarRef = useRef<HTMLDivElement | null>(null);
@@ -796,6 +893,100 @@ export function GlobalAgentDrawer({
     [cancelRun],
   );
 
+  const handleRetryRun = useCallback(
+    (runId: string) => {
+      void retryRun(runId);
+    },
+    [retryRun],
+  );
+
+  const handleExpiredAction = useCallback(
+    (actionId: string) => {
+      void syncActionExpiry(actionId);
+    },
+    [syncActionExpiry],
+  );
+
+  const latestSessionRunId = runs.length > 0 ? runs[runs.length - 1]?.id ?? null : null;
+  const activeAuditRunId = focusedRunId ?? latestSessionRunId;
+
+  const loadAuditLogs = useCallback(
+    async (filterToCurrentRun: boolean) => {
+      setLoadingAuditLogs(true);
+      try {
+        const res = await listAgentAuditLogsApi({
+          runId: filterToCurrentRun && activeAuditRunId ? activeAuditRunId : undefined,
+          limit: 30,
+        });
+        setAuditLogs(res.logs);
+      } catch {
+        // Non-blocking audit fetch failure
+      } finally {
+        setLoadingAuditLogs(false);
+      }
+    },
+    [activeAuditRunId],
+  );
+
+  // Debounced session title search when sessions dropdown is open
+  useEffect(() => {
+    if (!showSessionsMenu) return;
+    const timer = window.setTimeout(() => {
+      void searchSessions(sessionSearchInput);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [showSessionsMenu, sessionSearchInput, searchSessions]);
+
+  // Refresh background tasks or audit logs when switching sub-views
+  useEffect(() => {
+    if (!drawerOpen || drawerMode !== "agent") return;
+    if (agentSubView === "tasks") {
+      void refreshBackgroundRuns();
+    } else if (agentSubView === "audit") {
+      void loadAuditLogs(auditFilterCurrentRun);
+    }
+  }, [
+    drawerOpen,
+    drawerMode,
+    agentSubView,
+    auditFilterCurrentRun,
+    refreshBackgroundRuns,
+    loadAuditLogs,
+  ]);
+
+  const handleSaveRename = useCallback(
+    async (sessionId: string) => {
+      const ok = await renameSession(sessionId, editingTitle);
+      if (ok) {
+        setEditingSessionId(null);
+        setEditingTitle("");
+      }
+    },
+    [editingTitle, renameSession],
+  );
+
+  const getRunStatusLabel = useCallback(
+    (status: AgentRunItem["status"]) => {
+      switch (status) {
+        case "running":
+          return t.agent.traceStatusRunning;
+        case "queued":
+          return t.agent.traceStatusQueued;
+        case "awaiting_confirmation":
+          return t.agent.traceStatusAwaiting;
+        case "completed":
+          return t.agent.traceStatusCompleted;
+        case "failed":
+          return t.agent.traceStatusFailed;
+        case "cancelled":
+          return t.agent.traceStatusCancelled;
+        case "timed_out":
+          return t.agent.traceStatusTimedOut;
+      }
+    },
+    [t.agent],
+  );
+
   const handleComposerSubmitted = useCallback(() => {
     scrollToBottom(getPreferredScrollBehavior("smooth"));
   }, [scrollToBottom]);
@@ -964,6 +1155,73 @@ export function GlobalAgentDrawer({
           </div>
         )}
 
+        {/* Agent Sub-view Switcher (Chat / Background Tasks / Audit Logs) */}
+        {drawerMode === "agent" && (
+          <div
+            role="tablist"
+            aria-label={t.agent.drawerTitle}
+            className="flex items-center gap-1 border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/30 px-4 py-1.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubView === "chat"}
+              data-testid="agent-subview-tab-chat"
+              onClick={() => setAgentSubView("chat")}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                agentSubView === "chat"
+                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <Bot className="h-3 w-3" aria-hidden="true" />
+              <span>{t.agent.viewTabChat}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubView === "tasks"}
+              data-testid="agent-subview-tab-tasks"
+              onClick={() => setAgentSubView("tasks")}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                agentSubView === "tasks"
+                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <ListTodo className="h-3 w-3" aria-hidden="true" />
+              <span>{t.agent.viewTabTasks}</span>
+              {runningCount > 0 && (
+                <span
+                  data-testid="agent-tasks-tab-running-badge"
+                  className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                    agentSubView === "tasks"
+                      ? "bg-[var(--surface-card)]/20 text-[var(--ink-inverse)]"
+                      : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
+                  }`}
+                >
+                  {runningCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={agentSubView === "audit"}
+              data-testid="agent-subview-tab-audit"
+              onClick={() => setAgentSubView("audit")}
+              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                agentSubView === "audit"
+                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              }`}
+            >
+              <FileText className="h-3 w-3" aria-hidden="true" />
+              <span>{t.agent.viewTabAudit}</span>
+            </button>
+          </div>
+        )}
+
         {/* Real-time Context Bridge Capsule */}
         <AgentContextCapsule
           context={agentContext}
@@ -977,16 +1235,44 @@ export function GlobalAgentDrawer({
 
         {/* Session Switcher Dropdown (Agent Mode) */}
         {drawerMode === "agent" && showSessionsMenu && (
-          <div className="max-h-48 overflow-y-auto border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
-            <p className="mb-2 text-[11px] font-semibold text-[var(--ink-muted)]">
-              {t.agent.sessionHistoryLabel}
-            </p>
+          <div className="max-h-64 overflow-y-auto border-b border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                {t.agent.sessionHistoryLabel}
+              </p>
+              {searchingSessions && (
+                <Loader2 className="h-3 w-3 animate-spin text-[var(--ink-muted)]" />
+              )}
+            </div>
+            <div className="relative mb-2">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                data-testid="agent-session-search-input"
+                value={sessionSearchInput}
+                onChange={(e) => setSessionSearchInput(e.target.value)}
+                placeholder={t.agent.sessionSearchPlaceholder}
+                aria-label={t.agent.sessionSearchPlaceholder}
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              />
+            </div>
             {sessions.length === 0 ? (
-              <EmptyState illustration="ai" title={t.agent.noSessionsYet} compact />
+              <EmptyState
+                illustration="ai"
+                title={
+                  sessionSearchInput.trim() ? t.agent.sessionSearchEmpty : t.agent.noSessionsYet
+                }
+                compact
+              />
             ) : (
               <div className="space-y-1">
                 {sessions.map((s) => {
                   const active = s.id === activeSessionId;
+                  const isEditing = editingSessionId === s.id;
+                  const isConfirmingArchive = confirmArchiveId === s.id;
                   return (
                     <div
                       key={s.id}
@@ -996,32 +1282,116 @@ export function GlobalAgentDrawer({
                           : "bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void selectSession(s.id);
-                          setShowSessionsMenu(false);
-                        }}
-                        className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left text-xs"
-                      >
-                        <span className="truncate">{s.title}</span>
-                        <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
-                          {new Date(s.updatedAt).toLocaleDateString()}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`archive-session-${s.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void archiveSession(s.id);
-                        }}
-                        title={t.agent.archiveSessionBtn}
-                        aria-label={t.agent.archiveSessionBtn}
-                        className="mr-1.5 shrink-0 rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-black/5 hover:text-rose-600"
-                      >
-                        <Archive className="h-3.5 w-3.5" />
-                      </button>
+                      {isEditing ? (
+                        <div className="flex min-w-0 flex-1 items-center gap-1 px-2 py-1.5">
+                          <input
+                            type="text"
+                            data-testid={`rename-session-input-${s.id}`}
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            placeholder={t.agent.renameSessionPlaceholder}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleSaveRename(s.id);
+                              } else if (e.key === "Escape") {
+                                setEditingSessionId(null);
+                              }
+                            }}
+                            className="min-w-0 flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          />
+                          <button
+                            type="button"
+                            data-testid={`rename-session-save-${s.id}`}
+                            onClick={() => void handleSaveRename(s.id)}
+                            className="rounded-lg bg-[var(--role-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--ink-inverse)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {t.agent.renameSessionSave}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSessionId(null)}
+                            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[10px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            {t.agent.renameSessionCancel}
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void selectSession(s.id);
+                              setAgentSubView("chat");
+                              setShowSessionsMenu(false);
+                            }}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 px-3 py-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            <span className="truncate">{s.title}</span>
+                            <span className="shrink-0 text-[10px] text-[var(--ink-muted)]">
+                              {new Date(s.updatedAt).toLocaleDateString()}
+                            </span>
+                          </button>
+                          {isConfirmingArchive ? (
+                            <div className="mr-1.5 flex shrink-0 items-center gap-1">
+                              <button
+                                type="button"
+                                data-testid={`confirm-archive-session-${s.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmArchiveId(null);
+                                  void archiveSession(s.id);
+                                }}
+                                className="rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                {t.agent.archiveSessionConfirm}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmArchiveId(null);
+                                }}
+                                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                {t.agent.archiveSessionCancel}
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="mr-1.5 flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                data-testid={`rename-session-${s.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmArchiveId(null);
+                                  setEditingSessionId(s.id);
+                                  setEditingTitle(s.title);
+                                }}
+                                title={t.agent.renameSessionBtn}
+                                aria-label={t.agent.renameSessionBtn}
+                                className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`archive-session-${s.id}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingSessionId(null);
+                                  setConfirmArchiveId(s.id);
+                                }}
+                                title={t.agent.archiveSessionBtn}
+                                aria-label={t.agent.archiveSessionBtn}
+                                className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                              >
+                                <Archive className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
                     </div>
                   );
                 })}
@@ -1103,6 +1473,246 @@ export function GlobalAgentDrawer({
               />
             </Suspense>
           </div>
+        ) : agentSubView === "tasks" ? (
+          <div
+            data-testid="agent-background-tasks-panel"
+            className="flex flex-1 flex-col overflow-y-auto p-4"
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold text-[var(--ink-secondary)]">
+                {t.agent.viewTabTasks}
+              </p>
+              <button
+                type="button"
+                data-testid="agent-tasks-refresh-btn"
+                disabled={loadingBackgroundRuns}
+                onClick={() => void refreshBackgroundRuns()}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${loadingBackgroundRuns ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{t.agent.tasksRefreshBtn}</span>
+              </button>
+            </div>
+            {loadingBackgroundRuns && backgroundRuns.length === 0 ? (
+              <CardListSkeleton count={3} />
+            ) : backgroundRuns.length === 0 ? (
+              <EmptyState
+                illustration="ai"
+                title={t.agent.tasksEmptyTitle}
+                description={t.agent.tasksEmptyDesc}
+                compact
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {backgroundRuns.map((run) => {
+                  const retryable = isRetryableRunStatus(run.status);
+                  const isRetrying = Boolean(retryingRunIds[run.id]);
+                  return (
+                    <article
+                      key={run.id}
+                      data-testid={`agent-bg-run-${run.id}`}
+                      className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 text-xs shadow-xs"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[11px] font-semibold text-[var(--ink-muted)]">
+                            {run.sessionTitle || run.sessionId}
+                          </p>
+                          <p className="mt-0.5 line-clamp-2 text-xs font-medium text-[var(--ink-primary)]">
+                            {run.inputMessage}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${getRunStatusToneClass(run.status)}`}
+                        >
+                          {getRunStatusLabel(run.status)}
+                        </span>
+                      </div>
+                      {run.usedFallback && (
+                        <p className="mt-1.5 inline-flex items-center gap-1 rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
+                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          <span>{t.agent.fallbackBannerTitle}</span>
+                        </p>
+                      )}
+                      {run.errorMessage && (
+                        <p className="mt-1.5 line-clamp-2 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[11px] text-[var(--tone-danger-ink)]">
+                          {run.errorMessage}
+                        </p>
+                      )}
+                      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2">
+                        <span className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                          {new Date(run.createdAt).toLocaleString()}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid={`agent-bg-jump-${run.id}`}
+                            onClick={() => {
+                              void jumpToRun(run.sessionId, run.id);
+                              setAgentSubView("chat");
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          >
+                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                            <span>{t.agent.tasksJumpToSessionBtn}</span>
+                          </button>
+                          {retryable && (
+                            <button
+                              type="button"
+                              data-testid={`agent-bg-retry-${run.id}`}
+                              disabled={isRetrying}
+                              onClick={() => handleRetryRun(run.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+                            >
+                              {isRetrying ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>
+                                {isRetrying ? t.agent.retryingRunBtn : t.agent.retryFailedRunBtn}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : agentSubView === "audit" ? (
+          <div
+            data-testid="agent-audit-logs-panel"
+            className="flex flex-1 flex-col overflow-y-auto p-4"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  data-testid="agent-audit-filter-all"
+                  onClick={() => setAuditFilterCurrentRun(false)}
+                  className={`rounded-md px-2 py-0.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                    !auditFilterCurrentRun
+                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {t.agent.auditFilterAll}
+                </button>
+                <button
+                  type="button"
+                  data-testid="agent-audit-filter-current"
+                  disabled={!activeAuditRunId}
+                  onClick={() => setAuditFilterCurrentRun(true)}
+                  className={`rounded-md px-2 py-0.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-45 ${
+                    auditFilterCurrentRun
+                      ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs"
+                      : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                  }`}
+                >
+                  {t.agent.auditFilterCurrentRun}
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="agent-audit-refresh-btn"
+                disabled={loadingAuditLogs}
+                onClick={() => void loadAuditLogs(auditFilterCurrentRun)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${loadingAuditLogs ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{t.agent.auditRefreshBtn}</span>
+              </button>
+            </div>
+            {loadingAuditLogs && auditLogs.length === 0 ? (
+              <CardListSkeleton count={3} />
+            ) : auditLogs.length === 0 ? (
+              <EmptyState
+                illustration="ai"
+                title={t.agent.auditEmptyTitle}
+                description={t.agent.auditEmptyDesc}
+                compact
+              />
+            ) : (
+              <div className="space-y-2.5">
+                {auditLogs.map((log) => {
+                  const isErr = log.outcomeStatus !== "ok" && log.outcomeStatus !== "success";
+                  return (
+                    <article
+                      key={log.id}
+                      data-testid={`agent-audit-log-${log.id}`}
+                      className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <code className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[var(--ink-primary)]">
+                          {log.toolName}
+                        </code>
+                        <div className="flex items-center gap-1">
+                          <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+                            {log.riskLevel}
+                          </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                              isErr
+                                ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                                : "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                            }`}
+                          >
+                            {log.decision} · {log.outcomeStatus}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="mt-1 text-[10px] text-[var(--ink-muted)] tabular-nums">
+                        {new Date(log.createdAt).toLocaleString()}
+                      </p>
+                      {log.errorMessage && (
+                        <p className="mt-1.5 rounded-lg border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-1 text-[11px] text-[var(--tone-danger-ink)]">
+                          {log.errorMessage}
+                        </p>
+                      )}
+                      {(log.paramsBefore || log.paramsAfter) && (
+                        <details className="mt-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/50 px-2.5 py-1.5">
+                          <summary className="cursor-pointer text-[10px] font-medium text-[var(--ink-muted)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]">
+                            {t.agent.hitlTechnicalDetails}
+                          </summary>
+                          <div className="mt-1.5 space-y-1.5">
+                            {log.paramsBefore && (
+                              <div>
+                                <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                                  {t.agent.auditParamsBefore}
+                                </p>
+                                <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                  {JSON.stringify(log.paramsBefore, null, 2)}
+                                </pre>
+                              </div>
+                            )}
+                            {log.paramsAfter && (
+                              <div>
+                                <p className="text-[10px] font-semibold text-[var(--ink-muted)]">
+                                  {t.agent.auditParamsAfter}
+                                </p>
+                                <pre className="mt-0.5 max-h-28 overflow-auto rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 font-mono text-[10px] text-[var(--ink-secondary)]">
+                                  {JSON.stringify(log.paramsAfter, null, 2)}
+                                </pre>
+                              </div>
+                            )}
+                          </div>
+                        </details>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         ) : (
           <>
             <div
@@ -1121,6 +1731,8 @@ export function GlobalAgentDrawer({
                       highlighted={focusedActionId === action.id}
                       onConfirm={confirmAction}
                       onCancel={cancelAction}
+                      onExpired={handleExpiredAction}
+                      onReinitiate={reinitiateExpiredAction}
                       onOpenInWorkspace={handleHitlOpenInWorkspace}
                     />
                   ))}
@@ -1169,13 +1781,17 @@ export function GlobalAgentDrawer({
                         accent={accent}
                         isFocused={focusedRunId === run.id}
                         focusedActionId={focusedActionId}
+                        retrying={Boolean(retryingRunIds[run.id])}
                         onConfirmAction={confirmAction}
                         onCancelAction={cancelAction}
+                        onExpiredAction={handleExpiredAction}
+                        onReinitiateAction={reinitiateExpiredAction}
                         onOpenInWorkspace={handleHitlOpenInWorkspace}
                         onExecuteCardAction={executeCardAction}
                         onFollowUp={handleFollowUp}
                         onReconnectRun={reconnectRun}
                         onCancelRun={handleCancelRun}
+                        onRetryRun={handleRetryRun}
                       />
                   ))}
                 </>

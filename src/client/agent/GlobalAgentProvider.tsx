@@ -42,6 +42,7 @@ import {
 } from "../lib/agent-store";
 import { getActiveProviderRequestConfig } from "../lib/ai-settings";
 import {
+  ApiError,
   archiveAgentSessionApi,
   cancelAgentActionApi,
   cancelAgentRunApi,
@@ -53,7 +54,10 @@ import {
   fetchAgentSessionDetailApi,
   invokeAgentCardToolApi,
   listAgentPendingActionsApi,
+  listAgentRunsApi,
   listAgentSessionsApi,
+  renameAgentSessionApi,
+  retryAgentRunApi,
   streamAgentRunEventsApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
@@ -82,6 +86,8 @@ interface ScopeSnapshot {
   sessions: AgentSessionItem[];
   activeSessionId: string | null;
   runs: AgentRunItem[];
+  backgroundRuns: AgentRunItem[];
+  globalRunningCount: number;
   stepsByRunId: Record<string, AgentRunStepItem[]>;
   lastSeqByRunId: Record<string, number>;
   pendingActions: AgentPendingActionItem[];
@@ -93,6 +99,8 @@ function createEmptyScopeSnapshot(): ScopeSnapshot {
     sessions: [],
     activeSessionId: null,
     runs: [],
+    backgroundRuns: [],
+    globalRunningCount: 0,
     stepsByRunId: {},
     lastSeqByRunId: {},
     pendingActions: [],
@@ -212,8 +220,13 @@ export interface GlobalAgentActionsContextValue {
   toggleDrawer: () => void;
   sendMessage: (messageText?: string) => Promise<void>;
   cancelRun: (runId: string) => Promise<void>;
+  retryRun: (runId: string) => Promise<void>;
+  refreshBackgroundRuns: () => Promise<void>;
+  jumpToRun: (sessionId: string, runId: string) => Promise<void>;
   reconnectRun: (runId: string) => void;
   selectSession: (sessionId: string) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<boolean>;
+  searchSessions: (q: string) => Promise<void>;
   archiveSession: (sessionId: string) => Promise<void>;
   startNewSession: () => void;
   openAISettings?: () => void;
@@ -222,6 +235,11 @@ export interface GlobalAgentActionsContextValue {
     editedParams?: Record<string, unknown>,
   ) => Promise<boolean>;
   cancelAction: (actionId: string, reason?: string) => Promise<boolean>;
+  syncActionExpiry: (actionId: string) => Promise<void>;
+  reinitiateExpiredAction: (payload: {
+    action: AgentPendingActionItem;
+    editedParams: Record<string, unknown>;
+  }) => Promise<boolean>;
   executeCardAction: (
     action: AgentResultCardAction,
     card?: AgentResultCard,
@@ -269,6 +287,11 @@ export interface GlobalAgentStreamContextValue {
   sessions: AgentSessionItem[];
   activeSessionId: string | null;
   runs: AgentRunItem[];
+  backgroundRuns: AgentRunItem[];
+  loadingBackgroundRuns: boolean;
+  retryingRunIds: Record<string, boolean>;
+  sessionSearchQuery: string;
+  searchingSessions: boolean;
   stepsByRunId: Record<string, AgentRunStepItem[]>;
   streamingDraftByRunId: Record<string, string>;
   connectionStateByRunId: Record<string, AgentConnectionState>;
@@ -356,6 +379,15 @@ export function GlobalAgentProvider({
   const [sessions, setSessions] = useState<AgentSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [runs, setRuns] = useState<AgentRunItem[]>([]);
+  const [backgroundRuns, setBackgroundRuns] = useState<AgentRunItem[]>([]);
+  const [globalRunningCount, setGlobalRunningCount] = useState(0);
+  const [loadingBackgroundRuns, setLoadingBackgroundRuns] = useState(false);
+  const [retryingRunIds, setRetryingRunIds] = useState<Record<string, boolean>>({});
+  const retryingRunIdsRef = useRef<Record<string, boolean>>({});
+  const [sessionSearchQuery, setSessionSearchQuery] = useState("");
+  const [searchingSessions, setSearchingSessions] = useState(false);
+  const sessionsRef = useRef<AgentSessionItem[]>(sessions);
+  sessionsRef.current = sessions;
   const [stepsByRunId, setStepsByRunId] = useState<Record<string, AgentRunStepItem[]>>({});
   const [streamingDraftByRunId, setStreamingDraftByRunId] = useState<Record<string, string>>({});
   const [connectionStateByRunId, setConnectionStateByRunId] = useState<
@@ -466,12 +498,28 @@ export function GlobalAgentProvider({
       const idx = prev.findIndex((r) => r.id === incoming.id);
       let next: AgentRunItem[];
       if (idx === -1) {
+        if (activeSessionIdRef.current && incoming.sessionId !== activeSessionIdRef.current) {
+          return prev;
+        }
         next = [...prev, incoming];
       } else {
         next = [...prev];
         next[idx] = mergeUpsertedRun(prev[idx], incoming);
       }
       runsRef.current = next;
+      return next;
+    });
+    setBackgroundRuns((prev) => {
+      const idx = prev.findIndex((r) => r.id === incoming.id);
+      let next: AgentRunItem[];
+      if (idx === -1) {
+        next = [incoming, ...prev].slice(0, 40);
+      } else {
+        next = [...prev];
+        next[idx] = mergeUpsertedRun(prev[idx], incoming);
+      }
+      const activeCount = next.filter((r) => isRunActiveStatus(r.status)).length;
+      setGlobalRunningCount(activeCount);
       return next;
     });
     if (incoming.finalOutput || !isRunActiveStatus(incoming.status)) {
@@ -738,9 +786,13 @@ export function GlobalAgentProvider({
 
       try {
         const studentParam = roleRef.current === "parent" ? selectedChildIdRef.current : undefined;
-        const [sessRes, actRes] = await Promise.all([
+        const [sessRes, actRes, runsListRes] = await Promise.all([
           listAgentSessionsApi({ studentId: studentParam, limit: 20 }, controller.signal),
           listAgentPendingActionsApi({ status: "pending", limit: 20 }, controller.signal),
+          listAgentRunsApi({ studentId: studentParam, limit: 30 }, controller.signal).catch(() => ({
+            runs: [] as AgentRunItem[],
+            runningCount: 0,
+          })),
         ]);
         if (controller.signal.aborted || scopeKeyRef.current !== targetScope) return;
 
@@ -750,6 +802,8 @@ export function GlobalAgentProvider({
         }
 
         setSessions(sessRes.sessions);
+        setBackgroundRuns(runsListRes.runs);
+        setGlobalRunningCount(runsListRes.runningCount);
         // Strictly filter pending actions for parent scope: require non-empty studentId === selectedChildId
         const scopedActions =
           roleRef.current === "parent"
@@ -826,6 +880,8 @@ export function GlobalAgentProvider({
       sessions,
       activeSessionId,
       runs,
+      backgroundRuns,
+      globalRunningCount,
       stepsByRunId,
       lastSeqByRunId,
       pendingActions,
@@ -838,6 +894,8 @@ export function GlobalAgentProvider({
     sessions,
     activeSessionId,
     runs,
+    backgroundRuns,
+    globalRunningCount,
     stepsByRunId,
     lastSeqByRunId,
     pendingActions,
@@ -891,6 +949,11 @@ export function GlobalAgentProvider({
     setActiveSessionId(cached.activeSessionId);
     runsRef.current = cached.runs;
     setRuns(cached.runs);
+    setBackgroundRuns(cached.backgroundRuns);
+    setGlobalRunningCount(cached.globalRunningCount);
+    setRetryingRunIds({});
+    retryingRunIdsRef.current = {};
+    setSessionSearchQuery("");
     setStepsByRunId(cached.stepsByRunId);
     setStreamingDraftByRunId({});
     setConnectionStateByRunId({});
@@ -1085,16 +1148,142 @@ export function GlobalAgentProvider({
       try {
         await archiveAgentSessionApi(sessionId);
         if (scopeKeyRef.current !== capturedScope) return;
-        setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+        const remaining = sessionsRef.current.filter((s) => s.id !== sessionId);
+        setSessions(remaining);
         if (activeSessionIdRef.current === sessionId) {
-          startNewSession();
+          if (remaining.length > 0) {
+            await selectSession(remaining[0].id);
+          } else {
+            startNewSession();
+          }
         }
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return;
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
       }
     },
-    [startNewSession],
+    [selectSession, startNewSession],
+  );
+
+  const renameSession = useCallback(async (sessionId: string, title: string): Promise<boolean> => {
+    const trimmed = title.trim();
+    if (!trimmed) return false;
+    const capturedScope = scopeKeyRef.current;
+    setError(null);
+    try {
+      const res = await renameAgentSessionApi(sessionId, trimmed);
+      if (scopeKeyRef.current !== capturedScope) return false;
+      setSessions((prev) => prev.map((s) => (s.id === sessionId ? res.session : s)));
+      setBackgroundRuns((prev) =>
+        prev.map((r) => (r.sessionId === sessionId ? { ...r, sessionTitle: res.session.title } : r)),
+      );
+      return true;
+    } catch (err) {
+      if (scopeKeyRef.current !== capturedScope) return false;
+      setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
+      return false;
+    }
+  }, []);
+
+  const searchSessions = useCallback(async (q: string) => {
+    const capturedScope = scopeKeyRef.current;
+    setSessionSearchQuery(q);
+    setSearchingSessions(true);
+    try {
+      const studentParam = roleRef.current === "parent" ? selectedChildIdRef.current : undefined;
+      const res = await listAgentSessionsApi({
+        studentId: studentParam,
+        q: q.trim() || undefined,
+        limit: 20,
+      });
+      if (scopeKeyRef.current !== capturedScope) return;
+      setSessions(res.sessions);
+    } catch (err) {
+      if (scopeKeyRef.current !== capturedScope) return;
+      setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
+    } finally {
+      if (scopeKeyRef.current === capturedScope) {
+        setSearchingSessions(false);
+      }
+    }
+  }, []);
+
+  const refreshBackgroundRuns = useCallback(async () => {
+    const capturedScope = scopeKeyRef.current;
+    setLoadingBackgroundRuns(true);
+    try {
+      const studentParam = roleRef.current === "parent" ? selectedChildIdRef.current : undefined;
+      const res = await listAgentRunsApi({ studentId: studentParam, limit: 30 });
+      if (scopeKeyRef.current !== capturedScope) return;
+      setBackgroundRuns(res.runs);
+      setGlobalRunningCount(res.runningCount);
+    } catch (err) {
+      if (scopeKeyRef.current !== capturedScope) return;
+      setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
+    } finally {
+      if (scopeKeyRef.current === capturedScope) {
+        setLoadingBackgroundRuns(false);
+      }
+    }
+  }, []);
+
+  const retryRun = useCallback(
+    async (runId: string) => {
+      if (retryingRunIdsRef.current[runId]) return;
+      const capturedScope = scopeKeyRef.current;
+      retryingRunIdsRef.current = { ...retryingRunIdsRef.current, [runId]: true };
+      setRetryingRunIds((prev) => ({ ...prev, [runId]: true }));
+      setError(null);
+      try {
+        const providerCfg = getActiveProviderRequestConfig(aiSettingsRef.current);
+        const created = await retryAgentRunApi(runId, {
+          provider: providerCfg.provider,
+          model: providerCfg.model,
+          apiKey: providerCfg.apiKey,
+          baseUrl: providerCfg.baseUrl,
+          allowFallback: true,
+          agentContext: agentContextRef.current,
+        });
+        if (scopeKeyRef.current !== capturedScope) return;
+        setSessions((prev) => {
+          const filtered = prev.filter((s) => s.id !== created.session.id);
+          return [created.session, ...filtered];
+        });
+        if (activeSessionIdRef.current === created.session.id) {
+          upsertRun(created.run);
+        } else {
+          setBackgroundRuns((prev) => {
+            const next = [created.run, ...prev.filter((r) => r.id !== created.run.id)].slice(0, 40);
+            setGlobalRunningCount(next.filter((r) => isRunActiveStatus(r.status)).length);
+            return next;
+          });
+        }
+        updateLastSeq(created.run.id, created.lastSeq);
+        trackRun(created.run.id, 0);
+      } catch (err) {
+        if (scopeKeyRef.current !== capturedScope) return;
+        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
+      } finally {
+        if (scopeKeyRef.current === capturedScope) {
+          const nextMap = { ...retryingRunIdsRef.current };
+          delete nextMap[runId];
+          retryingRunIdsRef.current = nextMap;
+          setRetryingRunIds(nextMap);
+        }
+      }
+    },
+    [trackRun, updateLastSeq, upsertRun],
+  );
+
+  const jumpToRun = useCallback(
+    async (sessionId: string, runId: string) => {
+      setFocusedRunId(runId);
+      setFocusedActionId(null);
+      if (activeSessionIdRef.current !== sessionId) {
+        await selectSession(sessionId);
+      }
+    },
+    [selectSession],
   );
 
   const sendMessage = useCallback(
@@ -1181,6 +1370,30 @@ export function GlobalAgentProvider({
     [upsertRun],
   );
 
+  const syncActionExpiry = useCallback(
+    async (actionId: string) => {
+      const capturedScope = scopeKeyRef.current;
+      try {
+        const { action } = await fetchAgentPendingActionApi(actionId);
+        if (scopeKeyRef.current !== capturedScope) return;
+        mergeActions([action]);
+        const detail = await fetchAgentRunDetailApi(action.runId, 0);
+        if (scopeKeyRef.current !== capturedScope) return;
+        upsertRun(hydrateRunCards(detail.run, detail.steps));
+        mergeSteps(detail.run.id, detail.steps);
+        mergeActions(detail.pendingActions);
+      } catch {
+        // Optimistically mark locally expired if backend sync is temporarily unavailable
+        if (scopeKeyRef.current !== capturedScope) return;
+        const existing = pendingActionsRef.current.find((a) => a.id === actionId);
+        if (existing && existing.status === "pending") {
+          mergeActions([{ ...existing, status: "expired" }]);
+        }
+      }
+    },
+    [mergeActions, mergeSteps, upsertRun],
+  );
+
   const confirmAction = useCallback(
     async (actionId: string, editedParams?: Record<string, unknown>): Promise<boolean> => {
       const capturedScope = scopeKeyRef.current;
@@ -1200,11 +1413,17 @@ export function GlobalAgentProvider({
         return true;
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return false;
+        if (
+          err instanceof ApiError &&
+          (err.status === 410 || err.status === 409 || err.code === "ACTION_EXPIRED")
+        ) {
+          void syncActionExpiry(actionId);
+        }
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
         return false;
       }
     },
-    [mergeActions, trackRun, upsertRun],
+    [mergeActions, syncActionExpiry, trackRun, upsertRun],
   );
 
   const cancelAction = useCallback(
@@ -1219,11 +1438,17 @@ export function GlobalAgentProvider({
         return true;
       } catch (err) {
         if (scopeKeyRef.current !== capturedScope) return false;
+        if (
+          err instanceof ApiError &&
+          (err.status === 410 || err.status === 409 || err.code === "ACTION_EXPIRED")
+        ) {
+          void syncActionExpiry(actionId);
+        }
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.actionFailed));
         return false;
       }
     },
-    [mergeActions, upsertRun],
+    [mergeActions, syncActionExpiry, upsertRun],
   );
 
   const registerWorkspaceActionHandler = useCallback(
@@ -1665,10 +1890,37 @@ export function GlobalAgentProvider({
   }, []);
   const hasOpenAISettings = Boolean(onOpenAISettings);
 
-  const { runningCount, pendingActionCount } = useMemo(
+  const reinitiateExpiredAction = useCallback(
+    async (payload: {
+      action: AgentPendingActionItem;
+      editedParams: Record<string, unknown>;
+    }): Promise<boolean> => {
+      const res = await dispatchWorkspaceAction({
+        type: "invokeTool",
+        toolName: payload.action.toolName,
+        toolArgs: payload.editedParams,
+        label: payload.action.title,
+      });
+      return res.ok;
+    },
+    [dispatchWorkspaceAction],
+  );
+
+  const { runningCount: currentSessionRunningCount, pendingActionCount } = useMemo(
     () => computeAgentBadges(runs, pendingActions),
     [runs, pendingActions],
   );
+
+  const runningCount = useMemo(() => {
+    const activeIds = new Set<string>();
+    for (const r of runs) {
+      if (isRunActiveStatus(r.status)) activeIds.add(r.id);
+    }
+    for (const r of backgroundRuns) {
+      if (isRunActiveStatus(r.status)) activeIds.add(r.id);
+    }
+    return Math.max(activeIds.size, currentSessionRunningCount, globalRunningCount);
+  }, [runs, backgroundRuns, currentSessionRunningCount, globalRunningCount]);
 
   const actionsValue = useMemo<GlobalAgentActionsContextValue>(
     () => ({
@@ -1679,13 +1931,20 @@ export function GlobalAgentProvider({
       toggleDrawer,
       sendMessage,
       cancelRun,
+      retryRun,
+      refreshBackgroundRuns,
+      jumpToRun,
       reconnectRun,
       selectSession,
+      renameSession,
+      searchSessions,
       archiveSession,
       startNewSession,
       openAISettings: hasOpenAISettings ? openAISettingsStable : undefined,
       confirmAction,
       cancelAction,
+      syncActionExpiry,
+      reinitiateExpiredAction,
       executeCardAction,
       openFromNotification,
       clearRestoredNotice,
@@ -1712,14 +1971,21 @@ export function GlobalAgentProvider({
       toggleDrawer,
       sendMessage,
       cancelRun,
+      retryRun,
+      refreshBackgroundRuns,
+      jumpToRun,
       reconnectRun,
       selectSession,
+      renameSession,
+      searchSessions,
       archiveSession,
       startNewSession,
       hasOpenAISettings,
       openAISettingsStable,
       confirmAction,
       cancelAction,
+      syncActionExpiry,
+      reinitiateExpiredAction,
       executeCardAction,
       openFromNotification,
       clearRestoredNotice,
@@ -1771,6 +2037,11 @@ export function GlobalAgentProvider({
       sessions,
       activeSessionId,
       runs,
+      backgroundRuns,
+      loadingBackgroundRuns,
+      retryingRunIds,
+      sessionSearchQuery,
+      searchingSessions,
       stepsByRunId,
       streamingDraftByRunId,
       connectionStateByRunId,
@@ -1793,6 +2064,11 @@ export function GlobalAgentProvider({
       sessions,
       activeSessionId,
       runs,
+      backgroundRuns,
+      loadingBackgroundRuns,
+      retryingRunIds,
+      sessionSearchQuery,
+      searchingSessions,
       stepsByRunId,
       streamingDraftByRunId,
       connectionStateByRunId,

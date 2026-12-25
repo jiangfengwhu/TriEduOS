@@ -357,6 +357,7 @@ type SessionItem struct {
 type RunItem struct {
 	ID           string           `json:"id"`
 	SessionID    string           `json:"sessionId"`
+	SessionTitle string           `json:"sessionTitle,omitempty"`
 	SchoolID     string           `json:"schoolId"`
 	UserID       string           `json:"userId"`
 	Role         string           `json:"role"`
@@ -368,6 +369,8 @@ type RunItem struct {
 	InputMessage string           `json:"inputMessage"`
 	FinalOutput  string           `json:"finalOutput"`
 	ResultCards  []map[string]any `json:"resultCards"`
+	UsedFallback   bool           `json:"usedFallback,omitempty"`
+	FallbackReason string         `json:"fallbackReason,omitempty"`
 	ErrorCode    *string          `json:"errorCode"`
 	ErrorMessage *string          `json:"errorMessage"`
 	LastSeq          int              `json:"lastSeq"`
@@ -449,6 +452,25 @@ type AuditLogItem struct {
 type CreateSessionRequest struct {
 	Title     string  `json:"title,omitempty"`
 	StudentID *string `json:"studentId,omitempty"`
+}
+
+type UpdateSessionRequest struct {
+	Title string `json:"title"`
+}
+
+type ListRunsResponse struct {
+	Runs         []RunItem `json:"runs"`
+	RunningCount int       `json:"runningCount"`
+}
+
+type RetryRunRequest struct {
+	Provider      string                  `json:"provider,omitempty"`
+	Model         string                  `json:"model,omitempty"`
+	APIKey        string                  `json:"apiKey,omitempty"`
+	BaseURL       string                  `json:"baseUrl,omitempty"`
+	AllowFallback *bool                   `json:"allowFallback,omitempty"`
+	MaxSteps      int                     `json:"maxSteps,omitempty"`
+	AgentContext  *ai.AgentContextPayload `json:"agentContext,omitempty"`
 }
 
 type CreateRunRequest struct {

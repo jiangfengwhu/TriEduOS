@@ -116,14 +116,17 @@ func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
 		g.POST("/sessions", h.createSession)
 		g.GET("/sessions", h.listSessions)
 		g.GET("/sessions/:sessionId", h.getSessionDetail)
+		g.PATCH("/sessions/:sessionId", h.renameSession)
 		g.DELETE("/sessions/:sessionId", h.archiveSession)
 
 		// Runs & Event Stream (JSON / SSE)
+		g.GET("/runs", h.listRuns)
 		g.POST("/runs", h.governMiddleware("agent.run"), h.createRun)
 		g.POST("/sessions/:sessionId/runs", h.governMiddleware("agent.run"), h.createSessionRun)
 		g.GET("/runs/:runId", h.getRunDetail)
 		g.GET("/runs/:runId/events", h.streamRunEvents)
 		g.POST("/runs/:runId/cancel", h.cancelRun)
+		g.POST("/runs/:runId/retry", h.governMiddleware("agent.run"), h.retryRun)
 
 		// HITL Pending Actions & Deterministic Card Tool Invocation
 		g.POST("/sessions/:sessionId/actions/invoke", h.invokeCardTool)
@@ -153,9 +156,21 @@ func (h *AgentHandler) listSessions(c *gin.Context) {
 	if raw := strings.TrimSpace(c.Query("studentId")); raw != "" {
 		studentID = &raw
 	}
+	query := strings.TrimSpace(c.Query("q"))
 	limit := parsePositiveIntQuery(c, "limit", 30)
-	sessions, err := h.runtime.ListSessions(c.Request.Context(), user, studentID, limit)
+	sessions, err := h.runtime.ListSessions(c.Request.Context(), user, studentID, query, limit)
 	h.writeJSON(c, http.StatusOK, gin.H{"sessions": sessions}, err)
+}
+
+func (h *AgentHandler) renameSession(c *gin.Context) {
+	user := h.currentUser(c)
+	sessionID := strings.TrimSpace(c.Param("sessionId"))
+	var in agent.UpdateSessionRequest
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	session, err := h.runtime.RenameSession(c.Request.Context(), user, sessionID, in.Title)
+	h.writeJSON(c, http.StatusOK, gin.H{"session": session}, err)
 }
 
 func (h *AgentHandler) getSessionDetail(c *gin.Context) {
@@ -411,6 +426,79 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			return
 		}
 	}
+}
+
+func (h *AgentHandler) listRuns(c *gin.Context) {
+	user := h.currentUser(c)
+	status := strings.TrimSpace(c.Query("status"))
+	sessionID := strings.TrimSpace(c.Query("sessionId"))
+	var studentID *string
+	if raw := strings.TrimSpace(c.Query("studentId")); raw != "" {
+		studentID = &raw
+	}
+	limit := parsePositiveIntQuery(c, "limit", 20)
+	res, err := h.runtime.ListRuns(c.Request.Context(), user, status, sessionID, studentID, limit)
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *AgentHandler) retryRun(c *gin.Context) {
+	user := h.currentUser(c)
+	runID := strings.TrimSpace(c.Param("runId"))
+	var in agent.RetryRunRequest
+	if !h.bindJSON(c, &in, true) {
+		return
+	}
+
+	var providerID ai.ProviderID
+	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {
+		norm, ok := ai.NormalizeProviderID(trimmedProvider)
+		if !ok {
+			h.writeError(c, apierror.BadRequest("INVALID_PROVIDER", "不支持的模型提供商。"))
+			return
+		}
+		providerID = norm
+		in.Provider = string(norm)
+	}
+
+	releaseSlot, slotErr := h.runtime.TryReserveRunSlot(user.ID)
+	if slotErr != nil {
+		c.Header("Retry-After", "5")
+		h.writeError(c, slotErr)
+		return
+	}
+
+	res, err := h.runtime.RetryRun(c.Request.Context(), user, runID, in)
+	if err != nil {
+		releaseSlot()
+		h.writeError(c, err)
+		return
+	}
+
+	if providerID == "" && res.Run.Provider != nil && strings.TrimSpace(*res.Run.Provider) != "" {
+		if norm, ok := ai.NormalizeProviderID(*res.Run.Provider); ok {
+			providerID = norm
+		}
+	}
+	model := strings.TrimSpace(in.Model)
+	if model == "" && res.Run.Model != nil {
+		model = strings.TrimSpace(*res.Run.Model)
+	}
+	allowFallback := true
+	if in.AllowFallback != nil {
+		allowFallback = *in.AllowFallback
+	}
+	h.runtime.ScheduleRunWithSlot(res.Run.ID, user, agent.RunExecutionOptions{
+		Provider:      providerID,
+		Model:         model,
+		APIKey:        strings.TrimSpace(in.APIKey),
+		BaseURL:       strings.TrimSpace(in.BaseURL),
+		AllowFallback: allowFallback,
+		MaxSteps:      in.MaxSteps,
+		AgentContext:  in.AgentContext,
+		RequestID:     observability.RequestIDFromGin(c),
+	}, releaseSlot)
+
+	c.JSON(http.StatusAccepted, res)
 }
 
 func (h *AgentHandler) cancelRun(c *gin.Context) {
