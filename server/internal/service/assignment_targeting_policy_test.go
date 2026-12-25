@@ -2,15 +2,18 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
@@ -448,5 +451,610 @@ func TestWave16_StudyGroupsTargetingLatePolicyAndDualReminders(t *testing.T) {
 	// Cleanup: delete study group
 	if err := classSvc.DeleteClassStudyGroup(ctx, teacher, cls.ID, grp.ID); err != nil {
 		t.Fatalf("DeleteClassStudyGroup failed: %v", err)
+	}
+}
+
+func TestParseTargetStudentIDSet(t *testing.T) {
+	// Whole-class / trivial / malformed JSON should be visible to all students.
+	wholeClassCases := []string{"", "   ", "[]", "  []  ", "null", "{invalid-json", `["", "  "]`}
+	for _, raw := range wholeClassCases {
+		set := parseTargetStudentIDSet(raw)
+		if len(set) != 0 {
+			t.Fatalf("parseTargetStudentIDSet(%q) expected empty set, got len=%d", raw, len(set))
+		}
+		if !set.Contains("stu_1") || !set.Contains("") {
+			t.Fatalf("whole-class set for %q should allow any student", raw)
+		}
+		if !set.ContainsAny([]string{"stu_1"}) || !set.ContainsAny(nil) {
+			t.Fatalf("whole-class set for %q should satisfy ContainsAny", raw)
+		}
+		if !isAssignmentVisibleToStudent(raw, "stu_1") {
+			t.Fatalf("isAssignmentVisibleToStudent(%q, stu_1) expected true", raw)
+		}
+	}
+
+	// Targeted set: deduplicated, trimmed, O(1) lookup.
+	targetedRaw := `["stu_1", " stu_2 ", "stu_1", "", "   "]`
+	set := parseTargetStudentIDSet(targetedRaw)
+	if len(set) != 2 {
+		t.Fatalf("expected 2 unique targeted students, got %d (%v)", len(set), set)
+	}
+	if !set.Contains("stu_1") || !set.Contains(" stu_2 ") {
+		t.Fatalf("expected stu_1 and stu_2 to be visible")
+	}
+	if set.Contains("stu_3") || set.Contains("") || set.Contains("   ") {
+		t.Fatalf("expected non-target or blank student IDs to be rejected")
+	}
+	if !set.ContainsAny([]string{"stu_x", "stu_2"}) {
+		t.Fatalf("expected ContainsAny to match stu_2")
+	}
+	if set.ContainsAny([]string{"stu_x", "stu_y", ""}) {
+		t.Fatalf("expected ContainsAny to return false when no student matches")
+	}
+	if !isAssignmentVisibleToAnyStudent(targetedRaw, []string{"stu_1"}) || isAssignmentVisibleToAnyStudent(targetedRaw, []string{"stu_9"}) {
+		t.Fatalf("isAssignmentVisibleToAnyStudent mismatch for targeted assignment")
+	}
+}
+
+func TestBuildAssignmentReminderNotifications(t *testing.T) {
+	// Empty missing students produces no notifications.
+	notifs, remStu, remPar, skipped := buildAssignmentReminderNotifications(
+		"sch_1", "asg_1", "数学作业", "", nil, nil, nil, true,
+	)
+	if len(notifs) != 0 || remStu != 0 || remPar != 0 || skipped != 0 {
+		t.Fatalf("expected empty result for no missing students, got len=%d stu=%d par=%d skip=%d", len(notifs), remStu, remPar, skipped)
+	}
+
+	names := map[string]repository.StudentDisplayName{
+		"stu_1": {Zh: "张小明", En: "Xiaoming"},
+		// stu_2 intentionally missing to test fallback name ("孩子" / "Your child")
+	}
+	parents := map[string][]string{
+		"stu_1": {"par_1a", "par_1b"},
+		"stu_2": {"par_2"},
+		// stu_3 has no linked parents
+	}
+	notifs, remStu, remPar, skipped = buildAssignmentReminderNotifications(
+		"sch_1", "asg_1", "数学作业", "", []string{"stu_1", "stu_2", "stu_3"}, names, parents, true,
+	)
+	if remStu != 3 || remPar != 3 || skipped != 1 || len(notifs) != 6 {
+		t.Fatalf("expected stu=3 par=3 skipped=1 notifs=6, got stu=%d par=%d skipped=%d notifs=%d", remStu, remPar, skipped, len(notifs))
+	}
+
+	var sawFallbackParent bool
+	for _, n := range notifs {
+		if n.TargetEntityID == nil || *n.TargetEntityID != "asg_1" {
+			t.Fatalf("expected TargetEntityID=asg_1, got %v", n.TargetEntityID)
+		}
+		if n.Role == "parent" && n.UserID == "par_2" {
+			if n.ChildStudentID == nil || *n.ChildStudentID != "stu_2" {
+				t.Fatalf("expected ChildStudentID=stu_2 for par_2, got %v", n.ChildStudentID)
+			}
+			if !strings.Contains(n.Title, "孩子") || !strings.Contains(n.TitleEn, "Your child") {
+				t.Fatalf("expected fallback child name in parent notification, got zh=%q en=%q", n.Title, n.TitleEn)
+			}
+			sawFallbackParent = true
+		}
+	}
+	if !sawFallbackParent {
+		t.Fatalf("expected to inspect par_2 notification")
+	}
+}
+
+// fakeAutoRemindStore simulates a PostgreSQL store with FOR UPDATE SKIP LOCKED row locks
+// and transactional rollback/commit semantics for unit testing RunAutoRemindOnce.
+type fakeAutoRemindStore struct {
+	mu                   sync.Mutex
+	candidates           []repository.AutoRemindCandidate
+	reminded             map[string]bool
+	locked               map[string]bool
+	enrolledByClass      map[string][]string
+	submittedByAssign    map[string]map[string]struct{}
+	studentNamesByID     map[string]repository.StudentDisplayName
+	parentLinksByStudent map[string][]string
+	committedNotifs      []repository.NotificationInput
+
+	txCount          int
+	lockCalls        int
+	enrollCalls      int
+	submitCalls      int
+	nameCalls        int
+	parentCalls      int
+	dispatchCalls    int
+	markCalls        int
+	lastNameReqCount int
+
+	dispatchDelay time.Duration
+	onDispatch    func(attempt int, items []repository.NotificationInput) error
+	onMark        func(attempt int, ids []string) error
+}
+
+func newFakeAutoRemindStore() *fakeAutoRemindStore {
+	return &fakeAutoRemindStore{
+		reminded:             make(map[string]bool),
+		locked:               make(map[string]bool),
+		enrolledByClass:      make(map[string][]string),
+		submittedByAssign:    make(map[string]map[string]struct{}),
+		studentNamesByID:     make(map[string]repository.StudentDisplayName),
+		parentLinksByStudent: make(map[string][]string),
+	}
+}
+
+func (st *fakeAutoRemindStore) RunTx(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error {
+	st.mu.Lock()
+	st.txCount++
+	st.mu.Unlock()
+
+	tx := &fakeAutoRemindTx{
+		store:       st,
+		lockedIDs:   make([]string, 0),
+		stagedNotif: make([]repository.NotificationInput, 0),
+		stagedMark:  make([]string, 0),
+	}
+	err := fn(tx)
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	defer func() {
+		for _, id := range tx.lockedIDs {
+			delete(st.locked, id)
+		}
+	}()
+	if err != nil {
+		// Rollback: discard staged notifications and staged auto_reminded_at marks.
+		return err
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
+	}
+	// Commit atomically.
+	st.committedNotifs = append(st.committedNotifs, tx.stagedNotif...)
+	for _, id := range tx.stagedMark {
+		st.reminded[id] = true
+	}
+	return nil
+}
+
+type fakeAutoRemindTx struct {
+	store       *fakeAutoRemindStore
+	lockedIDs   []string
+	stagedNotif []repository.NotificationInput
+	stagedMark  []string
+}
+
+func (t *fakeAutoRemindTx) LockAutoRemindCandidates(ctx context.Context, limit int) ([]repository.AutoRemindCandidate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.store.lockCalls++
+	out := make([]repository.AutoRemindCandidate, 0, limit)
+	for _, c := range t.store.candidates {
+		if t.store.reminded[c.ID] || t.store.locked[c.ID] {
+			continue
+		}
+		t.store.locked[c.ID] = true
+		t.lockedIDs = append(t.lockedIDs, c.ID)
+		out = append(out, c)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (t *fakeAutoRemindTx) ListEnrolledStudentsByClassIDs(ctx context.Context, classIDs []string) (map[string][]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.store.enrollCalls++
+	out := make(map[string][]string, len(classIDs))
+	for _, cid := range classIDs {
+		out[cid] = append([]string(nil), t.store.enrolledByClass[cid]...)
+	}
+	return out, nil
+}
+
+func (t *fakeAutoRemindTx) ListSubmittedStudentsByAssignmentIDs(ctx context.Context, assignmentIDs []string) (map[string]map[string]struct{}, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.store.submitCalls++
+	out := make(map[string]map[string]struct{}, len(assignmentIDs))
+	for _, aid := range assignmentIDs {
+		if s := t.store.submittedByAssign[aid]; len(s) > 0 {
+			cp := make(map[string]struct{}, len(s))
+			for k := range s {
+				cp[k] = struct{}{}
+			}
+			out[aid] = cp
+		}
+	}
+	return out, nil
+}
+
+func (t *fakeAutoRemindTx) ListStudentDisplayNames(ctx context.Context, studentIDs []string) (map[string]repository.StudentDisplayName, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.store.nameCalls++
+	t.store.lastNameReqCount = len(studentIDs)
+	out := make(map[string]repository.StudentDisplayName, len(studentIDs))
+	for _, sid := range studentIDs {
+		if v, ok := t.store.studentNamesByID[sid]; ok {
+			out[sid] = v
+		}
+	}
+	return out, nil
+}
+
+func (t *fakeAutoRemindTx) ListParentLinksByStudentIDs(ctx context.Context, studentIDs []string) (map[string][]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	t.store.mu.Lock()
+	defer t.store.mu.Unlock()
+	t.store.parentCalls++
+	out := make(map[string][]string, len(studentIDs))
+	for _, sid := range studentIDs {
+		if v := t.store.parentLinksByStudent[sid]; len(v) > 0 {
+			out[sid] = append([]string(nil), v...)
+		}
+	}
+	return out, nil
+}
+
+func (t *fakeAutoRemindTx) DispatchNotifications(ctx context.Context, items []repository.NotificationInput) error {
+	t.store.mu.Lock()
+	t.store.dispatchCalls++
+	attempt := t.store.dispatchCalls
+	delay := t.store.dispatchDelay
+	hook := t.store.onDispatch
+	t.store.mu.Unlock()
+
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if hook != nil {
+		if err := hook(attempt, items); err != nil {
+			return err
+		}
+	}
+	t.stagedNotif = append(t.stagedNotif, items...)
+	return nil
+}
+
+func (t *fakeAutoRemindTx) MarkAssignmentsAutoReminded(ctx context.Context, assignmentIDs []string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	t.store.mu.Lock()
+	t.store.markCalls++
+	attempt := t.store.markCalls
+	hook := t.store.onMark
+	t.store.mu.Unlock()
+
+	if hook != nil {
+		if err := hook(attempt, assignmentIDs); err != nil {
+			return 0, err
+		}
+	}
+	t.stagedMark = append(t.stagedMark, assignmentIDs...)
+	return int64(len(assignmentIDs)), nil
+}
+
+func TestRunAutoRemindOnce_BatchPreloadAndSubBatching(t *testing.T) {
+	store := newFakeAutoRemindStore()
+	// 3 assignments in 2 classes:
+	// - asg_1 (cls_1, whole class): stu_1 missing, stu_2 submitted, stu_1 duplicated in enrollment
+	// - asg_2 (cls_1, targeted to stu_1 only): stu_1 missing (shared student across asg_1 & asg_2)
+	// - asg_3 (cls_2, whole class): all submitted -> 0 missing, still marked auto_reminded_at
+	store.candidates = []repository.AutoRemindCandidate{
+		{ID: "asg_1", ClassID: "cls_1", SchoolID: "sch_1", TitleZh: "语文阅读", TitleEn: "Reading", TargetStudentIDsJSON: "[]"},
+		{ID: "asg_2", ClassID: "cls_1", SchoolID: "sch_1", TitleZh: "语文写作", TitleEn: "Writing", TargetStudentIDsJSON: `["stu_1"]`},
+		{ID: "asg_3", ClassID: "cls_2", SchoolID: "sch_1", TitleZh: "全员已交", TitleEn: "Done", TargetStudentIDsJSON: "[]"},
+	}
+	store.enrolledByClass["cls_1"] = []string{"stu_1", "stu_1", "stu_2"}
+	store.enrolledByClass["cls_2"] = []string{"stu_3"}
+	store.submittedByAssign["asg_1"] = map[string]struct{}{"stu_2": {}}
+	store.submittedByAssign["asg_3"] = map[string]struct{}{"stu_3": {}}
+	store.studentNamesByID["stu_1"] = repository.StudentDisplayName{Zh: "学生一", En: "Student One"}
+	store.parentLinksByStudent["stu_1"] = []string{"par_1"}
+
+	svc := &AssignmentService{autoRemindTxRunner: store.RunTx}
+	res, err := svc.RunAutoRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunAutoRemindOnce failed: %v", err)
+	}
+	if res.ScannedAssignments != 3 || res.ClaimedAssignments != 3 || res.RemindedStudents != 2 || res.RemindedParents != 2 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	// Constant batch calls (1 tx, 1 call per preload/dispatch/mark).
+	if store.txCount != 1 || store.enrollCalls != 1 || store.submitCalls != 1 || store.nameCalls != 1 || store.parentCalls != 1 || store.dispatchCalls != 1 || store.markCalls != 1 {
+		t.Fatalf("expected 1 batch call per operation, got tx=%d enroll=%d submit=%d name=%d parent=%d dispatch=%d mark=%d",
+			store.txCount, store.enrollCalls, store.submitCalls, store.nameCalls, store.parentCalls, store.dispatchCalls, store.markCalls)
+	}
+	// stu_1 appeared missing in both asg_1 and asg_2, but should be deduplicated to 1 ID in name lookup.
+	if store.lastNameReqCount != 1 {
+		t.Fatalf("expected deduplicated student lookup count=1, got %d", store.lastNameReqCount)
+	}
+	if len(store.committedNotifs) != 4 {
+		t.Fatalf("expected 4 committed notifications (2 student + 2 parent), got %d", len(store.committedNotifs))
+	}
+
+	// Verify sub-batching and 100-assignment per-run cap (60 candidates -> 3 sub-batches: 25, 25, 10).
+	store2 := newFakeAutoRemindStore()
+	for i := range 60 {
+		store2.candidates = append(store2.candidates, repository.AutoRemindCandidate{
+			ID:                   fmt.Sprintf("asg_%03d", i),
+			ClassID:              "cls_empty",
+			SchoolID:             "sch_1",
+			TitleZh:              fmt.Sprintf("作业%d", i),
+			TargetStudentIDsJSON: "[]",
+		})
+	}
+	svc2 := &AssignmentService{autoRemindTxRunner: store2.RunTx}
+	res2, err := svc2.RunAutoRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("RunAutoRemindOnce(60) failed: %v", err)
+	}
+	if res2.ScannedAssignments != 60 || res2.ClaimedAssignments != 60 || store2.txCount != 3 {
+		t.Fatalf("expected 60 claimed in 3 sub-batches, got res=%+v txCount=%d", res2, store2.txCount)
+	}
+	// When no students are missing, name/parent/dispatch queries must be skipped completely.
+	if store2.nameCalls != 0 || store2.parentCalls != 0 || store2.dispatchCalls != 0 {
+		t.Fatalf("expected 0 contact/dispatch calls when no students missing, got name=%d parent=%d dispatch=%d",
+			store2.nameCalls, store2.parentCalls, store2.dispatchCalls)
+	}
+}
+
+func TestRunAutoRemindOnce_RollbackAndRetryOnFailureOrTimeout(t *testing.T) {
+	store := newFakeAutoRemindStore()
+	for i := range 30 {
+		store.candidates = append(store.candidates, repository.AutoRemindCandidate{
+			ID:                   fmt.Sprintf("asg_%02d", i),
+			ClassID:              "cls_1",
+			SchoolID:             "sch_1",
+			TitleZh:              fmt.Sprintf("临期作业%d", i),
+			TargetStudentIDsJSON: "[]",
+		})
+	}
+	store.enrolledByClass["cls_1"] = []string{"stu_1"}
+	store.studentNamesByID["stu_1"] = repository.StudentDisplayName{Zh: "学生一", En: "Student One"}
+	store.parentLinksByStudent["stu_1"] = []string{"par_1"}
+
+	// Sub-batch 1 (25 assignments) succeeds; sub-batch 2 (5 assignments) fails with timeout on first attempt.
+	store.onDispatch = func(attempt int, _ []repository.NotificationInput) error {
+		if attempt == 2 {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+
+	svc := &AssignmentService{autoRemindTxRunner: store.RunTx}
+	res1, err := svc.RunAutoRemindOnce(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on sub-batch 2, got err=%v", err)
+	}
+	// Sub-batch 1 (25) committed; sub-batch 2 (5) rolled back cleanly.
+	if res1.ClaimedAssignments != 25 || res1.RemindedStudents != 25 || res1.RemindedParents != 25 {
+		t.Fatalf("expected 25 committed from sub-batch 1, got %+v", res1)
+	}
+	if len(store.reminded) != 25 || len(store.committedNotifs) != 50 {
+		t.Fatalf("expected 25 reminded & 50 notifications persisted, got reminded=%d notifs=%d", len(store.reminded), len(store.committedNotifs))
+	}
+	if len(store.locked) != 0 {
+		t.Fatalf("expected all row locks released after rollback, got %d locked", len(store.locked))
+	}
+
+	// Next tick retries the remaining 5 assignments cleanly with zero duplicates.
+	res2, err := svc.RunAutoRemindOnce(context.Background())
+	if err != nil {
+		t.Fatalf("retry RunAutoRemindOnce failed: %v", err)
+	}
+	if res2.ClaimedAssignments != 5 || res2.RemindedStudents != 5 || res2.RemindedParents != 5 {
+		t.Fatalf("expected 5 claimed on retry, got %+v", res2)
+	}
+	if len(store.reminded) != 30 || len(store.committedNotifs) != 60 {
+		t.Fatalf("expected all 30 reminded & 60 notifications after retry, got reminded=%d notifs=%d", len(store.reminded), len(store.committedNotifs))
+	}
+}
+
+func TestRunAutoRemindOnce_ConcurrentSkipLockedNoDuplicates(t *testing.T) {
+	store := newFakeAutoRemindStore()
+	const totalAssignments = 40
+	for i := range totalAssignments {
+		store.candidates = append(store.candidates, repository.AutoRemindCandidate{
+			ID:                   fmt.Sprintf("asg_conc_%02d", i),
+			ClassID:              "cls_1",
+			SchoolID:             "sch_1",
+			TitleZh:              fmt.Sprintf("并发作业%d", i),
+			TargetStudentIDsJSON: "[]",
+		})
+	}
+	store.enrolledByClass["cls_1"] = []string{"stu_1"}
+	store.studentNamesByID["stu_1"] = repository.StudentDisplayName{Zh: "学生一", En: "Student One"}
+	store.parentLinksByStudent["stu_1"] = []string{"par_1"}
+	store.dispatchDelay = 10 * time.Millisecond
+
+	svc := &AssignmentService{autoRemindTxRunner: store.RunTx}
+	const workers = 4
+	var wg sync.WaitGroup
+	var totalClaimed, totalRemStu, totalRemPar atomic.Int64
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, err := svc.RunAutoRemindOnce(context.Background())
+			if err != nil {
+				t.Errorf("concurrent RunAutoRemindOnce failed: %v", err)
+				return
+			}
+			totalClaimed.Add(int64(r.ClaimedAssignments))
+			totalRemStu.Add(int64(r.RemindedStudents))
+			totalRemPar.Add(int64(r.RemindedParents))
+		}()
+	}
+	wg.Wait()
+
+	if totalClaimed.Load() != totalAssignments || totalRemStu.Load() != totalAssignments || totalRemPar.Load() != totalAssignments {
+		t.Fatalf("expected strictly %d claimed/stu/par across %d workers, got claimed=%d stu=%d par=%d",
+			totalAssignments, workers, totalClaimed.Load(), totalRemStu.Load(), totalRemPar.Load())
+	}
+	if len(store.committedNotifs) != totalAssignments*2 {
+		t.Fatalf("expected %d unique notifications, got %d", totalAssignments*2, len(store.committedNotifs))
+	}
+}
+
+type autoRemindQueryTracer struct {
+	count atomic.Int64
+}
+
+func (tr *autoRemindQueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	tr.count.Add(1)
+	return ctx
+}
+
+func (tr *autoRemindQueryTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+}
+
+func TestRunAutoRemindOnce_PostgresBatchQueryBoundAndRollbackRetry(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL auto-remind batch & rollback test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_w17e_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	defer func() {
+		cctx, ccancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer ccancel()
+		_, _ = adminPool.Exec(cctx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	}()
+
+	tracer := &autoRemindQueryTracer{}
+	poolCfg, err := pgxpool.ParseConfig(testDSN)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	poolCfg.MaxConns = 6
+	poolCfg.MinConns = 1
+	poolCfg.ConnConfig.Tracer = tracer
+	if poolCfg.ConnConfig.RuntimeParams == nil {
+		poolCfg.ConnConfig.RuntimeParams = make(map[string]string)
+	}
+	poolCfg.ConnConfig.RuntimeParams["search_path"] = fmt.Sprintf(`"%s", public`, schemaName)
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("pgxpool.NewWithConfig failed: %v", err)
+	}
+	defer pool.Close()
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+
+	classRepo := repository.NewClassRepository(pool)
+	asgRepo := repository.NewAssignmentRepository(pool)
+	commRepo := repository.NewCommunicationRepository(pool)
+	classSvc := NewClassService(classRepo)
+	asgSvc := NewAssignmentService(asgRepo, classRepo, commRepo, nil)
+
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher", DisplayName: "Lin Mei"}
+	stu1 := &auth.AuthUser{ID: "usr_w17e_stu1", SchoolID: "sch_triedu_01", Role: "student", DisplayName: "张一"}
+	par1 := &auth.AuthUser{ID: "usr_w17e_par1", SchoolID: "sch_triedu_01", Role: "parent", DisplayName: "张家长"}
+	for _, u := range []*auth.AuthUser{stu1, par1} {
+		if _, err := pool.Exec(ctx,
+			`INSERT INTO users (id, school_id, email, display_name, display_name_en, role) VALUES ($1, $2, $3, $4, $4, $5)`,
+			u.ID, u.SchoolID, u.ID+"@test.trieduos.edu", u.DisplayName, u.Role,
+		); err != nil {
+			t.Fatalf("insert user %s: %v", u.ID, err)
+		}
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES ($1, $2, $3, 'mother', 1)`,
+		auth.NewID("psl", 8), par1.ID, stu1.ID,
+	); err != nil {
+		t.Fatalf("link parent: %v", err)
+	}
+
+	cls, _, err := classSvc.CreateClass(ctx, teacher, CreateClassInput{
+		ClassName: "W17E 批量催交测试班", GradeLevel: 8, Stage: "middle", Subject: "数学",
+	})
+	if err != nil {
+		t.Fatalf("CreateClass failed: %v", err)
+	}
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES ($1, $2, $3)`,
+		auth.NewID("enr", 8), cls.ID, stu1.ID,
+	); err != nil {
+		t.Fatalf("enroll stu1: %v", err)
+	}
+
+	const numAssignments = 15
+	autoMin := 120
+	dueSoon := time.Now().UTC().Add(30 * time.Minute).Format(time.RFC3339)
+	for i := range numAssignments {
+		if _, _, err := asgSvc.CreateClassAssignment(ctx, teacher, cls.ID, CreateAssignmentInput{
+			TitleZh:                 fmt.Sprintf("W17E 临期作业 %d", i),
+			DueAt:                   dueSoon,
+			MaxScore:                100,
+			Status:                  "published",
+			AutoRemindBeforeMinutes: &autoMin,
+		}); err != nil {
+			t.Fatalf("create assignment %d: %v", i, err)
+		}
+	}
+
+	// Verify canceled context fails cleanly without marking auto_reminded_at.
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	if _, err := asgSvc.RunAutoRemindOnce(canceledCtx); err == nil {
+		t.Fatalf("expected error on canceled context")
+	}
+	var remindedCount int
+	_ = pool.QueryRow(ctx, `SELECT COUNT(*) FROM assignments WHERE class_id = $1 AND auto_reminded_at IS NOT NULL`, cls.ID).Scan(&remindedCount)
+	if remindedCount != 0 {
+		t.Fatalf("expected 0 auto_reminded_at set after canceled context, got %d", remindedCount)
+	}
+
+	// Now run normally and verify constant-bounded query count (<= 15 queries vs 6*15=90+ before).
+	tracer.count.Store(0)
+	res, err := asgSvc.RunAutoRemindOnce(ctx)
+	if err != nil {
+		t.Fatalf("RunAutoRemindOnce failed: %v", err)
+	}
+	queries := tracer.count.Load()
+	if res.ClaimedAssignments != numAssignments || res.RemindedStudents != numAssignments || res.RemindedParents != numAssignments {
+		t.Fatalf("expected %d claimed/stu/par, got %+v", numAssignments, res)
+	}
+	if queries > 15 {
+		t.Fatalf("expected constant-bounded SQL queries (<=15) for %d assignments, got %d", numAssignments, queries)
 	}
 }

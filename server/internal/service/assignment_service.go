@@ -37,13 +37,14 @@ type studentHubHooks struct {
 }
 
 type AssignmentService struct {
-	repo      *repository.AssignmentRepository
-	classRepo *repository.ClassRepository
-	commRepo  *repository.CommunicationRepository
-	store     storage.Store
-	auditSvc  *AuditService
-	hubHooks  *studentHubHooks
-	bgWg      sync.WaitGroup
+	repo               *repository.AssignmentRepository
+	classRepo          *repository.ClassRepository
+	commRepo           *repository.CommunicationRepository
+	store              storage.Store
+	auditSvc           *AuditService
+	hubHooks           *studentHubHooks
+	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
+	bgWg               sync.WaitGroup
 }
 
 func (s *AssignmentService) SetAuditService(auditSvc *AuditService) {
@@ -1069,10 +1070,11 @@ func (s *AssignmentService) RemindMissingStudents(ctx context.Context, user *aut
 	if err != nil {
 		return nil, apierror.Internal("Failed to find missing students")
 	}
+	targetSet := parseTargetStudentIDSet(rec.TargetStudentIDsJSON)
 	missingSet := make(map[string]struct{})
 	for rows.Next() {
 		var sid string
-		if rows.Scan(&sid) == nil && isAssignmentVisibleToStudent(rec.TargetStudentIDsJSON, sid) {
+		if rows.Scan(&sid) == nil && targetSet.Contains(sid) {
 			missingSet[sid] = struct{}{}
 		}
 	}

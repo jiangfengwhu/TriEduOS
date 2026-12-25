@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -261,4 +262,403 @@ func (r *AssignmentRepository) EnsureCourseForClass(ctx context.Context, classID
 		return "", apierror.Internal("Failed to ensure default course for class")
 	}
 	return courseID, nil
+}
+
+// ==================== Auto-Remind Transactional Batch Operations ====================
+
+// AutoRemindCandidate represents a published assignment eligible for upcoming deadline auto-reminder.
+type AutoRemindCandidate struct {
+	ID                   string
+	ClassID              string
+	SchoolID             string
+	TitleZh              string
+	TitleEn              string
+	TargetStudentIDsJSON string
+}
+
+// StudentDisplayName stores bilingual display names for a student user.
+type StudentDisplayName struct {
+	Zh string
+	En string
+}
+
+// AutoRemindTx defines the transactional batch operations used by AssignmentService.RunAutoRemindOnce.
+type AutoRemindTx interface {
+	LockAutoRemindCandidates(ctx context.Context, limit int) ([]AutoRemindCandidate, error)
+	ListEnrolledStudentsByClassIDs(ctx context.Context, classIDs []string) (map[string][]string, error)
+	ListSubmittedStudentsByAssignmentIDs(ctx context.Context, assignmentIDs []string) (map[string]map[string]struct{}, error)
+	ListStudentDisplayNames(ctx context.Context, studentIDs []string) (map[string]StudentDisplayName, error)
+	ListParentLinksByStudentIDs(ctx context.Context, studentIDs []string) (map[string][]string, error)
+	DispatchNotifications(ctx context.Context, items []NotificationInput) error
+	MarkAssignmentsAutoReminded(ctx context.Context, assignmentIDs []string) (int64, error)
+}
+
+type pgAutoRemindTx struct {
+	tx pgx.Tx
+}
+
+// RunAutoRemindTx executes fn inside a PostgreSQL transaction. If fn returns an error or panics,
+// the transaction is rolled back so row locks are released and auto_reminded_at remains unset.
+func (r *AssignmentRepository) RunAutoRemindTx(ctx context.Context, fn func(tx AutoRemindTx) error) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			rbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = tx.Rollback(rbCtx)
+		}
+	}()
+
+	if err := fn(&pgAutoRemindTx{tx: tx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func (t *pgAutoRemindTx) LockAutoRemindCandidates(ctx context.Context, limit int) ([]AutoRemindCandidate, error) {
+	if limit <= 0 {
+		limit = 25
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT a.id, a.class_id, gc.school_id, a.title_zh, a.title_en, a.target_student_ids_json
+		 FROM assignments a
+		 JOIN grades_classes gc ON gc.id = a.class_id
+		 WHERE a.status = 'published'
+		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+		   AND a.auto_remind_before_minutes IS NOT NULL
+		   AND a.auto_remind_before_minutes > 0
+		   AND a.auto_reminded_at IS NULL
+		   AND a.due_at > NOW()
+		   AND a.due_at <= NOW() + (a.auto_remind_before_minutes * INTERVAL '1 minute')
+		 ORDER BY a.due_at ASC
+		 LIMIT $1
+		 FOR UPDATE OF a SKIP LOCKED`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	candidates := make([]AutoRemindCandidate, 0)
+	for rows.Next() {
+		var c AutoRemindCandidate
+		if err := rows.Scan(&c.ID, &c.ClassID, &c.SchoolID, &c.TitleZh, &c.TitleEn, &c.TargetStudentIDsJSON); err != nil {
+			return nil, err
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return candidates, nil
+}
+
+func (t *pgAutoRemindTx) ListEnrolledStudentsByClassIDs(ctx context.Context, classIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(classIDs))
+	if len(classIDs) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT class_id, student_user_id
+		 FROM class_enrollments
+		 WHERE class_id = ANY($1)`,
+		classIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid, sid string
+		if err := rows.Scan(&cid, &sid); err != nil {
+			return nil, err
+		}
+		out[cid] = append(out[cid], sid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *pgAutoRemindTx) ListSubmittedStudentsByAssignmentIDs(ctx context.Context, assignmentIDs []string) (map[string]map[string]struct{}, error) {
+	out := make(map[string]map[string]struct{}, len(assignmentIDs))
+	if len(assignmentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT assignment_id, student_user_id
+		 FROM submissions
+		 WHERE assignment_id = ANY($1)
+		   AND status NOT IN ('pending', 'returned')`,
+		assignmentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var aid, sid string
+		if err := rows.Scan(&aid, &sid); err != nil {
+			return nil, err
+		}
+		set := out[aid]
+		if set == nil {
+			set = make(map[string]struct{})
+			out[aid] = set
+		}
+		set[sid] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *pgAutoRemindTx) ListStudentDisplayNames(ctx context.Context, studentIDs []string) (map[string]StudentDisplayName, error) {
+	out := make(map[string]StudentDisplayName, len(studentIDs))
+	if len(studentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT id, display_name, display_name_en
+		 FROM users
+		 WHERE id = ANY($1)`,
+		studentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var uid, nzh, nen string
+		if err := rows.Scan(&uid, &nzh, &nen); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(nen) == "" {
+			nen = nzh
+		}
+		out[uid] = StudentDisplayName{Zh: nzh, En: nen}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *pgAutoRemindTx) ListParentLinksByStudentIDs(ctx context.Context, studentIDs []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(studentIDs))
+	if len(studentIDs) == 0 {
+		return out, nil
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT student_user_id, parent_user_id
+		 FROM parent_student_links
+		 WHERE student_user_id = ANY($1)`,
+		studentIDs,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sid, pid string
+		if err := rows.Scan(&sid, &pid); err != nil {
+			return nil, err
+		}
+		out[sid] = append(out[sid], pid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (t *pgAutoRemindTx) DispatchNotifications(ctx context.Context, items []NotificationInput) error {
+	if len(items) == 0 {
+		return nil
+	}
+	now := time.Now().UTC()
+	normalized := make([]NotificationInput, 0, len(items))
+	userIDSet := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if item.UserID == "" || item.Title == "" {
+			continue
+		}
+		if item.Severity == "" {
+			item.Severity = "info"
+		}
+		if item.TargetView == "" {
+			item.TargetView = "overview"
+		}
+		userIDSet[item.UserID] = struct{}{}
+		normalized = append(normalized, item)
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+
+	prefsByUser := make(map[string]userNotifPrefRow, len(userIDSet))
+	uniqueUserIDs := make([]string, 0, len(userIDSet))
+	for uid := range userIDSet {
+		uniqueUserIDs = append(uniqueUserIDs, uid)
+	}
+	rows, err := t.tx.Query(
+		ctx,
+		`SELECT user_id, enable_grade_alerts, enable_assignment_alerts, enable_announcement_alerts,
+		        enable_attendance_alerts, enable_message_alerts, enable_agent_alerts,
+		        quiet_hours_start, quiet_hours_end
+		 FROM notification_preferences
+		 WHERE user_id = ANY($1)`,
+		uniqueUserIDs,
+	)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var uid string
+		var pref userNotifPrefRow
+		if scanErr := rows.Scan(
+			&uid,
+			&pref.enableGrade, &pref.enableAssignment, &pref.enableAnnouncement,
+			&pref.enableAttendance, &pref.enableMessage, &pref.enableAgent,
+			&pref.quietStart, &pref.quietEnd,
+		); scanErr != nil {
+			rows.Close()
+			return scanErr
+		}
+		prefsByUser[uid] = pref
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	type dispatchRow struct {
+		item     NotificationInput
+		isSilent int
+	}
+	filtered := make([]dispatchRow, 0, len(normalized))
+	for _, item := range normalized {
+		isSilent := 0
+		if pref, ok := prefsByUser[item.UserID]; ok {
+			if !isCategoryEnabled(pref, item.Category) {
+				continue
+			}
+			if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
+				if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
+					isSilent = 1
+				}
+			}
+		}
+		filtered = append(filtered, dispatchRow{item: item, isSilent: isSilent})
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+
+	for start := 0; start < len(filtered); start += notificationBatchSize {
+		end := min(start+notificationBatchSize, len(filtered))
+		chunk := filtered[start:end]
+		n := len(chunk)
+
+		ids := make([]string, n)
+		schoolIDs := make([]string, n)
+		userIDs := make([]string, n)
+		roles := make([]string, n)
+		categories := make([]string, n)
+		severities := make([]string, n)
+		titles := make([]string, n)
+		titleEns := make([]string, n)
+		bodies := make([]string, n)
+		bodyEns := make([]string, n)
+		targetViews := make([]string, n)
+		targetEntityIDs := make([]*string, n)
+		childStudentIDs := make([]*string, n)
+		isSilents := make([]int, n)
+
+		for i, row := range chunk {
+			item := row.item
+			ids[i] = auth.NewID("ntf", 12)
+			schoolIDs[i] = item.SchoolID
+			userIDs[i] = item.UserID
+			roles[i] = item.Role
+			categories[i] = item.Category
+			severities[i] = item.Severity
+			titles[i] = item.Title
+			titleEns[i] = item.TitleEn
+			bodies[i] = item.Body
+			bodyEns[i] = item.BodyEn
+			targetViews[i] = item.TargetView
+			targetEntityIDs[i] = item.TargetEntityID
+			childStudentIDs[i] = item.ChildStudentID
+			isSilents[i] = row.isSilent
+		}
+
+		if _, err := t.tx.Exec(
+			ctx,
+			`INSERT INTO notifications (
+				id, school_id, user_id, role, category, severity,
+				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+				is_read, is_silent, created_at
+			)
+			SELECT id, school_id, user_id, role, category, severity,
+			       title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+			       0, is_silent, NOW()
+			FROM UNNEST(
+				$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[],
+				$14::integer[]
+			) AS t(
+				id, school_id, user_id, role, category, severity,
+				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+				is_silent
+			)`,
+			ids, schoolIDs, userIDs, roles, categories, severities,
+			titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
+			isSilents,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (t *pgAutoRemindTx) MarkAssignmentsAutoReminded(ctx context.Context, assignmentIDs []string) (int64, error) {
+	if len(assignmentIDs) == 0 {
+		return 0, nil
+	}
+	tag, err := t.tx.Exec(
+		ctx,
+		`UPDATE assignments
+		 SET auto_reminded_at = NOW()
+		 WHERE id = ANY($1) AND auto_reminded_at IS NULL`,
+		assignmentIDs,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), nil
 }
