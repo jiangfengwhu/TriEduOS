@@ -32,8 +32,9 @@ import {
   isAssignmentOverdue,
 } from "../../lib/parent-hub";
 import { localizeSubjectName } from "../../lib/subject";
+import { EmptyState } from "../ui/EmptyState";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
-import { TimelineSkeleton } from "../ui/Skeleton";
+import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
@@ -352,7 +353,7 @@ export function ParentOverviewTimelinePanel({
       ) : hubError && !hub ? (
         <InlineErrorAlert message={hubError} retryLabel={t.common.retry} onRetry={onRetry} />
       ) : hub ? (
-        <>
+        <ContentFadeIn className="space-y-4 sm:space-y-5">
           {/* Today's Companion Snapshot Strip */}
           {todaySummary && (
             <section
@@ -507,9 +508,7 @@ export function ParentOverviewTimelinePanel({
             )}
 
             {groupedTimeline.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] py-8 text-center text-sm text-[var(--ink-secondary)]">
-                {t.parent.timelineEmpty}
-              </p>
+              <EmptyState illustration="schedule" title={t.parent.timelineEmpty} />
             ) : (
               <div className="space-y-5">
                 {groupedTimeline.map((group) => (
@@ -660,7 +659,7 @@ export function ParentOverviewTimelinePanel({
               </div>
 
               {hub.mistakesSummary.total === 0 ? (
-                <p className="text-xs text-[var(--ink-secondary)]">{t.parent.mistakesEmpty}</p>
+                <EmptyState illustration="mistakes" title={t.parent.mistakesEmpty} compact />
               ) : (
                 <div className="space-y-3">
                   <div className="grid grid-cols-3 gap-2 text-center">
@@ -734,7 +733,7 @@ export function ParentOverviewTimelinePanel({
                           </button>
 
                           {isExpanded && (
-                            <div className="space-y-2 border-t border-[var(--surface-border)] bg-white/80 px-3 py-2.5">
+                            <div className="space-y-2 border-t border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2.5">
                               {weakItems.length === 0 ? (
                                 <p className="text-[11px] font-medium text-emerald-700">
                                   {t.parent.mistakesAllMasteredInSubject}
@@ -811,7 +810,7 @@ export function ParentOverviewTimelinePanel({
               </div>
 
               {hub.assignments.length === 0 ? (
-                <p className="text-xs text-[var(--ink-secondary)]">{t.parent.gradesNoAssignments}</p>
+                <EmptyState illustration="assignments" title={t.parent.gradesNoAssignments} compact />
               ) : (
                 <div className="space-y-3.5">
                   {/* Subject Filter Pills */}
@@ -875,7 +874,7 @@ export function ParentOverviewTimelinePanel({
                     return (
                       <div
                         key={group.key}
-                        className="rounded-xl border border-[var(--surface-border)] bg-white/70"
+                        className="k12-card-surface overflow-hidden rounded-xl"
                       >
                         <button
                           type="button"
@@ -905,9 +904,11 @@ export function ParentOverviewTimelinePanel({
                         {isOpen && (
                           <div className="space-y-2.5 border-t border-[var(--surface-border)] p-3">
                             {group.items.length === 0 ? (
-                              <p className="text-[11px] text-[var(--ink-muted)]">
-                                {t.parent.homeworkGroupEmpty}
-                              </p>
+                              <EmptyState
+                                illustration="assignments"
+                                title={t.parent.homeworkGroupEmpty}
+                                compact
+                              />
                             ) : (
                               group.items.map(renderAssignmentCard)
                             )}
@@ -921,7 +922,7 @@ export function ParentOverviewTimelinePanel({
             </section>
           </div>
         </div>
-        </>
+        </ContentFadeIn>
       ) : !hasLinkedChild ? (
         <ParentUnlinkedGuard onChildLinked={onChildLinked} />
       ) : null}

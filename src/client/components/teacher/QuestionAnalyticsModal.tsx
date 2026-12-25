@@ -64,7 +64,7 @@ export function QuestionAnalyticsModal({
           ? "bg-amber-100 text-amber-800"
           : "bg-emerald-100 text-emerald-800";
     return (
-      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${cls}`}>
+      <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums ${cls}`}>
         {zh ? `得分率 ${rate.toFixed(1)}%` : `Score Rate ${rate.toFixed(1)}%`}
       </span>
     );
@@ -228,7 +228,7 @@ export function QuestionAnalyticsModal({
                               style={{ width: `${Math.min(100, Math.max(0, opt.percent))}%` }}
                             />
                           </div>
-                          <div className="w-24 text-right text-[11px] text-slate-600">
+                          <div className="w-24 text-right text-[11px] text-slate-600 tabular-nums">
                             {opt.count} {zh ? "人" : ""} ({opt.percent.toFixed(1)}%)
                           </div>
                         </div>

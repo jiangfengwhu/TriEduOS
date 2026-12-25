@@ -23,7 +23,9 @@ import { isRunActiveStatus } from "../../lib/agent-store";
 import { ChatComposer } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { useChatScroll } from "../chat/useChatScroll";
+import { EmptyState } from "../ui/EmptyState";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
+import { CardListSkeleton } from "../ui/Skeleton";
 import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
@@ -413,7 +415,7 @@ export function GlobalAgentDrawer({
               {t.agent.sessionHistoryLabel}
             </p>
             {sessions.length === 0 ? (
-              <p className="text-xs text-[var(--ink-muted)]">{t.agent.noSessionsYet}</p>
+              <EmptyState illustration="ai" title={t.agent.noSessionsYet} compact />
             ) : (
               <div className="space-y-1">
                 {sessions.map((s) => {
@@ -527,39 +529,31 @@ export function GlobalAgentDrawer({
               )}
 
               {loadingSession ? (
-                <div className="flex flex-1 items-center justify-center py-10 text-xs text-[var(--ink-muted)]">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {t.common.loading}
+                <div className="flex flex-1 flex-col justify-center py-4">
+                  <CardListSkeleton count={2} />
                 </div>
               ) : runs.length === 0 && standalonePendingActions.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 py-8 text-center">
-                  <div
-                    className={`flex h-12 w-12 items-center justify-center rounded-2xl ${
-                      isStudent
-                        ? "bg-emerald-50 text-emerald-600"
-                        : isParent
-                          ? "bg-[var(--parent-soft-pill)] text-[var(--role-primary)]"
-                          : "bg-indigo-50 text-indigo-600"
-                    }`}
-                  >
-                    <Bot className="h-6 w-6" />
-                  </div>
-                  <p className="max-w-xs text-xs leading-relaxed text-[var(--ink-secondary)]">
-                    {drawerSubtitle}
-                  </p>
-                  <p className="text-[11px] text-[var(--ink-muted)]">{t.agent.emptyStateHint}</p>
-                  <div className="mt-1 flex flex-wrap justify-center gap-2">
-                    {quickPrompts.map((prompt) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => void sendMessage(prompt)}
-                        className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
-                      >
-                        {prompt}
-                      </button>
-                    ))}
-                  </div>
+                <div className="flex flex-1 flex-col items-center justify-center py-4">
+                  <EmptyState
+                    illustration="ai"
+                    title={drawerSubtitle}
+                    description={t.agent.emptyStateHint}
+                    className="w-full border-0 bg-transparent"
+                    action={
+                      <div className="mt-1 flex flex-wrap justify-center gap-2">
+                        {quickPrompts.map((prompt) => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            onClick={() => void sendMessage(prompt)}
+                            className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-1.5 text-left text-xs font-medium text-[var(--ink-secondary)] transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    }
+                  />
                 </div>
               ) : (
                 <>
@@ -597,15 +591,7 @@ export function GlobalAgentDrawer({
 
                         {/* Assistant Execution Trace + Result Cards + HITL Cards + Reply */}
                         <div className="flex justify-start gap-2.5">
-                          <div
-                            className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-white ${
-                              isStudent
-                                ? "bg-emerald-600"
-                                : isParent
-                                  ? "bg-[var(--role-primary)]"
-                                  : "bg-indigo-600"
-                            }`}
-                          >
+                          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--role-primary)] text-white">
                             <Bot className="h-3.5 w-3.5" />
                           </div>
 

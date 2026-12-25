@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 interface SkeletonProps {
   className?: string;
 }
@@ -6,9 +8,19 @@ export function Skeleton({ className = "h-4 w-full" }: SkeletonProps) {
   return (
     <div
       aria-hidden="true"
-      className={`animate-pulse rounded-xl bg-[var(--surface-border)]/70 ${className}`}
+      className={`k12-skeleton-shimmer rounded-xl ${className}`}
     />
   );
+}
+
+export function ContentFadeIn({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return <div className={`k12-content-enter ${className}`.trim()}>{children}</div>;
 }
 
 export function WorkspaceSkeleton() {

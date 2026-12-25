@@ -13,15 +13,11 @@ export function GlobalAgentFloatingTrigger({
   isOnAiTutorPage = false,
 }: GlobalAgentFloatingTriggerProps) {
   const { locale, t } = useI18n();
-  const { drawerOpen, toggleDrawer, runningCount, pendingActionCount, role } = useGlobalAgent();
+  const { drawerOpen, toggleDrawer, runningCount, pendingActionCount } = useGlobalAgent();
 
   const accentClass = isOnAiTutorPage
     ? "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:bg-[var(--surface-hover)]"
-    : role === "teacher"
-      ? "bg-indigo-600 text-white hover:bg-indigo-700 shadow-2xs"
-      : role === "student"
-        ? "bg-emerald-600 text-white hover:bg-emerald-700 shadow-2xs"
-        : "bg-[var(--role-primary)] text-white hover:opacity-95 shadow-2xs";
+    : "bg-[var(--role-primary)] text-white hover:bg-[var(--role-primary-hover)] shadow-2xs";
 
   const tooltipText = isOnAiTutorPage
     ? locale === "en"
@@ -52,10 +48,10 @@ export function GlobalAgentFloatingTrigger({
       <span className="hidden sm:inline">{t.agent.floatingBtnLabel}</span>
 
       <kbd
-        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium md:inline-block ${
+        className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold md:inline-block ${
           isOnAiTutorPage
-            ? "bg-[var(--surface-card)] text-[var(--ink-secondary)]"
-            : "bg-white/15 text-white/90"
+            ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+            : "border border-white/25 bg-slate-950/35 text-white"
         }`}
       >
         ⌘K

@@ -48,6 +48,7 @@ import type {
 } from "../../../shared/types";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
+import { EmptyState } from "../ui/EmptyState";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
@@ -1871,9 +1872,13 @@ export function AssignmentsGradingPanel({
                       </div>
 
                       {submittedList.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-slate-200 py-10 text-center text-xs text-slate-500">
-                          {locale === "zh-CN" ? "暂无学生提交答卷" : "No student submissions yet"}
-                        </div>
+                        <EmptyState
+                          illustration="assignments"
+                          title={
+                            locale === "zh-CN" ? "暂无学生提交答卷" : "No student submissions yet"
+                          }
+                          compact
+                        />
                       ) : (
                         <div className="space-y-2.5">
                           {submittedList.map((sub) => {

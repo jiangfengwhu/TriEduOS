@@ -203,13 +203,13 @@ export function StudentProfile360Drawer({
                     <CalendarCheck className="h-4 w-4 text-emerald-600" />
                     {zh ? "考勤出勤概览" : "Attendance Summary"}
                   </div>
-                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+                  <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
                     {zh
                       ? `出勤率 ${profile.attendance.attendanceRate.toFixed(1)}%`
                       : `Rate ${profile.attendance.attendanceRate.toFixed(1)}%`}
                   </span>
                 </div>
-                <div className="mt-3 grid grid-cols-4 gap-2 text-center">
+                <div className="mt-3 grid grid-cols-4 gap-2 text-center tabular-nums">
                   <div className="rounded-lg bg-slate-50 p-2">
                     <div className="text-lg font-bold text-emerald-700">{profile.attendance.present}</div>
                     <div className="text-[11px] text-slate-500">{zh ? "正常" : "Present"}</div>
@@ -247,7 +247,7 @@ export function StudentProfile360Drawer({
                           <span className="truncate font-medium text-slate-800">
                             {zh ? item.titleZh : item.titleEn || item.titleZh}
                           </span>
-                          <span className="shrink-0 text-slate-600">
+                          <span className="shrink-0 text-slate-600 tabular-nums">
                             {item.scorePercent !== null ? (
                               <>
                                 <strong className="text-indigo-700">{item.scorePercent.toFixed(1)}%</strong>
@@ -291,7 +291,7 @@ export function StudentProfile360Drawer({
                     {zh ? "薄弱知识点（BKT 知识图谱）" : "Weak Knowledge Nodes (BKT)"}
                   </div>
                   {profile.knowledgeGraphSummary && (
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-[11px] text-slate-500 tabular-nums">
                       {zh
                         ? `薄弱 ${profile.knowledgeGraphSummary.weak} / 巩固中 ${profile.knowledgeGraphSummary.developing}`
                         : `Weak ${profile.knowledgeGraphSummary.weak} / Dev ${profile.knowledgeGraphSummary.developing}`}
@@ -312,7 +312,7 @@ export function StudentProfile360Drawer({
                         <div className="font-medium text-amber-900">
                           {node.titleZh || node.nameZh || node.id}
                         </div>
-                        <div className="text-[11px] text-amber-700">
+                        <div className="text-[11px] text-amber-700 tabular-nums">
                           {zh ? `掌握度 ${node.pKnow.toFixed(0)}%` : `Mastery ${node.pKnow.toFixed(0)}%`}
                         </div>
                       </div>

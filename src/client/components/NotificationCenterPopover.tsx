@@ -29,6 +29,8 @@ import {
   updateNotificationPreferencesApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { EmptyState } from "./ui/EmptyState";
+import { CardListSkeleton } from "./ui/Skeleton";
 
 interface NotificationCenterPopoverProps {
   role: WorkspaceRole;
@@ -392,15 +394,16 @@ export function NotificationCenterPopover({
               {/* List body */}
               <div className="flex-1 divide-y divide-[var(--surface-border)] overflow-y-auto">
                 {loading ? (
-                  <div className="p-6 text-center text-xs text-[var(--ink-muted)]">
-                    {t.common.loading}
+                  <div className="p-4">
+                    <CardListSkeleton count={3} />
                   </div>
                 ) : items.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
-                    <Bell className="h-8 w-8 text-[var(--ink-muted)] opacity-40" />
-                    <p className="text-sm font-medium text-[var(--ink-secondary)]">
-                      {filterTab === "unread" ? l9.notifEmptyUnread : l9.notifEmpty}
-                    </p>
+                  <div className="p-4">
+                    <EmptyState
+                      illustration="notifications"
+                      title={filterTab === "unread" ? l9.notifEmptyUnread : l9.notifEmpty}
+                      compact
+                    />
                   </div>
                 ) : (
                   items.map((item) => {

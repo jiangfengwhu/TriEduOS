@@ -14,7 +14,8 @@ import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { HomeSchoolThreadView } from "../messaging/HomeSchoolThreadView";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 export interface ParentMessagingDraft {
@@ -282,11 +283,9 @@ export function ParentMessagingPanel({
         {loadingThreads ? (
           <CardListSkeleton count={3} />
         ) : teachers.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-4 text-center text-xs text-[var(--ink-secondary)]">
-            {t.parent.chatNoTeachers}
-          </p>
+          <EmptyState illustration="messages" title={t.parent.chatNoTeachers} compact />
         ) : (
-          <div className="space-y-2">
+          <ContentFadeIn className="space-y-2">
             {teachers.map((teacher) => (
               <button
                 key={teacher.teacherId}
@@ -334,7 +333,7 @@ export function ParentMessagingPanel({
                 )}
               </button>
             ))}
-          </div>
+          </ContentFadeIn>
         )}
       </aside>
 
@@ -345,8 +344,8 @@ export function ParentMessagingPanel({
         }`}
       >
         {!activeTeacher ? (
-          <div className="flex flex-1 items-center justify-center p-8 text-center text-sm text-[var(--ink-secondary)]">
-            {t.parent.chatSelectTeacher}
+          <div className="flex flex-1 items-center justify-center p-6">
+            <EmptyState illustration="messages" title={t.parent.chatSelectTeacher} />
           </div>
         ) : (
           <>

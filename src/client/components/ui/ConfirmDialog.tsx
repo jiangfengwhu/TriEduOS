@@ -58,16 +58,18 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
             <div className="flex items-start gap-3.5">
               <div
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
-                  isDanger ? "bg-rose-50 text-rose-600" : "bg-indigo-50 text-indigo-600"
+                  isDanger
+                    ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                    : "bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                 }`}
               >
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="min-w-0">
-                <h2 id={titleId} className="text-base font-semibold text-slate-900">
+                <h2 id={titleId} className="text-base font-semibold text-[var(--ink-primary)]">
                   {options.title}
                 </h2>
-                <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                <p className="mt-1.5 text-sm leading-relaxed text-[var(--ink-secondary)]">
                   {options.description}
                 </p>
               </div>
@@ -77,7 +79,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
               <button
                 type="button"
                 onClick={() => handleClose(false)}
-                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+                className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-sm font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 {options.cancelLabel ?? t.confirm.cancel}
               </button>
@@ -86,8 +88,8 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
                 onClick={() => handleClose(true)}
                 className={`rounded-xl px-4 py-2 text-sm font-semibold text-white transition ${
                   isDanger
-                    ? "bg-rose-600 hover:bg-rose-700"
-                    : "bg-indigo-600 hover:bg-indigo-700"
+                    ? "bg-rose-700 hover:bg-rose-800"
+                    : "bg-[var(--role-primary)] hover:bg-[var(--role-primary-hover)]"
                 }`}
               >
                 {options.confirmLabel ?? t.confirm.confirm}

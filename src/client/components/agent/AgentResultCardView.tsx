@@ -1,5 +1,6 @@
 import { FileText, Sparkles } from "lucide-react";
 import { useI18n } from "../../i18n/context";
+import { RichContentRenderer } from "../ui/RichContentRenderer";
 
 interface AgentResultCardViewProps {
   cards: Record<string, unknown>[];
@@ -120,9 +121,9 @@ export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
               )}
             </div>
             {summary && (
-              <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
-                {summary}
-              </p>
+              <div className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
+                <RichContentRenderer content={summary} compact />
+              </div>
             )}
             {metrics.length > 0 && (
               <div data-testid="agent-result-metrics" className="mt-2 grid grid-cols-2 gap-1.5">
@@ -145,21 +146,27 @@ export function AgentResultCardView({ cards }: AgentResultCardViewProps) {
             )}
             {items.length > 0 && (
               <ul className="mt-2 space-y-1 border-t border-[var(--surface-border)] pt-2 text-[11px] text-[var(--ink-secondary)]">
-                {items.slice(0, 6).map((item, itemIdx) => (
-                  <li key={itemIdx} className="flex items-start gap-1.5">
-                    <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--role-primary)]" />
-                    <span className="min-w-0 flex-1 break-words">
-                      {typeof item === "string"
-                        ? item
-                        : typeof item === "object" && item !== null
-                          ? ((item as Record<string, unknown>).title ??
+                {items.slice(0, 6).map((item, itemIdx) => {
+                  const itemText =
+                    typeof item === "string"
+                      ? item
+                      : typeof item === "object" && item !== null
+                        ? String(
+                            (item as Record<string, unknown>).title ??
                               (item as Record<string, unknown>).label ??
                               (item as Record<string, unknown>).summary ??
-                              JSON.stringify(item)) as string
-                          : String(item)}
-                    </span>
-                  </li>
-                ))}
+                              JSON.stringify(item),
+                          )
+                        : String(item);
+                  return (
+                    <li key={itemIdx} className="flex items-start gap-1.5">
+                      <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--role-primary)]" />
+                      <div className="min-w-0 flex-1 break-words">
+                        <RichContentRenderer content={itemText} compact />
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>

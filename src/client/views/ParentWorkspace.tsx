@@ -409,13 +409,13 @@ export function ParentWorkspace({
                 {activeChildName && (
                   <span
                     data-testid="parent-hero-child-badge"
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
+                    className="inline-flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-full border border-white/25 bg-slate-950/25 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
                   >
-                    <UserCheck className="h-3.5 w-3.5 text-amber-200" />
-                    <span>{t.parent.heroChildBadgePrefix}</span>
-                    <span>{activeChildName}</span>
+                    <UserCheck className="h-3.5 w-3.5 shrink-0 text-amber-200" />
+                    <span className="whitespace-nowrap">{t.parent.heroChildBadgePrefix}</span>
+                    <span className="whitespace-nowrap">{activeChildName}</span>
                     {activeChildClass && (
-                      <span className="text-[11px] font-normal text-[var(--parent-accent-ink)]">
+                      <span className="whitespace-nowrap text-[11px] font-normal text-[var(--parent-accent-ink)]">
                         · {activeChildClass}
                       </span>
                     )}
@@ -450,18 +450,18 @@ export function ParentWorkspace({
             </button>
           </div>
 
-          {/* Compact Single-Row KPI Summary Bar on Mobile (< md) when collapsed */}
+          {/* Compact KPI Summary Bar on Mobile (< md) when collapsed — wraps cleanly without right-edge clipping */}
           {!mobileKpiExpanded && (
-            <div className="mt-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto text-[11px] font-medium tabular-nums md:hidden">
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums md:hidden">
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
                 {t.parent.statAttendanceRate}:{" "}
                 <strong className="text-white">{attendanceDisplay}</strong>
               </span>
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
                 {t.parent.statCompletedTasks}:{" "}
                 <strong className="text-white">{completedDisplay}</strong>
               </span>
-              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-slate-950/25 px-2.5 py-1 text-[var(--parent-accent-ink)]">
                 {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
               </span>
             </div>
@@ -540,8 +540,8 @@ export function ParentWorkspace({
       {linkedChildren.length > 0 && (
         <section className="parent-editorial-card print-hidden rounded-2xl p-3 sm:px-4 sm:py-3">
           <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
-            <div className="relative min-w-0 flex-1">
-              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 pr-4 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:pr-0">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[var(--ink-secondary)]">
                   <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
                   <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
@@ -614,10 +614,6 @@ export function ParentWorkspace({
                   </span>
                 </button>
               </div>
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[var(--surface-card)] to-transparent sm:hidden"
-              />
             </div>
 
             {/* Compact Attendance Summary Pills */}

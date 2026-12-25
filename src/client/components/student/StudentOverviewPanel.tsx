@@ -36,7 +36,8 @@ import {
   sortStudentOverviewTasks,
   WEEK_DAYS,
 } from "../../lib/student-daily-flow";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 interface StudentOverviewPanelProps {
@@ -245,11 +246,22 @@ export function StudentOverviewPanel({
           {loadingHub && !hub ? (
             <CardListSkeleton count={3} />
           ) : todayTasks.length === 0 ? (
-            <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
-              {t.student.todayTasksEmpty}
-            </p>
+            <EmptyState
+              illustration="assignments"
+              title={t.student.todayTasksEmpty}
+              compact
+              action={
+                <button
+                  type="button"
+                  onClick={() => onOpenTab("homework")}
+                  className="rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                >
+                  {t.student.viewAllTasks}
+                </button>
+              }
+            />
           ) : (
-            <div className="space-y-3.5">
+            <ContentFadeIn className="space-y-3.5">
               {todayTasks.map((asg) => {
                 const isReturned = asg.submissionStatus === "returned";
                 const isPending = asg.submissionStatus === "pending";
@@ -408,7 +420,7 @@ export function StudentOverviewPanel({
                   </article>
                 );
               })}
-            </div>
+            </ContentFadeIn>
           )}
         </section>
 
@@ -421,9 +433,7 @@ export function StudentOverviewPanel({
               <h2 className="text-sm font-bold text-slate-900">{t.student.recentNoticesTitle}</h2>
             </div>
             {announcements.length === 0 ? (
-              <p className="rounded-xl bg-[var(--student-soft-card)] p-3 text-xs text-slate-500">
-                {t.common.noData}
-              </p>
+              <EmptyState illustration="notifications" title={t.common.noData} compact />
             ) : (
               <div className="space-y-2.5">
                 {announcements.slice(0, 3).map((ann) => (
@@ -616,9 +626,7 @@ export function StudentOverviewPanel({
         </div>
 
         {timetable.length === 0 ? (
-          <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
-            {t.student.weeklyTimetableEmpty}
-          </p>
+          <EmptyState illustration="schedule" title={t.student.weeklyTimetableEmpty} compact />
         ) : (
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {activeWeekDays.map((day) => {
@@ -687,9 +695,7 @@ export function StudentOverviewPanel({
         </div>
 
         {materials.length === 0 && r2Materials.length === 0 ? (
-          <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
-            {t.student.classMaterialsEmpty}
-          </p>
+          <EmptyState illustration="assignments" title={t.student.classMaterialsEmpty} compact />
         ) : (
           <div className="space-y-4">
             {materials.map((lp) => (
