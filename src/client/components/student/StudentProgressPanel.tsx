@@ -98,6 +98,37 @@ export function StudentProgressPanel({
     );
   }
 
+  const overview = progress.overview ?? {
+    totalAssignments: 0,
+    completedAssignments: 0,
+    gradedAssignments: 0,
+    pendingAssignments: 0,
+    overdueAssignments: 0,
+    completionRate: 0,
+    averageScorePercent: null,
+    overallMasteryPercent: 0,
+  };
+  const mistakesSummary = progress.mistakesSummary ?? {
+    total: 0,
+    unmastered: 0,
+    reviewing: 0,
+    mastered: 0,
+    masteryRate: 0,
+    practiceSessionsCompleted: 0,
+  };
+  const attendance = progress.attendance ?? {
+    total: 0,
+    present: 0,
+    late: 0,
+    absent: 0,
+    excused: 0,
+    attendanceRate: 100,
+    recent: [],
+  };
+  const attendanceRecent = attendance.recent ?? [];
+  const subjectMastery = progress.subjectMastery ?? [];
+  const scoreTrend = progress.scoreTrend ?? [];
+
   const attendanceStatusBadge = (status: "present" | "late" | "absent" | "excused") => {
     if (status === "present") return { label: t.common.statusPresent, cls: "bg-emerald-100 text-emerald-700" };
     if (status === "late") return { label: t.common.statusLate, cls: "bg-amber-100 text-amber-800" };
@@ -194,30 +225,30 @@ export function StudentProgressPanel({
             <KpiCard
               icon={<CheckCircle2 className="h-5 w-5 text-emerald-600" />}
               label={t.student.progressCompletionRate}
-              value={`${progress.overview.completionRate}%`}
-              sub={`${progress.overview.completedAssignments}/${progress.overview.totalAssignments}`}
+              value={`${overview.completionRate ?? 0}%`}
+              sub={`${overview.completedAssignments ?? 0}/${overview.totalAssignments ?? 0}`}
             />
             <KpiCard
               icon={<Award className="h-5 w-5 text-teal-600" />}
               label={t.student.progressAvgScore}
               value={
-                progress.overview.averageScorePercent !== null
-                  ? `${progress.overview.averageScorePercent}%`
+                overview.averageScorePercent !== null && overview.averageScorePercent !== undefined
+                  ? `${overview.averageScorePercent}%`
                   : "—"
               }
-              sub={`${progress.overview.gradedAssignments} ${t.student.filterGraded}`}
+              sub={`${overview.gradedAssignments ?? 0} ${t.student.filterGraded}`}
             />
             <KpiCard
               icon={<BookMarked className="h-5 w-5 text-amber-600" />}
               label={t.student.progressMasteryRate}
-              value={`${progress.mistakesSummary.masteryRate}%`}
-              sub={`${progress.mistakesSummary.mastered}/${progress.mistakesSummary.total}`}
+              value={`${mistakesSummary.masteryRate ?? 0}%`}
+              sub={`${mistakesSummary.mastered ?? 0}/${mistakesSummary.total ?? 0}`}
             />
             <KpiCard
               icon={<CalendarCheck2 className="h-5 w-5 text-emerald-600" />}
               label={t.student.progressAttendanceRate}
-              value={`${progress.attendance.attendanceRate}%`}
-              sub={`${progress.attendance.present}/${progress.attendance.total}`}
+              value={`${attendance.attendanceRate ?? 100}%`}
+              sub={`${attendance.present ?? 0}/${attendance.total ?? 0}`}
             />
           </div>
 
@@ -255,16 +286,16 @@ export function StudentProgressPanel({
                 </div>
               </div>
 
-              {progress.subjectMastery.length === 0 ? (
+              {subjectMastery.length === 0 ? (
                 <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">{t.common.noData}</p>
               ) : (
                 <div className="space-y-4">
                   <SubjectMasteryRadarChart
-                    items={progress.subjectMastery}
+                    items={subjectMastery}
                     getLabel={(item) => pick(item.subject, item.subjectEn)}
                   />
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {progress.subjectMastery.map((item) => (
+                    {subjectMastery.map((item) => (
                       <div
                         key={item.courseId || item.subject}
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
@@ -299,20 +330,20 @@ export function StudentProgressPanel({
                 </div>
               </div>
 
-              {progress.scoreTrend.length === 0 ? (
+              {scoreTrend.length === 0 ? (
                 <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
                   {t.student.progressScoreTrendEmpty}
                 </p>
               ) : (
                 <div className="space-y-4">
                   <ScoreTrendLineChart
-                    points={progress.scoreTrend}
+                    points={scoreTrend}
                     getTitle={(pt) => pick(pt.titleZh, pt.titleEn)}
                     formatDate={(iso) => formatLocalDate(iso, locale)}
                     classMedian={progress.classAnonymousDistribution?.median}
                   />
                   <div className="space-y-2">
-                    {progress.scoreTrend.map((point) => (
+                    {scoreTrend.map((point) => (
                       <div
                         key={point.assignmentId}
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
@@ -349,26 +380,26 @@ export function StudentProgressPanel({
                 <div className="rounded-xl bg-rose-50 p-3">
                   <p className="text-xs font-medium text-rose-700">{t.student.masteryUnmastered}</p>
                   <p className="mt-1 text-2xl font-bold text-rose-800 tabular-nums">
-                    {progress.mistakesSummary.unmastered}
+                    {mistakesSummary.unmastered}
                   </p>
                 </div>
                 <div className="rounded-xl bg-amber-50 p-3">
                   <p className="text-xs font-medium text-amber-700">{t.student.masteryReviewing}</p>
                   <p className="mt-1 text-2xl font-bold text-amber-800 tabular-nums">
-                    {progress.mistakesSummary.reviewing}
+                    {mistakesSummary.reviewing}
                   </p>
                 </div>
                 <div className="rounded-xl bg-emerald-50 p-3">
                   <p className="text-xs font-medium text-emerald-700">{t.student.masteryMastered}</p>
                   <p className="mt-1 text-2xl font-bold text-emerald-800 tabular-nums">
-                    {progress.mistakesSummary.mastered}
+                    {mistakesSummary.mastered}
                   </p>
                 </div>
               </div>
               <p className="mt-3 text-xs text-slate-500">
                 {t.student.progressPracticeCompleted}:{" "}
                 <span className="font-semibold text-slate-800 tabular-nums">
-                  {progress.mistakesSummary.practiceSessionsCompleted}
+                  {mistakesSummary.practiceSessionsCompleted}
                 </span>
               </p>
             </section>
@@ -381,13 +412,13 @@ export function StudentProgressPanel({
                 </h2>
               </div>
 
-              {progress.attendance.recent.length === 0 ? (
+              {attendanceRecent.length === 0 ? (
                 <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
                   {t.student.progressAttendanceEmpty}
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {progress.attendance.recent.map((rec) => {
+                  {attendanceRecent.map((rec) => {
                     const badge = attendanceStatusBadge(rec.status);
                     return (
                       <div

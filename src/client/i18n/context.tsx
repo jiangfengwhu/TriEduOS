@@ -22,11 +22,19 @@ async function loadLocaleDictionary(locale: Locale): Promise<TranslationDictiona
   return zhCN;
 }
 
+export function pickLocalizedText(
+  locale: Locale,
+  zh?: string | null,
+  enText?: string | null,
+): string {
+  return locale === "zh-CN" ? zh || enText || "" : enText || zh || "";
+}
+
 interface I18nContextValue {
   locale: Locale;
   setLocale: (locale: Locale) => void;
   t: TranslationDictionary;
-  pick: (zh: string, enText?: string | null) => string;
+  pick: (zh?: string | null, enText?: string | null) => string;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
@@ -77,8 +85,8 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       locale,
       setLocale: setLocaleState,
       t: dictionary,
-      pick: (zh: string, enText?: string | null) =>
-        locale === "zh-CN" ? zh || enText || "" : enText || zh,
+      pick: (zh?: string | null, enText?: string | null) =>
+        pickLocalizedText(locale, zh, enText),
     }),
     [locale, dictionary],
   );

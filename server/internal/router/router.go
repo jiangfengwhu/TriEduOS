@@ -12,6 +12,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/handler"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -28,6 +29,7 @@ type Dependencies struct {
 	AgentRuntime          *agent.RuntimeService          // Optional override for Agent runtime testing.
 	AgentToolRegistry     *agent.ToolRegistry            // Optional override for Agent tool registry.
 	OnAgentRuntimeReady   func(*agent.RuntimeService)    // Optional hook to capture RuntimeService for graceful shutdown.
+	Mailer                mail.Mailer                    // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)      // Optional hook for email delivery or integration testing.
 }
 
@@ -99,7 +101,18 @@ func New(deps Dependencies) *gin.Engine {
 	aiSvc := service.NewAIService(aiRegistry, aiRepo, classRepo, mistakeRepo, textbookSvc)
 
 	isProd := deps.Config.IsProduction()
-	authHandler := handler.NewAuthHandler(authSvc, deps.Authenticator, isProd, deps.OnPasswordResetIssued)
+	mailer := deps.Mailer
+	if mailer == nil {
+		mailer = mail.NewMailer(deps.Config.Mail)
+	}
+	authHandler := handler.NewAuthHandler(
+		authSvc,
+		deps.Authenticator,
+		isProd,
+		mailer,
+		deps.Config.ResetPasswordBaseURL(),
+		deps.OnPasswordResetIssued,
+	)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)

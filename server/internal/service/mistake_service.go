@@ -105,8 +105,13 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 	}
 	now := time.Now().UTC()
 	queue := make([]map[string]any, 0)
+	totalDue := 0
 	for _, m := range rows {
 		if m.MasteryStatus == "mastered" && m.DueAt != nil && m.DueAt.After(now) {
+			continue
+		}
+		totalDue++
+		if len(queue) >= limit {
 			continue
 		}
 		item := formatMistakeItem(m, now)
@@ -122,9 +127,6 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 			LastReviewAt:  m.FSRSLastReviewAt,
 		}, now)
 		queue = append(queue, item)
-		if len(queue) >= limit {
-			break
-		}
 	}
 
 	totalCount, _ := s.repo.CountStudentMistakes(ctx, student.ID)
@@ -133,8 +135,8 @@ func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthU
 	return map[string]any{
 		"items":         queue,
 		"dueMistakes":   queue,
-		"dueCount":      len(queue),
-		"totalDue":      len(queue),
+		"dueCount":      totalDue,
+		"totalDue":      totalDue,
 		"totalCount":    totalCount,
 		"reviewedToday": stats.ReviewedToday,
 		"stats":         stats,
@@ -578,6 +580,7 @@ type ImportMistakeFromSubmissionInput struct {
 	SplitByQuestion bool   `json:"splitByQuestion"`
 	KnowledgePoint  string `json:"knowledgePoint"`
 	ErrorReason     string `json:"errorReason"`
+	Difficulty      string `json:"difficulty"`
 }
 
 // MistakeImportCandidate represents one question or submission entry to be imported into the mistake notebook.
@@ -600,7 +603,7 @@ func SelectMistakeImportCandidates(
 	content string,
 ) (cands []MistakeImportCandidate, skippedCorrect int) {
 	qid := strings.TrimSpace(questionID)
-	if qid != "" && len(questions) > 0 {
+	if qid != "" {
 		for _, q := range questions {
 			if q.ID == qid {
 				return []MistakeImportCandidate{{
@@ -610,6 +613,7 @@ func SelectMistakeImportCandidates(
 				}}, 0
 			}
 		}
+		return nil, 0
 	}
 
 	if len(questions) > 0 {
@@ -703,6 +707,11 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 
 	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content)
 
+	diff := strings.TrimSpace(in.Difficulty)
+	if diff != "easy" && diff != "medium" && diff != "hard" {
+		diff = "medium"
+	}
+
 	now := time.Now().UTC()
 	imported := make([]map[string]any, 0)
 	skipped := 0
@@ -725,9 +734,9 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
 			   difficulty, mastery_status, notes, source_type, practice_count,
 			   textbook_id, chapter_id, due_at, created_at, updated_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'medium', 'unmastered', '', 'submission', 0, $14, $15, $16, $16, $16)`,
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'unmastered', '', 'submission', 0, $15, $16, $17, $17, $17)`,
 			id, student.SchoolID, student.ID, classID, courseID, asgID, subID,
-			subject, kpDefault, c.QuestionText, c.StudentAnswer, c.CorrectAnswer, errReason, tbID, chID, now,
+			subject, kpDefault, c.QuestionText, c.StudentAnswer, c.CorrectAnswer, errReason, diff, tbID, chID, now,
 		); err == nil {
 			if row, err := s.repo.GetMistakeByID(ctx, id); err == nil {
 				imported = append(imported, formatMistakeItem(*row, now))

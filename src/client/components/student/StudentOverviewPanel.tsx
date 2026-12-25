@@ -17,7 +17,7 @@ import {
   Sparkles,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type SubmitEvent } from "react";
+import { useMemo, useState, type SubmitEvent } from "react";
 import type {
   DayOfWeek,
   StudentHubResponse,
@@ -28,10 +28,14 @@ import {
   buildStorageDownloadUrl,
   createParentLinkCode,
   joinClassByCode,
-  listDueStudentMistakes,
 } from "../../lib/api";
 import { formatGradeLevel, formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  analyzeTodaySchedule,
+  sortStudentOverviewTasks,
+  WEEK_DAYS,
+} from "../../lib/student-daily-flow";
 import { CardListSkeleton } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
@@ -41,12 +45,10 @@ interface StudentOverviewPanelProps {
   loadingHub: boolean;
   onRefresh: () => Promise<void>;
   onOpenTab: (tab: string) => void;
+  onOpenDueMistakes?: () => void;
   onOpenAssignment: (assignmentId: string) => void;
   onStartTutor: (opts: TutorLaunchContext) => void;
 }
-
-const WEEK_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-const JS_DAY_TO_DOW: DayOfWeek[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export function StudentOverviewPanel({
   dashboard,
@@ -54,6 +56,7 @@ export function StudentOverviewPanel({
   loadingHub,
   onRefresh,
   onOpenTab,
+  onOpenDueMistakes,
   onOpenAssignment,
   onStartTutor,
 }: StudentOverviewPanelProps) {
@@ -68,17 +71,8 @@ export function StudentOverviewPanel({
   const [linkError, setLinkError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [adminExpanded, setAdminExpanded] = useState(false);
-  const [dueMistakeCount, setDueMistakeCount] = useState<number>(0);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    listDueStudentMistakes(controller.signal)
-      .then((res) => setDueMistakeCount(res.dueCount))
-      .catch(() => {
-        // ignore if unavailable
-      });
-    return () => controller.abort();
-  }, [hub]);
+  const dueMistakeCount = hub?.mistakesSummary?.dueCount ?? 0;
 
   const dayLabel: Record<DayOfWeek, string> = {
     Mon: t.teacher.ttDaysMon,
@@ -140,21 +134,12 @@ export function StudentOverviewPanel({
   const announcements = hub?.announcements ?? dashboard.announcements;
   const enrolledClasses = hub?.enrolledClasses ?? dashboard.classes;
 
-  // Prioritize pending & overdue assignments at the top
-  const todayTasks = useMemo(() => {
-    const rank = (status: string) =>
-      status === "pending" ? 0 : status === "late" ? 1 : status === "submitted" ? 2 : 3;
-    return [...assignments]
-      .sort((a, b) => rank(a.submissionStatus) - rank(b.submissionStatus))
-      .slice(0, 5);
-  }, [assignments]);
+  // Prioritize returned (needs revision) & pending assignments at the top
+  const todayTasks = useMemo(() => sortStudentOverviewTasks(assignments, 5), [assignments]);
 
-  const todayDow = JS_DAY_TO_DOW[new Date().getDay()] ?? "Mon";
-  const compactTodaySlots = useMemo(() => {
-    const todaySlots = timetable.filter((s) => s.dayOfWeek === todayDow);
-    if (todaySlots.length > 0) return todaySlots.slice(0, 4);
-    return timetable.slice(0, 3);
-  }, [timetable, todayDow]);
+  const scheduleAnalysis = useMemo(() => analyzeTodaySchedule(timetable), [timetable]);
+  const { todayDow, todaySlots, nextUpcomingSlot } = scheduleAnalysis;
+  const compactTodaySlots = todaySlots.slice(0, 4);
 
   const activeWeekDays = WEEK_DAYS.filter(
     (day) => (day !== "Sat" && day !== "Sun") || timetable.some((s) => s.dayOfWeek === day),
@@ -230,7 +215,7 @@ export function StudentOverviewPanel({
           </div>
           <button
             type="button"
-            onClick={() => onOpenTab("mistakes")}
+            onClick={() => (onOpenDueMistakes ? onOpenDueMistakes() : onOpenTab("mistakes"))}
             className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
           >
             {locale === "en" ? "Start Review" : "立即去复习"}
@@ -266,9 +251,15 @@ export function StudentOverviewPanel({
           ) : (
             <div className="space-y-3.5">
               {todayTasks.map((asg) => {
+                const isReturned = asg.submissionStatus === "returned";
                 const isPending = asg.submissionStatus === "pending";
-                const statusBadge =
-                  asg.submissionStatus === "graded"
+                const needsAction = isReturned || isPending;
+                const statusBadge = isReturned
+                  ? {
+                      label: locale === "en" ? "Needs Revision" : "待订正",
+                      cls: "bg-rose-100 text-rose-800 border border-rose-300",
+                    }
+                  : asg.submissionStatus === "graded"
                     ? {
                         label: t.common.submissionGraded,
                         cls: "bg-emerald-50 text-emerald-700 border border-emerald-200/70",
@@ -301,9 +292,11 @@ export function StudentOverviewPanel({
                       }
                     }}
                     className={`cursor-pointer rounded-xl border p-4 transition ${
-                      isPending
-                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] hover:border-[var(--role-border)]"
-                        : "border-[var(--student-soft-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
+                      isReturned
+                        ? "border-rose-300 bg-rose-50/70 hover:border-rose-400"
+                        : isPending
+                          ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] hover:border-[var(--role-border)]"
+                          : "border-[var(--student-soft-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
@@ -326,6 +319,14 @@ export function StudentOverviewPanel({
                         <h3 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
                           {pick(asg.titleZh, asg.titleEn)}
                         </h3>
+                        {isReturned && asg.returnReason && (
+                          <p className="mt-1 line-clamp-2 rounded-lg border border-rose-200/80 bg-white/80 px-2.5 py-1.5 text-xs text-rose-800">
+                            <span className="font-semibold">
+                              {locale === "en" ? "Teacher note: " : "打回原因："}
+                            </span>
+                            {asg.returnReason}
+                          </p>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${statusBadge.cls}`}
@@ -334,7 +335,7 @@ export function StudentOverviewPanel({
                       </span>
                     </div>
 
-                    {isPending ? (
+                    {needsAction ? (
                       <>
                         <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500 tabular-nums">
                           <Clock className="h-3.5 w-3.5" />
@@ -347,9 +348,17 @@ export function StudentOverviewPanel({
                               e.stopPropagation();
                               onOpenAssignment(asg.id);
                             }}
-                            className="btn-3d-emerald rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                            className={
+                              isReturned
+                                ? "rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white shadow-2xs transition hover:bg-rose-700"
+                                : "btn-3d-emerald rounded-lg px-4 py-2 text-xs font-semibold text-white"
+                            }
                           >
-                            {t.student.startNowBtn}
+                            {isReturned
+                              ? locale === "en"
+                                ? "Revise Now"
+                                : "去订正"
+                              : t.student.startNowBtn}
                           </button>
                           <button
                             type="button"
@@ -475,24 +484,81 @@ export function StudentOverviewPanel({
             </div>
 
             {compactTodaySlots.length === 0 ? (
-              <p className="rounded-lg bg-[var(--student-soft-card)] px-3 py-2.5 text-xs text-slate-500">
-                {t.student.todayScheduleEmpty}
-              </p>
+              <div className="space-y-2 rounded-lg bg-[var(--student-soft-card)] px-3 py-2.5 text-xs text-slate-500">
+                <p className="font-medium text-slate-700">
+                  {locale === "en" ? "No classes scheduled today" : "今日无排课"}
+                </p>
+                <p>{t.student.todayScheduleEmpty}</p>
+                {nextUpcomingSlot && (
+                  <p className="rounded-md border border-emerald-100 bg-white px-2.5 py-1.5 text-[11px] text-emerald-800">
+                    <span className="font-semibold">
+                      {locale === "en" ? "Next class: " : "下一次有课："}
+                    </span>
+                    {dayLabel[nextUpcomingSlot.dayOfWeek]} {nextUpcomingSlot.slot.startTime}{" "}
+                    {nextUpcomingSlot.slot.subject}
+                  </p>
+                )}
+              </div>
             ) : (
               <ul className="space-y-2">
-                {compactTodaySlots.map((slot) => (
-                  <li
-                    key={slot.id}
-                    className="flex items-center justify-between gap-2 rounded-lg bg-[var(--student-soft-card)] px-3 py-2 text-xs"
-                  >
-                    <span className="truncate font-semibold text-slate-800 tabular-nums">
-                      {slot.startTime} {slot.subject}
-                    </span>
-                    <span className="shrink-0 text-[11px] text-slate-500">
-                      {slot.room || dayLabel[slot.dayOfWeek]}
-                    </span>
-                  </li>
-                ))}
+                {compactTodaySlots.map(({ slot, status, startsInMinutes }) => {
+                  const countdownText =
+                    startsInMinutes !== null
+                      ? startsInMinutes >= 60
+                        ? locale === "en"
+                          ? `In ${Math.floor(startsInMinutes / 60)}h ${startsInMinutes % 60}m`
+                          : `${Math.floor(startsInMinutes / 60)}小时${startsInMinutes % 60}分后`
+                        : locale === "en"
+                          ? `In ${startsInMinutes}m`
+                          : `${startsInMinutes}分钟后`
+                      : null;
+                  return (
+                    <li
+                      key={slot.id}
+                      className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                        status === "in_progress"
+                          ? "border-emerald-300 bg-emerald-50/90 text-emerald-950"
+                          : status === "ended"
+                            ? "border-transparent bg-slate-50 text-slate-400"
+                            : "border-transparent bg-[var(--student-soft-card)] text-slate-800"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <span
+                          className={`block truncate font-semibold tabular-nums ${
+                            status === "ended" ? "line-through text-slate-400" : ""
+                          }`}
+                        >
+                          {slot.startTime}–{slot.endTime} {slot.subject}
+                        </span>
+                        {slot.room && (
+                          <span className="text-[11px] text-slate-500">{slot.room}</span>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                          status === "in_progress"
+                            ? "bg-emerald-600 text-white"
+                            : status === "ended"
+                              ? "bg-slate-200/80 text-slate-500"
+                              : countdownText
+                                ? "bg-amber-100 text-amber-800"
+                                : "text-slate-500"
+                        }`}
+                      >
+                        {status === "in_progress"
+                          ? locale === "en"
+                            ? "In Progress"
+                            : "上课中"
+                          : status === "ended"
+                            ? locale === "en"
+                              ? "Ended"
+                              : "已结束"
+                            : countdownText ?? (slot.room || dayLabel[slot.dayOfWeek])}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             )}
 
@@ -557,14 +623,30 @@ export function StudentOverviewPanel({
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             {activeWeekDays.map((day) => {
               const slots = timetable.filter((s) => s.dayOfWeek === day);
+              const isTodayColumn = day === todayDow;
               return (
                 <div
                   key={day}
-                  className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-3"
+                  className={`rounded-xl border p-3 ${
+                    isTodayColumn
+                      ? "border-emerald-400 bg-emerald-50/60 ring-1 ring-emerald-200"
+                      : "border-[var(--student-soft-border)] bg-[var(--student-soft-card)]"
+                  }`}
                 >
-                  <p className="mb-2.5 border-b border-[var(--student-soft-border)] pb-1.5 text-xs font-bold text-slate-700">
-                    {dayLabel[day]}
-                  </p>
+                  <div className="mb-2.5 flex items-center justify-between border-b border-[var(--student-soft-border)] pb-1.5">
+                    <p
+                      className={`text-xs font-bold ${
+                        isTodayColumn ? "text-emerald-800" : "text-slate-700"
+                      }`}
+                    >
+                      {dayLabel[day]}
+                    </p>
+                    {isTodayColumn && (
+                      <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-semibold text-white">
+                        {locale === "en" ? "Today" : "今天"}
+                      </span>
+                    )}
+                  </div>
                   {slots.length === 0 ? (
                     <p className="text-xs text-slate-400">—</p>
                   ) : (

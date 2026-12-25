@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,11 +77,23 @@ type UploadInput struct {
 	Body        []byte
 }
 
+// UploadStreamInput specifies parameters for streaming category-based uploads.
+type UploadStreamInput struct {
+	SchoolID    string
+	Category    Category
+	ScopeID     string
+	Filename    string
+	ContentType string
+	Body        io.Reader
+}
+
 // Store abstracts object storage operations (replacing Cloudflare R2 on bare-metal).
 type Store interface {
 	Put(ctx context.Context, key string, data []byte, contentType string, filename string) (*ObjectSummary, error)
 	Upload(ctx context.Context, input UploadInput) (*ObjectSummary, error)
+	UploadStream(ctx context.Context, input UploadStreamInput) (*ObjectSummary, error)
 	Get(ctx context.Context, key string) (*ObjectData, error)
+	Open(ctx context.Context, key string) (io.ReadSeekCloser, *ObjectSummary, error)
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context, prefix string) ([]ObjectSummary, error)
 	CheckWritable(ctx context.Context) error
@@ -87,7 +101,10 @@ type Store interface {
 
 // LocalStorage implements Store backed by a local filesystem directory.
 type LocalStorage struct {
-	baseDir string
+	baseDir     string
+	indexMu     sync.RWMutex
+	indexLoaded bool
+	index       map[string]ObjectSummary
 }
 
 // NewLocalStorage initializes a LocalStorage rooted at baseDir, creating the directory if needed.
@@ -145,6 +162,15 @@ func SanitizeFilename(filename string) string {
 	return cleaned
 }
 
+// BuildSchoolPrefix returns the sanitized school-scoped storage prefix (e.g. "schools/sch_triedu_01/").
+func BuildSchoolPrefix(schoolID string) string {
+	safeSchool := nonSafeScopeChars.ReplaceAllString(schoolID, "")
+	if safeSchool == "" {
+		safeSchool = "sch_triedu_01"
+	}
+	return fmt.Sprintf("schools/%s/", safeSchool)
+}
+
 // BuildStorageKey generates the hierarchical object key compatible with R2StorageService.
 func BuildStorageKey(schoolID string, category Category, scopeID, filename string, timestampMs int64) string {
 	safeSchool := nonSafeScopeChars.ReplaceAllString(schoolID, "")
@@ -196,6 +222,121 @@ func (s *LocalStorage) Upload(ctx context.Context, input UploadInput) (*ObjectSu
 
 	key := BuildStorageKey(input.SchoolID, input.Category, input.ScopeID, input.Filename, time.Now().UTC().UnixMilli())
 	return s.Put(ctx, key, input.Body, input.ContentType, SanitizeFilename(input.Filename))
+}
+
+// UploadStream streams input.Body directly to a temporary file while enforcing size limits
+// and sniffing only the first 512 bytes for Content-Type detection, then commits atomically.
+func (s *LocalStorage) UploadStream(_ context.Context, input UploadStreamInput) (*ObjectSummary, error) {
+	if input.Body == nil {
+		return nil, ErrEmptyFile
+	}
+	maxBytes := MaxUploadBytesForCategory(input.Category)
+	key := BuildStorageKey(input.SchoolID, input.Category, input.ScopeID, input.Filename, time.Now().UTC().UnixMilli())
+
+	cleanKey, targetPath, err := s.resolveSafePath(key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(cleanKey, metaFileSuffix) {
+		return nil, ErrInvalidKey
+	}
+
+	parentDir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(parentDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create object parent directory: %w", err)
+	}
+	if err := s.verifyPathInsideBase(parentDir); err != nil {
+		return nil, err
+	}
+
+	tmpFile, err := os.CreateTemp(parentDir, ".upload-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp upload file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	limited := io.LimitReader(input.Body, maxBytes+1)
+	buf := make([]byte, 32*1024)
+	var (
+		sniffBuf     [512]byte
+		sniffLen     int
+		totalWritten int64
+	)
+
+	for {
+		n, readErr := limited.Read(buf)
+		if n > 0 {
+			if sniffLen < len(sniffBuf) {
+				copied := copy(sniffBuf[sniffLen:], buf[:n])
+				sniffLen += copied
+			}
+			totalWritten += int64(n)
+			if totalWritten > maxBytes {
+				_ = tmpFile.Close()
+				return nil, fmt.Errorf("%w: max %d bytes", ErrFileTooLarge, maxBytes)
+			}
+			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
+				_ = tmpFile.Close()
+				return nil, fmt.Errorf("write object data: %w", writeErr)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = tmpFile.Close()
+			return nil, fmt.Errorf("read upload stream: %w", readErr)
+		}
+	}
+
+	if totalWritten == 0 {
+		_ = tmpFile.Close()
+		return nil, ErrEmptyFile
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close temp upload file: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return nil, fmt.Errorf("commit object file: %w", err)
+	}
+	cleanupTmp = false
+
+	resolvedContentType := strings.TrimSpace(input.ContentType)
+	if resolvedContentType == "" {
+		if sniffLen > 0 {
+			resolvedContentType = http.DetectContentType(sniffBuf[:sniffLen])
+		} else {
+			resolvedContentType = "application/octet-stream"
+		}
+	}
+
+	resolvedFilename := strings.TrimSpace(SanitizeFilename(input.Filename))
+	if resolvedFilename == "" {
+		resolvedFilename = filepath.Base(cleanKey)
+	}
+
+	summary := &ObjectSummary{
+		Key:         cleanKey,
+		Category:    ParseCategoryFromKey(cleanKey),
+		Filename:    resolvedFilename,
+		Size:        totalWritten,
+		ContentType: resolvedContentType,
+		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	}
+
+	metaBytes, err := json.Marshal(summary)
+	if err == nil {
+		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
+	}
+	s.setIndexEntry(cleanKey, *summary)
+
+	return summary, nil
 }
 
 // Put writes raw bytes at the validated relative object key and persists a metadata sidecar.
@@ -268,8 +409,68 @@ func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentTy
 	if err == nil {
 		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
 	}
+	s.setIndexEntry(cleanKey, *summary)
 
 	return summary, nil
+}
+
+// Open opens a stored object as an io.ReadSeekCloser along with its ObjectSummary without
+// buffering the entire file in heap memory. If the file has disappeared externally, Open
+// evicts the stale entry from the in-memory index and returns ErrNotFound.
+func (s *LocalStorage) Open(_ context.Context, key string) (io.ReadSeekCloser, *ObjectSummary, error) {
+	cleanKey, targetPath, err := s.resolveSafePath(key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.HasSuffix(cleanKey, metaFileSuffix) {
+		return nil, nil, ErrInvalidKey
+	}
+
+	info, err := os.Lstat(targetPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.deleteIndexEntry(cleanKey)
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("stat storage object: %w", err)
+	}
+	if info.IsDir() {
+		return nil, nil, ErrNotFound
+	}
+	if err := s.verifyPathInsideBase(targetPath); err != nil {
+		return nil, nil, err
+	}
+
+	f, err := os.Open(targetPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.deleteIndexEntry(cleanKey)
+			return nil, nil, ErrNotFound
+		}
+		return nil, nil, fmt.Errorf("open storage object: %w", err)
+	}
+
+	var summary ObjectSummary
+	if cached, ok := s.getIndexEntry(cleanKey); ok {
+		summary = cached
+		summary.Size = info.Size()
+	} else {
+		var sniff []byte
+		if _, metaErr := os.Stat(targetPath + metaFileSuffix); metaErr != nil {
+			buf := make([]byte, 512)
+			n, _ := f.Read(buf)
+			if n > 0 {
+				sniff = buf[:n]
+			}
+			if _, seekErr := f.Seek(0, io.SeekStart); seekErr != nil {
+				_ = f.Close()
+				return nil, nil, fmt.Errorf("rewind storage object: %w", seekErr)
+			}
+		}
+		summary = s.readSummary(cleanKey, targetPath, info, sniff)
+	}
+
+	return f, &summary, nil
 }
 
 // Get reads the stored object and its metadata for key.
@@ -285,6 +486,7 @@ func (s *LocalStorage) Get(_ context.Context, key string) (*ObjectData, error) {
 	info, err := os.Lstat(targetPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			s.deleteIndexEntry(cleanKey)
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("stat storage object: %w", err)
@@ -334,22 +536,138 @@ func (s *LocalStorage) Delete(_ context.Context, key string) error {
 		return fmt.Errorf("delete storage object: %w", err)
 	}
 	_ = os.Remove(targetPath + metaFileSuffix)
+	s.deleteIndexEntry(cleanKey)
 	return nil
 }
 
 // List returns stored objects whose key starts with prefix.
+// It serves queries from an in-memory summary index (cold-loaded once on first List)
+// and supports prefix-pruned directory walking.
 func (s *LocalStorage) List(_ context.Context, prefix string) ([]ObjectSummary, error) {
 	cleanPrefix := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(prefix)), "/")
 	if strings.Contains(cleanPrefix, "..") || strings.ContainsRune(cleanPrefix, 0) {
 		return nil, ErrPathTraversal
 	}
 
+	if err := s.ensureIndexLoaded(); err != nil {
+		return nil, err
+	}
+
+	s.indexMu.RLock()
+	results := make([]ObjectSummary, 0, len(s.index))
+	for k, summary := range s.index {
+		if cleanPrefix == "" || strings.HasPrefix(k, cleanPrefix) {
+			results = append(results, summary)
+		}
+	}
+	s.indexMu.RUnlock()
+
+	sort.Slice(results, func(i, j int) bool {
+		return results[i].Key < results[j].Key
+	})
+	return results, nil
+}
+
+func (s *LocalStorage) ensureIndexLoaded() error {
+	s.indexMu.RLock()
+	loaded := s.indexLoaded
+	s.indexMu.RUnlock()
+	if loaded {
+		return nil
+	}
+
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	if s.indexLoaded {
+		return nil
+	}
+
+	items, err := s.listFromDisk("")
+	if err != nil {
+		return err
+	}
+	idx := make(map[string]ObjectSummary, len(items))
+	for _, item := range items {
+		idx[item.Key] = item
+	}
+	s.index = idx
+	s.indexLoaded = true
+	return nil
+}
+
+func (s *LocalStorage) setIndexEntry(cleanKey string, summary ObjectSummary) {
+	s.indexMu.Lock()
+	if s.indexLoaded {
+		s.index[cleanKey] = summary
+	}
+	s.indexMu.Unlock()
+}
+
+func (s *LocalStorage) deleteIndexEntry(cleanKey string) {
+	s.indexMu.Lock()
+	if s.indexLoaded {
+		delete(s.index, cleanKey)
+	}
+	s.indexMu.Unlock()
+}
+
+func (s *LocalStorage) getIndexEntry(cleanKey string) (ObjectSummary, bool) {
+	s.indexMu.RLock()
+	defer s.indexMu.RUnlock()
+	if !s.indexLoaded {
+		return ObjectSummary{}, false
+	}
+	summary, ok := s.index[cleanKey]
+	return summary, ok
+}
+
+// computeWalkStartDir computes the deepest directory under baseDir that contains all keys matching cleanPrefix.
+func (s *LocalStorage) computeWalkStartDir(cleanPrefix string) string {
+	if cleanPrefix == "" {
+		return s.baseDir
+	}
+	var dirPrefix string
+	if strings.HasSuffix(cleanPrefix, "/") {
+		dirPrefix = strings.TrimSuffix(cleanPrefix, "/")
+	} else if idx := strings.LastIndex(cleanPrefix, "/"); idx >= 0 {
+		dirPrefix = cleanPrefix[:idx]
+	}
+	if dirPrefix == "" {
+		return s.baseDir
+	}
+	return filepath.Join(s.baseDir, filepath.FromSlash(dirPrefix))
+}
+
+// listFromDisk walks only the pruned directory subtree matching cleanPrefix.
+func (s *LocalStorage) listFromDisk(cleanPrefix string) ([]ObjectSummary, error) {
+	startDir := s.computeWalkStartDir(cleanPrefix)
+	if _, err := os.Stat(startDir); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return make([]ObjectSummary, 0), nil
+		}
+		return nil, fmt.Errorf("list storage objects: %w", err)
+	}
+
 	results := make([]ObjectSummary, 0)
-	err := filepath.WalkDir(s.baseDir, func(path string, d fs.DirEntry, walkErr error) error {
+	err := filepath.WalkDir(startDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
 			return walkErr
 		}
 		if d.IsDir() {
+			if path == s.baseDir || cleanPrefix == "" {
+				return nil
+			}
+			rel, err := filepath.Rel(s.baseDir, path)
+			if err != nil {
+				return filepath.SkipDir
+			}
+			relDir := filepath.ToSlash(rel) + "/"
+			if !strings.HasPrefix(relDir, cleanPrefix) && !strings.HasPrefix(cleanPrefix, relDir) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		name := d.Name()

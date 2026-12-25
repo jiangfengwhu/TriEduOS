@@ -73,6 +73,10 @@ func TooManyRequests(code, message string) *AppError {
 	return New(http.StatusTooManyRequests, code, message)
 }
 
+func ServiceUnavailable(code, message string) *AppError {
+	return New(http.StatusServiceUnavailable, code, message)
+}
+
 func Internal(message string) *AppError {
 	return New(http.StatusInternalServerError, "INTERNAL_ERROR", message)
 }

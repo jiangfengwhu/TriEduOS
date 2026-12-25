@@ -330,4 +330,35 @@ func TestWorkspaceDashboard_AllRolesAndParentChildSwitching(t *testing.T) {
 		adminBody := decodeBody(t, recAdmin.Body.Bytes())
 		assertWorkspaceCoreContract(t, adminBody, "teacher")
 	})
+
+	// 5. School-scoped storage material prefix isolation & concurrent dashboard calls
+	t.Run("SchoolScopedMaterialsAndConcurrency", func(t *testing.T) {
+		if _, err := env.store.Put(ctx, "schools/sch_triedu_01/lesson-materials/cls_mid_8a/own-school.pdf", []byte("%PDF-1.7 own"), "application/pdf", "own-school.pdf"); err != nil {
+			t.Fatalf("put own-school material: %v", err)
+		}
+		if _, err := env.store.Put(ctx, "schools/sch_other_99/lesson-materials/cls_x/other-school.pdf", []byte("%PDF-1.7 other"), "application/pdf", "other-school.pdf"); err != nil {
+			t.Fatalf("put other-school material: %v", err)
+		}
+
+		rec := env.doJSON(http.MethodGet, "/api/workspace/teacher", nil, teacherTok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/workspace/teacher failed (%d): %s", rec.Code, rec.Body.String())
+		}
+		body := decodeBody(t, rec.Body.Bytes())
+		materials := assertNonNullArray(t, body, "materials")
+		foundOwn := false
+		for _, raw := range materials {
+			m := raw.(map[string]any)
+			key, _ := m["key"].(string)
+			if strings.HasPrefix(key, "schools/sch_other_99/") {
+				t.Fatalf("cross-school material leaked into workspace dashboard: %s", key)
+			}
+			if key == "schools/sch_triedu_01/lesson-materials/cls_mid_8a/own-school.pdf" {
+				foundOwn = true
+			}
+		}
+		if !foundOwn {
+			t.Fatalf("expected own-school material in workspace dashboard materials, got %+v", materials)
+		}
+	})
 }

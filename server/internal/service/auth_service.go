@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -26,18 +28,67 @@ var (
 	phoneRegex = regexp.MustCompile(`^[+\d][\d\s\-()]{5,24}$`)
 )
 
+type AuthStore interface {
+	EnsureDefaultSchool(ctx context.Context) (string, error)
+	EmailExists(ctx context.Context, lowerEmail string) (bool, error)
+	CreateUserWithCredentials(ctx context.Context, user auth.AuthUser, profileID string, cred auth.PasswordHashResult) error
+	FindUserWithCredentialsByEmail(ctx context.Context, lowerEmail string) (*repository.UserWithCredentials, error)
+	FindActiveUserByEmail(ctx context.Context, lowerEmail string) (*auth.AuthUser, error)
+	FindActiveUserByID(ctx context.Context, userID string) (*auth.AuthUser, error)
+	EnsureDemoUser(ctx context.Context, demoUser auth.AuthUser) (*auth.AuthUser, error)
+	CreateSession(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error
+	RevokeSessionByHash(ctx context.Context, tokenHash string, now time.Time) error
+	RevokeUserSessions(ctx context.Context, userID, exceptTokenHash string, now time.Time) error
+	ListActiveSessions(ctx context.Context, userID string, now time.Time) ([]repository.SessionRow, error)
+	UpdateUserProfile(ctx context.Context, userID, displayName, displayNameEn string, phone, avatarKey *string, now time.Time) error
+	CreatePasswordResetToken(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error
+	ReplacePasswordResetToken(ctx context.Context, id, userID, tokenHash string, now, expiresAt time.Time) error
+	FindPasswordResetToken(ctx context.Context, tokenHash string) (*repository.PasswordResetRow, error)
+	CompletePasswordReset(ctx context.Context, resetID, userID string, cred auth.PasswordHashResult, now time.Time) error
+	GetUserCredentials(ctx context.Context, userID string) (*auth.PasswordHashResult, error)
+	UpdatePasswordAndRevokeOthers(ctx context.Context, userID string, cred auth.PasswordHashResult, keepTokenHash string, now time.Time) error
+	CreateParentLinkCode(ctx context.Context, id, studentUserID, code, createdBy string, expiresAt time.Time) (*repository.ParentLinkCodeInfo, error)
+	ListActiveParentLinkCodes(ctx context.Context, studentUserID string, now time.Time) ([]repository.ParentLinkCodeInfo, error)
+	FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*repository.ParentLinkCodeRecord, error)
+	RedeemParentLinkCode(ctx context.Context, linkID, codeID, parentUserID, studentUserID, relationship string, now time.Time) error
+	IsParentLinkedToStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error)
+	UpdateParentChildRelationship(ctx context.Context, parentUserID, studentUserID, relationship string) error
+	UnlinkParentChild(ctx context.Context, parentUserID, studentUserID string) error
+	ListLinkedChildren(ctx context.Context, parentUserID string) ([]repository.LinkedChildSummary, error)
+}
+
+type ClassAuthzStore interface {
+	IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error)
+}
+
+// StudentPasswordResetAuditEntry records non-sensitive audit metadata whenever a teacher or admin
+// issues a delegated password reset token for a student.
+type StudentPasswordResetAuditEntry struct {
+	ActorID         string
+	ActorRole       string
+	SchoolID        string
+	TargetStudentID string
+	IssuedAt        time.Time
+	ExpiresAt       time.Time
+}
+
 // AuthService implements authentication, session lifecycle, profile management,
 // password reset/change, and parent-child link management.
 type AuthService struct {
-	authRepo  *repository.AuthRepository
-	classRepo *repository.ClassRepository
+	authRepo  AuthStore
+	classRepo ClassAuthzStore
 
 	mu              sync.Mutex
 	resetRateLimits map[string][]time.Time
 	now             func() time.Time
+	onResetAudit    func(entry StudentPasswordResetAuditEntry)
 }
 
 func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.ClassRepository) *AuthService {
+	return NewAuthServiceWithStores(authRepo, classRepo)
+}
+
+func NewAuthServiceWithStores(authRepo AuthStore, classRepo ClassAuthzStore) *AuthService {
 	return &AuthService{
 		authRepo:        authRepo,
 		classRepo:       classRepo,
@@ -80,10 +131,24 @@ type ActiveSessionsResponse struct {
 }
 
 type PasswordResetRequestResult struct {
-	Issued      bool
-	Token       string
-	Email       string
-	DisplayName string
+	Issued          bool
+	Token           string
+	Email           string
+	DisplayName     string
+	PreferredLocale string
+	ExpiresAt       time.Time
+}
+
+type IssuedStudentResetToken struct {
+	StudentID        string `json:"studentId"`
+	DisplayName      string `json:"displayName"`
+	DisplayNameEn    string `json:"displayNameEn"`
+	Email            string `json:"email"`
+	Token            string `json:"token"`
+	ResetURL         string `json:"resetUrl"`
+	IssuedAt         string `json:"issuedAt"`
+	ExpiresAt        string `json:"expiresAt"`
+	ExpiresInMinutes int    `json:"expiresInMinutes"`
 }
 
 func (s *AuthService) createSession(ctx context.Context, userID string) (string, error) {
@@ -397,10 +462,109 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail, client
 	}
 
 	return &PasswordResetRequestResult{
-		Issued:      true,
-		Token:       token,
-		Email:       target.Email,
-		DisplayName: target.DisplayName,
+		Issued:          true,
+		Token:           token,
+		Email:           target.Email,
+		DisplayName:     target.DisplayName,
+		PreferredLocale: target.PreferredLocale,
+		ExpiresAt:       expiresAt,
+	}, nil
+}
+
+// IssueStudentPasswordResetToken allows a homeroom teacher (for their own class students)
+// or a school admin (for students in the same school) to issue a single-use password reset token.
+// Previously unused reset tokens for the student are atomically invalidated.
+func (s *AuthService) IssueStudentPasswordResetToken(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	rawStudentID string,
+	appBaseURL string,
+) (*IssuedStudentResetToken, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can issue student password reset tokens")
+	}
+
+	studentID := strings.TrimSpace(rawStudentID)
+	if studentID == "" {
+		return nil, apierror.BadRequest("MISSING_STUDENT_ID", "studentId is required")
+	}
+	if auth.IsDemoUserID(studentID) {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_RESTRICTED", "Demo accounts cannot reset passwords")
+	}
+
+	target, err := s.authRepo.FindActiveUserByID(ctx, studentID)
+	if err != nil {
+		return nil, err
+	}
+	if target == nil {
+		return nil, apierror.NotFound("STUDENT_NOT_FOUND", "Student account not found")
+	}
+	if target.IsDemo || auth.IsDemoUserID(target.ID) {
+		return nil, apierror.Forbidden("DEMO_ACCOUNT_RESTRICTED", "Demo accounts cannot reset passwords")
+	}
+	if target.Role != "student" {
+		return nil, apierror.Forbidden("FORBIDDEN", "Delegated password reset is only allowed for student accounts")
+	}
+	if actor.SchoolID != "" && target.SchoolID != "" && target.SchoolID != actor.SchoolID {
+		return nil, apierror.Forbidden("FORBIDDEN", "You can only reset passwords for students in your school")
+	}
+	if actor.Role == "teacher" {
+		allowed, err := s.classRepo.IsTeacherOfStudent(ctx, actor, target.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			return nil, apierror.Forbidden("FORBIDDEN", "You can only issue password reset tokens for students in your classes")
+		}
+	}
+
+	if !s.checkAndRecordResetRateLimit("admin-reset:student:" + target.ID) {
+		return nil, apierror.TooManyRequests("RATE_LIMITED", "Too many password reset tokens issued for this student. Please try again later.")
+	}
+
+	token, err := auth.GenerateSessionToken()
+	if err != nil {
+		return nil, err
+	}
+	now := s.now()
+	expiresAt := now.Add(passwordResetTTL)
+	tokenHash := auth.HashSessionToken(token)
+
+	if err := s.authRepo.ReplacePasswordResetToken(ctx, auth.NewID("rst", 12), target.ID, tokenHash, now, expiresAt); err != nil {
+		return nil, err
+	}
+
+	auditEntry := StudentPasswordResetAuditEntry{
+		ActorID:         actor.ID,
+		ActorRole:       actor.Role,
+		SchoolID:        actor.SchoolID,
+		TargetStudentID: target.ID,
+		IssuedAt:        now,
+		ExpiresAt:       expiresAt,
+	}
+	log.Printf(
+		"[AUDIT] event=student_password_reset_token_issued actor_id=%s actor_role=%s school_id=%s target_student_id=%s issued_at=%s expires_at=%s",
+		auditEntry.ActorID,
+		auditEntry.ActorRole,
+		auditEntry.SchoolID,
+		auditEntry.TargetStudentID,
+		repository.FormatISO(auditEntry.IssuedAt),
+		repository.FormatISO(auditEntry.ExpiresAt),
+	)
+	if s.onResetAudit != nil {
+		s.onResetAudit(auditEntry)
+	}
+
+	return &IssuedStudentResetToken{
+		StudentID:        target.ID,
+		DisplayName:      target.DisplayName,
+		DisplayNameEn:    target.DisplayNameEn,
+		Email:            target.Email,
+		Token:            token,
+		ResetURL:         mail.BuildResetURL(appBaseURL, token),
+		IssuedAt:         repository.FormatISO(now),
+		ExpiresAt:        repository.FormatISO(expiresAt),
+		ExpiresInMinutes: int(passwordResetTTL / time.Minute),
 	}, nil
 }
 

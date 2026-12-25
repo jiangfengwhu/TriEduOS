@@ -42,6 +42,18 @@ type AttendanceUpsertRow struct {
 	NoteEn        string
 }
 
+type HomeSchoolMessageInsert struct {
+	ID              string
+	SchoolID        string
+	ClassID         string
+	SenderUserID    string
+	RecipientUserID string
+	StudentUserID   string
+	Subject         string
+	Body            string
+	CreatedAt       time.Time
+}
+
 type LeaveRequest struct {
 	ID             string  `json:"id"`
 	SchoolID       string  `json:"schoolId"`
@@ -149,30 +161,50 @@ func (r *AttendanceRepository) BulkUpsertAttendance(
 	if err := RequirePool(r.pool); err != nil {
 		return err
 	}
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
+	if len(entries) == 0 {
+		return nil
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Deduplicate by StudentUserID keeping the last entry so PostgreSQL
+	// ON CONFLICT DO UPDATE does not fail with "cannot affect row a second time".
+	deduped := make([]AttendanceUpsertRow, 0, len(entries))
+	idxByStudent := make(map[string]int, len(entries))
 	for _, e := range entries {
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-			 ON CONFLICT (class_id, student_user_id, record_date) DO UPDATE SET
-			   recorded_by = EXCLUDED.recorded_by,
-			   status = EXCLUDED.status,
-			   note_zh = EXCLUDED.note_zh,
-			   note_en = EXCLUDED.note_en`,
-			e.ID, classID, e.StudentUserID, recordedBy, recordDate, e.Status, e.NoteZh, e.NoteEn,
-		)
-		if err != nil {
-			return err
+		if idx, exists := idxByStudent[e.StudentUserID]; exists {
+			deduped[idx] = e
+		} else {
+			idxByStudent[e.StudentUserID] = len(deduped)
+			deduped = append(deduped, e)
 		}
 	}
 
-	return tx.Commit(ctx)
+	ids := make([]string, len(deduped))
+	studentIDs := make([]string, len(deduped))
+	statuses := make([]string, len(deduped))
+	notesZh := make([]string, len(deduped))
+	notesEn := make([]string, len(deduped))
+	for i, e := range deduped {
+		ids[i] = e.ID
+		studentIDs[i] = e.StudentUserID
+		statuses[i] = e.Status
+		notesZh[i] = e.NoteZh
+		notesEn[i] = e.NoteEn
+	}
+
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO attendance_records (id, class_id, student_user_id, recorded_by, record_date, status, note_zh, note_en)
+		 SELECT id, $1, student_user_id, $2, $3, status, note_zh, note_en
+		 FROM UNNEST($4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+		   AS t(id, student_user_id, status, note_zh, note_en)
+		 ON CONFLICT (class_id, student_user_id, record_date) DO UPDATE SET
+		   recorded_by = EXCLUDED.recorded_by,
+		   status = EXCLUDED.status,
+		   note_zh = EXCLUDED.note_zh,
+		   note_en = EXCLUDED.note_en`,
+		classID, recordedBy, recordDate, ids, studentIDs, statuses, notesZh, notesEn,
+	)
+	return err
 }
 
 func (r *AttendanceRepository) GetClassName(ctx context.Context, classID string) (string, error) {
@@ -209,6 +241,117 @@ func (r *AttendanceRepository) ListLinkedParentIDs(ctx context.Context, studentI
 		ids = append(ids, id)
 	}
 	return ids, rows.Err()
+}
+
+func (r *AttendanceRepository) ListLinkedParentIDsByStudents(ctx context.Context, studentIDs []string) (map[string][]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	result := make(map[string][]string)
+	if len(studentIDs) == 0 {
+		return result, nil
+	}
+
+	unique := make([]string, 0, len(studentIDs))
+	seen := make(map[string]struct{}, len(studentIDs))
+	for _, sid := range studentIDs {
+		if sid == "" {
+			continue
+		}
+		if _, ok := seen[sid]; !ok {
+			seen[sid] = struct{}{}
+			unique = append(unique, sid)
+		}
+	}
+	if len(unique) == 0 {
+		return result, nil
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT student_user_id, parent_user_id FROM parent_student_links WHERE student_user_id = ANY($1)`,
+		unique,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var sid, pid string
+		if err := rows.Scan(&sid, &pid); err != nil {
+			return nil, err
+		}
+		result[sid] = append(result[sid], pid)
+	}
+	return result, rows.Err()
+}
+
+func (r *AttendanceRepository) BulkInsertHomeSchoolMessages(ctx context.Context, msgs []HomeSchoolMessageInsert) (int, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	if len(msgs) == 0 {
+		return 0, nil
+	}
+
+	const batchSize = 500
+	totalInserted := 0
+	for start := 0; start < len(msgs); start += batchSize {
+		end := start + batchSize
+		if end > len(msgs) {
+			end = len(msgs)
+		}
+		chunk := msgs[start:end]
+		n := len(chunk)
+
+		ids := make([]string, n)
+		schoolIDs := make([]string, n)
+		classIDs := make([]string, n)
+		senderIDs := make([]string, n)
+		recipientIDs := make([]string, n)
+		studentIDs := make([]string, n)
+		subjects := make([]string, n)
+		bodies := make([]string, n)
+		createdAts := make([]time.Time, n)
+
+		for i, m := range chunk {
+			id := m.ID
+			if id == "" {
+				id = auth.NewID("msg", 12)
+			}
+			ids[i] = id
+			schoolIDs[i] = m.SchoolID
+			classIDs[i] = m.ClassID
+			senderIDs[i] = m.SenderUserID
+			recipientIDs[i] = m.RecipientUserID
+			studentIDs[i] = m.StudentUserID
+			subjects[i] = m.Subject
+			bodies[i] = m.Body
+			createdAts[i] = m.CreatedAt.UTC()
+		}
+
+		tag, err := r.pool.Exec(
+			ctx,
+			`INSERT INTO home_school_messages (
+				id, school_id, class_id, sender_user_id, recipient_user_id,
+				student_user_id, subject, body, read_at, created_at
+			)
+			SELECT id, school_id, class_id, sender_user_id, recipient_user_id,
+			       student_user_id, subject, body, NULL, created_at
+			FROM UNNEST(
+				$1::text[], $2::text[], $3::text[], $4::text[], $5::text[],
+				$6::text[], $7::text[], $8::text[], $9::timestamptz[]
+			) AS t(id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)`,
+			ids, schoolIDs, classIDs, senderIDs, recipientIDs,
+			studentIDs, subjects, bodies, createdAts,
+		)
+		if err != nil {
+			return totalInserted, err
+		}
+		totalInserted += int(tag.RowsAffected())
+	}
+	return totalInserted, nil
 }
 
 func (r *AttendanceRepository) InsertHomeSchoolMessage(

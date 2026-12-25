@@ -20,6 +20,7 @@ import type {
   AssignmentQuestionAnalyticsResponse,
   AttemptOerQuestionRequest,
   AttemptOerQuestionResponse,
+  AuthRecoveryStatusResponse,
   AuthSessionResponse,
   AuthUser,
   BatchImportClassStudentsRequest,
@@ -106,6 +107,7 @@ import type {
   StorageObjectSummary,
   StudentChapterProgressItem,
   StudentHubResponse,
+  StudentPasswordResetTokenResponse,
   StudentPracticeSession,
   StudentProfile360Response,
   StudentProgressResponse,
@@ -148,6 +150,7 @@ const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/login",
   "/auth/register",
   "/auth/me",
+  "/auth/recovery-status",
   "/auth/forgot-password",
   "/auth/reset-password",
   "/auth/change-password",
@@ -368,11 +371,24 @@ export function logoutAccount(): Promise<{ ok: boolean }> {
   });
 }
 
+export function getAuthRecoveryStatus(): Promise<AuthRecoveryStatusResponse> {
+  return requestJson<AuthRecoveryStatusResponse>("/auth/recovery-status");
+}
+
 export function requestPasswordResetApi(email: string): Promise<{ ok: boolean }> {
   return requestJson<{ ok: boolean }>("/auth/forgot-password", {
     method: "POST",
     body: JSON.stringify({ email }),
   });
+}
+
+export function issueStudentPasswordResetToken(
+  studentId: string,
+): Promise<StudentPasswordResetTokenResponse> {
+  return requestJson<StudentPasswordResetTokenResponse>(
+    `/auth/admin/students/${encodeURIComponent(studentId)}/reset-token`,
+    { method: "POST" },
+  );
 }
 
 export function resetPasswordApi(payload: {
@@ -938,11 +954,13 @@ export function deleteTimetableSlot(slotId: string): Promise<{ deleted: boolean 
 
 export function listSchoolTimetable(params?: {
   classId?: string;
+  teacherUserId?: string;
   teacherName?: string;
   room?: string;
 }): Promise<{ slots: TimetableSlot[]; teachers: string[]; rooms: string[] }> {
   const qs = new URLSearchParams();
   if (params?.classId) qs.set("classId", params.classId);
+  if (params?.teacherUserId) qs.set("teacherUserId", params.teacherUserId);
   if (params?.teacherName) qs.set("teacherName", params.teacherName);
   if (params?.room) qs.set("room", params.room);
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
