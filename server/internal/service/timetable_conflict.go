@@ -2,14 +2,10 @@ package service
 
 import (
 	"fmt"
-	"regexp"
-	"strconv"
 	"strings"
 )
 
 var (
-	timeHHMMRegex = regexp.MustCompile(`^(\d{1,2}):(\d{2})$`)
-
 	dayOrderMap = map[string]int{
 		"Mon": 1,
 		"Tue": 2,
@@ -63,18 +59,35 @@ type TimetableConflict struct {
 	Message            string `json:"message"`
 }
 
-// ParseTimeToMinutes converts HH:MM to minutes since midnight, or -1 if invalid.
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+// ParseTimeToMinutes converts HH:MM (or H:MM) to minutes since midnight, or -1 if invalid.
 func ParseTimeToMinutes(raw string) int {
-	m := timeHHMMRegex.FindStringSubmatch(strings.TrimSpace(raw))
-	if len(m) != 3 {
+	s := strings.TrimSpace(raw)
+	n := len(s)
+	var h, m int
+	switch n {
+	case 4:
+		if s[1] != ':' || !isASCIIDigit(s[0]) || !isASCIIDigit(s[2]) || !isASCIIDigit(s[3]) {
+			return -1
+		}
+		h = int(s[0] - '0')
+		m = int(s[2]-'0')*10 + int(s[3]-'0')
+	case 5:
+		if s[2] != ':' || !isASCIIDigit(s[0]) || !isASCIIDigit(s[1]) || !isASCIIDigit(s[3]) || !isASCIIDigit(s[4]) {
+			return -1
+		}
+		h = int(s[0]-'0')*10 + int(s[1]-'0')
+		m = int(s[3]-'0')*10 + int(s[4]-'0')
+	default:
 		return -1
 	}
-	h, err1 := strconv.Atoi(m[1])
-	min, err2 := strconv.Atoi(m[2])
-	if err1 != nil || err2 != nil || h < 0 || h > 23 || min < 0 || min > 59 {
+	if h < 0 || h > 23 || m < 0 || m > 59 {
 		return -1
 	}
-	return h*60 + min
+	return h*60 + m
 }
 
 // TimesOverlap returns true when [startA, endA) and [startB, endB) overlap.
@@ -102,6 +115,80 @@ func firstNonEmptyStr(values ...string) string {
 	return ""
 }
 
+type indexedSlot struct {
+	slot     TimetableSlotLike
+	startMin int
+	endMin   int
+	normRoom string
+}
+
+type dayEntityKey struct {
+	day    string
+	entity string
+}
+
+func indexTimetableSlot(slot TimetableSlotLike) (indexedSlot, bool) {
+	startMin := ParseTimeToMinutes(slot.StartTime)
+	endMin := ParseTimeToMinutes(slot.EndTime)
+	if startMin < 0 || endMin <= startMin {
+		return indexedSlot{}, false
+	}
+	return indexedSlot{
+		slot:     slot,
+		startMin: startMin,
+		endMin:   endMin,
+		normRoom: normalizeRoom(slot.Room),
+	}, true
+}
+
+func buildClassConflict(candidate, slot TimetableSlotLike) TimetableConflict {
+	classLabel := firstNonEmptyStr(slot.ClassName, candidate.ClassName, candidate.ClassID)
+	return TimetableConflict{
+		Type:               "class",
+		DayOfWeek:          candidate.DayOfWeek,
+		StartTime:          slot.StartTime,
+		EndTime:            slot.EndTime,
+		EntityID:           candidate.ClassID,
+		EntityLabel:        classLabel,
+		ConflictingSlotID:  slot.ID,
+		ConflictingSubject: slot.Subject,
+		ConflictingClassID: slot.ClassID,
+		Message:            fmt.Sprintf("Class %s already has %s (%s-%s)", firstNonEmptyStr(slot.ClassName, candidate.ClassID), slot.Subject, slot.StartTime, slot.EndTime),
+	}
+}
+
+func buildTeacherConflict(candidate, slot TimetableSlotLike) TimetableConflict {
+	teacherLabel := firstNonEmptyStr(slot.TeacherName, candidate.TeacherName, candidate.TeacherUserID)
+	return TimetableConflict{
+		Type:               "teacher",
+		DayOfWeek:          candidate.DayOfWeek,
+		StartTime:          slot.StartTime,
+		EndTime:            slot.EndTime,
+		EntityID:           candidate.TeacherUserID,
+		EntityLabel:        teacherLabel,
+		ConflictingSlotID:  slot.ID,
+		ConflictingSubject: slot.Subject,
+		ConflictingClassID: slot.ClassID,
+		Message:            fmt.Sprintf("Teacher %s is teaching %s (%s-%s)", firstNonEmptyStr(slot.TeacherName, candidate.TeacherUserID), slot.Subject, slot.StartTime, slot.EndTime),
+	}
+}
+
+func buildRoomConflict(candidate, slot TimetableSlotLike, slotRoom string) TimetableConflict {
+	trimmedRoom := strings.TrimSpace(candidate.Room)
+	return TimetableConflict{
+		Type:               "room",
+		DayOfWeek:          candidate.DayOfWeek,
+		StartTime:          slot.StartTime,
+		EndTime:            slot.EndTime,
+		EntityID:           firstNonEmptyStr(trimmedRoom, slotRoom),
+		EntityLabel:        firstNonEmptyStr(trimmedRoom, slot.Room, slotRoom),
+		ConflictingSlotID:  slot.ID,
+		ConflictingSubject: slot.Subject,
+		ConflictingClassID: slot.ClassID,
+		Message:            fmt.Sprintf("Room %s is occupied by %s (%s-%s)", trimmedRoom, slot.Subject, slot.StartTime, slot.EndTime),
+	}
+}
+
 // DetectTimetableSlotConflicts performs 3D conflict detection (class, teacher, room)
 // matching src/shared/timetable-engine.ts.
 func DetectTimetableSlotConflicts(
@@ -110,11 +197,14 @@ func DetectTimetableSlotConflicts(
 	ignoreSlotID string,
 ) []TimetableConflict {
 	conflicts := make([]TimetableConflict, 0)
+	candIndexed, ok := indexTimetableSlot(candidate)
+	if !ok {
+		return conflicts
+	}
 	ignoreID := ignoreSlotID
 	if ignoreID == "" {
 		ignoreID = candidate.ID
 	}
-	candidateRoom := normalizeRoom(candidate.Room)
 
 	for _, slot := range existingSlots {
 		if ignoreID != "" && slot.ID != "" && slot.ID == ignoreID {
@@ -123,80 +213,109 @@ func DetectTimetableSlotConflicts(
 		if slot.DayOfWeek != candidate.DayOfWeek {
 			continue
 		}
-		if !TimesOverlap(candidate.StartTime, candidate.EndTime, slot.StartTime, slot.EndTime) {
+		slotStart := ParseTimeToMinutes(slot.StartTime)
+		slotEnd := ParseTimeToMinutes(slot.EndTime)
+		if slotStart < 0 || slotEnd <= slotStart || !(candIndexed.startMin < slotEnd && slotStart < candIndexed.endMin) {
 			continue
 		}
 
 		if slot.ClassID == candidate.ClassID {
-			classLabel := firstNonEmptyStr(slot.ClassName, candidate.ClassName, candidate.ClassID)
-			conflicts = append(conflicts, TimetableConflict{
-				Type:               "class",
-				DayOfWeek:          candidate.DayOfWeek,
-				StartTime:          slot.StartTime,
-				EndTime:            slot.EndTime,
-				EntityID:           candidate.ClassID,
-				EntityLabel:        classLabel,
-				ConflictingSlotID:  slot.ID,
-				ConflictingSubject: slot.Subject,
-				ConflictingClassID: slot.ClassID,
-				Message:            fmt.Sprintf("Class %s already has %s (%s-%s)", firstNonEmptyStr(slot.ClassName, candidate.ClassID), slot.Subject, slot.StartTime, slot.EndTime),
-			})
+			conflicts = append(conflicts, buildClassConflict(candidate, slot))
 		}
 
 		if slot.TeacherUserID != "" && candidate.TeacherUserID != "" && slot.TeacherUserID == candidate.TeacherUserID {
-			teacherLabel := firstNonEmptyStr(slot.TeacherName, candidate.TeacherName, candidate.TeacherUserID)
-			conflicts = append(conflicts, TimetableConflict{
-				Type:               "teacher",
-				DayOfWeek:          candidate.DayOfWeek,
-				StartTime:          slot.StartTime,
-				EndTime:            slot.EndTime,
-				EntityID:           candidate.TeacherUserID,
-				EntityLabel:        teacherLabel,
-				ConflictingSlotID:  slot.ID,
-				ConflictingSubject: slot.Subject,
-				ConflictingClassID: slot.ClassID,
-				Message:            fmt.Sprintf("Teacher %s is teaching %s (%s-%s)", firstNonEmptyStr(slot.TeacherName, candidate.TeacherUserID), slot.Subject, slot.StartTime, slot.EndTime),
-			})
+			conflicts = append(conflicts, buildTeacherConflict(candidate, slot))
 		}
 
 		slotRoom := normalizeRoom(slot.Room)
-		if candidateRoom != "" && slotRoom != "" && candidateRoom == slotRoom {
-			trimmedRoom := strings.TrimSpace(candidate.Room)
-			conflicts = append(conflicts, TimetableConflict{
-				Type:               "room",
-				DayOfWeek:          candidate.DayOfWeek,
-				StartTime:          slot.StartTime,
-				EndTime:            slot.EndTime,
-				EntityID:           firstNonEmptyStr(trimmedRoom, slotRoom),
-				EntityLabel:        firstNonEmptyStr(trimmedRoom, slot.Room, slotRoom),
-				ConflictingSlotID:  slot.ID,
-				ConflictingSubject: slot.Subject,
-				ConflictingClassID: slot.ClassID,
-				Message:            fmt.Sprintf("Room %s is occupied by %s (%s-%s)", trimmedRoom, slot.Subject, slot.StartTime, slot.EndTime),
-			})
+		if candIndexed.normRoom != "" && slotRoom != "" && candIndexed.normRoom == slotRoom {
+			conflicts = append(conflicts, buildRoomConflict(candidate, slot, slotRoom))
 		}
 	}
 
 	return conflicts
 }
 
-// DetectBatchTimetableConflicts validates incoming slots against each other and untouched existing slots.
+// DetectBatchTimetableConflicts validates incoming slots against each other and untouched existing slots
+// using per-(dayOfWeek, entity) hash buckets to avoid O(N*(M+N)) full scans.
 func DetectBatchTimetableConflicts(
 	incomingSlots []TimetableSlotLike,
 	untouchedExisting []TimetableSlotLike,
 ) []TimetableConflict {
 	allConflicts := make([]TimetableConflict, 0)
-	accumulated := make([]TimetableSlotLike, 0, len(untouchedExisting)+len(incomingSlots))
-	accumulated = append(accumulated, untouchedExisting...)
+	totalHint := len(untouchedExisting) + len(incomingSlots)
+	classBuckets := make(map[dayEntityKey][]indexedSlot, totalHint/4+1)
+	teacherBuckets := make(map[dayEntityKey][]indexedSlot, totalHint/4+1)
+	roomBuckets := make(map[dayEntityKey][]indexedSlot, totalHint/4+1)
+
+	addToBuckets := func(entry indexedSlot) {
+		ck := dayEntityKey{day: entry.slot.DayOfWeek, entity: entry.slot.ClassID}
+		classBuckets[ck] = append(classBuckets[ck], entry)
+		if entry.slot.TeacherUserID != "" {
+			tk := dayEntityKey{day: entry.slot.DayOfWeek, entity: entry.slot.TeacherUserID}
+			teacherBuckets[tk] = append(teacherBuckets[tk], entry)
+		}
+		if entry.normRoom != "" {
+			rk := dayEntityKey{day: entry.slot.DayOfWeek, entity: entry.normRoom}
+			roomBuckets[rk] = append(roomBuckets[rk], entry)
+		}
+	}
+
+	for _, slot := range untouchedExisting {
+		if entry, ok := indexTimetableSlot(slot); ok {
+			addToBuckets(entry)
+		}
+	}
 
 	for i, slot := range incomingSlots {
 		slotWithKey := slot
 		if slotWithKey.ID == "" {
 			slotWithKey.ID = fmt.Sprintf("__incoming_%d", i)
 		}
-		conflicts := DetectTimetableSlotConflicts(slotWithKey, accumulated, slotWithKey.ID)
-		allConflicts = append(allConflicts, conflicts...)
-		accumulated = append(accumulated, slotWithKey)
+		cand, ok := indexTimetableSlot(slotWithKey)
+		if !ok {
+			continue
+		}
+		ignoreID := slotWithKey.ID
+
+		if bucket := classBuckets[dayEntityKey{day: slotWithKey.DayOfWeek, entity: slotWithKey.ClassID}]; len(bucket) > 0 {
+			for _, existing := range bucket {
+				if ignoreID != "" && existing.slot.ID != "" && existing.slot.ID == ignoreID {
+					continue
+				}
+				if cand.startMin < existing.endMin && existing.startMin < cand.endMin {
+					allConflicts = append(allConflicts, buildClassConflict(slotWithKey, existing.slot))
+				}
+			}
+		}
+
+		if slotWithKey.TeacherUserID != "" {
+			if bucket := teacherBuckets[dayEntityKey{day: slotWithKey.DayOfWeek, entity: slotWithKey.TeacherUserID}]; len(bucket) > 0 {
+				for _, existing := range bucket {
+					if ignoreID != "" && existing.slot.ID != "" && existing.slot.ID == ignoreID {
+						continue
+					}
+					if cand.startMin < existing.endMin && existing.startMin < cand.endMin {
+						allConflicts = append(allConflicts, buildTeacherConflict(slotWithKey, existing.slot))
+					}
+				}
+			}
+		}
+
+		if cand.normRoom != "" {
+			if bucket := roomBuckets[dayEntityKey{day: slotWithKey.DayOfWeek, entity: cand.normRoom}]; len(bucket) > 0 {
+				for _, existing := range bucket {
+					if ignoreID != "" && existing.slot.ID != "" && existing.slot.ID == ignoreID {
+						continue
+					}
+					if cand.startMin < existing.endMin && existing.startMin < cand.endMin {
+						allConflicts = append(allConflicts, buildRoomConflict(slotWithKey, existing.slot, existing.normRoom))
+					}
+				}
+			}
+		}
+
+		addToBuckets(cand)
 	}
 	return allConflicts
 }

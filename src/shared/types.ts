@@ -239,6 +239,22 @@ export interface AuthSessionResponse {
   token?: string;
 }
 
+export interface AuthRecoveryStatusResponse {
+  emailResetEnabled: boolean;
+}
+
+export interface StudentPasswordResetTokenResponse {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  email: string;
+  token: string;
+  resetUrl: string;
+  issuedAt: string;
+  expiresAt: string;
+  expiresInMinutes: number;
+}
+
 export type SubmissionStatus = "pending" | "submitted" | "graded" | "late" | "returned";
 
 export interface ClassInviteCodeInfo {
@@ -1429,6 +1445,23 @@ export interface SubmitTutorMasteryCheckResponse {
   bktUpdate?: BKTUpdateResult;
 }
 
+export interface StudentDailyGoalSummary {
+  completed: number;
+  total: number;
+  completedAssignmentsToday: number;
+  reviewedMistakesToday: number;
+  dueAssignmentsToday: number;
+  returnedAssignments: number;
+  dueMistakesToday: number;
+}
+
+export interface StudentDailyActivitySummary {
+  streakDays: number;
+  checkedInToday: boolean;
+  activeDates: string[];
+  dailyGoal: StudentDailyGoalSummary;
+}
+
 export interface StudentHubResponse {
   enrolledClasses: SchoolClassSummary[];
   assignments: StudentAssignmentDetail[];
@@ -1438,11 +1471,13 @@ export interface StudentHubResponse {
   announcements: AnnouncementItem[];
   mistakesSummary: {
     total: number;
+    totalCount?: number;
     unmastered: number;
     reviewing: number;
     mastered: number;
     dueCount?: number;
   };
+  dailyActivity?: StudentDailyActivitySummary;
 }
 
 export interface SubjectMasteryItem {
@@ -1481,11 +1516,16 @@ export interface StudentProgressResponse {
   overview: {
     totalAssignments: number;
     completedAssignments: number;
+    completedCount?: number;
     gradedAssignments: number;
     pendingAssignments: number;
+    pendingCount?: number;
+    returnedAssignments?: number;
+    returnedCount?: number;
     overdueAssignments: number;
     completionRate: number;
     averageScorePercent: number | null;
+    avgScore?: number | null;
     overallMasteryPercent: number;
   };
   subjectMastery: SubjectMasteryItem[];

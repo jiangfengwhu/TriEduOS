@@ -49,13 +49,19 @@ func (h *TimetableHandler) ListSchoolTimetable(c *gin.Context) {
 	slots, err := h.ttSvc.ListSchoolTimetable(c.Request.Context(), user, service.SchoolTimetableFilters{
 		ClassID:       c.Query("classId"),
 		TeacherUserID: c.Query("teacherUserId"),
+		TeacherName:   c.Query("teacherName"),
 		Room:          c.Query("room"),
 	})
 	if err != nil {
 		apierror.WriteError(c, err, h.isProduction)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"slots": slots})
+	teachers, rooms := service.ExtractSchoolTimetableFacets(slots)
+	c.JSON(http.StatusOK, gin.H{
+		"slots":    slots,
+		"teachers": teachers,
+		"rooms":    rooms,
+	})
 }
 
 func (h *TimetableHandler) CreateTimetableSlot(c *gin.Context) {

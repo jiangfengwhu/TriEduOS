@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+	"golang.org/x/sync/errgroup"
 )
 
 type AssignmentService struct {
@@ -903,9 +906,10 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 
 	now := time.Now().UTC()
 	var (
-		subID     string
-		startedAt time.Time
-		status    string
+		subID       string
+		startedAt   time.Time
+		status      string
+		flaggedJSON *string
 	)
 	err = s.repo.Pool().QueryRow(
 		ctx,
@@ -913,11 +917,19 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		 VALUES ($1, $2, $3, '', 'pending', $4)
 		 ON CONFLICT (assignment_id, student_user_id) DO UPDATE SET
 		   started_at = COALESCE(submissions.started_at, EXCLUDED.started_at)
-		 RETURNING id, COALESCE(started_at, $4), status`,
+		 RETURNING id, COALESCE(started_at, $4), status, flagged_question_ids_json`,
 		auth.NewID("sub", 10), assignmentID, student.ID, now,
-	).Scan(&subID, &startedAt, &status)
+	).Scan(&subID, &startedAt, &status, &flaggedJSON)
 	if err != nil {
 		return nil, apierror.Internal("Failed to start assignment attempt")
+	}
+
+	flagged := make([]string, 0)
+	if flaggedJSON != nil && *flaggedJSON != "" {
+		_ = json.Unmarshal([]byte(*flaggedJSON), &flagged)
+		if flagged == nil {
+			flagged = make([]string, 0)
+		}
 	}
 
 	var expiresAt *string
@@ -926,15 +938,56 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		expiresAt = &exp
 	}
 	return map[string]any{
-		"submissionId":     subID,
-		"assignmentId":     assignmentID,
-		"startedAt":        repository.FormatISO(startedAt),
-		"deadlineAt":       expiresAt,
-		"expiresAt":        expiresAt,
-		"serverNow":        repository.FormatISO(now),
-		"timeLimitMinutes": rec.TimeLimitMinutes,
-		"status":           status,
+		"submissionId":       subID,
+		"assignmentId":       assignmentID,
+		"startedAt":          repository.FormatISO(startedAt),
+		"deadlineAt":         expiresAt,
+		"expiresAt":          expiresAt,
+		"serverNow":          repository.FormatISO(now),
+		"timeLimitMinutes":   rec.TimeLimitMinutes,
+		"flaggedQuestionIds": flagged,
+		"status":             status,
 	}, nil
+}
+
+// ResolveSubmissionAnswers merges quizAnswers (preferred) and legacy answers (fallback),
+// returning normalized answer objects and a questionId -> answer lookup map.
+// Returns an error if a non-empty answer payload contains unrecognized/malformed entries without questionId.
+func ResolveSubmissionAnswers(quizAnswers, answers []map[string]any) ([]map[string]any, map[string]string, error) {
+	raw := quizAnswers
+	if len(raw) == 0 && len(answers) > 0 {
+		raw = answers
+	}
+	ansByQID := make(map[string]string, len(raw))
+	normalized := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if item == nil {
+			continue
+		}
+		qidRaw, hasQID := item["questionId"]
+		qid, ok := qidRaw.(string)
+		qid = strings.TrimSpace(qid)
+		if !hasQID || !ok || qid == "" {
+			return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "Each quiz answer item must include a non-empty string questionId")
+		}
+		var ansStr string
+		if rawAns, exists := item["answer"]; exists && rawAns != nil {
+			switch v := rawAns.(type) {
+			case string:
+				ansStr = v
+			case float64, bool:
+				ansStr = fmt.Sprintf("%v", v)
+			default:
+				return nil, nil, apierror.BadRequest("VALIDATION_ERROR", "Quiz answer value must be a string")
+			}
+		}
+		ansByQID[qid] = ansStr
+		normalized = append(normalized, map[string]any{
+			"questionId": qid,
+			"answer":     ansStr,
+		})
+	}
+	return normalized, ansByQID, nil
 }
 
 type SubmitAssignmentInput struct {
@@ -976,17 +1029,26 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	var questions []AssignmentQuestion
 	_ = json.Unmarshal([]byte(rec.QuestionsJSON), &questions)
 
-	rawAnswers := in.Answers
-	if len(rawAnswers) == 0 && len(in.QuizAnswers) > 0 {
-		rawAnswers = in.QuizAnswers
+	rawAnswers, ansByQID, err := ResolveSubmissionAnswers(in.QuizAnswers, in.Answers)
+	if err != nil {
+		return nil, err
 	}
-	ansByQID := make(map[string]string)
-	for _, a := range rawAnswers {
-		qid, _ := a["questionId"].(string)
-		ans, _ := a["answer"].(string)
-		if qid != "" {
-			ansByQID[qid] = ans
+
+	objectiveQuestionCount := 0
+	for _, q := range questions {
+		if IsObjectiveAssignmentQuestion(q) {
+			objectiveQuestionCount++
 		}
+	}
+	trimmedContent := strings.TrimSpace(in.Content)
+	hasAttachment := in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != ""
+	if objectiveQuestionCount > 0 && trimmedContent == "" && !hasAttachment && len(ansByQID) == 0 {
+		slog.Warn(
+			"student submitted objective assignment with empty payload",
+			"assignmentId", assignmentID,
+			"studentUserId", student.ID,
+			"objectiveQuestionCount", objectiveQuestionCount,
+		)
 	}
 
 	// Evaluate objective questions (retaining objective scores even for mixed assignments)
@@ -1063,15 +1125,20 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		return nil, apierror.Internal("Failed to submit assignment")
 	}
 
+	flaggedOut := in.FlaggedQuestionIDs
+	if flaggedOut == nil {
+		flaggedOut = make([]string, 0)
+	}
 	return map[string]any{
 		"id":                   subID,
 		"assignmentId":         assignmentID,
 		"studentId":            student.ID,
 		"studentUserId":        student.ID,
-		"content":              strings.TrimSpace(in.Content),
+		"content":              trimmedContent,
 		"attachmentKey":        in.AttachmentKey,
 		"answers":              rawAnswers,
 		"quizAnswers":          rawAnswers,
+		"flaggedQuestionIds":   flaggedOut,
 		"score":                score,
 		"feedback":             feedback,
 		"autoObjectiveScore":   evalRes.AutoObjectiveScore,
@@ -1650,6 +1717,8 @@ type StudentAssignmentRowParams struct {
 	Student          *auth.AuthUser
 	ClassName        string
 	ClassNameEn      string
+	CourseNameZh     string
+	CourseNameEn     string
 	SubmissionID     *string
 	SubmissionStatus *string
 	Score            *float64
@@ -1686,6 +1755,8 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["serverNow"] = repository.FormatISO(now)
 	item["className"] = p.ClassName
 	item["classNameEn"] = p.ClassNameEn
+	item["courseNameZh"] = p.CourseNameZh
+	item["courseNameEn"] = p.CourseNameEn
 	item["submissionStatus"] = st
 	item["submissionId"] = p.SubmissionID
 	item["score"] = p.Score
@@ -1767,12 +1838,14 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.max_score, a.status, a.assignment_type, a.questions_json, a.rubric_json,
 		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes, a.created_at,
 		        gc.class_name, gc.class_name_en,
+		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
 		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
 		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
+		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
 		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
@@ -1789,7 +1862,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 	for rows.Next() {
 		var (
 			a                                                               repository.AssignmentRecord
-			cname, cnameEn                                                  string
+			cname, cnameEn, courseNameZh, courseNameEn                      string
 			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
 			flaggedJSON, aiFBJSON, rubScoresJSON                            *string
 			score, aiScore                                                  *float64
@@ -1801,7 +1874,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&a.DescriptionZh, &a.DescriptionEn, &a.AttachmentKey, &a.DueAt, &a.PublishAt,
 			&a.MaxScore, &a.Status, &a.AssignmentType, &a.QuestionsJSON, &a.RubricJSON,
 			&a.TextbookID, &a.ChapterID, &a.KnowledgePtsJSON, &a.TimeLimitMinutes, &a.CreatedAt,
-			&cname, &cnameEn,
+			&cname, &cnameEn, &courseNameZh, &courseNameEn,
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
@@ -1813,6 +1886,8 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			Student:          student,
 			ClassName:        cname,
 			ClassNameEn:      cnameEn,
+			CourseNameZh:     courseNameZh,
+			CourseNameEn:     courseNameEn,
 			SubmissionID:     subID,
 			SubmissionStatus: subStatus,
 			Score:            score,
@@ -1837,75 +1912,864 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 	return out, nil
 }
 
+// StudentMistakeSubjectRow holds per-subject mistake counts for progress mastery aggregation.
+type StudentMistakeSubjectRow struct {
+	CourseID *string
+	Subject  string
+	Total    int
+	Mastered int
+}
+
+// StudentMistakeSummaryInput holds aggregated mistake & practice counts for StudentProgressResponse.
+type StudentMistakeSummaryInput struct {
+	Total                     int
+	Unmastered                int
+	Reviewing                 int
+	Mastered                  int
+	DueCount                  int
+	PracticeSessionsCompleted int
+	BySubject                 []StudentMistakeSubjectRow
+}
+
+// ComputeStudyStreak calculates consecutive natural days of study ending today or yesterday (UTC).
+// Returns (0, false) if there is no activity today or yesterday.
+func ComputeStudyStreak(activeDates map[string]struct{}, now time.Time) (int, bool) {
+	if len(activeDates) == 0 {
+		return 0, false
+	}
+	todayUTC := now.UTC()
+	todayKey := todayUTC.Format("2006-01-02")
+	yesterdayKey := todayUTC.AddDate(0, 0, -1).Format("2006-01-02")
+
+	_, checkedInToday := activeDates[todayKey]
+	var cursor time.Time
+	if checkedInToday {
+		cursor = todayUTC
+	} else if _, ok := activeDates[yesterdayKey]; ok {
+		cursor = todayUTC.AddDate(0, 0, -1)
+	} else {
+		return 0, false
+	}
+
+	streak := 0
+	for {
+		key := cursor.Format("2006-01-02")
+		if _, ok := activeDates[key]; !ok {
+			break
+		}
+		streak++
+		cursor = cursor.AddDate(0, 0, -1)
+	}
+	return streak, checkedInToday
+}
+
+// StudentDailyGoalSummary represents real same-day goal progress (auto-resets each day).
+type StudentDailyGoalSummary struct {
+	Completed                 int `json:"completed"`
+	Total                     int `json:"total"`
+	CompletedAssignmentsToday int `json:"completedAssignmentsToday"`
+	ReviewedMistakesToday     int `json:"reviewedMistakesToday"`
+	DueAssignmentsToday       int `json:"dueAssignmentsToday"`
+	ReturnedAssignments       int `json:"returnedAssignments"`
+	DueMistakesToday          int `json:"dueMistakesToday"`
+}
+
+// ComputeDailyGoal computes same-day completion progress from today's submissions,
+// today's mistake reviews, due-today/overdue pending assignments, returned assignments, and due mistakes.
+func ComputeDailyGoal(
+	assignments []map[string]any,
+	reviewedMistakesToday int,
+	dueMistakesNow int,
+	now time.Time,
+) StudentDailyGoalSummary {
+	todayUTC := now.UTC()
+	todayPrefix := todayUTC.Format("2006-01-02")
+	endOfToday := time.Date(todayUTC.Year(), todayUTC.Month(), todayUTC.Day(), 23, 59, 59, 999999999, time.UTC)
+
+	completedAsgToday := 0
+	dueAsgToday := 0
+	returnedAsg := 0
+
+	for _, a := range assignments {
+		st, _ := a["submissionStatus"].(string)
+		switch st {
+		case "returned":
+			returnedAsg++
+		case "pending":
+			if dueStr, ok := a["dueAt"].(string); ok && dueStr != "" {
+				if dueTime := parseISOOrDefault(dueStr, time.Time{}); !dueTime.IsZero() && !dueTime.After(endOfToday) {
+					dueAsgToday++
+				}
+			}
+		case "submitted", "graded", "late":
+			if subStr, ok := a["submittedAt"].(*string); ok && subStr != nil && strings.HasPrefix(*subStr, todayPrefix) {
+				completedAsgToday++
+			} else if subStrVal, ok := a["submittedAt"].(string); ok && strings.HasPrefix(subStrVal, todayPrefix) {
+				completedAsgToday++
+			}
+		}
+	}
+
+	if reviewedMistakesToday < 0 {
+		reviewedMistakesToday = 0
+	}
+	if dueMistakesNow < 0 {
+		dueMistakesNow = 0
+	}
+
+	completed := completedAsgToday + reviewedMistakesToday
+	remaining := dueAsgToday + returnedAsg + dueMistakesNow
+	total := completed + remaining
+
+	return StudentDailyGoalSummary{
+		Completed:                 completed,
+		Total:                     total,
+		CompletedAssignmentsToday: completedAsgToday,
+		ReviewedMistakesToday:     reviewedMistakesToday,
+		DueAssignmentsToday:       dueAsgToday,
+		ReturnedAssignments:       returnedAsg,
+		DueMistakesToday:          dueMistakesNow,
+	}
+}
+
+// BuildStudentProgressPayload builds the full StudentProgressResponse payload (with backward-compatible aliases).
+func BuildStudentProgressPayload(
+	asgs []map[string]any,
+	mistakes StudentMistakeSummaryInput,
+	attendanceRecords []repository.AttendanceItem,
+	classScorePercents []float64,
+) map[string]any {
+	totalAssignments := len(asgs)
+	completedAssignments := 0
+	gradedAssignments := 0
+	pendingAssignments := 0
+	returnedAssignments := 0
+	overdueAssignments := 0
+
+	type trendEntry struct {
+		assignmentID string
+		titleZh      string
+		titleEn      string
+		subject      string
+		score        float64
+		maxScore     int
+		percent      float64
+		gradedAt     string
+		sortKey      string
+	}
+	trendEntries := make([]trendEntry, 0)
+
+	type subjAgg struct {
+		courseID         string
+		subject          string
+		subjectEn        string
+		scoreSum         float64
+		gradedCount      int
+		mistakesTotal    int
+		mistakesMastered int
+	}
+	subjByKey := make(map[string]*subjAgg)
+	subjKeyByCourseID := make(map[string]string)
+
+	ensureSubj := func(courseID, nameZh, nameEn string) *subjAgg {
+		key := strings.TrimSpace(courseID)
+		if key == "" {
+			key = strings.TrimSpace(nameZh)
+		}
+		if key == "" {
+			key = strings.TrimSpace(nameEn)
+		}
+		if key == "" {
+			key = "综合"
+		}
+		if existing, ok := subjByKey[key]; ok {
+			if existing.subject == "" && nameZh != "" {
+				existing.subject = nameZh
+			}
+			if existing.subjectEn == "" && nameEn != "" {
+				existing.subjectEn = nameEn
+			}
+			return existing
+		}
+		sName := strings.TrimSpace(nameZh)
+		if sName == "" {
+			sName = strings.TrimSpace(nameEn)
+		}
+		if sName == "" {
+			sName = "综合"
+		}
+		sNameEn := strings.TrimSpace(nameEn)
+		if sNameEn == "" {
+			sNameEn = sName
+		}
+		agg := &subjAgg{
+			courseID:  strings.TrimSpace(courseID),
+			subject:   sName,
+			subjectEn: sNameEn,
+		}
+		subjByKey[key] = agg
+		if agg.courseID != "" {
+			subjKeyByCourseID[agg.courseID] = key
+		}
+		return agg
+	}
+
+	for _, a := range asgs {
+		st, _ := a["submissionStatus"].(string)
+		switch st {
+		case "graded":
+			completedAssignments++
+			gradedAssignments++
+		case "submitted", "late":
+			completedAssignments++
+		case "returned":
+			returnedAssignments++
+			pendingAssignments++
+		default:
+			pendingAssignments++
+		}
+		if isOverdue, ok := a["isOverdue"].(bool); ok && isOverdue {
+			overdueAssignments++
+		}
+
+		courseID, _ := a["courseId"].(string)
+		courseNameZh, _ := a["courseNameZh"].(string)
+		courseNameEn, _ := a["courseNameEn"].(string)
+		if courseID != "" || courseNameZh != "" || courseNameEn != "" {
+			agg := ensureSubj(courseID, courseNameZh, courseNameEn)
+			if sc, ok := a["score"].(*float64); ok && sc != nil {
+				ms, _ := a["maxScore"].(int)
+				if ms > 0 {
+					pct := round2((*sc / float64(ms)) * 100.0)
+					agg.scoreSum += pct
+					agg.gradedCount++
+
+					asgID, _ := a["id"].(string)
+					titleZh, _ := a["titleZh"].(string)
+					titleEn, _ := a["titleEn"].(string)
+					gradedAtStr := ""
+					if gPtr, ok := a["gradedAt"].(*string); ok && gPtr != nil {
+						gradedAtStr = *gPtr
+					} else if gStr, ok := a["gradedAt"].(string); ok {
+						gradedAtStr = gStr
+					}
+					if gradedAtStr == "" {
+						gradedAtStr, _ = a["dueAt"].(string)
+					}
+					trendEntries = append(trendEntries, trendEntry{
+						assignmentID: asgID,
+						titleZh:      titleZh,
+						titleEn:      titleEn,
+						subject:      agg.subject,
+						score:        *sc,
+						maxScore:     ms,
+						percent:      pct,
+						gradedAt:     gradedAtStr,
+						sortKey:      gradedAtStr,
+					})
+				}
+			}
+		} else if sc, ok := a["score"].(*float64); ok && sc != nil {
+			ms, _ := a["maxScore"].(int)
+			if ms > 0 {
+				pct := round2((*sc / float64(ms)) * 100.0)
+				asgID, _ := a["id"].(string)
+				titleZh, _ := a["titleZh"].(string)
+				titleEn, _ := a["titleEn"].(string)
+				gradedAtStr := ""
+				if gPtr, ok := a["gradedAt"].(*string); ok && gPtr != nil {
+					gradedAtStr = *gPtr
+				} else if gStr, ok := a["gradedAt"].(string); ok {
+					gradedAtStr = gStr
+				}
+				if gradedAtStr == "" {
+					gradedAtStr, _ = a["dueAt"].(string)
+				}
+				trendEntries = append(trendEntries, trendEntry{
+					assignmentID: asgID,
+					titleZh:      titleZh,
+					titleEn:      titleEn,
+					subject:      "综合",
+					score:        *sc,
+					maxScore:     ms,
+					percent:      pct,
+					gradedAt:     gradedAtStr,
+					sortKey:      gradedAtStr,
+				})
+			}
+		}
+	}
+
+	// Merge per-subject mistake counts
+	for _, mr := range mistakes.BySubject {
+		var agg *subjAgg
+		if mr.CourseID != nil && *mr.CourseID != "" {
+			if k, ok := subjKeyByCourseID[*mr.CourseID]; ok {
+				agg = subjByKey[k]
+			}
+		}
+		if agg == nil {
+			// Try matching by subject name
+			trimmed := strings.TrimSpace(mr.Subject)
+			for _, candidate := range subjByKey {
+				if trimmed != "" && (candidate.subject == trimmed || candidate.subjectEn == trimmed) {
+					agg = candidate
+					break
+				}
+			}
+		}
+		if agg == nil {
+			cid := ""
+			if mr.CourseID != nil {
+				cid = *mr.CourseID
+			}
+			agg = ensureSubj(cid, mr.Subject, mr.Subject)
+		}
+		agg.mistakesTotal += mr.Total
+		agg.mistakesMastered += mr.Mastered
+	}
+
+	sort.Slice(trendEntries, func(i, j int) bool {
+		if trendEntries[i].sortKey == trendEntries[j].sortKey {
+			return trendEntries[i].assignmentID < trendEntries[j].assignmentID
+		}
+		return trendEntries[i].sortKey < trendEntries[j].sortKey
+	})
+
+	scoreTrend := make([]map[string]any, 0, len(trendEntries))
+	gradedPercents := make([]float64, 0, len(trendEntries))
+	for _, te := range trendEntries {
+		gradedPercents = append(gradedPercents, te.percent)
+		scoreTrend = append(scoreTrend, map[string]any{
+			"assignmentId": te.assignmentID,
+			"titleZh":      te.titleZh,
+			"titleEn":      te.titleEn,
+			"subject":      te.subject,
+			"score":        te.score,
+			"maxScore":     te.maxScore,
+			"percent":      te.percent,
+			"gradedAt":     te.gradedAt,
+		})
+	}
+
+	subjectKeys := make([]string, 0, len(subjByKey))
+	for k := range subjByKey {
+		subjectKeys = append(subjectKeys, k)
+	}
+	sort.Strings(subjectKeys)
+
+	subjectMastery := make([]map[string]any, 0, len(subjectKeys))
+	masterySum := 0.0
+	for _, k := range subjectKeys {
+		agg := subjByKey[k]
+		var avgPct *float64
+		if agg.gradedCount > 0 {
+			v := round2(agg.scoreSum / float64(agg.gradedCount))
+			avgPct = &v
+		}
+		var mistakeRate *float64
+		if agg.mistakesTotal > 0 {
+			v := round2((float64(agg.mistakesMastered) / float64(agg.mistakesTotal)) * 100.0)
+			mistakeRate = &v
+		}
+		masteryPct := 0.0
+		switch {
+		case avgPct != nil && mistakeRate != nil:
+			masteryPct = round2((*avgPct)*0.7 + (*mistakeRate)*0.3)
+		case avgPct != nil:
+			masteryPct = *avgPct
+		case mistakeRate != nil:
+			masteryPct = *mistakeRate
+		}
+		masterySum += masteryPct
+		item := map[string]any{
+			"subject":             agg.subject,
+			"subjectEn":           agg.subjectEn,
+			"gradedCount":         agg.gradedCount,
+			"averageScorePercent": avgPct,
+			"mistakesTotal":       agg.mistakesTotal,
+			"mistakesMastered":    agg.mistakesMastered,
+			"masteryPercent":      masteryPct,
+		}
+		if agg.courseID != "" {
+			item["courseId"] = agg.courseID
+		}
+		subjectMastery = append(subjectMastery, item)
+	}
+
+	completionRate := 0.0
+	if totalAssignments > 0 {
+		completionRate = round2((float64(completedAssignments) / float64(totalAssignments)) * 100.0)
+	}
+
+	var averageScorePercent *float64
+	if len(gradedPercents) > 0 {
+		sum := 0.0
+		for _, p := range gradedPercents {
+			sum += p
+		}
+		v := round2(sum / float64(len(gradedPercents)))
+		averageScorePercent = &v
+	}
+
+	mistakeMasteryRate := 0.0
+	if mistakes.Total > 0 {
+		mistakeMasteryRate = round2((float64(mistakes.Mastered) / float64(mistakes.Total)) * 100.0)
+	}
+
+	overallMasteryPercent := 0.0
+	if len(subjectMastery) > 0 {
+		overallMasteryPercent = round2(masterySum / float64(len(subjectMastery)))
+	} else if averageScorePercent != nil {
+		overallMasteryPercent = *averageScorePercent
+	} else if mistakes.Total > 0 {
+		overallMasteryPercent = mistakeMasteryRate
+	}
+
+	// Attendance summary
+	attTotal := len(attendanceRecords)
+	attPresent, attLate, attAbsent, attExcused := 0, 0, 0, 0
+	for _, rec := range attendanceRecords {
+		switch rec.Status {
+		case "present":
+			attPresent++
+		case "late":
+			attLate++
+		case "absent":
+			attAbsent++
+		case "excused":
+			attExcused++
+		}
+	}
+	attRate := 100.0
+	if attTotal > 0 {
+		attRate = round2((float64(attPresent+attLate) / float64(attTotal)) * 100.0)
+	}
+	recentAtt := attendanceRecords
+	if recentAtt == nil {
+		recentAtt = make([]repository.AttendanceItem, 0)
+	} else if len(recentAtt) > 10 {
+		recentAtt = recentAtt[:10]
+	}
+
+	dist := ComputeScoreDistribution(gradedPercents)
+	trendStats := ComputeScoreTrendRegression(gradedPercents)
+	classDist := ComputeScoreDistribution(classScorePercents)
+
+	return map[string]any{
+		"overview": map[string]any{
+			"totalAssignments":      totalAssignments,
+			"completedAssignments":  completedAssignments,
+			"completedCount":        completedAssignments,
+			"gradedAssignments":     gradedAssignments,
+			"pendingAssignments":    pendingAssignments,
+			"pendingCount":          pendingAssignments,
+			"returnedAssignments":   returnedAssignments,
+			"returnedCount":         returnedAssignments,
+			"overdueAssignments":    overdueAssignments,
+			"completionRate":        completionRate,
+			"averageScorePercent":   averageScorePercent,
+			"avgScore":              averageScorePercent,
+			"overallMasteryPercent": overallMasteryPercent,
+		},
+		"subjectMastery": subjectMastery,
+		"scoreTrend":     scoreTrend,
+		"mistakesSummary": map[string]any{
+			"total":                     mistakes.Total,
+			"unmastered":                mistakes.Unmastered,
+			"reviewing":                 mistakes.Reviewing,
+			"mastered":                  mistakes.Mastered,
+			"dueCount":                  mistakes.DueCount,
+			"masteryRate":               mistakeMasteryRate,
+			"practiceSessionsCompleted": mistakes.PracticeSessionsCompleted,
+		},
+		"attendance": map[string]any{
+			"total":          attTotal,
+			"present":        attPresent,
+			"late":           attLate,
+			"absent":         attAbsent,
+			"excused":        attExcused,
+			"attendanceRate": attRate,
+			"recent":         recentAtt,
+		},
+		"statistics":                 dist,
+		"scoreTrendStats":            trendStats,
+		"classAnonymousDistribution": classDist,
+		// Backward-compatible legacy aliases
+		"assignmentStats": map[string]any{
+			"total":        totalAssignments,
+			"completed":    completedAssignments,
+			"pending":      pendingAssignments,
+			"returned":     returnedAssignments,
+			"gradedCount":  len(gradedPercents),
+			"distribution": dist,
+			"trend":        trendStats,
+		},
+		"mistakeStats": map[string]any{
+			"total":    mistakes.Total,
+			"mastered": mistakes.Mastered,
+			"dueCount": mistakes.DueCount,
+		},
+	}
+}
+
+func (s *AssignmentService) queryStudentMistakeSummary(ctx context.Context, studentID string) StudentMistakeSummaryInput {
+	var out StudentMistakeSummaryInput
+	pool := s.repo.Pool()
+	_ = pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*),
+		        COUNT(*) FILTER (WHERE mastery_status = 'unmastered'),
+		        COUNT(*) FILTER (WHERE mastery_status = 'reviewing'),
+		        COUNT(*) FILTER (WHERE mastery_status = 'mastered'),
+		        COUNT(*) FILTER (WHERE mastery_status != 'mastered' AND (due_at IS NULL OR due_at <= NOW()))
+		 FROM student_mistakes WHERE student_user_id = $1`,
+		studentID,
+	).Scan(&out.Total, &out.Unmastered, &out.Reviewing, &out.Mastered, &out.DueCount)
+
+	_ = pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM student_practice_sessions WHERE student_user_id = $1 AND status = 'completed'`,
+		studentID,
+	).Scan(&out.PracticeSessionsCompleted)
+
+	if rows, err := pool.Query(
+		ctx,
+		`SELECT course_id, subject, COUNT(*), COUNT(*) FILTER (WHERE mastery_status = 'mastered')
+		 FROM student_mistakes
+		 WHERE student_user_id = $1
+		 GROUP BY course_id, subject`,
+		studentID,
+	); err == nil {
+		for rows.Next() {
+			var r StudentMistakeSubjectRow
+			if rows.Scan(&r.CourseID, &r.Subject, &r.Total, &r.Mastered) == nil {
+				out.BySubject = append(out.BySubject, r)
+			}
+		}
+		rows.Close()
+	}
+	return out
+}
+
+func (s *AssignmentService) buildStudentProgressFromData(
+	ctx context.Context,
+	student *auth.AuthUser,
+	asgs []map[string]any,
+	classIDs []string,
+) map[string]any {
+	pool := s.repo.Pool()
+	mistakes := s.queryStudentMistakeSummary(ctx, student.ID)
+
+	// Attendance records for this student
+	attRecords := make([]repository.AttendanceItem, 0)
+	if attRows, err := pool.Query(
+		ctx,
+		`SELECT ar.id, ar.class_id, ar.student_user_id, ar.record_date, ar.status, ar.note_zh, ar.note_en,
+		        u.display_name, u.display_name_en
+		 FROM attendance_records ar
+		 JOIN users u ON u.id = ar.student_user_id
+		 WHERE ar.student_user_id = $1
+		 ORDER BY ar.record_date DESC
+		 LIMIT 100`,
+		student.ID,
+	); err == nil {
+		for attRows.Next() {
+			var item repository.AttendanceItem
+			if attRows.Scan(
+				&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate, &item.Status,
+				&item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
+			) == nil {
+				attRecords = append(attRecords, item)
+			}
+		}
+		attRows.Close()
+	}
+
+	// Anonymous class benchmark score percentages (aggregated quantiles/mean only; zero PII)
+	classPercents := make([]float64, 0)
+	if len(classIDs) > 0 {
+		if cRows, err := pool.Query(
+			ctx,
+			`SELECT (s.score / a.max_score) * 100.0
+			 FROM submissions s
+			 JOIN assignments a ON a.id = s.assignment_id
+			 WHERE a.class_id = ANY($1)
+			   AND a.status != 'draft'
+			   AND s.score IS NOT NULL
+			   AND a.max_score > 0
+			 LIMIT 500`,
+			classIDs,
+		); err == nil {
+			for cRows.Next() {
+				var pct float64
+				if cRows.Scan(&pct) == nil {
+					classPercents = append(classPercents, round2(pct))
+				}
+			}
+			cRows.Close()
+		}
+	}
+
+	return BuildStudentProgressPayload(asgs, mistakes, attRecords, classPercents)
+}
+
 func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
 	asgs, err := s.ListStudentAssignments(ctx, student)
 	if err != nil {
 		return nil, err
 	}
-	gradedScores := make([]float64, 0)
-	completed, pending := 0, 0
-	for _, a := range asgs {
-		st, _ := a["submissionStatus"].(string)
-		if st == "graded" || st == "submitted" || st == "late" {
-			completed++
-		} else {
-			pending++
-		}
-		if sc, ok := a["score"].(*float64); ok && sc != nil {
-			ms, _ := a["maxScore"].(int)
-			if ms > 0 {
-				gradedScores = append(gradedScores, (*sc/float64(ms))*100.0)
-			}
-		}
+	classes, _ := s.classRepo.ListClassesForUser(ctx, student)
+	classIDs := make([]string, 0, len(classes))
+	for _, c := range classes {
+		classIDs = append(classIDs, c.ID)
 	}
-
-	var totalMistakes, masteredMistakes, dueMistakes int
-	_ = s.repo.Pool().QueryRow(
-		ctx,
-		`SELECT COUNT(*),
-		        COUNT(*) FILTER (WHERE mastery_status = 'mastered'),
-		        COUNT(*) FILTER (WHERE mastery_status != 'mastered' AND (due_at IS NULL OR due_at <= NOW()))
-		 FROM student_mistakes WHERE student_user_id = $1`,
-		student.ID,
-	).Scan(&totalMistakes, &masteredMistakes, &dueMistakes)
-
-	return map[string]any{
-		"assignmentStats": map[string]any{
-			"total":        len(asgs),
-			"completed":    completed,
-			"pending":      pending,
-			"gradedCount":  len(gradedScores),
-			"distribution": ComputeScoreDistribution(gradedScores),
-			"trend":        ComputeScoreTrendRegression(gradedScores),
-		},
-		"mistakeStats": map[string]any{
-			"total":    totalMistakes,
-			"mastered": masteredMistakes,
-			"dueCount": dueMistakes,
-		},
-	}, nil
+	return s.buildStudentProgressFromData(ctx, student, asgs, classIDs), nil
 }
 
 func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
+	pool := s.repo.Pool()
+	now := time.Now().UTC()
+
 	classes, _ := s.classRepo.ListClassesForUser(ctx, student)
-	asgs, _ := s.ListStudentAssignments(ctx, student)
-	anns, _ := s.commRepo.ListAnnouncements(ctx, student, "")
-	prog, _ := s.GetStudentProgress(ctx, student)
 	if classes == nil {
 		classes = make([]repository.SchoolClassSummary, 0)
 	}
+	classIDs := make([]string, 0, len(classes))
+	for _, c := range classes {
+		classIDs = append(classIDs, c.ID)
+	}
+
+	asgs, _ := s.ListStudentAssignments(ctx, student)
 	if asgs == nil {
 		asgs = make([]map[string]any, 0)
 	}
+	anns, _ := s.commRepo.ListAnnouncements(ctx, student, "")
 	if anns == nil {
 		anns = make([]repository.AnnouncementItem, 0)
 	}
+
+	// Timetable slots for enrolled classes (direct read query on class_timetable_slots, bounded)
+	timetable := make([]repository.TimetableSlot, 0)
+	if len(classIDs) > 0 {
+		if ttRows, err := pool.Query(
+			ctx,
+			`SELECT ts.id, ts.class_id, ts.teacher_user_id, ts.day_of_week, ts.period_label,
+			        ts.start_time, ts.end_time, ts.subject, ts.room, ts.note, ts.created_at, ts.updated_at,
+			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+			        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, '')
+			 FROM class_timetable_slots ts
+			 LEFT JOIN grades_classes gc ON gc.id = ts.class_id
+			 LEFT JOIN users u ON u.id = ts.teacher_user_id
+			 WHERE ts.class_id = ANY($1)
+			 ORDER BY ts.start_time ASC
+			 LIMIT 100`,
+			classIDs,
+		); err == nil {
+			for ttRows.Next() {
+				var (
+					slot      repository.TimetableSlot
+					createdAt time.Time
+					updatedAt time.Time
+				)
+				if ttRows.Scan(
+					&slot.ID, &slot.ClassID, &slot.TeacherUserID, &slot.DayOfWeek, &slot.PeriodLabel,
+					&slot.StartTime, &slot.EndTime, &slot.Subject, &slot.Room, &slot.Note, &createdAt, &updatedAt,
+					&slot.ClassName, &slot.ClassNameEn, &slot.TeacherName, &slot.TeacherNameEn,
+				) == nil {
+					slot.CreatedAt = repository.FormatISO(createdAt)
+					slot.UpdatedAt = repository.FormatISO(updatedAt)
+					timetable = append(timetable, slot)
+				}
+			}
+			ttRows.Close()
+		}
+	}
+
+	// Lesson materials from lesson_plans for enrolled classes (bounded)
+	materials := make([]map[string]any, 0)
+	if len(classIDs) > 0 {
+		if lpRows, err := pool.Query(
+			ctx,
+			`SELECT lp.id, COALESCE(lp.class_id, ''), COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+			        COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+			        lp.stage, lp.grade_level, lp.subject, lp.topic, lp.duration_minutes,
+			        lp.objectives_json, lp.key_points_json, lp.difficult_points_json,
+			        lp.differentiated_exercises_json, lp.attachment_keys_json, lp.notes, lp.updated_at
+			 FROM lesson_plans lp
+			 LEFT JOIN grades_classes gc ON gc.id = lp.class_id
+			 LEFT JOIN users u ON u.id = lp.teacher_user_id
+			 WHERE lp.class_id = ANY($1)
+			 ORDER BY lp.updated_at DESC
+			 LIMIT 30`,
+			classIDs,
+		); err == nil {
+			for lpRows.Next() {
+				var (
+					id, cid, cname, cnameEn, tname, tnameEn string
+					stage, subj, topic, notes               string
+					gradeLevel, duration                    int
+					objJSON, kpJSON, dpJSON, exJSON, attJSON string
+					updatedAt                               time.Time
+				)
+				if lpRows.Scan(
+					&id, &cid, &cname, &cnameEn, &tname, &tnameEn,
+					&stage, &gradeLevel, &subj, &topic, &duration,
+					&objJSON, &kpJSON, &dpJSON, &exJSON, &attJSON, &notes, &updatedAt,
+				) == nil {
+					var objectives, keyPoints, difficultPoints, attachmentKeys []string
+					var exercises []map[string]any
+					_ = json.Unmarshal([]byte(objJSON), &objectives)
+					_ = json.Unmarshal([]byte(kpJSON), &keyPoints)
+					_ = json.Unmarshal([]byte(dpJSON), &difficultPoints)
+					_ = json.Unmarshal([]byte(exJSON), &exercises)
+					_ = json.Unmarshal([]byte(attJSON), &attachmentKeys)
+					if objectives == nil {
+						objectives = []string{}
+					}
+					if keyPoints == nil {
+						keyPoints = []string{}
+					}
+					if difficultPoints == nil {
+						difficultPoints = []string{}
+					}
+					if exercises == nil {
+						exercises = []map[string]any{}
+					}
+					if attachmentKeys == nil {
+						attachmentKeys = []string{}
+					}
+					materials = append(materials, map[string]any{
+						"id":                      id,
+						"classId":                 cid,
+						"className":               cname,
+						"classNameEn":             cnameEn,
+						"teacherName":             tname,
+						"teacherNameEn":           tnameEn,
+						"stage":                   stage,
+						"gradeLevel":              gradeLevel,
+						"subject":                 subj,
+						"topic":                   topic,
+						"durationMinutes":         duration,
+						"objectives":              objectives,
+						"keyPoints":               keyPoints,
+						"difficultPoints":         difficultPoints,
+						"differentiatedExercises": exercises,
+						"attachmentKeys":          attachmentKeys,
+						"notes":                   notes,
+						"updatedAt":               repository.FormatISO(updatedAt),
+					})
+				}
+			}
+			lpRows.Close()
+		}
+	}
+
+	// Storage materials (r2Materials)
+	r2Materials := make([]storage.ObjectSummary, 0)
+	if s.store != nil {
+		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
+			if len(items) > 50 {
+				items = items[:50]
+			}
+			r2Materials = items
+		}
+	}
+
+	// Mistakes summary & full progress
+	prog := s.buildStudentProgressFromData(ctx, student, asgs, classIDs)
+	mistakesSummary := map[string]any{
+		"total":      0,
+		"totalCount": 0,
+		"unmastered": 0,
+		"reviewing":  0,
+		"mastered":   0,
+		"dueCount":   0,
+	}
+	dueMistakesNow := 0
+	if ms, ok := prog["mistakesSummary"].(map[string]any); ok {
+		total, _ := ms["total"].(int)
+		unmastered, _ := ms["unmastered"].(int)
+		reviewing, _ := ms["reviewing"].(int)
+		mastered, _ := ms["mastered"].(int)
+		dueCount, _ := ms["dueCount"].(int)
+		dueMistakesNow = dueCount
+		mistakesSummary = map[string]any{
+			"total":      total,
+			"totalCount": total,
+			"unmastered": unmastered,
+			"reviewing":  reviewing,
+			"mastered":   mastered,
+			"dueCount":   dueCount,
+		}
+	}
+
+	// Multi-source 60-day active study dates (zero new tables, single UNION query)
+	since60d := now.AddDate(0, 0, -60)
+	activeDateSet := make(map[string]struct{})
+	if actRows, err := pool.Query(
+		ctx,
+		`SELECT DISTINCT TO_CHAR(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day_str
+		 FROM (
+		   SELECT submitted_at AS ts FROM submissions
+		    WHERE student_user_id = $1 AND submitted_at IS NOT NULL AND submitted_at >= $2
+		   UNION ALL
+		   SELECT reviewed_at AS ts FROM mistake_review_logs
+		    WHERE student_user_id = $1 AND reviewed_at >= $2
+		   UNION ALL
+		   SELECT COALESCE(completed_at, created_at) AS ts FROM student_practice_sessions
+		    WHERE student_user_id = $1 AND COALESCE(completed_at, created_at) >= $2
+		   UNION ALL
+		   SELECT updated_at AS ts FROM student_chapter_progress
+		    WHERE student_user_id = $1 AND status != 'not_started' AND updated_at >= $2
+		 ) AS activity_events
+		 ORDER BY day_str DESC
+		 LIMIT 65`,
+		student.ID, since60d,
+	); err == nil {
+		for actRows.Next() {
+			var dayStr string
+			if actRows.Scan(&dayStr) == nil && dayStr != "" {
+				activeDateSet[dayStr] = struct{}{}
+			}
+		}
+		actRows.Close()
+	}
+
+	activeDates := make([]string, 0, len(activeDateSet))
+	for d := range activeDateSet {
+		activeDates = append(activeDates, d)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(activeDates)))
+
+	streakDays, checkedInToday := ComputeStudyStreak(activeDateSet, now)
+
+	todayStartUTC := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	reviewedMistakesToday := 0
+	_ = pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM mistake_review_logs WHERE student_user_id = $1 AND reviewed_at >= $2`,
+		student.ID, todayStartUTC,
+	).Scan(&reviewedMistakesToday)
+
+	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, now)
+
 	return map[string]any{
-		"classes":       classes,
-		"assignments":   asgs,
-		"announcements": anns,
-		"progress":      prog,
-		"materials":     make([]any, 0),
+		"enrolledClasses": classes,
+		"classes":         classes, // backward-compatible alias
+		"assignments":     asgs,
+		"timetable":       timetable,
+		"materials":       materials,
+		"r2Materials":     r2Materials,
+		"announcements":   anns,
+		"mistakesSummary": mistakesSummary,
+		"progress":        prog,
+		"dailyActivity": map[string]any{
+			"streakDays":     streakDays,
+			"checkedInToday": checkedInToday,
+			"activeDates":    activeDates,
+			"dailyGoal":      dailyGoal,
+		},
 	}, nil
 }
 
@@ -2065,123 +2929,155 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		}
 	}
 
-	// 1. School metadata
+	// Phase 1: Concurrently fetch school metadata, current user profile, and role-scoped classes/children
 	school := WorkspaceSchool{
 		ID:     user.SchoolID,
 		Name:   "星辰实验学校（小初高十二年一贯制）",
 		NameEn: "Starlight Experimental K12 School",
 		Code:   "STARLIGHT-K12",
 	}
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
-		user.SchoolID,
-	).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code); err != nil {
-		_ = pool.QueryRow(
-			ctx,
-			`SELECT id, name, name_en, code FROM schools LIMIT 1`,
-		).Scan(&school.ID, &school.Name, &school.NameEn, &school.Code)
-	}
-
-	// 2. Current user profile + primary class
 	currentUser := WorkspaceCurrentUser{
 		ID:            user.ID,
 		DisplayName:   user.DisplayName,
 		DisplayNameEn: user.DisplayNameEn,
 		Role:          user.Role,
 	}
-	var userClassName, userClassNameEn *string
-	if err := pool.QueryRow(
-		ctx,
-		`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
-		 FROM users u
-		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
-		 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
-		 WHERE u.id = $1
-		 LIMIT 1`,
-		user.ID,
-	).Scan(
-		&currentUser.ID, &currentUser.DisplayName, &currentUser.DisplayNameEn, &currentUser.Role,
-		&userClassName, &userClassNameEn,
-	); err == nil {
-		if userClassName != nil {
-			currentUser.ClassName = *userClassName
-		}
-		if userClassNameEn != nil {
-			currentUser.ClassNameEn = *userClassNameEn
-		}
-	}
-
-	// 3. Role-scoped classes, parentLinkCodes, linkedChildren & activeChild
 	classes := make([]repository.SchoolClassSummary, 0)
 	var parentLinkCodesPtr *[]repository.ParentLinkCodeInfo
 	var linkedChildrenPtr *[]repository.LinkedChildSummary
 	var activeChild *repository.LinkedChildSummary
 
+	phase1, phase1Ctx := errgroup.WithContext(ctx)
+	phase1.SetLimit(4)
+
+	// 1. School metadata
+	phase1.Go(func() error {
+		sVal := school
+		if err := pool.QueryRow(
+			phase1Ctx,
+			`SELECT id, name, name_en, code FROM schools WHERE id = $1 LIMIT 1`,
+			user.SchoolID,
+		).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code); err != nil {
+			_ = pool.QueryRow(
+				phase1Ctx,
+				`SELECT id, name, name_en, code FROM schools LIMIT 1`,
+			).Scan(&sVal.ID, &sVal.Name, &sVal.NameEn, &sVal.Code)
+		}
+		school = sVal
+		return nil
+	})
+
+	// 2. Current user profile + primary class
+	phase1.Go(func() error {
+		cu := currentUser
+		var userClassName, userClassNameEn *string
+		if err := pool.QueryRow(
+			phase1Ctx,
+			`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
+			 FROM users u
+			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+			 WHERE u.id = $1
+			 LIMIT 1`,
+			user.ID,
+		).Scan(
+			&cu.ID, &cu.DisplayName, &cu.DisplayNameEn, &cu.Role,
+			&userClassName, &userClassNameEn,
+		); err == nil {
+			if userClassName != nil {
+				cu.ClassName = *userClassName
+			}
+			if userClassNameEn != nil {
+				cu.ClassNameEn = *userClassNameEn
+			}
+		}
+		currentUser = cu
+		return nil
+	})
+
+	// 3. Role-scoped classes, parentLinkCodes, linkedChildren & activeChild
 	switch role {
 	case "student":
-		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
-			classes = cls
-		}
-		codes, err := authRepo.ListActiveParentLinkCodes(ctx, user.ID, time.Now().UTC())
-		if err != nil || codes == nil {
-			codes = make([]repository.ParentLinkCodeInfo, 0)
-		}
-		parentLinkCodesPtr = &codes
-
-	case "parent":
-		children, err := authRepo.ListLinkedChildren(ctx, user.ID)
-		if err != nil || children == nil {
-			children = make([]repository.LinkedChildSummary, 0)
-		}
-		linkedChildrenPtr = &children
-
-		if selectedStudentID != "" {
-			for i := range children {
-				if children[i].StudentID == selectedStudentID {
-					activeChild = &children[i]
-					break
-				}
-			}
-		} else if len(children) > 0 {
-			activeChild = &children[0]
-		}
-
-		if activeChild != nil {
-			cRows, err := pool.Query(
-				ctx,
-				`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
-				        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
-				        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
-				 FROM class_enrollments ce
-				 JOIN grades_classes gc ON gc.id = ce.class_id
-				 WHERE ce.student_user_id = $1
-				 ORDER BY gc.grade_level ASC`,
-				activeChild.StudentID,
-			)
-			if err == nil {
-				for cRows.Next() {
-					var c repository.SchoolClassSummary
-					if cRows.Scan(
-						&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
-						&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
-					) == nil {
-						classes = append(classes, c)
-					}
-				}
-				cRows.Close()
-			}
-		} else if isUnrestricted {
-			if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
+		phase1.Go(func() error {
+			if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
 				classes = cls
 			}
-		}
+			return nil
+		})
+		phase1.Go(func() error {
+			codes, err := authRepo.ListActiveParentLinkCodes(phase1Ctx, user.ID, time.Now().UTC())
+			if err != nil || codes == nil {
+				codes = make([]repository.ParentLinkCodeInfo, 0)
+			}
+			parentLinkCodesPtr = &codes
+			return nil
+		})
+
+	case "parent":
+		phase1.Go(func() error {
+			children, err := authRepo.ListLinkedChildren(phase1Ctx, user.ID)
+			if err != nil || children == nil {
+				children = make([]repository.LinkedChildSummary, 0)
+			}
+			linkedChildrenPtr = &children
+
+			var picked *repository.LinkedChildSummary
+			if selectedStudentID != "" {
+				for i := range children {
+					if children[i].StudentID == selectedStudentID {
+						picked = &children[i]
+						break
+					}
+				}
+			} else if len(children) > 0 {
+				picked = &children[0]
+			}
+			activeChild = picked
+
+			if picked != nil {
+				cRows, err := pool.Query(
+					phase1Ctx,
+					`SELECT gc.id, gc.stage, gc.grade_level, gc.class_name, gc.class_name_en,
+					        COALESCE(gc.subject, ''), gc.academic_year, COALESCE(gc.homeroom_teacher_id, ''),
+					        (SELECT COUNT(DISTINCT ce2.student_user_id) FROM class_enrollments ce2 WHERE ce2.class_id = gc.id)
+					 FROM class_enrollments ce
+					 JOIN grades_classes gc ON gc.id = ce.class_id
+					 WHERE ce.student_user_id = $1
+					 ORDER BY gc.grade_level ASC`,
+					picked.StudentID,
+				)
+				if err == nil {
+					localClasses := make([]repository.SchoolClassSummary, 0)
+					for cRows.Next() {
+						var c repository.SchoolClassSummary
+						if cRows.Scan(
+							&c.ID, &c.Stage, &c.GradeLevel, &c.ClassName, &c.ClassNameEn,
+							&c.Subject, &c.AcademicYear, &c.HomeroomTeacherID, &c.StudentCount,
+						) == nil {
+							localClasses = append(localClasses, c)
+						}
+					}
+					cRows.Close()
+					classes = localClasses
+				}
+			} else if isUnrestricted {
+				if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
+					classes = cls
+				}
+			}
+			return nil
+		})
 
 	default: // teacher or admin
-		if cls, err := s.classRepo.ListClassesForUser(ctx, user); err == nil && cls != nil {
-			classes = cls
-		}
+		phase1.Go(func() error {
+			if cls, err := s.classRepo.ListClassesForUser(phase1Ctx, user); err == nil && cls != nil {
+				classes = cls
+			}
+			return nil
+		})
 	}
+
+	_ = phase1.Wait()
 
 	if currentUser.ClassName == "" && len(classes) > 0 {
 		currentUser.ClassName = classes[0].ClassName
@@ -2210,9 +3106,19 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		}
 	}
 
-	// 4. Courses
+	// Phase 2: Concurrently fan out courses, assignments, attendance, announcements, messages, and school-scoped materials
 	courses := make([]WorkspaceCourseItem, 0)
-	{
+	assignments := make([]WorkspaceAssignmentItem, 0)
+	attendance := make([]repository.AttendanceItem, 0)
+	announcements := make([]WorkspaceAnnouncementItem, 0)
+	messages := make([]WorkspaceMessageItem, 0)
+	materials := make([]storage.ObjectSummary, 0)
+
+	phase2, phase2Ctx := errgroup.WithContext(ctx)
+	phase2.SetLimit(5)
+
+	// 4. Courses (bounded with LIMIT 100)
+	phase2.Go(func() error {
 		var (
 			cRows pgx.Rows
 			cErr  error
@@ -2225,29 +3131,30 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		`
 		switch {
 		case isUnrestricted:
-			cRows, cErr = pool.Query(ctx, baseCourseSQL+` WHERE sc.school_id = $1 ORDER BY sc.id ASC`, school.ID)
+			cRows, cErr = pool.Query(phase2Ctx, baseCourseSQL+` WHERE sc.school_id = $1 ORDER BY sc.id ASC LIMIT 100`, school.ID)
 		case role == "teacher":
 			if hasScopedClasses {
 				cRows, cErr = pool.Query(
-					ctx,
-					baseCourseSQL+` WHERE sc.school_id = $1 AND (sc.teacher_user_id = $2 OR sc.class_id = ANY($3)) ORDER BY sc.id ASC`,
+					phase2Ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND (sc.teacher_user_id = $2 OR sc.class_id = ANY($3)) ORDER BY sc.id ASC LIMIT 100`,
 					school.ID, user.ID, scopedClassIDs,
 				)
 			} else {
 				cRows, cErr = pool.Query(
-					ctx,
-					baseCourseSQL+` WHERE sc.school_id = $1 AND sc.teacher_user_id = $2 ORDER BY sc.id ASC`,
+					phase2Ctx,
+					baseCourseSQL+` WHERE sc.school_id = $1 AND sc.teacher_user_id = $2 ORDER BY sc.id ASC LIMIT 100`,
 					school.ID, user.ID,
 				)
 			}
 		case hasScopedClasses:
 			cRows, cErr = pool.Query(
-				ctx,
-				baseCourseSQL+` WHERE sc.school_id = $1 AND sc.class_id = ANY($2) ORDER BY sc.id ASC`,
+				phase2Ctx,
+				baseCourseSQL+` WHERE sc.school_id = $1 AND sc.class_id = ANY($2) ORDER BY sc.id ASC LIMIT 100`,
 				school.ID, scopedClassIDs,
 			)
 		}
 		if cErr == nil && cRows != nil {
+			localCourses := make([]WorkspaceCourseItem, 0)
 			for cRows.Next() {
 				var (
 					item         WorkspaceCourseItem
@@ -2265,16 +3172,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 						}
 					}
 					item.Schedule = sched
-					courses = append(courses, item)
+					localCourses = append(localCourses, item)
 				}
 			}
 			cRows.Close()
+			courses = localCourses
 		}
-	}
+		return nil
+	})
 
 	// 5. Assignments (CTE bounded pre-aggregation matching historical TypeScript semantics)
-	assignments := make([]WorkspaceAssignmentItem, 0)
-	{
+	phase2.Go(func() error {
 		buildAsgSQL := func(whereClause string, subParamIdx int) string {
 			return fmt.Sprintf(`
 				WITH scoped_assignments AS (
@@ -2321,29 +3229,30 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		)
 		switch {
 		case isUnrestricted:
-			aRows, aErr = pool.Query(ctx, buildAsgSQL("sc.school_id = $1", 2), school.ID, targetStudentID)
+			aRows, aErr = pool.Query(phase2Ctx, buildAsgSQL("sc.school_id = $1", 2), school.ID, targetStudentID)
 		case role == "teacher":
 			if hasScopedClasses {
 				aRows, aErr = pool.Query(
-					ctx,
+					phase2Ctx,
 					buildAsgSQL("sc.school_id = $1 AND (a.teacher_user_id = $2 OR a.class_id = ANY($3))", 4),
 					school.ID, user.ID, scopedClassIDs, targetStudentID,
 				)
 			} else {
 				aRows, aErr = pool.Query(
-					ctx,
+					phase2Ctx,
 					buildAsgSQL("sc.school_id = $1 AND a.teacher_user_id = $2", 3),
 					school.ID, user.ID, targetStudentID,
 				)
 			}
 		case hasScopedClasses:
 			aRows, aErr = pool.Query(
-				ctx,
+				phase2Ctx,
 				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2)", 3),
 				scopedClassIDs, now, targetStudentID,
 			)
 		}
 		if aErr == nil && aRows != nil {
+			localAssignments := make([]WorkspaceAssignmentItem, 0)
 			for aRows.Next() {
 				var (
 					item          WorkspaceAssignmentItem
@@ -2371,16 +3280,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					} else {
 						item.TotalStudents = item.SubmittedCount
 					}
-					assignments = append(assignments, item)
+					localAssignments = append(localAssignments, item)
 				}
 			}
 			aRows.Close()
+			assignments = localAssignments
 		}
-	}
+		return nil
+	})
 
 	// 6. Attendance (limit 30)
-	attendance := make([]repository.AttendanceItem, 0)
-	{
+	phase2.Go(func() error {
 		var (
 			attRows pgx.Rows
 			attErr  error
@@ -2393,31 +3303,33 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		`
 		switch {
 		case isUnrestricted:
-			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE u.school_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, school.ID)
+			attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE u.school_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, school.ID)
 		case role == "teacher":
 			if hasScopedClasses {
-				attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
+				attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
 			}
 		case targetStudentID != "":
-			attRows, attErr = pool.Query(ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
+			attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
 		}
 		if attErr == nil && attRows != nil {
+			localAtt := make([]repository.AttendanceItem, 0)
 			for attRows.Next() {
 				var item repository.AttendanceItem
 				if attRows.Scan(
 					&item.ID, &item.ClassID, &item.StudentID, &item.RecordDate, &item.Status,
 					&item.NoteZh, &item.NoteEn, &item.StudentName, &item.StudentNameEn,
 				) == nil {
-					attendance = append(attendance, item)
+					localAtt = append(localAtt, item)
 				}
 			}
 			attRows.Close()
+			attendance = localAtt
 		}
-	}
+		return nil
+	})
 
 	// 7. Announcements (limit 30)
-	announcements := make([]WorkspaceAnnouncementItem, 0)
-	{
+	phase2.Go(func() error {
 		conds := []string{"an.school_id = $1"}
 		args := []any{school.ID}
 		argIdx := 2
@@ -2445,7 +3357,8 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			WHERE %s
 			ORDER BY an.is_pinned DESC, an.published_at DESC
 			LIMIT 30`, strings.Join(conds, " AND "))
-		if annRows, err := pool.Query(ctx, annQuery, args...); err == nil {
+		if annRows, err := pool.Query(phase2Ctx, annQuery, args...); err == nil {
+			localAnns := make([]WorkspaceAnnouncementItem, 0)
 			for annRows.Next() {
 				var (
 					item           WorkspaceAnnouncementItem
@@ -2464,16 +3377,17 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					item.PublishedAt = repository.FormatISO(publishedAt)
 					item.UpdatedAt = repository.FormatISOPtr(updatedAt)
 					item.LastRemindedAt = repository.FormatISOPtr(lastRemindedAt)
-					announcements = append(announcements, item)
+					localAnns = append(localAnns, item)
 				}
 			}
 			annRows.Close()
+			announcements = localAnns
 		}
-	}
+		return nil
+	})
 
 	// 8. Home-school messages (limit 20)
-	messages := make([]WorkspaceMessageItem, 0)
-	{
+	phase2.Go(func() error {
 		conds := []string{"m.school_id = $1"}
 		args := []any{school.ID}
 		argIdx := 2
@@ -2497,7 +3411,8 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			WHERE %s
 			ORDER BY m.created_at DESC
 			LIMIT 20`, strings.Join(conds, " AND "))
-		if msgRows, err := pool.Query(ctx, msgQuery, args...); err == nil {
+		if msgRows, err := pool.Query(phase2Ctx, msgQuery, args...); err == nil {
+			localMsgs := make([]WorkspaceMessageItem, 0)
 			for msgRows.Next() {
 				var (
 					item      WorkspaceMessageItem
@@ -2509,20 +3424,27 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					&item.RecipientName, &item.RecipientNameEn,
 				) == nil {
 					item.CreatedAt = repository.FormatISO(createdAt)
-					messages = append(messages, item)
+					localMsgs = append(localMsgs, item)
 				}
 			}
 			msgRows.Close()
+			messages = localMsgs
 		}
+		return nil
+	})
+
+	// 9. Materials from storage (scoped to current school prefix)
+	if s.store != nil {
+		schoolPrefix := storage.BuildSchoolPrefix(school.ID)
+		phase2.Go(func() error {
+			if items, err := s.store.List(phase2Ctx, schoolPrefix); err == nil && items != nil {
+				materials = items
+			}
+			return nil
+		})
 	}
 
-	// 9. Materials from storage
-	materials := make([]storage.ObjectSummary, 0)
-	if s.store != nil {
-		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
-			materials = items
-		}
-	}
+	_ = phase2.Wait()
 
 	// 10. Aggregate stats & parent childSummary
 	var (
@@ -2540,10 +3462,10 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		if a.Status == "published" {
 			publishedCount++
 		}
-		if a.SubmissionStatus == "pending" {
+		if a.SubmissionStatus == "pending" || a.SubmissionStatus == "returned" {
 			pendingCount++
 		}
-		if a.SubmissionStatus == "submitted" || a.SubmissionStatus == "graded" {
+		if a.SubmissionStatus == "submitted" || a.SubmissionStatus == "graded" || a.SubmissionStatus == "late" {
 			completedCount++
 		}
 	}

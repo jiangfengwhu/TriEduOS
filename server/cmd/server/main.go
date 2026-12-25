@@ -13,6 +13,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/router"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
@@ -22,6 +23,17 @@ func main() {
 
 	if cfg.IsProduction() && cfg.JWTSecret == config.DefaultJWTSecret {
 		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
+	}
+
+	mailer := mail.NewMailer(cfg.Mail)
+	if !mailer.IsConfigured() {
+		if cfg.IsProduction() {
+			log.Println("[WARN] Mail service is not configured in production (set MAIL_PROVIDER=smtp|resend and sender credentials); self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED")
+		} else {
+			log.Println("[INFO] Mail service is not configured; self-service password reset will return 503 MAIL_SERVICE_UNCONFIGURED until MAIL_PROVIDER is set")
+		}
+	} else {
+		log.Printf("mail gateway ready (provider=%s, base_url=%s, timeout=%s)", mailer.Provider(), cfg.ResetPasswordBaseURL(), cfg.Mail.Timeout)
 	}
 
 	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -61,6 +73,7 @@ func main() {
 		DB:            pool,
 		Storage:       localStore,
 		Authenticator: authenticator,
+		Mailer:        mailer,
 		OnAgentRuntimeReady: func(rt *agent.RuntimeService) {
 			agentRuntime = rt
 		},

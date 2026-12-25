@@ -42,6 +42,10 @@ import { AssignmentsGradingPanel } from "../components/teacher/AssignmentsGradin
 import { AttendanceTimetablePanel } from "../components/teacher/AttendanceTimetablePanel";
 import { GradebookPanel } from "../components/teacher/GradebookPanel";
 import { LessonPrepStudio } from "../components/teacher/LessonPrepStudio";
+import {
+  StudentPasswordResetModal,
+  type StudentPasswordResetTarget,
+} from "../components/teacher/StudentPasswordResetModal";
 import { StudentProfile360Drawer } from "../components/teacher/StudentProfile360Drawer";
 import { TeacherMessagesPanel } from "../components/teacher/TeacherMessagesPanel";
 import {
@@ -125,6 +129,8 @@ export function TeacherWorkspace({
     classId: string;
     studentId: string;
   } | null>(null);
+  const [resetPasswordTarget, setResetPasswordTarget] =
+    useState<StudentPasswordResetTarget | null>(null);
 
   // Collapsible header metrics state
   const [overviewStatsExpanded, setOverviewStatsExpanded] = useState<boolean>(true);
@@ -1275,6 +1281,21 @@ export function TeacherWorkspace({
                                               </button>
                                               <button
                                                 type="button"
+                                                onClick={() =>
+                                                  setResetPasswordTarget({
+                                                    studentId: stu.studentId,
+                                                    displayName: stu.displayName,
+                                                    displayNameEn: stu.displayNameEn,
+                                                    email: stu.email,
+                                                  })
+                                                }
+                                                className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2 py-1 text-[11px] font-medium text-amber-800 transition hover:bg-amber-100"
+                                              >
+                                                <KeyRound className="h-3 w-3" />
+                                                <span>{t.teacher.rosterResetPasswordBtn}</span>
+                                              </button>
+                                              <button
+                                                type="button"
                                                 disabled={
                                                   removingStudentKey ===
                                                   `${cls.id}:${stu.studentId}`
@@ -1698,6 +1719,13 @@ export function TeacherWorkspace({
           setRosterProfile360Target(null);
           handleConvertLessonPlanToAssignment(draft);
         }}
+      />
+
+      {/* Delegated Student Password Reset Modal */}
+      <StudentPasswordResetModal
+        open={Boolean(resetPasswordTarget)}
+        student={resetPasswordTarget}
+        onClose={() => setResetPasswordTarget(null)}
       />
     </div>
   );

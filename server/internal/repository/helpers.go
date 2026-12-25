@@ -80,60 +80,130 @@ func isCategoryEnabled(pref userNotifPrefRow, category string) bool {
 	}
 }
 
-// DispatchNotifications inserts notifications non-blockingly while honoring notification_preferences
-// (including per-category switches and quiet hours silence windows).
+const notificationBatchSize = 500
+
+// DispatchNotifications inserts notifications non-blockingly in batches while honoring
+// notification_preferences (per-category switches and quiet hours silence windows).
 func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []NotificationInput) {
 	if pool == nil || len(items) == 0 {
 		return
 	}
 
 	now := time.Now().UTC()
-	prefCache := make(map[string]*userNotifPrefRow)
-
+	normalized := make([]NotificationInput, 0, len(items))
+	userIDSet := make(map[string]struct{}, len(items))
 	for _, item := range items {
 		if item.UserID == "" || item.Title == "" {
 			continue
 		}
-		severity := item.Severity
-		if severity == "" {
-			severity = "info"
+		if item.Severity == "" {
+			item.Severity = "info"
 		}
-		targetView := item.TargetView
-		if targetView == "" {
-			targetView = "overview"
+		if item.TargetView == "" {
+			item.TargetView = "overview"
 		}
+		userIDSet[item.UserID] = struct{}{}
+		normalized = append(normalized, item)
+	}
+	if len(normalized) == 0 {
+		return
+	}
 
-		pref, cached := prefCache[item.UserID]
-		if !cached {
-			var row userNotifPrefRow
-			err := pool.QueryRow(
-				ctx,
-				`SELECT enable_grade_alerts, enable_assignment_alerts, enable_announcement_alerts,
-				        enable_attendance_alerts, enable_message_alerts, enable_agent_alerts,
-				        quiet_hours_start, quiet_hours_end
-				 FROM notification_preferences WHERE user_id = $1 LIMIT 1`,
-				item.UserID,
-			).Scan(
-				&row.enableGrade, &row.enableAssignment, &row.enableAnnouncement,
-				&row.enableAttendance, &row.enableMessage, &row.enableAgent,
-				&row.quietStart, &row.quietEnd,
-			)
-			if err == nil {
-				pref = &row
+	// Fetch notification preferences for all target users in a single batch query.
+	prefsByUser := make(map[string]userNotifPrefRow, len(userIDSet))
+	uniqueUserIDs := make([]string, 0, len(userIDSet))
+	for uid := range userIDSet {
+		uniqueUserIDs = append(uniqueUserIDs, uid)
+	}
+	rows, err := pool.Query(
+		ctx,
+		`SELECT user_id, enable_grade_alerts, enable_assignment_alerts, enable_announcement_alerts,
+		        enable_attendance_alerts, enable_message_alerts, enable_agent_alerts,
+		        quiet_hours_start, quiet_hours_end
+		 FROM notification_preferences
+		 WHERE user_id = ANY($1)`,
+		uniqueUserIDs,
+	)
+	if err != nil {
+		log.Printf("[notifications] preference batch lookup failed: %v", err)
+	} else {
+		for rows.Next() {
+			var uid string
+			var pref userNotifPrefRow
+			if scanErr := rows.Scan(
+				&uid,
+				&pref.enableGrade, &pref.enableAssignment, &pref.enableAnnouncement,
+				&pref.enableAttendance, &pref.enableMessage, &pref.enableAgent,
+				&pref.quietStart, &pref.quietEnd,
+			); scanErr == nil {
+				prefsByUser[uid] = pref
 			}
-			prefCache[item.UserID] = pref
 		}
+		rows.Close()
+	}
 
+	type dispatchRow struct {
+		item     NotificationInput
+		isSilent int
+	}
+	filtered := make([]dispatchRow, 0, len(normalized))
+	for _, item := range normalized {
 		isSilent := 0
-		if pref != nil {
-			if !isCategoryEnabled(*pref, item.Category) {
+		if pref, ok := prefsByUser[item.UserID]; ok {
+			if !isCategoryEnabled(pref, item.Category) {
 				continue
 			}
-			if severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
+			if item.Severity != "urgent" && pref.quietStart != nil && pref.quietEnd != nil {
 				if IsWithinQuietHours(now, *pref.quietStart, *pref.quietEnd, DefaultSchoolTimezone) {
 					isSilent = 1
 				}
 			}
+		}
+		filtered = append(filtered, dispatchRow{item: item, isSilent: isSilent})
+	}
+	if len(filtered) == 0 {
+		return
+	}
+
+	for start := 0; start < len(filtered); start += notificationBatchSize {
+		end := start + notificationBatchSize
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		chunk := filtered[start:end]
+		n := len(chunk)
+
+		ids := make([]string, n)
+		schoolIDs := make([]string, n)
+		userIDs := make([]string, n)
+		roles := make([]string, n)
+		categories := make([]string, n)
+		severities := make([]string, n)
+		titles := make([]string, n)
+		titleEns := make([]string, n)
+		bodies := make([]string, n)
+		bodyEns := make([]string, n)
+		targetViews := make([]string, n)
+		targetEntityIDs := make([]*string, n)
+		childStudentIDs := make([]*string, n)
+		isSilents := make([]int, n)
+
+		for i, row := range chunk {
+			item := row.item
+			ids[i] = auth.NewID("ntf", 12)
+			schoolIDs[i] = item.SchoolID
+			userIDs[i] = item.UserID
+			roles[i] = item.Role
+			categories[i] = item.Category
+			severities[i] = item.Severity
+			titles[i] = item.Title
+			titleEns[i] = item.TitleEn
+			bodies[i] = item.Body
+			bodyEns[i] = item.BodyEn
+			targetViews[i] = item.TargetView
+			targetEntityIDs[i] = item.TargetEntityID
+			childStudentIDs[i] = item.ChildStudentID
+			isSilents[i] = row.isSilent
 		}
 
 		if _, err := pool.Exec(
@@ -142,23 +212,24 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 				id, school_id, user_id, role, category, severity,
 				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
 				is_read, is_silent, created_at
-			) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, NOW())`,
-			auth.NewID("ntf", 12),
-			item.SchoolID,
-			item.UserID,
-			item.Role,
-			item.Category,
-			severity,
-			item.Title,
-			item.TitleEn,
-			item.Body,
-			item.BodyEn,
-			targetView,
-			item.TargetEntityID,
-			item.ChildStudentID,
-			isSilent,
+			)
+			SELECT id, school_id, user_id, role, category, severity,
+			       title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+			       0, is_silent, NOW()
+			FROM UNNEST(
+				$1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[],
+				$7::text[], $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[],
+				$14::integer[]
+			) AS t(
+				id, school_id, user_id, role, category, severity,
+				title, title_en, body, body_en, target_view, target_entity_id, child_student_id,
+				is_silent
+			)`,
+			ids, schoolIDs, userIDs, roles, categories, severities,
+			titles, titleEns, bodies, bodyEns, targetViews, targetEntityIDs, childStudentIDs,
+			isSilents,
 		); err != nil {
-			log.Printf("[notifications] dispatch failed (user=%s category=%s): %v", item.UserID, item.Category, err)
+			log.Printf("[notifications] batch dispatch failed (count=%d): %v", n, err)
 		}
 	}
 }
