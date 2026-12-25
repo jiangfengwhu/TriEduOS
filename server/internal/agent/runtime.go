@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1230,8 +1231,8 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		}
 	}
 
-	pausedForConfirmation := false
-	cancelledDuringLoop := false
+	var pausedForConfirmation atomic.Bool
+	var cancelledDuringLoop atomic.Bool
 
 	isRunCancelled := func() bool {
 		if s.isRunCancelledInMemory(runID) {
@@ -1266,40 +1267,25 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		aiRole = "teacher"
 	}
 
-	const (
-		deltaPersistRuneThreshold = 80
-		deltaPersistWindow        = 350 * time.Millisecond
-	)
-	var (
-		deltaMu        sync.Mutex
-		deltaBuf       strings.Builder
-		deltaLastFlush = time.Now()
-		deltaProvider  string
-	)
-	flushDeltaBatch := func(force bool) {
-		deltaMu.Lock()
-		if deltaBuf.Len() == 0 {
-			deltaMu.Unlock()
-			return
-		}
-		if !force && len([]rune(deltaBuf.String())) < deltaPersistRuneThreshold && time.Since(deltaLastFlush) < deltaPersistWindow {
-			deltaMu.Unlock()
-			return
-		}
-		chunk := deltaBuf.String()
-		prov := deltaProvider
-		deltaBuf.Reset()
-		deltaLastFlush = time.Now()
-		deltaMu.Unlock()
-
-		if pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
-			return
-		}
-		_, _ = repo.appendStep(ctx, runID, "assistant_delta", "流式回复片段", map[string]any{
+	deltaWriter := newAsyncDeltaWriter(deltaWriterConfig{
+		RuneThreshold: defaultDeltaPersistRuneThreshold,
+		FlushWindow:   defaultDeltaPersistWindow,
+		WriteTimeout:  defaultDeltaWriteTimeout,
+		BaseCtx:       ctx,
+		ErrorRecorder: s.getErrorRecorder(),
+	}, func(writeCtx context.Context, chunk string, prov string) error {
+		_, err := repo.appendStep(writeCtx, runID, "assistant_delta", "流式回复片段", map[string]any{
 			"delta":    chunk,
 			"provider": prov,
 		})
+		return err
+	})
+	closeDeltaWriter := func() {
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), defaultDeltaDrainTimeout)
+		defer drainCancel()
+		_ = deltaWriter.Close(drainCtx)
 	}
+	defer closeDeltaWriter()
 
 	runStartedAt := time.Now()
 	aiCallCtx := ai.WithCallMeta(ctx, ai.CallMeta{
@@ -1315,7 +1301,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	var studentStreamGuard *service.StudentStreamGuard
 	var studentSocraticOpts service.SocraticGuardOptions
 	emitGuardedDelta := func(chunk string, providerName string) {
-		if chunk == "" || pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
+		if chunk == "" || pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
 			return
 		}
 		s.publishRunDelta(runID, RunDeltaEvent{
@@ -1324,13 +1310,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			Provider: providerName,
 			Model:    model,
 		})
-		deltaMu.Lock()
-		deltaBuf.WriteString(chunk)
-		if providerName != "" {
-			deltaProvider = providerName
-		}
-		deltaMu.Unlock()
-		flushDeltaBatch(false)
+		deltaWriter.Append(chunk, providerName)
 	}
 	if user.Role == "student" {
 		studentSocraticOpts = service.SocraticGuardOptions{
@@ -1340,10 +1320,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			UserID: user.ID,
 		}
 		studentStreamGuard = service.NewStudentStreamGuard(studentSocraticOpts, nil, func(safeChunk string) {
-			deltaMu.Lock()
-			prov := deltaProvider
-			deltaMu.Unlock()
-			emitGuardedDelta(safeChunk, prov)
+			emitGuardedDelta(safeChunk, deltaWriter.Provider())
 		})
 	}
 
@@ -1362,13 +1339,16 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		MaxSteps:      maxSteps,
 	}, func(stepCtx context.Context, tc ai.ToolCall, step int, _ string) (ai.ToolExecutionOutcome, error) {
 		if isRunCancelled() {
-			cancelledDuringLoop = true
+			cancelledDuringLoop.Store(true)
 			return ai.ToolExecutionOutcome{
 				Output:   `{"ok":false,"error":"RUN_CANCELLED","message":"任务已被用户取消"}`,
 				IsError:  true,
 				StopLoop: true,
 			}, nil
 		}
+
+		// Drain any buffered/in-flight assistant_delta steps before writing tool_call so step seq remains strictly ordered.
+		_ = deltaWriter.Flush(stepCtx)
 
 		_, _ = repo.appendStep(stepCtx, runID, "tool_call", "调用工具："+tc.Name, map[string]any{
 			"step":       step,
@@ -1504,7 +1484,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			}
 			if curStatus == "cancelled" || curStatus == "completed" || curStatus == "failed" || curStatus == "timed_out" {
 				if curStatus == "cancelled" {
-					cancelledDuringLoop = true
+					cancelledDuringLoop.Store(true)
 				}
 				return ai.ToolExecutionOutcome{
 					Output:   `{"ok":false,"error":"RUN_CANCELLED","message":"任务已被用户取消"}`,
@@ -1584,7 +1564,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			committed = true
 			s.notifyRun(runID)
 
-			pausedForConfirmation = true
+			pausedForConfirmation.Store(true)
 			outBytes, _ := json.Marshal(map[string]any{
 				"ok":       true,
 				"status":   "awaiting_confirmation",
@@ -1651,7 +1631,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			IsError: !toolRes.OK,
 		}, nil
 	}, func(delta string, meta ai.StreamDeltaMeta) {
-		if delta == "" || pausedForConfirmation || cancelledDuringLoop || ctx.Err() != nil {
+		if delta == "" || pausedForConfirmation.Load() || cancelledDuringLoop.Load() || ctx.Err() != nil {
 			return
 		}
 		safeDelta := ai.SanitizeSecret(delta, opts.APIKey)
@@ -1659,9 +1639,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			return
 		}
 		if meta.Provider != "" {
-			deltaMu.Lock()
-			deltaProvider = string(meta.Provider)
-			deltaMu.Unlock()
+			deltaWriter.SetProvider(string(meta.Provider))
 		}
 		if studentStreamGuard != nil {
 			studentStreamGuard.Push(safeDelta)
@@ -1670,10 +1648,10 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		emitGuardedDelta(safeDelta, string(meta.Provider))
 	})
 
-	if studentStreamGuard != nil && chatErr == nil && !pausedForConfirmation && !cancelledDuringLoop && !isRunCancelled() {
+	if studentStreamGuard != nil && chatErr == nil && !pausedForConfirmation.Load() && !cancelledDuringLoop.Load() && !isRunCancelled() {
 		studentStreamGuard.Finalize(ai.SanitizeSecret(chatResp.Reply, opts.APIKey))
 	}
-	flushDeltaBatch(true)
+	closeDeltaWriter()
 
 	if chatErr != nil {
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
@@ -1700,7 +1678,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		return RunItem{}, chatErr
 	}
 
-	if pausedForConfirmation || cancelledDuringLoop || isRunCancelled() {
+	if pausedForConfirmation.Load() || cancelledDuringLoop.Load() || isRunCancelled() {
 		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
@@ -1721,7 +1699,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			max(chatResp.Usage.LLMCallsCount, 1),
 			runID,
 		)
-		if cancelledDuringLoop {
+		if cancelledDuringLoop.Load() {
 			s.cleanupEphemeralOpts(runID)
 		}
 		latest, _ := repo.getRunByID(bgCtx, runID)
