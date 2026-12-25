@@ -150,3 +150,76 @@ func TestLoadPoolInvalidValuesFallback(t *testing.T) {
 		t.Fatalf("expected fallback DBMaxConnIdleTime %v, got %v", DefaultDBMaxConnIdleTime, cfg.DBMaxConnIdleTime)
 	}
 }
+
+func TestLoadMailConfigDefaultsAndSMTP(t *testing.T) {
+	t.Setenv("MAIL_PROVIDER", "")
+	t.Setenv("MAIL_FROM", "")
+	t.Setenv("MAIL_FROM_ADDRESS", "")
+	t.Setenv("APP_BASE_URL", "")
+	t.Setenv("APP_DOMAIN", "school.example.edu")
+	t.Setenv("MAIL_TIMEOUT", "")
+
+	cfg := Load()
+	if cfg.Mail.IsConfigured() {
+		t.Fatalf("expected unconfigured mail by default")
+	}
+	if cfg.ResetPasswordBaseURL() != "https://school.example.edu" {
+		t.Fatalf("expected base URL fallback https://school.example.edu, got %q", cfg.ResetPasswordBaseURL())
+	}
+	if cfg.Mail.Timeout != DefaultMailTimeout {
+		t.Fatalf("expected default Mail.Timeout %v, got %v", DefaultMailTimeout, cfg.Mail.Timeout)
+	}
+
+	t.Setenv("MAIL_PROVIDER", "SMTP")
+	t.Setenv("MAIL_FROM", "noreply@school.example.edu")
+	t.Setenv("MAIL_FROM_NAME", "Starlight School")
+	t.Setenv("APP_BASE_URL", "https://portal.school.example.edu/")
+	t.Setenv("SMTP_HOST", "smtp.school.example.edu")
+	t.Setenv("SMTP_PORT", "465")
+	t.Setenv("SMTP_USER", "mailer")
+	t.Setenv("SMTP_PASS", "super-secret")
+	t.Setenv("MAIL_TIMEOUT", "2s")
+
+	smtpCfg := Load()
+	if !smtpCfg.Mail.IsConfigured() {
+		t.Fatalf("expected SMTP mail config to be configured")
+	}
+	if smtpCfg.Mail.Provider != "smtp" {
+		t.Fatalf("expected normalized provider smtp, got %q", smtpCfg.Mail.Provider)
+	}
+	if smtpCfg.ResetPasswordBaseURL() != "https://portal.school.example.edu" {
+		t.Fatalf("expected trimmed APP_BASE_URL, got %q", smtpCfg.ResetPasswordBaseURL())
+	}
+	if !smtpCfg.Mail.SMTPUseTLS || smtpCfg.Mail.SMTPStartTLS {
+		t.Fatalf("expected port 465 to default to implicit TLS (useTLS=true, startTLS=false), got useTLS=%v startTLS=%v", smtpCfg.Mail.SMTPUseTLS, smtpCfg.Mail.SMTPStartTLS)
+	}
+	if smtpCfg.Mail.Timeout != MinMailTimeout {
+		t.Fatalf("expected MAIL_TIMEOUT=2s to clamp to MinMailTimeout %v, got %v", MinMailTimeout, smtpCfg.Mail.Timeout)
+	}
+}
+
+func TestLoadMailConfigResendAndTimeoutClamp(t *testing.T) {
+	t.Setenv("MAIL_PROVIDER", "resend")
+	t.Setenv("MAIL_FROM_ADDRESS", "no-reply@trieduos.edu")
+	t.Setenv("RESEND_API_KEY", "re_test_123456")
+	t.Setenv("RESEND_BASE_URL", "https://resend.local/api/")
+	t.Setenv("MAIL_TIMEOUT", "30s")
+
+	cfg := Load()
+	if !cfg.Mail.IsConfigured() {
+		t.Fatalf("expected Resend mail config to be configured")
+	}
+	if cfg.Mail.ResendBaseURL != "https://resend.local/api" {
+		t.Fatalf("expected trimmed ResendBaseURL, got %q", cfg.Mail.ResendBaseURL)
+	}
+	if cfg.Mail.Timeout != MaxMailTimeout {
+		t.Fatalf("expected MAIL_TIMEOUT=30s to clamp to MaxMailTimeout %v, got %v", MaxMailTimeout, cfg.Mail.Timeout)
+	}
+
+	// Missing API key -> not configured
+	t.Setenv("RESEND_API_KEY", "")
+	if Load().Mail.IsConfigured() {
+		t.Fatalf("expected Resend without API key to be unconfigured")
+	}
+}
+
