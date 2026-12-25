@@ -1,18 +1,35 @@
 import {
+  AlertCircle,
   ArrowRight,
+  BookOpen,
+  ClipboardCheck,
   CornerDownLeft,
+  FileText,
   Globe,
+  GraduationCap,
+  Keyboard,
   KeyRound,
+  Library,
+  Loader2,
+  Megaphone,
   MessageSquarePlus,
   Moon,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  Users,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { WorkspaceRole } from "../../shared/types";
 import { useOptionalGlobalAgentActions } from "../agent/GlobalAgentProvider";
 import { useI18n } from "../i18n/context";
+import {
+  searchGlobalEntities,
+  type GlobalSearchEntityType,
+  type GlobalSearchGroup,
+  type GlobalSearchItem,
+} from "../lib/search-api";
+import { isAbortError } from "../lib/useAsyncResource";
 import { useTheme } from "../theme/context";
 import { Badge } from "./ui/Badge";
 import {
@@ -40,8 +57,33 @@ export interface CommandCenterDialogProps {
   activeTab: string;
   navItems: CommandCenterNavItem[];
   onChangeTab: (tab: string) => void;
+  onSelectSearchResult?: (item: GlobalSearchItem) => void;
   onOpenAIModal: () => void;
   onOpenChangePassword?: () => void;
+  onOpenShortcutHelp?: () => void;
+}
+
+export const SEARCH_DEBOUNCE_MS = 250;
+
+function renderEntityIcon(entityType: GlobalSearchEntityType): ReactNode {
+  switch (entityType) {
+    case "class":
+      return <Users className="h-3.5 w-3.5" />;
+    case "assignment":
+      return <ClipboardCheck className="h-3.5 w-3.5" />;
+    case "announcement":
+      return <Megaphone className="h-3.5 w-3.5" />;
+    case "student":
+      return <GraduationCap className="h-3.5 w-3.5" />;
+    case "textbook":
+      return <Library className="h-3.5 w-3.5" />;
+    case "lesson_plan":
+      return <FileText className="h-3.5 w-3.5" />;
+    case "mistake":
+      return <BookOpen className="h-3.5 w-3.5" />;
+    case "course":
+      return <BookOpen className="h-3.5 w-3.5" />;
+  }
 }
 
 const ROLE_NAV_BILINGUAL_KEYWORDS: Record<WorkspaceRole, Record<string, string[]>> = {
@@ -82,21 +124,99 @@ export function CommandCenterDialog({
   activeTab,
   navItems,
   onChangeTab,
+  onSelectSearchResult,
   onOpenAIModal,
   onOpenChangePassword,
+  onOpenShortcutHelp,
 }: CommandCenterDialogProps) {
-  const { locale, setLocale, t } = useI18n();
+  const { locale, setLocale, t, pick } = useI18n();
   const { theme, setTheme } = useTheme();
   const agentActions = useOptionalGlobalAgentActions();
   const [search, setSearch] = useState("");
+  const [searchGroups, setSearchGroups] = useState<GlobalSearchGroup[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState(false);
+  const [hasCompletedSearch, setHasCompletedSearch] = useState(false);
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const searchSeqRef = useRef(0);
+
+  const trimmedSearch = search.trim();
+
+  // 防抖（250ms）+ AbortController + 序号防竞态调用 GET /api/search
+  useEffect(() => {
+    if (!open || !trimmedSearch) {
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+      searchSeqRef.current += 1;
+      setSearchGroups([]);
+      setSearchLoading(false);
+      setSearchError(false);
+      setHasCompletedSearch(false);
+      return;
+    }
+
+    setSearchLoading(true);
+    setSearchError(false);
+
+    const timer = window.setTimeout(() => {
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      const seq = ++searchSeqRef.current;
+
+      void searchGlobalEntities(trimmedSearch, {
+        limit: 5,
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (seq !== searchSeqRef.current || controller.signal.aborted) return;
+          setSearchGroups(res.groups ?? []);
+          setSearchLoading(false);
+          setSearchError(false);
+          setHasCompletedSearch(true);
+        })
+        .catch((err) => {
+          if (isAbortError(err) || seq !== searchSeqRef.current) return;
+          setSearchGroups([]);
+          setSearchLoading(false);
+          setSearchError(true);
+          setHasCompletedSearch(true);
+        });
+    }, SEARCH_DEBOUNCE_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [open, trimmedSearch, role]);
+
+  // 卸载或关闭时确保取消未完成请求
+  useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
 
   function closeAndReset() {
+    searchAbortRef.current?.abort();
     setSearch("");
+    setSearchGroups([]);
+    setSearchLoading(false);
+    setSearchError(false);
+    setHasCompletedSearch(false);
     onOpenChange(false);
   }
 
   function handleSelectNav(tabId: string) {
     onChangeTab(tabId);
+    closeAndReset();
+  }
+
+  function handleSelectEntity(item: GlobalSearchItem) {
+    if (onSelectSearchResult) {
+      onSelectSearchResult(item);
+    } else {
+      onChangeTab(item.targetTab);
+    }
     closeAndReset();
   }
 
@@ -133,13 +253,25 @@ export function CommandCenterDialog({
     closeAndReset();
   }
 
-  const trimmedSearch = search.trim();
+  function handleOpenShortcuts() {
+    closeAndReset();
+    onOpenShortcutHelp?.();
+  }
+
+  const totalEntityHits = searchGroups.reduce((sum, g) => sum + g.items.length, 0);
 
   return (
     <CommandDialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) setSearch("");
+        if (!nextOpen) {
+          searchAbortRef.current?.abort();
+          setSearch("");
+          setSearchGroups([]);
+          setSearchLoading(false);
+          setSearchError(false);
+          setHasCompletedSearch(false);
+        }
         onOpenChange(nextOpen);
       }}
       ariaLabel={t.commandCenter.triggerLabel}
@@ -152,7 +284,92 @@ export function CommandCenterDialog({
       />
 
       <CommandList data-testid="command-center-list">
-        <CommandEmpty>{t.commandCenter.emptyResult}</CommandEmpty>
+        {!searchLoading && totalEntityHits === 0 && (
+          <CommandEmpty>{t.commandCenter.emptyResult}</CommandEmpty>
+        )}
+
+        {/* 实时跨实体服务端搜索状态与分组结果 */}
+        {trimmedSearch.length > 0 && searchLoading && (
+          <div
+            data-testid="command-search-loading"
+            className="flex items-center gap-2 px-3 py-2.5 text-xs text-[var(--ink-muted)]"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-soft-ink)]" />
+            <span>{t.commandCenter.searchingLabel}</span>
+          </div>
+        )}
+
+        {trimmedSearch.length > 0 && searchError && !searchLoading && (
+          <div
+            role="status"
+            data-testid="command-search-error"
+            className="mx-1 my-1.5 flex items-center gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]"
+          >
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>{t.commandCenter.searchErrorFallback}</span>
+          </div>
+        )}
+
+        {trimmedSearch.length > 0 &&
+          !searchLoading &&
+          !searchError &&
+          hasCompletedSearch &&
+          totalEntityHits === 0 && (
+            <div
+              data-testid="command-search-empty-entities"
+              className="px-3 py-2 text-xs text-[var(--ink-muted)]"
+            >
+              {t.commandCenter.searchEmptyEntities}
+            </div>
+          )}
+
+        {trimmedSearch.length > 0 &&
+          searchGroups.map((group) => {
+            const groupHeading =
+              t.commandCenter.entityGroups[group.entityType] ?? group.entityType;
+            return (
+              <CommandGroup
+                key={`search-group-${group.entityType}`}
+                heading={groupHeading}
+                forceMount
+              >
+                {group.items.map((item) => {
+                  const titleText = pick(item.title, item.titleEn ?? item.title);
+                  const subtitleText = item.subtitle
+                    ? pick(item.subtitle, item.subtitleEn ?? item.subtitle)
+                    : "";
+                  return (
+                    <CommandItem
+                      key={`search-item-${item.entityType}-${item.id}`}
+                      value={`${trimmedSearch} ${item.entityType} ${titleText} ${subtitleText} ${item.id}`}
+                      forceMount
+                      data-testid={`command-entity-${item.entityType}-${item.id}`}
+                      onSelect={() => handleSelectEntity(item)}
+                    >
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
+                        {renderEntityIcon(item.entityType)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <span className="block truncate font-medium text-[var(--ink-primary)]">
+                          {titleText}
+                        </span>
+                        {(subtitleText || item.snippet) && (
+                          <span className="block truncate text-[11px] text-[var(--ink-muted)]">
+                            {subtitleText}
+                            {subtitleText && item.snippet ? " · " : ""}
+                            {item.snippet ?? ""}
+                          </span>
+                        )}
+                      </div>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)] opacity-60" />
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            );
+          })}
+
+        {trimmedSearch.length > 0 && totalEntityHits > 0 && <CommandSeparator />}
 
         {/* Group 1: Role-Scoped Module Navigation */}
         <CommandGroup heading={t.commandCenter.groupNavigation}>
@@ -269,6 +486,23 @@ export function CommandCenterDialog({
 
         {/* Group 3: Appearance & Account Preferences */}
         <CommandGroup heading={t.commandCenter.groupPreferences}>
+          {onOpenShortcutHelp && (
+            <CommandItem
+              value={`${t.commandCenter.openShortcutHelpAction} keyboard shortcuts help ? 快捷键 帮助`}
+              keywords={["keyboard", "shortcuts", "help", "?", "快捷键", "帮助"]}
+              data-testid="command-shortcut-help"
+              onSelect={handleOpenShortcuts}
+            >
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
+                <Keyboard className="h-3.5 w-3.5" />
+              </span>
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {t.commandCenter.openShortcutHelpAction}
+              </span>
+              <CommandShortcut>?</CommandShortcut>
+            </CommandItem>
+          )}
+
           <CommandItem
             value={`${theme === "dark" ? t.commandCenter.toggleThemeLight : t.commandCenter.toggleThemeDark} theme dark light mode 主题 深色 浅色 外观`}
             keywords={["theme", "dark", "light", "appearance", "主题", "深色", "浅色", "外观"]}

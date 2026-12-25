@@ -40,6 +40,7 @@ type Dependencies struct {
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
 	BatchSendRateLimiter  *middleware.BoundedRateLimiter    // Optional override for teacher batch messaging rate limiter.
+	SearchStore           repository.SearchStore            // Optional override for global search testing.
 }
 
 // New constructs and configures the Gin HTTP engine with core middleware,
@@ -257,6 +258,12 @@ func New(deps Dependencies) *gin.Engine {
 	obsHandler := handler.NewObservabilityHandler(obsSvc, deps.Authenticator, isProd)
 	auditHandler := handler.NewAuditHandler(auditSvc, deps.Authenticator, isProd)
 
+	var searchStore repository.SearchStore = deps.SearchStore
+	if searchStore == nil {
+		searchStore = repository.NewSearchRepository(deps.DB)
+	}
+	searchHandler := handler.NewSearchHandler(searchStore, deps.Authenticator, isProd)
+
 	api := engine.Group("/api")
 	api.Use(documentDeleteAuditMiddleware(auditSvc))
 	{
@@ -276,6 +283,7 @@ func New(deps Dependencies) *gin.Engine {
 		agentHandler.RegisterRoutes(api)
 		obsHandler.RegisterRoutes(api)
 		auditHandler.RegisterRoutes(api)
+		searchHandler.RegisterRoutes(api)
 	}
 
 	// Serve dist/client static files and fallback non-/api/* routes to index.html.
