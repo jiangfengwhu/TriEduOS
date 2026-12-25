@@ -3,10 +3,17 @@ package repository
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 )
 
 func TestNormalizeSearchLimit(t *testing.T) {
@@ -222,5 +229,391 @@ func TestSearchResponseJSONContract(t *testing.T) {
 		if _, ok := decoded[key]; !ok {
 			t.Errorf("missing expected key %q in SearchResponse JSON: %s", key, string(raw))
 		}
+	}
+}
+
+func setupSearchPostgresTestPool(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping real PostgreSQL 16 search repository integration tests")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	adminPool, err := db.OpenPostgres(ctx, db.PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	t.Cleanup(func() { adminPool.Close() })
+
+	schemaName := fmt.Sprintf("test_search_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := db.OpenPostgres(ctx, db.PoolConfig{
+		URL:        testDSN,
+		MaxConns:   6,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s) failed: %v", schemaName, err)
+	}
+	t.Cleanup(func() { pool.Close() })
+
+	if _, err := db.RunMigrations(ctx, pool, filepath.Join("..", "..", "migrations")); err != nil {
+		t.Fatalf("RunMigrations failed: %v", err)
+	}
+
+	return pool, schemaName
+}
+
+func TestSearchRepository_Postgres_RoleIsolationAndTargetedAssignments(t *testing.T) {
+	pool, schemaName := setupSearchPostgresTestPool(t)
+	ctx := context.Background()
+	repo := NewSearchRepository(pool)
+
+	// 1. 验证 pg_trgm 扩展与迁移 0038 创建的全部索引均已就绪
+	var trgmExists bool
+	if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')`).Scan(&trgmExists); err != nil || !trgmExists {
+		t.Fatalf("expected pg_trgm extension to be installed (exists=%v, err=%v)", trgmExists, err)
+	}
+
+	expectedIndexes := []string{
+		"idx_assignments_target_student_ids_jsonb_gin",
+		"idx_assignments_class_all_students",
+		"idx_grades_classes_search_trgm",
+		"idx_assignments_search_trgm",
+		"idx_announcements_search_trgm",
+		"idx_users_search_trgm",
+		"idx_textbooks_search_trgm",
+		"idx_textbook_documents_search_trgm",
+		"idx_lesson_plans_search_trgm",
+		"idx_student_mistakes_search_trgm",
+		"idx_subjects_courses_search_trgm",
+	}
+	for _, idxName := range expectedIndexes {
+		var exists bool
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM pg_indexes
+				WHERE schemaname = $1 AND indexname = $2
+			)
+		`, schemaName, idxName).Scan(&exists)
+		if err != nil || !exists {
+			t.Fatalf("expected index %q in schema %s (exists=%v, err=%v)", idxName, schemaName, exists, err)
+		}
+	}
+
+	// 2. 构造跨角色、定向作业与跨租户测试数据
+	const keyword = "星辰测验"
+	setupSQL := []string{
+		// 第二个租户学校用于验证多租户隔离
+		`INSERT INTO schools (id, name, name_en, code) VALUES ('sch_other_search', '隔离测试学校', 'Other School', 'SCH-OTHER-SEARCH')`,
+		`INSERT INTO users (id, school_id, email, role, display_name, display_name_en) VALUES
+		  ('usr_search_admin', 'sch_triedu_01', 'search_admin@triedu.cn', 'admin', '检索管理员', 'Search Admin'),
+		  ('usr_search_stu2', 'sch_triedu_01', 'search_stu2@triedu.cn', 'student', '李星辰测验同学', 'Li Star'),
+		  ('usr_search_parent1', 'sch_triedu_01', 'search_parent1@triedu.cn', 'parent', '张家长', 'Parent Zhang'),
+		  ('usr_other_teacher', 'sch_other_search', 'other_t@other.cn', 'teacher', '外校教师', 'Other Teacher'),
+		  ('usr_other_stu', 'sch_other_search', 'other_stu@other.cn', 'student', '外校星辰测验学生', 'Other Student')`,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES
+		  ('enr_search_stu2', 'cls_mid_8a', 'usr_search_stu2')
+		 ON CONFLICT DO NOTHING`,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES
+		  ('psl_search_p1_s1', 'usr_search_parent1', 'usr_student_01', 'father', 1)
+		 ON CONFLICT DO NOTHING`,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id) VALUES
+		  ('cls_search_local', 'sch_triedu_01', 'middle', 8, '星辰测验实验班', 'Star Lab Class', '数学', '2025-2026', 'usr_teacher_01'),
+		  ('cls_search_other', 'sch_other_search', 'middle', 8, '外校星辰测验班', 'Other Star Class', '数学', '2025-2026', 'usr_other_teacher')`,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage) VALUES
+		  ('crs_search_local', 'sch_triedu_01', 'cls_mid_8a', 'usr_teacher_01', 'STAR-101', '星辰测验专题课', 'Star Seminar', 'middle'),
+		  ('crs_search_other', 'sch_other_search', 'cls_search_other', 'usr_other_teacher', 'STAR-999', '外校星辰测验课', 'Other Star Course', 'middle')`,
+		// 作业：全班、仅学生1定向、仅学生2定向、草稿、非法 JSON 边界回退、外校作业
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en, due_at, status, target_student_ids_json) VALUES
+		  ('asg_trgm_all', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '星辰测验全班作业', 'Star All Homework', '全班统一完成', 'All class', NOW() + INTERVAL '2 days', 'published', '[]'),
+		  ('asg_trgm_stu1', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '星辰测验定向学生1', 'Star Targeted Stu1', '仅发给学生1', 'Stu1 only', NOW() + INTERVAL '2 days', 'published', '["usr_student_01"]'),
+		  ('asg_trgm_stu2', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '星辰测验定向学生2', 'Star Targeted Stu2', '仅发给学生2', 'Stu2 only', NOW() + INTERVAL '2 days', 'published', '["usr_search_stu2"]'),
+		  ('asg_trgm_draft', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '星辰测验草稿作业', 'Star Draft Homework', '草稿不可见', 'Draft', NOW() + INTERVAL '2 days', 'draft', '[]'),
+		  ('asg_trgm_malformed', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '星辰测验异常JSON回退', 'Star Malformed Fallback', '兼容非法JSON', 'Malformed JSON', NOW() + INTERVAL '2 days', 'published', '{broken-json'),
+		  ('asg_trgm_other', 'crs_search_other', 'cls_search_other', 'usr_other_teacher', '外校星辰测验作业', 'Other School Star', '跨校隔离', 'Other school', NOW() + INTERVAL '2 days', 'published', '[]')`,
+		// 公告：全员、仅学生、仅家长、外校
+		`INSERT INTO announcements (id, school_id, class_id, author_user_id, audience, title_zh, title_en, body_zh, body_en, priority) VALUES
+		  ('ann_trgm_all', 'sch_triedu_01', 'cls_mid_8a', 'usr_teacher_01', 'all', '星辰测验全员通知', 'Star Notice All', '全员可见', 'All', 'normal'),
+		  ('ann_trgm_stu', 'sch_triedu_01', 'cls_mid_8a', 'usr_teacher_01', 'students', '星辰测验学生通知', 'Star Notice Students', '学生可见', 'Students', 'normal'),
+		  ('ann_trgm_par', 'sch_triedu_01', 'cls_mid_8a', 'usr_teacher_01', 'parents', '星辰测验家长通知', 'Star Notice Parents', '家长可见', 'Parents', 'important'),
+		  ('ann_trgm_other', 'sch_other_search', 'cls_search_other', 'usr_other_teacher', 'all', '外校星辰测验通知', 'Other Notice', '跨校隔离', 'Other', 'normal')`,
+		// 教案、错题、上传讲义
+		`INSERT INTO lesson_plans (id, school_id, class_id, teacher_user_id, stage, grade_level, subject, topic, notes) VALUES
+		  ('lp_trgm_local', 'sch_triedu_01', 'cls_mid_8a', 'usr_teacher_01', 'middle', 8, '数学', '星辰测验复习教案', '重点巩固'),
+		  ('lp_trgm_other', 'sch_other_search', 'cls_search_other', 'usr_other_teacher', 'middle', 8, '数学', '外校星辰测验教案', '隔离')`,
+		`INSERT INTO student_mistakes (id, school_id, student_user_id, class_id, subject, knowledge_point, question_text, notes) VALUES
+		  ('mst_trgm_stu1', 'sch_triedu_01', 'usr_student_01', 'cls_mid_8a', '数学', '星辰测验压轴题', '已知星辰测验条件求极值', '易错点'),
+		  ('mst_trgm_stu2', 'sch_triedu_01', 'usr_search_stu2', 'cls_mid_8a', '数学', '星辰测验学生2错题', '不应被学生1看到', '隔离')`,
+		`INSERT INTO textbook_documents (id, school_id, uploader_user_id, class_id, r2_key, filename, mime_type, source_type, summary_text) VALUES
+		  ('td_trgm_local', 'sch_triedu_01', 'usr_teacher_01', 'cls_mid_8a', 'r2/star_local.pdf', '星辰测验讲义.pdf', 'application/pdf', 'courseware', '本校讲义摘要'),
+		  ('td_trgm_other', 'sch_other_search', 'usr_other_teacher', 'cls_search_other', 'r2/star_other.pdf', '外校星辰测验讲义.pdf', 'application/pdf', 'courseware', '外校讲义摘要')`,
+	}
+	for _, stmt := range setupSQL {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("seed SQL failed (%s): %v", stmt[:min(len(stmt), 60)], err)
+		}
+	}
+
+	// 验证非法 JSON 在生成列 target_student_ids_jsonb 中安全回退为 '[]'::jsonb
+	var fallbackVal string
+	if err := pool.QueryRow(ctx, `SELECT target_student_ids_jsonb::text FROM assignments WHERE id = 'asg_trgm_malformed'`).Scan(&fallbackVal); err != nil {
+		t.Fatalf("query target_student_ids_jsonb fallback: %v", err)
+	}
+	if fallbackVal != "[]" {
+		t.Fatalf("expected malformed target_student_ids_json to fall back to [], got %q", fallbackVal)
+	}
+
+	idsByType := func(resp *SearchResponse, et SearchEntityType) []string {
+		var out []string
+		for _, g := range resp.Groups {
+			if g.EntityType == et {
+				for _, item := range g.Items {
+					out = append(out, item.ID)
+				}
+			}
+		}
+		return out
+	}
+
+	// 3. 学生1（usr_student_01）：可见全班+定向学生1+非法JSON回退作业，不可见定向学生2/草稿/外校；仅见自身错题与学生公告
+	stu1Resp, err := repo.Search(ctx, &auth.AuthUser{
+		ID:       "usr_student_01",
+		Role:     "student",
+		SchoolID: "sch_triedu_01",
+	}, SearchParams{Query: keyword, Limit: 20})
+	if err != nil {
+		t.Fatalf("student1 search failed: %v", err)
+	}
+	stu1Asgs := idsByType(stu1Resp, SearchEntityAssignment)
+	for _, want := range []string{"asg_trgm_all", "asg_trgm_stu1", "asg_trgm_malformed"} {
+		if !slices.Contains(stu1Asgs, want) {
+			t.Errorf("student1 expected assignment %q, got %v", want, stu1Asgs)
+		}
+	}
+	for _, forbid := range []string{"asg_trgm_stu2", "asg_trgm_draft", "asg_trgm_other"} {
+		if slices.Contains(stu1Asgs, forbid) {
+			t.Errorf("student1 must NOT see assignment %q, got %v", forbid, stu1Asgs)
+		}
+	}
+	stu1Mistakes := idsByType(stu1Resp, SearchEntityMistake)
+	if !slices.Equal(stu1Mistakes, []string{"mst_trgm_stu1"}) {
+		t.Errorf("student1 expected only [mst_trgm_stu1], got %v", stu1Mistakes)
+	}
+	stu1Anns := idsByType(stu1Resp, SearchEntityAnnouncement)
+	if !slices.Contains(stu1Anns, "ann_trgm_all") || !slices.Contains(stu1Anns, "ann_trgm_stu") ||
+		slices.Contains(stu1Anns, "ann_trgm_par") || slices.Contains(stu1Anns, "ann_trgm_other") {
+		t.Errorf("student1 unexpected announcements: %v", stu1Anns)
+	}
+	stu1Courses := idsByType(stu1Resp, SearchEntityCourse)
+	if !slices.Equal(stu1Courses, []string{"crs_search_local"}) {
+		t.Errorf("student1 expected course [crs_search_local], got %v", stu1Courses)
+	}
+	stu1Docs := idsByType(stu1Resp, SearchEntityTextbook)
+	if !slices.Contains(stu1Docs, "td_trgm_local") || slices.Contains(stu1Docs, "td_trgm_other") {
+		t.Errorf("student1 unexpected textbooks/docs: %v", stu1Docs)
+	}
+
+	// 4. 学生2（usr_search_stu2）：可见全班+定向学生2+回退作业，不可见定向学生1/草稿
+	stu2Resp, err := repo.Search(ctx, &auth.AuthUser{
+		ID:       "usr_search_stu2",
+		Role:     "student",
+		SchoolID: "sch_triedu_01",
+	}, SearchParams{Query: keyword, Limit: 20, Types: []SearchEntityType{SearchEntityAssignment}})
+	if err != nil {
+		t.Fatalf("student2 search failed: %v", err)
+	}
+	stu2Asgs := idsByType(stu2Resp, SearchEntityAssignment)
+	if !slices.Contains(stu2Asgs, "asg_trgm_all") || !slices.Contains(stu2Asgs, "asg_trgm_stu2") ||
+		slices.Contains(stu2Asgs, "asg_trgm_stu1") || slices.Contains(stu2Asgs, "asg_trgm_draft") {
+		t.Errorf("student2 unexpected assignments: %v", stu2Asgs)
+	}
+
+	// 5. 家长1（绑定学生1）：可见全班+定向学生1+回退作业（附带 childStudentId=usr_student_01），不可见定向学生2/草稿/外校
+	parentResp, err := repo.Search(ctx, &auth.AuthUser{
+		ID:       "usr_search_parent1",
+		Role:     "parent",
+		SchoolID: "sch_triedu_01",
+	}, SearchParams{Query: keyword, Limit: 20})
+	if err != nil {
+		t.Fatalf("parent search failed: %v", err)
+	}
+	parentAsgs := idsByType(parentResp, SearchEntityAssignment)
+	for _, want := range []string{"asg_trgm_all", "asg_trgm_stu1", "asg_trgm_malformed"} {
+		if !slices.Contains(parentAsgs, want) {
+			t.Errorf("parent expected assignment %q, got %v", want, parentAsgs)
+		}
+	}
+	for _, forbid := range []string{"asg_trgm_stu2", "asg_trgm_draft", "asg_trgm_other"} {
+		if slices.Contains(parentAsgs, forbid) {
+			t.Errorf("parent must NOT see assignment %q, got %v", forbid, parentAsgs)
+		}
+	}
+	for _, item := range parentResp.Items {
+		if item.EntityType == SearchEntityAssignment && item.ChildStudentID != "usr_student_01" {
+			t.Errorf("parent assignment %s ChildStudentID = %q, want usr_student_01", item.ID, item.ChildStudentID)
+		}
+	}
+	parentAnns := idsByType(parentResp, SearchEntityAnnouncement)
+	if !slices.Contains(parentAnns, "ann_trgm_all") || !slices.Contains(parentAnns, "ann_trgm_par") ||
+		slices.Contains(parentAnns, "ann_trgm_stu") || slices.Contains(parentAnns, "ann_trgm_other") {
+		t.Errorf("parent unexpected announcements: %v", parentAnns)
+	}
+
+	// 6. 教师（usr_teacher_01）与管理员（usr_search_admin）：可见本校全量（含草稿与定向作业），严格隔离外校
+	for _, tc := range []struct {
+		name string
+		user *auth.AuthUser
+	}{
+		{"teacher", &auth.AuthUser{ID: "usr_teacher_01", Role: "teacher", SchoolID: "sch_triedu_01"}},
+		{"admin", &auth.AuthUser{ID: "usr_search_admin", Role: "admin", SchoolID: "sch_triedu_01"}},
+	} {
+		resp, err := repo.Search(ctx, tc.user, SearchParams{Query: keyword, Limit: 20})
+		if err != nil {
+			t.Fatalf("%s search failed: %v", tc.name, err)
+		}
+		asgs := idsByType(resp, SearchEntityAssignment)
+		for _, want := range []string{"asg_trgm_all", "asg_trgm_stu1", "asg_trgm_stu2", "asg_trgm_draft", "asg_trgm_malformed"} {
+			if !slices.Contains(asgs, want) {
+				t.Errorf("%s expected assignment %q, got %v", tc.name, want, asgs)
+			}
+		}
+		if slices.Contains(asgs, "asg_trgm_other") {
+			t.Errorf("%s leaked cross-tenant assignment asg_trgm_other", tc.name)
+		}
+		classes := idsByType(resp, SearchEntityClass)
+		if !slices.Contains(classes, "cls_search_local") || slices.Contains(classes, "cls_search_other") {
+			t.Errorf("%s unexpected classes: %v", tc.name, classes)
+		}
+		students := idsByType(resp, SearchEntityStudent)
+		if !slices.Contains(students, "usr_search_stu2") || slices.Contains(students, "usr_other_stu") {
+			t.Errorf("%s unexpected students: %v", tc.name, students)
+		}
+		lessonPlans := idsByType(resp, SearchEntityLessonPlan)
+		if !slices.Contains(lessonPlans, "lp_trgm_local") || slices.Contains(lessonPlans, "lp_trgm_other") {
+			t.Errorf("%s unexpected lesson_plans: %v", tc.name, lessonPlans)
+		}
+	}
+}
+
+func TestSearchRepository_Postgres_ExplainUsesTrgmAndJsonbIndexes(t *testing.T) {
+	pool, _ := setupSearchPostgresTestPool(t)
+	ctx := context.Background()
+
+	// 在独立事务中关闭顺序扫描以确定性验证 PostgreSQL 查询优化器可精准命中新建的 pg_trgm 与 JSONB GIN 索引
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("SET LOCAL enable_seqscan = off: %v", err)
+	}
+
+	planCases := []struct {
+		name          string
+		query         string
+		args          []any
+		expectedIndex string
+	}{
+		{
+			name:          "grades_classes pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM grades_classes WHERE class_name ILIKE $1 ESCAPE '\' OR class_name_en ILIKE $1 ESCAPE '\' OR subject ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%一次函数%"},
+			expectedIndex: "idx_grades_classes_search_trgm",
+		},
+		{
+			name:          "assignments pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM assignments WHERE title_zh ILIKE $1 ESCAPE '\' OR title_en ILIKE $1 ESCAPE '\' OR description_zh ILIKE $1 ESCAPE '\' OR description_en ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%一次函数%"},
+			expectedIndex: "idx_assignments_search_trgm",
+		},
+		{
+			name:          "assignments target_student_ids_jsonb GIN",
+			query:         `EXPLAIN SELECT id FROM assignments WHERE target_student_ids_jsonb ? $1`,
+			args:          []any{"usr_student_01"},
+			expectedIndex: "idx_assignments_target_student_ids_jsonb_gin",
+		},
+		{
+			name:          "announcements pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM announcements WHERE title_zh ILIKE $1 ESCAPE '\' OR title_en ILIKE $1 ESCAPE '\' OR body_zh ILIKE $1 ESCAPE '\' OR body_en ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%一次函数%"},
+			expectedIndex: "idx_announcements_search_trgm",
+		},
+		{
+			name:          "users pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM users WHERE display_name ILIKE $1 ESCAPE '\' OR display_name_en ILIKE $1 ESCAPE '\' OR email ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%student%"},
+			expectedIndex: "idx_users_search_trgm",
+		},
+		{
+			name:          "textbooks pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM textbooks WHERE title_zh ILIKE $1 ESCAPE '\' OR title_en ILIKE $1 ESCAPE '\' OR subject_zh ILIKE $1 ESCAPE '\' OR subject_en ILIKE $1 ESCAPE '\' OR edition_name ILIKE $1 ESCAPE '\' OR curriculum_standard_zh ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%北京版数学%"},
+			expectedIndex: "idx_textbooks_search_trgm",
+		},
+		{
+			name:          "textbook_documents pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM textbook_documents WHERE filename ILIKE $1 ESCAPE '\' OR summary_text ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%教学讲义%"},
+			expectedIndex: "idx_textbook_documents_search_trgm",
+		},
+		{
+			name:          "lesson_plans pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM lesson_plans WHERE topic ILIKE $1 ESCAPE '\' OR subject ILIKE $1 ESCAPE '\' OR notes ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%一次函数%"},
+			expectedIndex: "idx_lesson_plans_search_trgm",
+		},
+		{
+			name:          "student_mistakes pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM student_mistakes WHERE knowledge_point ILIKE $1 ESCAPE '\' OR subject ILIKE $1 ESCAPE '\' OR question_text ILIKE $1 ESCAPE '\' OR notes ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%一次函数%"},
+			expectedIndex: "idx_student_mistakes_search_trgm",
+		},
+		{
+			name:          "subjects_courses pg_trgm GIN",
+			query:         `EXPLAIN SELECT id FROM subjects_courses WHERE name_zh ILIKE $1 ESCAPE '\' OR name_en ILIKE $1 ESCAPE '\' OR code ILIKE $1 ESCAPE '\'`,
+			args:          []any{"%MATH%"},
+			expectedIndex: "idx_subjects_courses_search_trgm",
+		},
+	}
+
+	for _, tc := range planCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := tx.Query(ctx, tc.query, tc.args...)
+			if err != nil {
+				t.Fatalf("EXPLAIN failed: %v", err)
+			}
+			var lines []string
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					rows.Close()
+					t.Fatalf("scan EXPLAIN row: %v", err)
+				}
+				lines = append(lines, line)
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				t.Fatalf("iterate EXPLAIN rows: %v", err)
+			}
+			plan := strings.Join(lines, "\n")
+			if !strings.Contains(plan, tc.expectedIndex) {
+				t.Errorf("expected query plan to use index %q, got:\n%s", tc.expectedIndex, plan)
+			}
+		})
 	}
 }

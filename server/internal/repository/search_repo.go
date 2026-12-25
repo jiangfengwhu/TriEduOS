@@ -329,7 +329,7 @@ func (r *SearchRepository) searchClasses(
 			  AND (
 			    gc.class_name ILIKE $2 ESCAPE '\'
 			    OR gc.class_name_en ILIKE $2 ESCAPE '\'
-			    OR COALESCE(gc.subject, '') ILIKE $2 ESCAPE '\'
+			    OR gc.subject ILIKE $2 ESCAPE '\'
 			  )
 			ORDER BY gc.created_at DESC
 			LIMIT $3`
@@ -349,7 +349,7 @@ func (r *SearchRepository) searchClasses(
 			  AND (
 			    gc.class_name ILIKE $3 ESCAPE '\'
 			    OR gc.class_name_en ILIKE $3 ESCAPE '\'
-			    OR COALESCE(gc.subject, '') ILIKE $3 ESCAPE '\'
+			    OR gc.subject ILIKE $3 ESCAPE '\'
 			  )
 			ORDER BY gc.class_name ASC
 			LIMIT $4`
@@ -364,7 +364,7 @@ func (r *SearchRepository) searchClasses(
 			  AND (
 			    gc.class_name ILIKE $3 ESCAPE '\'
 			    OR gc.class_name_en ILIKE $3 ESCAPE '\'
-			    OR COALESCE(gc.subject, '') ILIKE $3 ESCAPE '\'
+			    OR gc.subject ILIKE $3 ESCAPE '\'
 			  )
 			ORDER BY gc.class_name ASC
 			LIMIT $4`
@@ -465,7 +465,7 @@ func (r *SearchRepository) searchAssignments(
 			WHERE gc.school_id = $1
 			  AND ce.student_user_id = $2
 			  AND a.status != 'draft'
-			  AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $2)
+			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
 			    OR a.title_en ILIKE $3 ESCAPE '\'
@@ -486,7 +486,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN assignments a ON a.class_id = gc.id
 			WHERE psl.parent_user_id = $2
 			  AND a.status != 'draft'
-			  AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? psl.student_user_id)
+			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
 			  AND (
 			    a.title_zh ILIKE $3 ESCAPE '\'
 			    OR a.title_en ILIKE $3 ESCAPE '\'
@@ -738,7 +738,7 @@ func (r *SearchRepository) searchStudents(
 			    u.display_name ILIKE $3 ESCAPE '\'
 			    OR u.display_name_en ILIKE $3 ESCAPE '\'
 			    OR u.email ILIKE $3 ESCAPE '\'
-			    OR COALESCE(gc.class_name, '') ILIKE $3 ESCAPE '\'
+			    OR gc.class_name ILIKE $3 ESCAPE '\'
 			  )
 			ORDER BY u.id, u.display_name ASC
 			LIMIT $4`
