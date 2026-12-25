@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"strings"
 )
 
@@ -275,11 +276,26 @@ func NormalizeBaseURL(raw string) string {
 }
 
 func SanitizeSecret(text, secret string) string {
-	s := strings.TrimSpace(secret)
-	if s == "" {
+	return SanitizeSecrets(text, secret)
+}
+
+// SanitizeSecrets redacts every non-empty secret (both raw and URL-query-escaped forms) from text.
+func SanitizeSecrets(text string, secrets ...string) string {
+	if text == "" || len(secrets) == 0 {
 		return text
 	}
-	return strings.ReplaceAll(text, s, "[REDACTED]")
+	out := text
+	for _, secret := range secrets {
+		s := strings.TrimSpace(secret)
+		if s == "" {
+			continue
+		}
+		out = strings.ReplaceAll(out, s, "[REDACTED]")
+		if escaped := url.QueryEscape(s); escaped != "" && escaped != s {
+			out = strings.ReplaceAll(out, escaped, "[REDACTED]")
+		}
+	}
+	return out
 }
 
 // ParseImageDataURL extracts mimeType and base64 payload from a data:image/...;base64,... URL.

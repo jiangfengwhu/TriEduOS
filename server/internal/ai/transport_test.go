@@ -49,6 +49,8 @@ func TestDefaultHTTPClient_TunedTransportAndNoGlobalTimeout(t *testing.T) {
 }
 
 func TestStreaming_NotTruncatedByNonStreamTimeout(t *testing.T) {
+	defer EnableLoopbackForTest()()
+
 	origTimeout := defaultNonStreamTimeout
 	defaultNonStreamTimeout = 50 * time.Millisecond
 	defer func() { defaultNonStreamTimeout = origTimeout }()

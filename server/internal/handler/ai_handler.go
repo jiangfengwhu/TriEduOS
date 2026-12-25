@@ -2,9 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -13,10 +16,90 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
+const (
+	defaultAITestRateLimit = 10
+	defaultAIChatRateLimit = 30
+	defaultAIRateWindow    = time.Minute
+)
+
+type aiUserRateLimiter struct {
+	mu      sync.Mutex
+	limit   int
+	window  time.Duration
+	now     func() time.Time
+	buckets map[string][]time.Time
+}
+
+func newAIUserRateLimiter(limit int, window time.Duration) *aiUserRateLimiter {
+	if limit <= 0 {
+		limit = 10
+	}
+	if window <= 0 {
+		window = time.Minute
+	}
+	return &aiUserRateLimiter{
+		limit:   limit,
+		window:  window,
+		now:     time.Now,
+		buckets: make(map[string][]time.Time),
+	}
+}
+
+func (l *aiUserRateLimiter) Configure(limit int, window time.Duration) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if limit > 0 {
+		l.limit = limit
+	}
+	if window > 0 {
+		l.window = window
+	}
+	l.buckets = make(map[string][]time.Time)
+}
+
+func (l *aiUserRateLimiter) Allow(key string) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := l.now()
+	cutoff := now.Add(-l.window)
+
+	// Opportunistic cleanup to avoid unbounded memory growth under many distinct keys.
+	if len(l.buckets) > 1024 {
+		for k, ts := range l.buckets {
+			if len(ts) == 0 || !ts[len(ts)-1].After(cutoff) {
+				delete(l.buckets, k)
+			}
+		}
+	}
+
+	existing := l.buckets[key]
+	pruned := existing[:0]
+	for _, t := range existing {
+		if t.After(cutoff) {
+			pruned = append(pruned, t)
+		}
+	}
+	if len(pruned) >= l.limit {
+		l.buckets[key] = pruned
+		return false
+	}
+	l.buckets[key] = append(pruned, now)
+	return true
+}
+
 type AIHandler struct {
 	svc           *service.AIService
 	authenticator *auth.Authenticator
 	isProd        bool
+	testLimiter   *aiUserRateLimiter
+	chatLimiter   *aiUserRateLimiter
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -24,20 +107,70 @@ func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isP
 		svc:           svc,
 		authenticator: authenticator,
 		isProd:        isProd,
+		testLimiter:   newAIUserRateLimiter(defaultAITestRateLimit, defaultAIRateWindow),
+		chatLimiter:   newAIUserRateLimiter(defaultAIChatRateLimit, defaultAIRateWindow),
 	}
 }
 
+// SetRateLimits overrides the per-user rate limits for /api/ai/test and /api/ai/chat (primarily for testing).
+func (h *AIHandler) SetRateLimits(testLimit, chatLimit int, window time.Duration) {
+	if testLimit > 0 {
+		h.testLimiter.Configure(testLimit, window)
+	}
+	if chatLimit > 0 {
+		h.chatLimiter.Configure(chatLimit, window)
+	}
+}
+
+func (h *AIHandler) rateLimitMiddleware(limiter *aiUserRateLimiter) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		key := c.ClientIP()
+		if user, ok := auth.CurrentUser(c); ok && strings.TrimSpace(user.ID) != "" {
+			key = "user:" + strings.TrimSpace(user.ID)
+		}
+		if !limiter.Allow(key) {
+			apierror.WriteError(c, apierror.TooManyRequests("RATE_LIMITED", "Too many AI requests, please try again later"), h.isProd)
+			return
+		}
+		c.Next()
+	}
+}
+
+func (h *AIHandler) validateOptionalBaseURL(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	if _, err := ai.ValidateBaseURL(raw, h.isProd); err != nil {
+		return apierror.BadRequest(ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl")
+	}
+	return nil
+}
+
+func mapAISecurityError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	if errors.Is(err, ai.ErrCustomEndpointRequiresAPIKey) || strings.Contains(msg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
+		return apierror.BadRequest(ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey")
+	}
+	if errors.Is(err, ai.ErrInvalidBaseURL) || strings.Contains(msg, ai.ErrCodeInvalidBaseURL) {
+		return apierror.BadRequest(ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl")
+	}
+	return err
+}
+
 func (h *AIHandler) RegisterRoutes(api *gin.RouterGroup) {
-	optionalAuth := h.authenticator.OptionalAuth()
+	requireAuth := h.authenticator.RequireAuth()
 	teacherOrAdmin := h.authenticator.RequireAuth("teacher", "admin")
 	studentOnly := h.authenticator.RequireAuth("student")
 	parentOnly := h.authenticator.RequireAuth("parent")
 	msgRoles := h.authenticator.RequireAuth("parent", "teacher", "admin")
 
 	// Core AI provider discovery, connectivity check, and general chat (JSON + SSE)
-	api.GET("/ai/providers", h.listProviders)
-	api.POST("/ai/test", h.testConnection)
-	api.POST("/ai/chat", optionalAuth, h.chat)
+	api.GET("/ai/providers", requireAuth, h.listProviders)
+	api.POST("/ai/test", teacherOrAdmin, h.rateLimitMiddleware(h.testLimiter), h.testConnection)
+	api.POST("/ai/chat", requireAuth, h.rateLimitMiddleware(h.chatLimiter), h.chat)
 
 	// Teacher AI endpoints
 	api.POST("/teacher/lesson-plans/generate", teacherOrAdmin, h.generateLessonPlan)
@@ -118,13 +251,25 @@ func (h *AIHandler) testConnection(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.TestConnection(c.Request.Context(), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	if !res.OK {
 		errMsg := strings.TrimSpace(res.Error)
+		if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
+			apierror.WriteError(c, apierror.BadRequest(ai.ErrCodeCustomEndpointRequiresAPIKey, "Custom baseUrl requires an explicit apiKey"), h.isProd)
+			return
+		}
+		if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
+			apierror.WriteError(c, apierror.BadRequest(ai.ErrCodeInvalidBaseURL, "Invalid or restricted baseUrl"), h.isProd)
+			return
+		}
 		if errMsg == "" {
 			errMsg = "AI provider connection test failed"
 		}
@@ -140,11 +285,15 @@ func (h *AIHandler) chat(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 
 	user, _ := auth.CurrentUser(c)
 	prep, err := h.svc.PrepareChat(c.Request.Context(), user, in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 
@@ -154,9 +303,18 @@ func (h *AIHandler) chat(c *gin.Context) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
+			errCode := "AI_ERROR"
+			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
+			if strings.Contains(errMsg, ai.ErrCodeCustomEndpointRequiresAPIKey) {
+				errCode = ai.ErrCodeCustomEndpointRequiresAPIKey
+				errMsg = "Custom baseUrl requires an explicit apiKey"
+			} else if strings.Contains(errMsg, ai.ErrCodeInvalidBaseURL) {
+				errCode = ai.ErrCodeInvalidBaseURL
+				errMsg = "Invalid or restricted baseUrl"
+			}
 			sse.send("error", gin.H{"error": gin.H{
-				"code":    "AI_ERROR",
-				"message": ai.SanitizeSecret(err.Error(), in.APIKey),
+				"code":    errCode,
+				"message": errMsg,
 			}})
 			return
 		}
@@ -166,7 +324,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 
 	resp, err := h.svc.Chat(c.Request.Context(), prep)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, resp)
@@ -181,9 +339,13 @@ func (h *AIHandler) generateLessonPlan(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.GenerateLessonPlan(c.Request.Context(), user, in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -196,9 +358,13 @@ func (h *AIHandler) generateAssignment(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.GenerateAssignment(c.Request.Context(), user, in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -211,9 +377,13 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	suggestion, err := h.svc.GenerateSubmissionAIGrade(c.Request.Context(), user, c.Param("submissionId"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"suggestion": suggestion})
@@ -224,6 +394,10 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 	var in ai.RecognizeMistakePhotoInput
 	if err := apierror.BindJSON(c, &in, false); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
@@ -238,9 +412,13 @@ func (h *AIHandler) generateMistakePractice(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.GenerateMistakePractice(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusCreated, res)
@@ -253,9 +431,13 @@ func (h *AIHandler) generateChapterPractice(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.GenerateChapterPractice(c.Request.Context(), user, c.Param("textbookId"), c.Param("chapterId"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusCreated, res)
@@ -305,10 +487,14 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 
 	turn, err := h.svc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 
@@ -330,7 +516,7 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 
 	resp, err := h.svc.SendTutorMessage(c.Request.Context(), user, turn)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusCreated, resp)
@@ -352,9 +538,13 @@ func (h *AIHandler) createTutorMasteryCheck(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.GenerateTutorMasteryCheck(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusCreated, res)
@@ -367,9 +557,13 @@ func (h *AIHandler) submitTutorMasteryCheck(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.SubmitTutorMasteryCheck(c.Request.Context(), user, c.Param("id"), c.Param("practiceId"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -384,9 +578,13 @@ func (h *AIHandler) generateParentWeeklyReport(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	report, err := h.svc.GenerateParentWeeklyReport(c.Request.Context(), user, c.Param("studentId"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"report": report})
@@ -399,9 +597,13 @@ func (h *AIHandler) translateMessage(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	res, err := h.svc.TranslateMessage(c.Request.Context(), user, c.Param("messageId"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, res)
@@ -416,9 +618,13 @@ func (h *AIHandler) submitDocumentOCRPage(c *gin.Context) {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
+	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
+		apierror.WriteError(c, err, h.isProd)
+		return
+	}
 	detail, err := h.svc.SubmitDocumentOCRPage(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {
-		apierror.WriteError(c, err, h.isProd)
+		apierror.WriteError(c, mapAISecurityError(err), h.isProd)
 		return
 	}
 	c.JSON(http.StatusOK, detail)

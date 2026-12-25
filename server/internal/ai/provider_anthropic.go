@@ -50,7 +50,13 @@ func (p *AnthropicProvider) Capabilities() ProviderCapabilities {
 	}
 }
 func (p *AnthropicProvider) IsConfigured() bool { return p.apiKey != "" }
-func (p *AnthropicProvider) IsConfiguredForRequest(apiKey, _ string) bool {
+func (p *AnthropicProvider) isCustomEndpoint(baseURL string) bool {
+	return isCustomBaseURL(baseURL, p.baseURL)
+}
+func (p *AnthropicProvider) IsConfiguredForRequest(apiKey, baseURL string) bool {
+	if p.isCustomEndpoint(baseURL) {
+		return strings.TrimSpace(apiKey) != ""
+	}
 	return strings.TrimSpace(apiKey) != "" || p.apiKey != ""
 }
 func (p *AnthropicProvider) GetStatus(isDefault bool) ProviderStatus {
@@ -196,8 +202,17 @@ func (p *AnthropicProvider) buildBody(req ChatRequest, model string, stream bool
 }
 
 func (p *AnthropicProvider) resolveEndpoint(req ChatRequest) (apiKey, model, endpoint string, err error) {
+	baseURL := p.baseURL
+	customEndpoint := p.isCustomEndpoint(req.BaseURL)
+	if strings.TrimSpace(req.BaseURL) != "" {
+		baseURL = NormalizeBaseURL(req.BaseURL)
+	}
 	apiKey = strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
+	if customEndpoint {
+		if apiKey == "" {
+			return "", "", "", ErrCustomEndpointRequiresAPIKey
+		}
+	} else if apiKey == "" {
 		apiKey = p.apiKey
 	}
 	if apiKey == "" {
@@ -206,10 +221,6 @@ func (p *AnthropicProvider) resolveEndpoint(req ChatRequest) (apiKey, model, end
 	model = strings.TrimSpace(req.Model)
 	if model == "" {
 		model = p.defaultModel
-	}
-	baseURL := p.baseURL
-	if strings.TrimSpace(req.BaseURL) != "" {
-		baseURL = NormalizeBaseURL(req.BaseURL)
 	}
 	endpoint = baseURL
 	if !strings.HasSuffix(endpoint, "/messages") {
@@ -246,8 +257,9 @@ func (p *AnthropicProvider) Chat(ctx context.Context, req ChatRequest) (Invocati
 			"x-api-key":         apiKey,
 			"anthropic-version": "2023-06-01",
 		},
-		Secret:     apiKey,
-		ErrorLabel: "Anthropic API error",
+		Secret:       apiKey,
+		ExtraSecrets: []string{p.apiKey},
+		ErrorLabel:   "Anthropic API error",
 	}, &data); err != nil {
 		return InvocationResult{}, err
 	}
@@ -320,8 +332,9 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 			"x-api-key":         apiKey,
 			"anthropic-version": "2023-06-01",
 		},
-		Secret:     apiKey,
-		ErrorLabel: "Anthropic API error",
+		Secret:       apiKey,
+		ExtraSecrets: []string{p.apiKey},
+		ErrorLabel:   "Anthropic API error",
 	})
 	if err != nil {
 		return InvocationResult{}, err

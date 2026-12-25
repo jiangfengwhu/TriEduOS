@@ -51,7 +51,13 @@ func (p *GeminiProvider) Capabilities() ProviderCapabilities {
 	}
 }
 func (p *GeminiProvider) IsConfigured() bool { return p.apiKey != "" }
-func (p *GeminiProvider) IsConfiguredForRequest(apiKey, _ string) bool {
+func (p *GeminiProvider) isCustomEndpoint(baseURL string) bool {
+	return isCustomBaseURL(baseURL, p.baseURL)
+}
+func (p *GeminiProvider) IsConfiguredForRequest(apiKey, baseURL string) bool {
+	if p.isCustomEndpoint(baseURL) {
+		return strings.TrimSpace(apiKey) != ""
+	}
 	return strings.TrimSpace(apiKey) != "" || p.apiKey != ""
 }
 func (p *GeminiProvider) GetStatus(isDefault bool) ProviderStatus {
@@ -215,8 +221,17 @@ type geminiResponsePayload struct {
 }
 
 func (p *GeminiProvider) resolveParams(req ChatRequest) (apiKey, model, baseURL string, err error) {
+	baseURL = p.baseURL
+	customEndpoint := p.isCustomEndpoint(req.BaseURL)
+	if strings.TrimSpace(req.BaseURL) != "" {
+		baseURL = NormalizeBaseURL(req.BaseURL)
+	}
 	apiKey = strings.TrimSpace(req.APIKey)
-	if apiKey == "" {
+	if customEndpoint {
+		if apiKey == "" {
+			return "", "", "", ErrCustomEndpointRequiresAPIKey
+		}
+	} else if apiKey == "" {
 		apiKey = p.apiKey
 	}
 	if apiKey == "" {
@@ -225,10 +240,6 @@ func (p *GeminiProvider) resolveParams(req ChatRequest) (apiKey, model, baseURL 
 	model = strings.TrimSpace(req.Model)
 	if model == "" {
 		model = p.defaultModel
-	}
-	baseURL = p.baseURL
-	if strings.TrimSpace(req.BaseURL) != "" {
-		baseURL = NormalizeBaseURL(req.BaseURL)
 	}
 	return apiKey, model, baseURL, nil
 }
@@ -242,11 +253,12 @@ func (p *GeminiProvider) Chat(ctx context.Context, req ChatRequest) (InvocationR
 	endpoint := fmt.Sprintf("%s/models/%s:generateContent?key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
 	var data geminiResponsePayload
 	if err := doAIJSONRequest(ctx, aiHTTPRequest{
-		Client:     p.client,
-		Endpoint:   endpoint,
-		Body:       p.buildRequestBody(req),
-		Secret:     apiKey,
-		ErrorLabel: "Gemini API error",
+		Client:       p.client,
+		Endpoint:     endpoint,
+		Body:         p.buildRequestBody(req),
+		Secret:       apiKey,
+		ExtraSecrets: []string{p.apiKey},
+		ErrorLabel:   "Gemini API error",
 	}, &data); err != nil {
 		return InvocationResult{}, err
 	}
@@ -299,11 +311,12 @@ func (p *GeminiProvider) ChatStream(ctx context.Context, req ChatRequest, onDelt
 
 	endpoint := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse&key=%s", baseURL, url.PathEscape(model), url.QueryEscape(apiKey))
 	resp, err := doAIStreamRequest(ctx, aiHTTPRequest{
-		Client:     p.client,
-		Endpoint:   endpoint,
-		Body:       p.buildRequestBody(req),
-		Secret:     apiKey,
-		ErrorLabel: "Gemini API error",
+		Client:       p.client,
+		Endpoint:     endpoint,
+		Body:         p.buildRequestBody(req),
+		Secret:       apiKey,
+		ExtraSecrets: []string{p.apiKey},
+		ErrorLabel:   "Gemini API error",
 	})
 	if err != nil {
 		return InvocationResult{}, err
