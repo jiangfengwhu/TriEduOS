@@ -6,6 +6,7 @@ import {
   updateCommentTemplateApi,
 } from "../../lib/api";
 import { useOverlayA11y } from "../../lib/motion";
+import { EmptyState } from "../ui/EmptyState";
 import type { Locale, TeacherCommentTemplate } from "../../../shared/types";
 
 interface CommentBankModalProps {
@@ -154,13 +155,13 @@ export function CommentBankModal({
                   if (e.key === "Enter") void handleAdd();
                 }}
                 placeholder={zh ? "输入新评语，如：解题步骤完整，注意单位换算。" : "Enter reusable comment..."}
-                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               />
               <button
                 type="button"
                 disabled={saving}
                 onClick={() => void handleAdd()}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
                 {zh ? "添加" : "Add"}
@@ -170,9 +171,12 @@ export function CommentBankModal({
 
           {/* List */}
           {templates.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-500">
-              {zh ? "尚未创建自定义评语，系统已为您内置常用快捷评语" : "No custom templates yet"}
-            </div>
+            <EmptyState
+              illustration="messages"
+              title={zh ? "尚未创建自定义评语" : "No custom templates yet"}
+              description={zh ? "系统已为您内置常用快捷评语，也可在上方添加个性化评语模板" : "Built-in quick comments are ready to use, or add your own above"}
+              compact
+            />
           ) : (
             <div className="space-y-2">
               {templates.map((tpl) => {

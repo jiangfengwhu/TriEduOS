@@ -58,7 +58,8 @@ import {
 import { useVisibilityPolling } from "../../lib/useVisibilityPolling";
 import { HomeSchoolThreadView } from "../messaging/HomeSchoolThreadView";
 import { Dialog } from "../ui/Dialog";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { useSelectedClassId } from "./useSelectedClassId";
 
 interface TeacherMessagesPanelProps {
@@ -484,7 +485,7 @@ export function TeacherMessagesPanel({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
         <div>
           <div className="flex items-center gap-2">
-            <MessageSquareHeart className="h-5 w-5 text-indigo-600" />
+            <MessageSquareHeart className="h-5 w-5 text-[var(--role-soft-ink)]" />
             <h2 className="text-base font-semibold text-slate-900">{t.teacher.messagesTitle}</h2>
           </div>
           <p className="mt-0.5 text-xs text-slate-500">{t.teacher.messagesSubtitle}</p>
@@ -511,7 +512,7 @@ export function TeacherMessagesPanel({
             data-testid="teacher-batch-notify-button"
             onClick={openBatchNotifyModal}
             disabled={filteredContacts.length === 0}
-            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-50"
           >
             <Users className="h-3.5 w-3.5" />
             <span>{locale === "en" ? "Batch Notify" : "批量发送通知"}</span>
@@ -549,7 +550,7 @@ export function TeacherMessagesPanel({
                 value={contactSearch}
                 onChange={(e) => setContactSearch(e.target.value)}
                 placeholder={t.teacher.messagesSearchPlaceholder}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
             </div>
             <div className="flex items-center justify-between gap-2">
@@ -585,11 +586,13 @@ export function TeacherMessagesPanel({
           {loadingContacts ? (
             <CardListSkeleton count={4} />
           ) : filteredContacts.length === 0 ? (
-            <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
-              {t.teacher.messagesNoContacts}
-            </p>
+            <EmptyState
+              illustration="messages"
+              title={t.teacher.messagesNoContacts}
+              compact
+            />
           ) : (
-            <div className="space-y-2">
+            <ContentFadeIn className="space-y-2">
               {filteredContacts.map((contact) => {
                 const key = contactKey(contact);
                 const active = key === selectedKey;
@@ -600,13 +603,13 @@ export function TeacherMessagesPanel({
                     onClick={() => setSelectedKey(key)}
                     className={`w-full rounded-xl border p-3 text-left transition ${
                       active
-                        ? "border-indigo-400 bg-indigo-50/70 ring-1 ring-indigo-400/30"
+                        ? "border-[var(--role-primary)] bg-[var(--role-soft)]/80 ring-1 ring-[var(--role-border)]"
                         : "border-slate-100 bg-slate-50/70 hover:bg-slate-100"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                           <UserRound className="h-4 w-4" />
                         </div>
                         <div className="min-w-0">
@@ -626,7 +629,7 @@ export function TeacherMessagesPanel({
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 truncate text-[11px] text-indigo-700">
+                    <p className="mt-1 truncate text-[11px] text-[var(--role-soft-ink)]">
                       {pick(contact.className, contact.classNameEn)}
                     </p>
                     {contact.lastMessagePreview && (
@@ -637,7 +640,7 @@ export function TeacherMessagesPanel({
                   </button>
                 );
               })}
-            </div>
+            </ContentFadeIn>
           )}
         </aside>
 
@@ -777,7 +780,7 @@ export function TeacherMessagesPanel({
                               e.target.checked ? [...prev, k] : prev.filter((item) => item !== k),
                             );
                           }}
-                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                          className="h-3.5 w-3.5 rounded accent-[var(--role-primary)]"
                         />
                         <span className="truncate font-medium text-[var(--ink-primary)]">
                           {pick(c.parentName, c.parentNameEn)}
@@ -1020,7 +1023,7 @@ export function TeacherMessagesPanel({
                 data-testid="batch-review-confirm-button"
                 disabled={batchSending || batchSelectedKeys.length === 0 || !batchBody.trim()}
                 onClick={() => setBatchConfirmStep(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
                 <span>{locale === "en" ? "Review & Confirm" : "核对接收清单"}</span>

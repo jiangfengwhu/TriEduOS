@@ -28,6 +28,7 @@ import {
 import { formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorInfo, type LocalizedErrorInfo } from "../../lib/errors";
 import { sanitizeErrorText } from "../../lib/errorReporter";
+import { EmptyState } from "../ui/EmptyState";
 import { useOverlayA11y } from "../../lib/motion";
 import { buildSanitizedDiagnosticSummary } from "../ui/ErrorBoundary";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -472,11 +473,20 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
             </div>
 
             {lookupEvents.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-[var(--surface-border)] px-4 py-4 text-center text-xs text-[var(--ink-muted)]">
-                {isZh
-                  ? "未检索到该 Request ID 对应的异常事件，请核对追踪号或扩大时间范围。"
-                  : "No error events matched this Request ID."}
-              </p>
+              <EmptyState
+                illustration="notifications"
+                title={
+                  isZh
+                    ? "未检索到该 Request ID 对应的异常事件"
+                    : "No error events matched this Request ID."
+                }
+                description={
+                  isZh
+                    ? "请核对追踪号或扩大时间范围后重试。"
+                    : "Verify the trace ID or expand the time range and try again."
+                }
+                compact
+              />
             ) : (
               <div className="space-y-2">
                 {lookupEvents.map((ev) => (
@@ -979,9 +989,11 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                         : `Recent Sampled Events (${groupDetail.events.length})`}
                     </h4>
                     {groupDetail.events.length === 0 ? (
-                      <p className="rounded-xl border border-dashed border-[var(--surface-border)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                        {isZh ? "暂无采样事件明细" : "No sampled events available"}
-                      </p>
+                      <EmptyState
+                        illustration="notifications"
+                        title={isZh ? "暂无采样事件明细" : "No sampled events available"}
+                        compact
+                      />
                     ) : (
                       groupDetail.events.map((ev) => (
                         <div

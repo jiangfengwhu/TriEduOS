@@ -37,7 +37,8 @@ import type { EChartsCoreOption } from "echarts/core";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { Dialog } from "../ui/Dialog";
-import { TableSkeleton } from "../ui/Skeleton";
+import { EmptyState } from "../ui/EmptyState";
+import { ContentFadeIn, TableSkeleton } from "../ui/Skeleton";
 import { QuestionAnalyticsModal } from "./QuestionAnalyticsModal";
 import { StudentProfile360Drawer } from "./StudentProfile360Drawer";
 import { useSelectedClassId } from "./useSelectedClassId";
@@ -738,12 +739,10 @@ export function GradebookPanel({
         <TableSkeleton rows={5} cols={4} />
       ) : !gradebook || gradebook.students.length === 0 ? (
         !loadError ? (
-          <div className="rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-card)] p-8 text-center text-sm text-[var(--ink-muted)]">
-            {t.teacher.gbEmpty}
-          </div>
+          <EmptyState illustration="assignments" title={t.teacher.gbEmpty} />
         ) : null
       ) : (
-        <>
+        <ContentFadeIn className="space-y-4">
           {/* On-Demand Collapsible Analytics Drawer (Hidden by default & guarded when gradedSampleCount < 3) */}
           {canShowCharts && chartsExpanded && gradebook.statistics && (() => {
             const showDispersion = shouldShowDispersionStats(
@@ -831,9 +830,11 @@ export function GradebookPanel({
           })()}
 
           {gradebook.assignments.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/40 p-6 text-center text-xs font-medium text-amber-800">
-              {t.teacher.gbDraftOnlyHint}
-            </div>
+            <EmptyState
+              illustration="assignments"
+              title={t.teacher.gbDraftOnlyHint}
+              compact
+            />
           ) : (
             /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
             <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
@@ -853,7 +854,7 @@ export function GradebookPanel({
                             <button
                               type="button"
                               onClick={() => onOpenAssignmentGrading?.(asg.id)}
-                              className="group max-w-[140px] truncate text-left hover:text-indigo-700"
+                              className="group max-w-[140px] truncate text-left hover:text-[var(--role-soft-ink)]"
                               title={pick(asg.titleZh, asg.titleEn)}
                             >
                               {pick(asg.titleZh, asg.titleEn)}
@@ -875,7 +876,7 @@ export function GradebookPanel({
                               <button
                                 type="button"
                                 onClick={() => setAnalyticsAssignmentId(asg.id)}
-                                className="inline-flex items-center gap-0.5 rounded border border-indigo-200 bg-indigo-50/70 px-1.5 py-0.5 text-[9px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                                className="inline-flex items-center gap-0.5 rounded border border-[var(--role-border)] bg-[var(--role-soft)]/80 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                                 title={isEn ? "Per-question analytics" : "查看逐题作答分析"}
                               >
                                 <BarChart3 className="h-2.5 w-2.5" />
@@ -903,7 +904,7 @@ export function GradebookPanel({
                             <button
                               type="button"
                               onClick={() => setProfile360StudentId(st.studentId)}
-                              className="inline-flex items-center gap-1 text-left font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                              className="inline-flex items-center gap-1 text-left font-semibold text-slate-900 hover:text-[var(--role-soft-ink)] hover:underline"
                               title={isEn ? "Open 360° student profile" : "查看学生 360° 档案"}
                             >
                               <User className="h-3 w-3 shrink-0 text-slate-400" />
@@ -944,7 +945,7 @@ export function GradebookPanel({
                                       });
                                     }}
                                     className={`inline-flex min-w-[42px] items-center justify-center rounded-lg border px-2 py-0.5 text-xs font-bold transition ${heatmapPillClass(cell.score, asg.maxScore)} ${
-                                      clickable ? "cursor-pointer hover:ring-2 hover:ring-indigo-300" : ""
+                                      clickable ? "cursor-pointer hover:ring-2 hover:ring-[var(--role-border)]" : ""
                                     }`}
                                   >
                                     {cell.score}
@@ -998,7 +999,7 @@ export function GradebookPanel({
                           );
                         })}
                         <td className="px-3 py-3 tabular-nums">
-                          <div className="font-bold text-indigo-700">
+                          <div className="font-bold text-[var(--role-soft-ink)]">
                             {st.weightedAverageScore !== null &&
                             st.weightedAverageScore !== undefined
                               ? `${st.weightedAverageScore}%`
@@ -1105,7 +1106,7 @@ export function GradebookPanel({
                               selectedClassId,
                             )
                           }
-                          className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--role-primary-hover)]"
                         >
                           <BookOpen className="h-3 w-3" />
                           <span>{t.teacher.gbCreateRemediationBtn}</span>
@@ -1117,7 +1118,7 @@ export function GradebookPanel({
               </div>
             )}
           </section>
-        </>
+        </ContentFadeIn>
       )}
 
       {/* Inline Quick Grading Popover Modal */}
@@ -1186,7 +1187,7 @@ export function GradebookPanel({
                   required
                   value={inlineCell.score}
                   onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
@@ -1198,7 +1199,7 @@ export function GradebookPanel({
                   value={inlineCell.feedback}
                   onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
                   placeholder={t.teacher.subFeedbackPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
@@ -1212,7 +1213,7 @@ export function GradebookPanel({
                       setInlineCell(null);
                       onOpenAssignmentGrading(asgId, stuId);
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:text-[var(--role-soft-ink)]"
                   >
                     <span>{t.teacher.gbGoToGradingBtn}</span>
                     <ArrowUpRight className="h-3.5 w-3.5" />
@@ -1231,7 +1232,7 @@ export function GradebookPanel({
                   <button
                     type="submit"
                     disabled={savingInline || !inlineCell.score.trim()}
-                    className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                    className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                   >
                     {savingInline ? t.common.saving : t.teacher.subConfirmGradeBtn}
                   </button>
@@ -1289,7 +1290,7 @@ export function GradebookPanel({
                           [cat.key]: Number(e.target.value) || 0,
                         }))
                       }
-                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                     />
                     <span className="text-xs text-slate-400">%</span>
                   </div>
@@ -1322,7 +1323,7 @@ export function GradebookPanel({
                   onClick={() => setMissingPolicyDraft("normalize")}
                   className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
                     missingPolicyDraft === "normalize"
-                      ? "border-indigo-500 bg-indigo-50 font-semibold text-indigo-700"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
@@ -1336,7 +1337,7 @@ export function GradebookPanel({
                   onClick={() => setMissingPolicyDraft("zero")}
                   className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
                     missingPolicyDraft === "zero"
-                      ? "border-indigo-500 bg-indigo-50 font-semibold text-indigo-700"
+                      ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
                       : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
@@ -1361,7 +1362,7 @@ export function GradebookPanel({
               <button
                 type="submit"
                 disabled={savingWeights || Math.round(totalWeightPercent * 100) !== 10000}
-                className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 {savingWeights ? t.common.saving : isEn ? "Save Weights" : "保存权重"}
               </button>

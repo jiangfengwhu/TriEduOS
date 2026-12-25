@@ -27,6 +27,7 @@ import {
   MASTERY_THRESHOLD_DEVELOPING,
   MASTERY_THRESHOLD_MASTERED,
 } from "../../../shared/bkt-engine";
+import { EmptyState } from "../ui/EmptyState";
 import type {
   AttemptOerQuestionResponse,
   KnowledgeGraphResponse,
@@ -590,7 +591,7 @@ export default function KnowledgeGraphPanel({
               {isZh ? `已掌握 ≥${masteredPct}%` : `Mastered ≥${masteredPct}%`}
             </span>
             <span className="inline-flex items-center gap-1">
-              <span className="h-2.5 w-2.5 rounded-full bg-indigo-500" />
+              <span className="h-2.5 w-2.5 rounded-full bg-[var(--role-primary)]" />
               {isZh
                 ? `巩固中 ${developingPct}–${masteredPct - 1}%`
                 : `Developing ${developingPct}–${masteredPct - 1}%`}
@@ -833,42 +834,43 @@ export default function KnowledgeGraphPanel({
               )}
 
               {drawerQuestions.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] p-6 text-center">
-                  <BookOpen className="mx-auto h-8 w-8 text-[var(--ink-muted)]" />
-                  <h4 className="mt-2.5 text-sm font-bold text-[var(--ink-primary)]">
-                    {isZh ? "该知识点暂无配套练习题" : "No targeted practice questions yet"}
-                  </h4>
-                  <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                    {isZh
+                <EmptyState
+                  illustration="ai"
+                  title={isZh ? "该知识点暂无配套练习题" : "No targeted practice questions yet"}
+                  description={
+                    isZh
                       ? "你可以让 AI 学伴立即围绕该知识点出 3 道分层巩固题，或浏览同学科其他练习。"
-                      : "Ask your AI tutor to generate 3 targeted questions for this topic, or browse all subject practice."}
-                  </p>
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleTriggerTutor(
-                          isZh
-                            ? `请围绕知识点「${selectedNode.nameZh}」出 3 道由浅入深的针对性练习题（先出题不要直接给答案），等我作答后再逐步点评。`
-                            : `Please generate 3 progressive practice questions on "${selectedNode.nameEn}" without revealing answers first, and review my responses step by step.`,
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      {isZh ? "让 AI 学伴出 3 道针对性练习" : "Ask AI Tutor for 3 Questions"}
-                    </button>
-                    {subjectPracticeQuestions.length > 0 && (
+                      : "Ask your AI tutor to generate 3 targeted questions for this topic, or browse all subject practice."
+                  }
+                  compact
+                  action={
+                    <>
                       <button
                         type="button"
-                        onClick={() => setShowAllSubjectPractice(true)}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
+                        onClick={() =>
+                          handleTriggerTutor(
+                            isZh
+                              ? `请围绕知识点「${selectedNode.nameZh}」出 3 道由浅入深的针对性练习题（先出题不要直接给答案），等我作答后再逐步点评。`
+                              : `Please generate 3 progressive practice questions on "${selectedNode.nameEn}" without revealing answers first, and review my responses step by step.`,
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
                       >
-                        {isZh ? "查看全部学科练习" : "View All Subject Practice"}
+                        <Sparkles className="h-3.5 w-3.5" />
+                        {isZh ? "让 AI 学伴出 3 道针对性练习" : "Ask AI Tutor for 3 Questions"}
                       </button>
-                    )}
-                  </div>
-                </div>
+                      {subjectPracticeQuestions.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllSubjectPractice(true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2 text-xs font-semibold text-[var(--ink-primary)] hover:bg-[var(--surface-elevated)]"
+                        >
+                          {isZh ? "查看全部学科练习" : "View All Subject Practice"}
+                        </button>
+                      )}
+                    </>
+                  }
+                />
               ) : (
                 drawerQuestions.map((q, idx) => {
                   const isMulti = isMultiChoiceQuestion(q);
@@ -967,7 +969,7 @@ export default function KnowledgeGraphPanel({
                               }
                               className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-primary)] hover:opacity-85"
                             >
-                              <Sigma className="h-3 w-3 text-indigo-600" />
+                              <Sigma className="h-3 w-3 text-[var(--role-soft-ink)]" />
                               {useFormula
                                 ? isZh
                                   ? "切换普通输入"

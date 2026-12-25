@@ -285,4 +285,109 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     expect(popoverSrc).toContain("text-[var(--badge-unread-ink)]");
     expect(popoverSrc).not.toContain("bg-rose-500");
   });
+
+  it("maintains 100% custom property key parity between light and dark root theme blocks including --role-ambient-glow", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const lightBlock = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1];
+    const darkBlock = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1];
+    expect(lightBlock).toBeTruthy();
+    expect(darkBlock).toBeTruthy();
+
+    const extractKeys = (block: string) =>
+      [...block.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]).sort();
+
+    const lightKeys = extractKeys(lightBlock!);
+    const darkKeys = extractKeys(darkBlock!);
+    expect(lightKeys).toContain("--role-ambient-glow");
+    expect(darkKeys).toContain("--role-ambient-glow");
+    expect(darkKeys).toEqual(lightKeys);
+  });
+
+  it("defines light-mode placeholder --ink-muted rule and dark-mode fallback mappings for slate-200, slate-50/40-50, teal-*, and orange-*", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    for (const selector of [
+      '[data-theme="light"] input::placeholder',
+      '[data-theme="light"] textarea::placeholder',
+      '[data-theme="dark"] .bg-slate-200',
+      '[data-theme="dark"] .bg-slate-200\\/70',
+      '[data-theme="dark"] .bg-slate-50\\/40',
+      '[data-theme="dark"] .bg-slate-50\\/50',
+      '[data-theme="dark"] .bg-teal-50',
+      '[data-theme="dark"] .bg-teal-100',
+      '[data-theme="dark"] .text-teal-800',
+      '[data-theme="dark"] .bg-orange-50',
+      '[data-theme="dark"] .bg-orange-100',
+      '[data-theme="dark"] .border-orange-200',
+      '[data-theme="dark"] .text-orange-800',
+    ]) {
+      expect(css, `Missing CSS fallback selector: ${selector}`).toContain(selector);
+    }
+  });
+
+  it("ensures --ink-muted meets WCAG AA (>= 4.5:1) against input, card, and student soft card surfaces in light and dark themes", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const lightRoot = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const darkRoot = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const hexToRgb = (hex: string): [number, number, number] => [
+      parseInt(hex.slice(1, 3), 16),
+      parseInt(hex.slice(3, 5), 16),
+      parseInt(hex.slice(5, 7), 16),
+    ];
+    const luminance = ([r, g, b]: [number, number, number]) =>
+      0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    const contrast = (a: string, b: string) => {
+      const l1 = luminance(hexToRgb(a));
+      const l2 = luminance(hexToRgb(b));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const readHex = (block: string, token: string) => {
+      const m = block.match(new RegExp(`${token}:\\s*(#[0-9a-fA-F]{6})\\s*;`));
+      expect(m, `Missing hex token ${token}`).not.toBeNull();
+      return m![1];
+    };
+
+    const lightMuted = readHex(lightRoot, "--ink-muted");
+    expect(contrast(lightMuted, readHex(lightRoot, "--surface-card"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(lightMuted, readHex(lightRoot, "--surface-input"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(lightMuted, readHex(lightRoot, "--student-soft-card"))).toBeGreaterThanOrEqual(4.5);
+
+    const darkMuted = readHex(darkRoot, "--ink-muted");
+    expect(contrast(darkMuted, readHex(darkRoot, "--surface-card"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(darkMuted, readHex(darkRoot, "--surface-input"))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(darkMuted, readHex(darkRoot, "--student-soft-card"))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("prevents legacy indigo-* brand classes across governed client TSX modules (excluding parallel Track 15-A files)", () => {
+    // Track 15-A is concurrently governing these 6 TSX files; temporarily skipped here to keep parallel CI green.
+    const TRACK_15A_SKIP_FILES = new Set([
+      "src/client/App.tsx",
+      "src/client/components/AuthScreen.tsx",
+      "src/client/components/parent/ParentLinkChildCard.tsx",
+      "src/client/views/TeacherWorkspace.tsx",
+      "src/client/components/textbooks/TextbookLibraryPanel.tsx",
+      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
+    ]);
+
+    const indigoClassRegex = /\b[a-z0-9:/_-]*indigo-\d{2,3}(?:\/\d+)?\b/g;
+    const violations: Array<{ file: string; count: number; sample: string }> = [];
+
+    for (const file of tsxFiles) {
+      const rel = path.relative(process.cwd(), file).replaceAll("\\", "/");
+      if (TRACK_15A_SKIP_FILES.has(rel)) {
+        continue;
+      }
+      const source = fs.readFileSync(file, "utf8");
+      const matches = source.match(indigoClassRegex);
+      if (matches && matches.length > 0) {
+        violations.push({ file: rel, count: matches.length, sample: matches[0] });
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

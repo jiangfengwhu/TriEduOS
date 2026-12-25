@@ -143,7 +143,7 @@ export function StudentPasswordResetModal({
                 <button
                   type="button"
                   onClick={() => handleCopy(issued.token, "token")}
-                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]"
                 >
                   {copiedField === "token" ? (
                     <Check className="h-3 w-3 text-emerald-600" />

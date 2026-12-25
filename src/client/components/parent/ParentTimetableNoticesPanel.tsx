@@ -34,7 +34,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 
 interface ParentTimetableNoticesPanelProps {
@@ -553,7 +553,7 @@ export function ParentTimetableNoticesPanel({
   );
 
   return (
-    <div className="space-y-6">
+    <ContentFadeIn className="space-y-6">
       <AiPrefillBanner
         appliedDraft={leaveDraftConsumer.appliedDraft}
         canUndo={leaveDraftConsumer.canUndo}
@@ -1053,6 +1053,6 @@ export function ParentTimetableNoticesPanel({
 
       {/* Compact Leave Section rendered below Notices when no leave records exist */}
       {isLeaveSectionCompact && leaveSectionElement}
-    </div>
+    </ContentFadeIn>
   );
 }

@@ -72,7 +72,7 @@ import {
 import type { TimetableWorkerResponse } from "../../workers/timetable-solver.worker";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
-import { TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
+import { ContentFadeIn, TableSkeleton, TimelineSkeleton } from "../ui/Skeleton";
 import { useSelectedClassId } from "./useSelectedClassId";
 
 interface AttendanceTimetablePanelProps {
@@ -1048,9 +1048,9 @@ export function AttendanceTimetablePanel({
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
         <div className="flex items-center gap-2">
           {mode === "attendance" ? (
-            <Calendar className="h-4 w-4 text-indigo-600" />
+            <Calendar className="h-4 w-4 text-[var(--role-soft-ink)]" />
           ) : (
-            <CalendarClock className="h-4 w-4 text-indigo-600" />
+            <CalendarClock className="h-4 w-4 text-[var(--role-soft-ink)]" />
           )}
           <h2 className="text-sm font-semibold text-slate-900">
             {mode === "attendance" ? t.teacher.attendanceTitle : t.teacher.ttTitle}
@@ -1126,7 +1126,7 @@ export function AttendanceTimetablePanel({
           >
             <div className={`flex flex-wrap items-center justify-between gap-2 ${leaveRequests.length > 0 || leaveFeedback || leaveError ? "mb-3" : ""}`}>
               <div className="flex items-center gap-2">
-                <FileCheck2 className="h-4 w-4 text-indigo-600" />
+                <FileCheck2 className="h-4 w-4 text-[var(--role-soft-ink)]" />
                 <h3 className="text-xs font-semibold text-slate-900 sm:text-sm">
                   {t.loop9.leaveReviewQueueTitle}
                 </h3>
@@ -1178,7 +1178,7 @@ export function AttendanceTimetablePanel({
                       id={`teacher-leave-${lr.id}`}
                       className={`rounded-xl border p-3.5 transition ${
                         highlightedLeaveId === lr.id
-                          ? "border-indigo-400 bg-indigo-50/70 ring-2 ring-indigo-300"
+                          ? "border-[var(--role-primary)] bg-[var(--role-soft)]/80 ring-2 ring-[var(--role-border)]"
                           : "border-slate-100 bg-slate-50/70"
                       }`}
                     >
@@ -1188,7 +1188,7 @@ export function AttendanceTimetablePanel({
                             <span className="text-xs font-bold text-slate-900">
                               {pick(lr.studentName ?? lr.studentId, lr.studentNameEn ?? lr.studentName ?? lr.studentId)}
                             </span>
-                            <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                            <span className="rounded-md bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
                               {lr.leaveType === "sick"
                                 ? t.loop9.leaveTypeSick
                                 : t.loop9.leaveTypePersonal}
@@ -1213,7 +1213,7 @@ export function AttendanceTimetablePanel({
                               href={buildStorageDownloadUrl(lr.attachmentKey, "inline")}
                               target="_blank"
                               rel="noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                             >
                               <Download className="h-3 w-3" />
                               <span>{lr.attachmentName || t.loop9.leaveViewAttachment}</span>
@@ -1272,7 +1272,7 @@ export function AttendanceTimetablePanel({
                     data-testid="notify-guardians-checkbox"
                     checked={notifyGuardiansOnAnomaly}
                     onChange={(e) => setNotifyGuardiansOnAnomaly(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded accent-indigo-600"
+                    className="h-3.5 w-3.5 rounded accent-[var(--role-primary)]"
                   />
                   <span>{t.loop9.attNotifyGuardiansLabel}</span>
                 </label>
@@ -1289,7 +1289,7 @@ export function AttendanceTimetablePanel({
                   type="button"
                   onClick={() => void handleSaveAttendance()}
                   disabled={savingAttendance || students.length === 0}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Save className="h-3.5 w-3.5" />
                   <span>{savingAttendance ? t.common.saving : t.teacher.attSaveBulkBtn}</span>
@@ -1310,7 +1310,7 @@ export function AttendanceTimetablePanel({
             ) : students.length === 0 ? (
               <p className="py-8 text-center text-sm text-slate-500">{t.teacher.attNoStudents}</p>
             ) : (
-              <div className="space-y-3">
+              <ContentFadeIn className="space-y-3">
                 {students.map((stu) => {
                   const entry = draftStatuses[stu.studentId] ?? { status: "present", note: "" };
                   return (
@@ -1369,12 +1369,12 @@ export function AttendanceTimetablePanel({
                           }))
                         }
                         placeholder={t.teacher.attNotePlaceholder}
-                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                       />
                     </div>
                   );
                 })}
-              </div>
+              </ContentFadeIn>
             )}
           </section>
 
@@ -1558,7 +1558,7 @@ export function AttendanceTimetablePanel({
                   onClick={() => setTimetableViewMode("class")}
                   className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
                     timetableViewMode === "class"
-                      ? "bg-white text-indigo-700 shadow-xs"
+                      ? "bg-white text-[var(--role-soft-ink)] shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
@@ -1570,7 +1570,7 @@ export function AttendanceTimetablePanel({
                   onClick={() => setTimetableViewMode("teacher")}
                   className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
                     timetableViewMode === "teacher"
-                      ? "bg-white text-indigo-700 shadow-xs"
+                      ? "bg-white text-[var(--role-soft-ink)] shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
@@ -1582,7 +1582,7 @@ export function AttendanceTimetablePanel({
                   onClick={() => setTimetableViewMode("room")}
                   className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-semibold transition ${
                     timetableViewMode === "room"
-                      ? "bg-white text-indigo-700 shadow-xs"
+                      ? "bg-white text-[var(--role-soft-ink)] shadow-xs"
                       : "text-slate-600 hover:text-slate-900"
                   }`}
                 >
@@ -1648,7 +1648,7 @@ export function AttendanceTimetablePanel({
               <button
                 type="button"
                 onClick={openAutoScheduleModal}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>{t.loop7.autoScheduleBtn}</span>
@@ -1660,7 +1660,7 @@ export function AttendanceTimetablePanel({
             {/* Add / Edit Slot Form */}
             <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
             <div className="mb-4 flex items-center gap-2">
-              <PlusCircle className="h-4 w-4 text-indigo-600" />
+              <PlusCircle className="h-4 w-4 text-[var(--role-soft-ink)]" />
               <h3 className="text-sm font-semibold text-slate-900">
                 {editingSlotId ? t.teacher.ttUpdateSlotBtn : t.teacher.ttAddSlotBtn}
               </h3>
@@ -1693,7 +1693,7 @@ export function AttendanceTimetablePanel({
                     value={periodLabel}
                     onChange={(e) => setPeriodLabel(e.target.value)}
                     placeholder={t.teacher.ttPeriodPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                   />
                 </div>
               </div>
@@ -1735,7 +1735,7 @@ export function AttendanceTimetablePanel({
                   value={subject}
                   onChange={(e) => setSubject(e.target.value)}
                   placeholder={t.teacher.subjectPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -1748,7 +1748,7 @@ export function AttendanceTimetablePanel({
                   value={room}
                   onChange={(e) => setRoom(e.target.value)}
                   placeholder={t.teacher.ttRoomPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -1761,7 +1761,7 @@ export function AttendanceTimetablePanel({
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                   placeholder={t.teacher.ttNotePlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
 
@@ -1824,7 +1824,7 @@ export function AttendanceTimetablePanel({
                 <button
                   type="submit"
                   disabled={savingSlot || !subject.trim()}
-                  className="flex-1 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="flex-1 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   {savingSlot
                     ? t.common.saving
@@ -1854,7 +1854,7 @@ export function AttendanceTimetablePanel({
                   type="checkbox"
                   checked={showWeekend}
                   onChange={(e) => setShowWeekend(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  className="rounded border-slate-300 text-[var(--role-soft-ink)] focus:ring-[var(--role-primary)]"
                 />
                 <span>{t.teacher.ttShowWeekendToggle}</span>
               </label>
@@ -1868,10 +1868,10 @@ export function AttendanceTimetablePanel({
                   <thead>
                     <tr className="border-b border-slate-200 bg-slate-50/80 text-slate-600">
                       <th className="w-24 px-2.5 py-2 font-semibold">
-                        <Clock className="inline h-3.5 w-3.5 text-indigo-600" />
+                        <Clock className="inline h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                       </th>
                       {visibleDays.map((day) => (
-                        <th key={day} className="px-2 py-2 text-center font-semibold text-indigo-700">
+                        <th key={day} className="px-2 py-2 text-center font-semibold text-[var(--role-soft-ink)]">
                           {dayLabel(day)}
                         </th>
                       ))}
@@ -1912,7 +1912,7 @@ export function AttendanceTimetablePanel({
                                     setRoom("");
                                     setNote("");
                                   }}
-                                  className="group flex h-16 w-full items-center justify-center rounded-lg border border-dashed border-transparent text-slate-300 transition hover:border-indigo-300 hover:bg-indigo-50/40 hover:text-indigo-500"
+                                  className="group flex h-16 w-full items-center justify-center rounded-lg border border-dashed border-transparent text-slate-300 transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/60 hover:text-[var(--role-soft-ink)]"
                                   title={t.teacher.ttAddSlotBtn}
                                 >
                                   <Plus className="h-4 w-4 opacity-0 transition group-hover:opacity-100" />
@@ -1926,8 +1926,8 @@ export function AttendanceTimetablePanel({
                                         key={slot.id}
                                         className={`group relative rounded-lg border p-2 transition ${
                                           isEditing
-                                            ? "border-indigo-500 bg-indigo-50 ring-1 ring-indigo-400"
-                                            : "border-indigo-100 bg-indigo-50/50 hover:border-indigo-300"
+                                            ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-1 ring-[var(--role-primary)]"
+                                            : "border-[var(--role-border)] bg-[var(--role-soft)]/60 hover:border-[var(--role-border)]"
                                         }`}
                                       >
                                         <button
@@ -1939,7 +1939,7 @@ export function AttendanceTimetablePanel({
                                             {slot.subject}
                                           </p>
                                           {timetableViewMode !== "class" && slot.className && (
-                                            <p className="mt-0.5 truncate text-[10px] font-medium text-indigo-600">
+                                            <p className="mt-0.5 truncate text-[10px] font-medium text-[var(--role-soft-ink)]">
                                               {slot.className}
                                             </p>
                                           )}
@@ -1954,7 +1954,7 @@ export function AttendanceTimetablePanel({
                                             type="button"
                                             onClick={() => startEditSlot(slot)}
                                             title={t.teacher.lpEditBtn}
-                                            className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-indigo-600"
+                                            className="rounded p-0.5 text-slate-500 hover:bg-white hover:text-[var(--role-soft-ink)]"
                                           >
                                             <Edit3 className="h-3 w-3" />
                                           </button>
@@ -2024,7 +2024,7 @@ export function AttendanceTimetablePanel({
                       `classId,dayOfWeek,periodLabel,startTime,endTime,subject,room\n${sampleClassId},Mon,第1节,08:00,08:45,${sampleSubject},${sampleRoom}\n${sampleClassId},Tue,第2节,08:55,09:40,${sampleSubject},${sampleRoom}`,
                     );
                   }}
-                  className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
+                  className="text-xs font-semibold text-[var(--role-soft-ink)] hover:text-[var(--role-soft-ink)]"
                 >
                   {t.loop7.timetableCsvTemplate}
                 </button>
@@ -2035,7 +2035,7 @@ export function AttendanceTimetablePanel({
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder={`classId,dayOfWeek,periodLabel,startTime,endTime,subject,room`}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
               />
 
               {csvError && <p className="text-xs font-medium text-rose-600">{csvError}</p>}
@@ -2057,7 +2057,7 @@ export function AttendanceTimetablePanel({
                   type="button"
                   disabled={csvImporting || !csvText.trim()}
                   onClick={handleImportTimetableCsv}
-                  className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="rounded-xl bg-[var(--role-primary)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   {csvImporting ? t.common.loading : t.loop7.timetableCsvImportConfirm}
                 </button>
@@ -2077,7 +2077,7 @@ export function AttendanceTimetablePanel({
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <h3 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
-                    <Sparkles className="h-4 w-4 text-indigo-600" />
+                    <Sparkles className="h-4 w-4 text-[var(--role-soft-ink)]" />
                     <span>{t.loop7.autoScheduleTitle}</span>
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-500">{t.loop7.autoScheduleSubtitle}</p>
@@ -2145,7 +2145,7 @@ export function AttendanceTimetablePanel({
                                   onChange={(e) =>
                                     updateAutoConfig(cfg.classId, { enabled: e.target.checked })
                                   }
-                                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                  className="rounded border-slate-300 text-[var(--role-soft-ink)] focus:ring-[var(--role-primary)]"
                                 />
                                 <span className="truncate max-w-[110px]" title={cfg.className}>
                                   {cfg.className}
@@ -2215,7 +2215,7 @@ export function AttendanceTimetablePanel({
                   type="button"
                   disabled={autoRunning || classes.length === 0}
                   onClick={handleRunAutoSchedule}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   <span>
@@ -2250,7 +2250,7 @@ export function AttendanceTimetablePanel({
 
               {autoProgress && autoRunning && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                  <p className="font-semibold text-indigo-700">
+                  <p className="font-semibold text-[var(--role-soft-ink)]">
                     {autoProgress.phase === "construction"
                       ? t.loop7.autoSchedulePhaseConstruct
                       : t.loop7.autoSchedulePhaseOptimize}

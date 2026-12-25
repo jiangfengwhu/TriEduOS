@@ -59,7 +59,7 @@ import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 export interface TutorLaunchContext {
   title?: string;
@@ -902,7 +902,7 @@ export function SocraticTutorPanel({
             {t.student.tutorEmptySession}
           </p>
         ) : (
-          <div className="space-y-2">
+          <ContentFadeIn className="space-y-2">
             {sessions.map((s) => {
               const active = activeDetail?.session.id === s.id;
               return (
@@ -941,7 +941,7 @@ export function SocraticTutorPanel({
                 </div>
               );
             })}
-          </div>
+          </ContentFadeIn>
         )}
       </aside>
       )}
@@ -1332,8 +1332,8 @@ export function SocraticTutorPanel({
                 onClick={() => setShowFormulaBar((v) => !v)}
                 className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                   showFormulaBar
-                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                    : "border-slate-200 bg-white text-slate-600 hover:border-indigo-200 hover:bg-indigo-50/50 hover:text-indigo-700"
+                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    : "border-slate-200 bg-white text-slate-600 hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/70 hover:text-[var(--role-soft-ink)]"
                 }`}
               >
                 <Sigma className="h-3.5 w-3.5" />

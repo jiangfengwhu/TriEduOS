@@ -22,7 +22,7 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import type { TutorLaunchContext } from "./SocraticTutorPanel";
 
 const KnowledgeGraphPanel = lazy(() => import("./KnowledgeGraphPanel"));
@@ -214,10 +214,12 @@ export function StudentProgressPanel({
             </div>
           }
         >
-          <KnowledgeGraphPanel
-            onOpenTextbookChapter={onOpenTextbookChapter}
-            onStartTutor={onStartTutor}
-          />
+          <ContentFadeIn>
+            <KnowledgeGraphPanel
+              onOpenTextbookChapter={onOpenTextbookChapter}
+              onStartTutor={onStartTutor}
+            />
+          </ContentFadeIn>
         </Suspense>
       ) : (
         <>

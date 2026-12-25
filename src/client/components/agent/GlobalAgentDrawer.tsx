@@ -72,7 +72,7 @@ import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { getPreferredScrollBehavior, useChatScroll } from "../chat/useChatScroll";
 import { EmptyState } from "../ui/EmptyState";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { AgentContextCapsule } from "./AgentContextCapsule";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
@@ -1829,7 +1829,7 @@ export function GlobalAgentDrawer({
                   />
                 </div>
               ) : (
-                <>
+                <ContentFadeIn className="space-y-3">
                   {runs.map((run) => (
                       <AgentRunRow
                         key={run.id}
@@ -1856,7 +1856,7 @@ export function GlobalAgentDrawer({
                         onRetryRun={handleRetryRun}
                       />
                   ))}
-                </>
+                </ContentFadeIn>
               )}
             </div>
 

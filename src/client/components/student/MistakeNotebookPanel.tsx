@@ -87,7 +87,7 @@ import { useConfirm } from "../ui/ConfirmDialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 interface MistakeNotebookPanelProps {
   assignments: StudentAssignmentDetail[];
@@ -363,7 +363,7 @@ function ErrorReasonChipPicker({
             ? "Use AI to diagnose likely error reason from question & answers"
             : "根据题干与作答一键 AI 诊断错因"
         }
-        className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-45"
+        className="inline-flex items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-45"
       >
         {diagnosing ? (
           <Loader2 className="h-3 w-3 animate-spin" />
@@ -542,7 +542,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             <div className="mt-2.5 flex flex-wrap items-center gap-2 text-[11px]">
               <span
                 className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${
-                  isDueNow ? "bg-indigo-100 text-indigo-800" : "bg-slate-100 text-slate-600"
+                  isDueNow ? "bg-[var(--role-soft)] text-[var(--role-soft-ink)]" : "bg-slate-100 text-slate-600"
                 }`}
               >
                 <Clock className="h-3 w-3" />
@@ -643,7 +643,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                   <button
                     type="button"
                     onClick={() => onEdit(mst)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                   >
                     <Pencil className="h-3 w-3" />
                     {locale === "en" ? "Add Solution" : "补充解析"}
@@ -716,7 +716,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             type="button"
             onClick={() => onEdit(mst)}
             title={locale === "en" ? "Edit mistake" : "编辑错题"}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-indigo-50 hover:text-indigo-600"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-[var(--role-soft)] hover:text-[var(--role-soft-ink)]"
           >
             <Pencil className="h-4 w-4" />
           </button>
@@ -983,7 +983,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
                     <button
                       type="button"
                       onClick={() => onEdit(mst)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       {locale === "en" ? "Add Solution" : "补充解析"}
@@ -1084,7 +1084,7 @@ function ReviewClearedCelebration({
           <p className="text-[11px] font-medium text-[var(--ink-muted)]">
             {locale === "en" ? "Avg Time / Card" : "平均单卡耗时"}
           </p>
-          <p className="mt-1 text-xl font-bold text-indigo-700 tabular-nums">
+          <p className="mt-1 text-xl font-bold text-[var(--role-soft-ink)] tabular-nums">
             {formatElapsedDuration(stats.avgElapsedMsToday, locale)}
           </p>
         </div>
@@ -2400,7 +2400,7 @@ export function MistakeNotebookPanel({
                 setPhotoModalTarget("create");
                 setPhotoModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-2 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
             >
               <Camera className="h-3.5 w-3.5" />
               {locale === "en" ? "Photo Capture" : "拍照录题"}
@@ -2473,7 +2473,7 @@ export function MistakeNotebookPanel({
               }}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 viewMode === "due" && !immersiveMode
-                  ? "bg-indigo-600 text-white shadow-2xs"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
                   : "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] hover:opacity-90"
               }`}
             >
@@ -2643,7 +2643,7 @@ export function MistakeNotebookPanel({
                 </div>
               )}
               {(imagePreviewUrl || imageKey) && (
-                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white p-2.5">
+                <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--role-border)] bg-white p-2.5">
                   <img
                     src={imagePreviewUrl || buildStorageDownloadUrl(imageKey!, "inline")}
                     alt="mistake preview"
@@ -2668,7 +2668,7 @@ export function MistakeNotebookPanel({
                           type="button"
                           disabled={recognizingPhoto}
                           onClick={() => void runPhotoRecognition("create", imagePreviewUrl, imageKey)}
-                          className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
                         >
                           {recognizingPhoto ? (
                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -2863,9 +2863,9 @@ export function MistakeNotebookPanel({
           />
 
           {activePractice.status === "completed" && practiceFsrsFeedback && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5 text-xs text-indigo-900">
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/80 px-3.5 py-2.5 text-xs text-[var(--role-soft-ink)]">
               <div className="flex flex-wrap items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-indigo-600" />
+                <CheckCircle2 className="h-4 w-4 text-[var(--role-soft-ink)]" />
                 <span className="font-semibold">
                   {locale === "en"
                     ? "Linked mistake review schedule updated!"
@@ -2881,7 +2881,7 @@ export function MistakeNotebookPanel({
                       : t.student.masteryUnmastered}
                 </span>
               </div>
-              <span className="font-semibold text-indigo-700 tabular-nums">
+              <span className="font-semibold text-[var(--role-soft-ink)] tabular-nums">
                 {locale === "en"
                   ? `Next review: ${practiceFsrsFeedback.intervalLabel}`
                   : `下次复习间隔：${practiceFsrsFeedback.intervalLabel}`}
@@ -3008,7 +3008,7 @@ export function MistakeNotebookPanel({
           {t.student.mistakesEmpty}
         </div>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <ContentFadeIn className="grid gap-4 lg:grid-cols-2">
           {mistakes.map((mst) => {
             const textbookLabel = [
               mst.textbookTitle ? pick(mst.textbookTitle, mst.textbookTitleEn) : null,
@@ -3037,7 +3037,7 @@ export function MistakeNotebookPanel({
               />
             );
           })}
-        </div>
+        </ContentFadeIn>
       )}
 
       {/* Recent Practice History */}
@@ -3138,7 +3138,7 @@ export function MistakeNotebookPanel({
             </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {(editImagePreviewUrl || editForm.imageKey) && (
-                <div className="sm:col-span-2 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50/40 p-2.5">
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/50 p-2.5">
                   <img
                     src={
                       editImagePreviewUrl || buildStorageDownloadUrl(editForm.imageKey!, "inline")
@@ -3168,7 +3168,7 @@ export function MistakeNotebookPanel({
                         onClick={() =>
                           void runPhotoRecognition("edit", editImagePreviewUrl, editForm.imageKey)
                         }
-                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+                        className="mt-1 inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)] disabled:opacity-50"
                       >
                         {recognizingEditPhoto ? (
                           <Loader2 className="h-3 w-3 animate-spin" />
@@ -3335,7 +3335,7 @@ export function MistakeNotebookPanel({
                     setPhotoModalTarget("edit");
                     setPhotoModalOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Camera className="h-3.5 w-3.5" />
                   {editForm.imageKey

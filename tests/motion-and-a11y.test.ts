@@ -388,4 +388,74 @@ describe("Client Smooth-Scroll & Focus-Ring Regression Guards", () => {
       expect(src).not.toMatch(/(?<!focus-visible:|focus:)\boutline-none\b/);
     }
   });
+
+  it("ensures every governed Skeleton-importing module wires ContentFadeIn (excluding parallel Track 15-A files)", () => {
+    // Track 15-A is concurrently governing these 6 TSX files; temporarily skipped here to keep parallel CI green.
+    const TRACK_15A_SKIP_FILES = new Set([
+      "src/client/App.tsx",
+      "src/client/components/AuthScreen.tsx",
+      "src/client/components/parent/ParentLinkChildCard.tsx",
+      "src/client/views/TeacherWorkspace.tsx",
+      "src/client/components/textbooks/TextbookLibraryPanel.tsx",
+      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
+    ]);
+
+    const clientDir = path.resolve(process.cwd(), "src/client");
+    const files = walkClientFiles(clientDir).filter((f) => f.endsWith(".tsx"));
+    const missingFade: string[] = [];
+
+    for (const file of files) {
+      const rel = path.relative(process.cwd(), file).replaceAll("\\", "/");
+      if (TRACK_15A_SKIP_FILES.has(rel) || rel === "src/client/components/ui/Skeleton.tsx") {
+        continue;
+      }
+      const src = fs.readFileSync(file, "utf8");
+      if (/from\s+["'][^"']*ui\/Skeleton["']/.test(src) && !src.includes("ContentFadeIn")) {
+        missingFade.push(rel);
+      }
+    }
+
+    expect(missingFade).toEqual([]);
+  });
+
+  it("prevents bare border-dashed empty-state containers outside explicit interactive/semantic whitelist (excluding parallel Track 15-A files)", () => {
+    // Track 15-A is concurrently governing these 6 TSX files; temporarily skipped here to keep parallel CI green.
+    const TRACK_15A_SKIP_FILES = new Set([
+      "src/client/App.tsx",
+      "src/client/components/AuthScreen.tsx",
+      "src/client/components/parent/ParentLinkChildCard.tsx",
+      "src/client/views/TeacherWorkspace.tsx",
+      "src/client/components/textbooks/TextbookLibraryPanel.tsx",
+      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
+    ]);
+
+    // Legitimate interactive/semantic dashed surfaces (upload dropzones, camera capture,
+    // timetable add-slot button, parent add-child button, recalled message bubble, FSRS recall card / print redo box, student focus badge).
+    const INTERACTIVE_DASHED_ALLOWLIST = new Set([
+      "src/client/components/ui/FileUploadDropzone.tsx",
+      "src/client/components/ui/PhotoCaptureModal.tsx",
+      "src/client/components/teacher/AttendanceTimetablePanel.tsx",
+      "src/client/views/ParentWorkspace.tsx",
+      "src/client/views/StudentWorkspace.tsx",
+      "src/client/components/messaging/HomeSchoolThreadView.tsx",
+      "src/client/components/student/MistakeNotebookPanel.tsx",
+    ]);
+
+    const clientDir = path.resolve(process.cwd(), "src/client");
+    const files = walkClientFiles(clientDir).filter((f) => f.endsWith(".tsx"));
+    const violations: string[] = [];
+
+    for (const file of files) {
+      const rel = path.relative(process.cwd(), file).replaceAll("\\", "/");
+      if (TRACK_15A_SKIP_FILES.has(rel) || INTERACTIVE_DASHED_ALLOWLIST.has(rel)) {
+        continue;
+      }
+      const src = fs.readFileSync(file, "utf8");
+      if (src.includes("border-dashed")) {
+        violations.push(rel);
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });
