@@ -3033,7 +3033,279 @@ func (s *AssignmentService) listAnnouncementsForHub(ctx context.Context, student
 	return s.commRepo.ListAnnouncements(ctx, student, "")
 }
 
-func (s *AssignmentService) listR2MaterialsForHub(ctx context.Context) []storage.ObjectSummary {
+var visibleDashboardMaterialCategories = map[storage.Category]struct{}{
+	storage.CategoryLessonMaterials: {},
+	storage.CategoryHomework:        {},
+	storage.CategoryAnnouncements:   {},
+}
+
+func uniqueNonEmptyStrings(values []string) []string {
+	out := make([]string, 0, len(values))
+	seen := make(map[string]struct{}, len(values))
+	for _, v := range values {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			continue
+		}
+		if _, ok := seen[trimmed]; !ok {
+			seen[trimmed] = struct{}{}
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func (s *AssignmentService) queryVisibleMaterialKeysBatch(
+	ctx context.Context,
+	user *auth.AuthUser,
+	schoolID string,
+	scopedClassIDs []string,
+	visibleStudentIDs []string,
+) []string {
+	if s.repo == nil || s.repo.Pool() == nil || user == nil || schoolID == "" {
+		return nil
+	}
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	switch user.Role {
+	case "admin":
+		rows, err = s.repo.Pool().Query(
+			ctx,
+			`SELECT attachment_keys_json, TRUE FROM lesson_plans
+			  WHERE school_id = $1 AND attachment_keys_json IS NOT NULL AND attachment_keys_json != '[]'
+			 UNION ALL
+			 SELECT a.attachment_key, FALSE FROM assignments a
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND a.attachment_key IS NOT NULL AND a.attachment_key != ''
+			 UNION ALL
+			 SELECT sub.attachment_key, FALSE FROM submissions sub
+			  JOIN assignments a ON a.id = sub.assignment_id
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND sub.attachment_key IS NOT NULL AND sub.attachment_key != ''
+			 UNION ALL
+			 SELECT attachment_key, FALSE FROM announcements
+			  WHERE school_id = $1 AND attachment_key IS NOT NULL AND attachment_key != ''`,
+			schoolID,
+		)
+	case "teacher":
+		rows, err = s.repo.Pool().Query(
+			ctx,
+			`SELECT attachment_keys_json, TRUE FROM lesson_plans
+			  WHERE school_id = $1 AND (teacher_user_id = $2 OR class_id = ANY($3))
+			    AND attachment_keys_json IS NOT NULL AND attachment_keys_json != '[]'
+			 UNION ALL
+			 SELECT a.attachment_key, FALSE FROM assignments a
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND (a.teacher_user_id = $2 OR a.class_id = ANY($3))
+			    AND a.attachment_key IS NOT NULL AND a.attachment_key != ''
+			 UNION ALL
+			 SELECT sub.attachment_key, FALSE FROM submissions sub
+			  JOIN assignments a ON a.id = sub.assignment_id
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND (a.teacher_user_id = $2 OR a.class_id = ANY($3))
+			    AND sub.attachment_key IS NOT NULL AND sub.attachment_key != ''
+			 UNION ALL
+			 SELECT attachment_key, FALSE FROM announcements
+			  WHERE school_id = $1 AND (class_id IS NULL OR author_user_id = $2 OR class_id = ANY($3))
+			    AND attachment_key IS NOT NULL AND attachment_key != ''`,
+			schoolID, user.ID, scopedClassIDs,
+		)
+	case "student", "parent":
+		audience := "students"
+		if user.Role == "parent" {
+			audience = "parents"
+		}
+		rows, err = s.repo.Pool().Query(
+			ctx,
+			`SELECT attachment_keys_json, TRUE FROM lesson_plans
+			  WHERE school_id = $1 AND class_id = ANY($2)
+			    AND attachment_keys_json IS NOT NULL AND attachment_keys_json != '[]'
+			 UNION ALL
+			 SELECT a.attachment_key, FALSE FROM assignments a
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND a.class_id = ANY($2)
+			    AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= NOW())
+			    AND a.attachment_key IS NOT NULL AND a.attachment_key != ''
+			 UNION ALL
+			 SELECT sub.attachment_key, FALSE FROM submissions sub
+			  JOIN assignments a ON a.id = sub.assignment_id
+			  JOIN subjects_courses sc ON sc.id = a.course_id
+			  WHERE sc.school_id = $1 AND sub.student_user_id = ANY($3)
+			    AND sub.attachment_key IS NOT NULL AND sub.attachment_key != ''
+			 UNION ALL
+			 SELECT attachment_key, FALSE FROM announcements
+			  WHERE school_id = $1 AND audience IN ('all', $4)
+			    AND (class_id IS NULL OR class_id = ANY($2))
+			    AND attachment_key IS NOT NULL AND attachment_key != ''`,
+			schoolID, scopedClassIDs, visibleStudentIDs, audience,
+		)
+	default:
+		return nil
+	}
+	if err != nil || rows == nil {
+		return nil
+	}
+	defer rows.Close()
+
+	keys := make([]string, 0)
+	for rows.Next() {
+		var (
+			rawVal      string
+			isJSONArray bool
+		)
+		if rows.Scan(&rawVal, &isJSONArray) != nil {
+			continue
+		}
+		if isJSONArray {
+			if isTrivialJSONArray(rawVal) {
+				continue
+			}
+			var arr []string
+			if json.Unmarshal([]byte(rawVal), &arr) == nil {
+				keys = append(keys, arr...)
+			}
+		} else if trimmed := strings.TrimSpace(rawVal); trimmed != "" {
+			keys = append(keys, trimmed)
+		}
+	}
+	return keys
+}
+
+func (s *AssignmentService) aggregateVisibleMaterials(
+	ctx context.Context,
+	user *auth.AuthUser,
+	schoolID string,
+	scopedClassIDs []string,
+	visibleStudentIDs []string,
+	extraKeys []string,
+) []storage.ObjectSummary {
+	if s.store == nil || user == nil {
+		return make([]storage.ObjectSummary, 0)
+	}
+	effectiveSchoolID := strings.TrimSpace(schoolID)
+	if effectiveSchoolID == "" {
+		effectiveSchoolID = strings.TrimSpace(user.SchoolID)
+	}
+	if effectiveSchoolID == "" {
+		return make([]storage.ObjectSummary, 0)
+	}
+
+	classIDs := uniqueNonEmptyStrings(scopedClassIDs)
+	studentIDs := uniqueNonEmptyStrings(visibleStudentIDs)
+	schoolPrefix := storage.BuildSchoolPrefix(effectiveSchoolID)
+
+	candidateKeys := make([]string, 0, len(extraKeys))
+	candidateKeys = append(candidateKeys, extraKeys...)
+	candidateKeys = append(candidateKeys, s.queryVisibleMaterialKeysBatch(ctx, user, effectiveSchoolID, classIDs, studentIDs)...)
+
+	byKey := make(map[string]storage.ObjectSummary)
+	addIfAllowed := func(summary storage.ObjectSummary) {
+		parsed, ok := parseCanonicalStorageKey(summary.Key)
+		if !ok || parsed.SchoolID != effectiveSchoolID {
+			return
+		}
+		if _, allowed := visibleDashboardMaterialCategories[parsed.Category]; !allowed {
+			return
+		}
+		byKey[summary.Key] = summary
+	}
+
+	for _, rawKey := range uniqueNonEmptyStrings(candidateKeys) {
+		parsed, ok := parseCanonicalStorageKey(rawKey)
+		if !ok || parsed.SchoolID != effectiveSchoolID {
+			continue
+		}
+		if _, allowed := visibleDashboardMaterialCategories[parsed.Category]; !allowed {
+			continue
+		}
+		rc, summary, err := s.store.Open(ctx, rawKey)
+		if err != nil {
+			continue
+		}
+		_ = rc.Close()
+		if summary != nil {
+			addIfAllowed(*summary)
+		}
+	}
+
+	listScopedPrefix := func(prefix string) {
+		items, err := s.store.List(ctx, prefix)
+		if err != nil {
+			return
+		}
+		for _, item := range items {
+			addIfAllowed(item)
+		}
+	}
+
+	if user.Role == "admin" {
+		listScopedPrefix(schoolPrefix + string(storage.CategoryLessonMaterials) + "/")
+		listScopedPrefix(schoolPrefix + string(storage.CategoryHomework) + "/")
+		listScopedPrefix(schoolPrefix + string(storage.CategoryAnnouncements) + "/")
+	} else {
+		for _, cid := range classIDs {
+			listScopedPrefix(schoolPrefix + string(storage.CategoryLessonMaterials) + "/" + cid + "/")
+		}
+		for _, sid := range studentIDs {
+			listScopedPrefix(schoolPrefix + string(storage.CategoryHomework) + "/" + sid + "/")
+		}
+	}
+
+	result := make([]storage.ObjectSummary, 0, len(byKey))
+	for _, item := range byKey {
+		result = append(result, item)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		return result[i].Key < result[j].Key
+	})
+	if len(result) > 50 {
+		result = result[:50]
+	}
+	return result
+}
+
+func extractStudentHubMaterialKeys(
+	materials []map[string]any,
+	asgs []map[string]any,
+	anns []repository.AnnouncementItem,
+) []string {
+	keys := make([]string, 0)
+	for _, m := range materials {
+		if attKeys, ok := m["attachmentKeys"].([]string); ok {
+			keys = append(keys, attKeys...)
+		}
+	}
+	for _, a := range asgs {
+		if k, ok := a["attachmentKey"].(string); ok && k != "" {
+			keys = append(keys, k)
+		} else if kp, ok := a["attachmentKey"].(*string); ok && kp != nil && *kp != "" {
+			keys = append(keys, *kp)
+		}
+		if sub, ok := a["submission"].(map[string]any); ok {
+			if k, ok := sub["attachmentKey"].(string); ok && k != "" {
+				keys = append(keys, k)
+			} else if kp, ok := sub["attachmentKey"].(*string); ok && kp != nil && *kp != "" {
+				keys = append(keys, *kp)
+			}
+		}
+	}
+	for _, an := range anns {
+		if an.AttachmentKey != nil && *an.AttachmentKey != "" {
+			keys = append(keys, *an.AttachmentKey)
+		}
+	}
+	return keys
+}
+
+func (s *AssignmentService) listR2MaterialsForHub(
+	ctx context.Context,
+	student *auth.AuthUser,
+	classIDs []string,
+	extraKeys []string,
+) []storage.ObjectSummary {
 	if s.hubHooks != nil && s.hubHooks.listR2Materials != nil {
 		res := s.hubHooks.listR2Materials(ctx)
 		if res == nil {
@@ -3041,16 +3313,10 @@ func (s *AssignmentService) listR2MaterialsForHub(ctx context.Context) []storage
 		}
 		return res
 	}
-	r2Materials := make([]storage.ObjectSummary, 0)
-	if s.store != nil {
-		if items, err := s.store.List(ctx, ""); err == nil && items != nil {
-			if len(items) > 50 {
-				items = items[:50]
-			}
-			r2Materials = items
-		}
+	if student == nil {
+		return make([]storage.ObjectSummary, 0)
 	}
-	return r2Materials
+	return s.aggregateVisibleMaterials(ctx, student, student.SchoolID, classIDs, []string{student.ID}, extraKeys)
 }
 
 func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *auth.AuthUser) (map[string]any, error) {
@@ -3155,10 +3421,6 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		return nil
 	})
 	g.Go(func() error {
-		r2Materials = s.listR2MaterialsForHub(ctx)
-		return nil
-	})
-	g.Go(func() error {
 		mistakes = s.queryStudentMistakeSummary(ctx, student.ID)
 		return nil
 	})
@@ -3175,6 +3437,12 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		return nil
 	})
 	_ = g.Wait()
+
+	hubClassIDs := make([]string, 0, len(classes))
+	for _, c := range classes {
+		hubClassIDs = append(hubClassIDs, c.ID)
+	}
+	r2Materials = s.listR2MaterialsForHub(ctx, student, hubClassIDs, extractStudentHubMaterialKeys(materials, asgs, anns))
 
 	// Reuse the single ListStudentAssignments result to compute progress in memory.
 	prog := computeStudentProgressFromAssignments(asgs, mistakes, attRecords, classPercents)
@@ -3892,13 +4160,14 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		return nil
 	})
 
-	// 9. Materials from storage (scoped to current school prefix)
+	// 9. Materials from storage (strictly scoped by role, enrolled/taught classes, and parent-child bindings)
 	if s.store != nil {
-		schoolPrefix := storage.BuildSchoolPrefix(school.ID)
+		visibleStudentIDs := make([]string, 0, 1)
+		if targetStudentID != "" {
+			visibleStudentIDs = append(visibleStudentIDs, targetStudentID)
+		}
 		phase2.Go(func() error {
-			if items, err := s.store.List(phase2Ctx, schoolPrefix); err == nil && items != nil {
-				materials = items
-			}
+			materials = s.aggregateVisibleMaterials(phase2Ctx, user, school.ID, scopedClassIDs, visibleStudentIDs, nil)
 			return nil
 		})
 	}

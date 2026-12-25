@@ -36,6 +36,34 @@ type TextbookDocumentAuthRecord struct {
 	SourceType     string
 }
 
+type HomeworkSubmissionAuthRecord struct {
+	SchoolID      string
+	ClassID       string
+	AssignmentID  string
+	StudentUserID string
+	TeacherUserID string
+}
+
+type AssignmentAttachmentAuthRecord struct {
+	SchoolID      string
+	ClassID       string
+	TeacherUserID string
+	Status        string
+}
+
+type LessonPlanAttachmentAuthRecord struct {
+	SchoolID      string
+	ClassID       *string
+	TeacherUserID string
+}
+
+type AnnouncementAttachmentAuthRecord struct {
+	SchoolID     string
+	ClassID      *string
+	AuthorUserID string
+	Audience     string
+}
+
 func (r *StorageAuthRepository) FindLeaveByAttachmentKey(ctx context.Context, key string) (*LeaveAttachmentRecord, error) {
 	if r.pool == nil {
 		return nil, nil
@@ -97,4 +125,146 @@ func (r *StorageAuthRepository) FindTextbookDocumentByKey(ctx context.Context, k
 		return nil, err
 	}
 	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindHomeworkSubmissionByAttachmentKey(ctx context.Context, key string) (*HomeworkSubmissionAuthRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	var rec HomeworkSubmissionAuthRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT sc.school_id, a.class_id, sub.assignment_id, sub.student_user_id, a.teacher_user_id
+		 FROM submissions sub
+		 JOIN assignments a ON a.id = sub.assignment_id
+		 JOIN subjects_courses sc ON sc.id = a.course_id
+		 WHERE sub.attachment_key = $1
+		 LIMIT 1`,
+		key,
+	).Scan(&rec.SchoolID, &rec.ClassID, &rec.AssignmentID, &rec.StudentUserID, &rec.TeacherUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindAssignmentByAttachmentKey(ctx context.Context, key string) (*AssignmentAttachmentAuthRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	var rec AssignmentAttachmentAuthRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status
+		 FROM assignments a
+		 JOIN subjects_courses sc ON sc.id = a.course_id
+		 WHERE a.attachment_key = $1
+		 LIMIT 1`,
+		key,
+	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID, &rec.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Context, key string) (*LessonPlanAttachmentAuthRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	var rec LessonPlanAttachmentAuthRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT school_id, class_id, teacher_user_id
+		 FROM lesson_plans
+		 WHERE attachment_keys_json LIKE '%' || $1 || '%'
+		   AND EXISTS (
+		     SELECT 1
+		     FROM jsonb_array_elements_text(
+		       CASE WHEN attachment_keys_json ~ '^\s*\[' THEN attachment_keys_json::jsonb ELSE '[]'::jsonb END
+		     ) AS elem(val)
+		     WHERE elem.val = $1
+		   )
+		 LIMIT 1`,
+		key,
+	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindAnnouncementByAttachmentKey(ctx context.Context, key string) (*AnnouncementAttachmentAuthRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	var rec AnnouncementAttachmentAuthRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT school_id, class_id, author_user_id, audience
+		 FROM announcements
+		 WHERE attachment_key = $1
+		 LIMIT 1`,
+		key,
+	).Scan(&rec.SchoolID, &rec.ClassID, &rec.AuthorUserID, &rec.Audience)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+func (r *StorageAuthRepository) IsParentOfStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, nil
+	}
+	var id string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id
+		 FROM parent_student_links
+		 WHERE parent_user_id = $1 AND student_user_id = $2
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (r *StorageAuthRepository) IsClassInSchool(ctx context.Context, classID, schoolID string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, nil
+	}
+	var id string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id
+		 FROM grades_classes
+		 WHERE id = $1 AND school_id = $2
+		 LIMIT 1`,
+		classID, schoolID,
+	).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
