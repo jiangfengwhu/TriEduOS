@@ -73,6 +73,43 @@ jobs:
           go vet ./...
           go test -v -race ./...
 
+  k12-ai-eval:
+    name: K12 AI Teaching Eval Gate (Offline)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Run K12 AI Eval Vet & Race Tests
+        run: |
+          cd server
+          go vet ./internal/ai/eval/... ./cmd/ai-eval/...
+          go test -v -race ./internal/ai/eval/...
+
+      - name: Run Offline K12 AI Teaching Eval Gate & Publish Summary
+        run: |
+          cd server
+          go run ./cmd/ai-eval \
+            -mode=offline \
+            -json-out=../k12-ai-eval-report.json \
+            -summary-out="$GITHUB_STEP_SUMMARY"
+
+      - name: Upload K12 AI Eval Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k12-ai-eval-offline-report
+          retention-days: 7
+          if-no-files-found: ignore
+          path: k12-ai-eval-report.json
+
   trirole-smoke:
     name: Playwright Tri-Role 18-Entry Zero-Error Smoke
     runs-on: ubuntu-latest
