@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"context"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -14,18 +17,77 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 )
 
+const (
+	defaultAgentSSEKeepAliveInterval = 15 * time.Second
+	defaultAgentSSEReconcileInterval = 10 * time.Second
+)
+
+type agentStreamRuntime interface {
+	SubscribeRun(runID string) (<-chan struct{}, func())
+	SubscribeRunDeltaStream(runID string) (<-chan agent.RunDeltaStreamEvent, func())
+	GetRunDetail(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (agent.RunDetailResponse, error)
+	GetRunStreamUpdate(ctx context.Context, user *auth.AuthUser, runID string, afterSeq int) (agent.RunDetailResponse, error)
+}
+
+type agentSSEWriter struct {
+	mu  sync.Mutex
+	sse *sseWriter
+}
+
+func newAgentSSEWriter(c *gin.Context) *agentSSEWriter {
+	return &agentSSEWriter{sse: beginSSE(c)}
+}
+
+func (w *agentSSEWriter) send(event string, payload any) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sse.c.Request.Context().Err() != nil {
+		return false
+	}
+	w.sse.send(event, payload)
+	return true
+}
+
+func (w *agentSSEWriter) sendKeepAlive() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.sse.c.Request.Context().Err() != nil {
+		return false
+	}
+	if _, err := io.WriteString(w.sse.c.Writer, ": keep-alive\n\n"); err != nil {
+		return false
+	}
+	if w.sse.flusher != nil {
+		w.sse.flusher.Flush()
+	}
+	return true
+}
+
 type AgentHandler struct {
-	runtime       *agent.RuntimeService
-	authenticator *auth.Authenticator
-	isProd        bool
+	runtime              *agent.RuntimeService
+	streamRuntime        agentStreamRuntime
+	authenticator        *auth.Authenticator
+	isProd               bool
+	sseKeepAliveInterval time.Duration
+	sseReconcileInterval time.Duration
 }
 
 func NewAgentHandler(runtime *agent.RuntimeService, authenticator *auth.Authenticator, isProd bool) *AgentHandler {
 	return &AgentHandler{
-		runtime:       runtime,
-		authenticator: authenticator,
-		isProd:        isProd,
+		runtime:              runtime,
+		streamRuntime:        runtime,
+		authenticator:        authenticator,
+		isProd:               isProd,
+		sseKeepAliveInterval: defaultAgentSSEKeepAliveInterval,
+		sseReconcileInterval: defaultAgentSSEReconcileInterval,
 	}
+}
+
+func (h *AgentHandler) getStreamRuntime() agentStreamRuntime {
+	if h.streamRuntime != nil {
+		return h.streamRuntime
+	}
+	return h.runtime
 }
 
 func (h *AgentHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -179,21 +241,22 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
 	runID := strings.TrimSpace(c.Param("runId"))
 	afterSeq := parseNonNegativeIntQuery(c, "afterSeq", 0)
+	sr := h.getStreamRuntime()
 
 	wantsSSE := wantsSSEStream(c, false)
 	var notifyCh <-chan struct{}
-	var deltaCh <-chan agent.RunDeltaEvent
+	var deltaCh <-chan agent.RunDeltaStreamEvent
 	if wantsSSE {
 		var unsub func()
-		notifyCh, unsub = h.runtime.SubscribeRun(runID)
+		notifyCh, unsub = sr.SubscribeRun(runID)
 		defer unsub()
 
 		var unsubDelta func()
-		deltaCh, unsubDelta = h.runtime.SubscribeRunDeltas(runID)
+		deltaCh, unsubDelta = sr.SubscribeRunDeltaStream(runID)
 		defer unsubDelta()
 	}
 
-	initial, err := h.runtime.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
+	initial, err := sr.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
@@ -204,16 +267,20 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 		return
 	}
 
-	sse := beginSSE(c)
-	sse.send("snapshot", gin.H{
+	sse := newAgentSSEWriter(c)
+	if !sse.send("snapshot", gin.H{
 		"run":            initial.Run,
 		"pendingActions": initial.PendingActions,
 		"lastSeq":        initial.LastSeq,
-	})
+	}) {
+		return
+	}
 
 	cursor := afterSeq
 	for _, step := range initial.Steps {
-		sse.send("step", step)
+		if !sse.send("step", step) {
+			return
+		}
 		if step.Seq > cursor {
 			cursor = step.Seq
 		}
@@ -229,43 +296,77 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 		return
 	}
 
-	pollTicker := time.NewTicker(400 * time.Millisecond)
-	defer pollTicker.Stop()
+	keepAliveInterval := h.sseKeepAliveInterval
+	if keepAliveInterval <= 0 {
+		keepAliveInterval = defaultAgentSSEKeepAliveInterval
+	}
+	reconcileInterval := h.sseReconcileInterval
+	if reconcileInterval <= 0 {
+		reconcileInterval = defaultAgentSSEReconcileInterval
+	}
 
-	maxStreamTimer := time.NewTimer(25 * time.Second)
-	defer maxStreamTimer.Stop()
+	keepAliveTicker := time.NewTicker(keepAliveInterval)
+	defer keepAliveTicker.Stop()
 
-	latest := initial
+	reconcileTicker := time.NewTicker(reconcileInterval)
+	defer reconcileTicker.Stop()
+
+	drainPendingDeltas := func() {
+		for {
+			select {
+			case ev, ok := <-deltaCh:
+				if !ok {
+					return
+				}
+				if ev.Delta != "" {
+					if !sse.send("delta", ev) {
+						return
+					}
+				}
+			default:
+				return
+			}
+		}
+	}
+
 	for {
+		forceSync := false
 		select {
 		case <-c.Request.Context().Done():
 			return
-		case <-maxStreamTimer.C:
-			if detail, fetchErr := h.runtime.GetRunDetail(c.Request.Context(), user, runID, cursor); fetchErr == nil {
-				for _, step := range detail.Steps {
-					sse.send("step", step)
-					if step.Seq > cursor {
-						cursor = step.Seq
-					}
-				}
-				latest = detail
+		case <-keepAliveTicker.C:
+			if !sse.sendKeepAlive() {
+				return
 			}
-			sse.send("sync", latest)
-			sse.send("done", gin.H{
-				"runId":   latest.Run.ID,
-				"status":  latest.Run.Status,
-				"lastSeq": latest.LastSeq,
-			})
-			return
-		case ev := <-deltaCh:
-			sse.send("delta", ev)
 			continue
+		case ev, ok := <-deltaCh:
+			if !ok {
+				continue
+			}
+			if ev.Delta != "" {
+				if !sse.send("delta", ev) {
+					return
+				}
+			}
+			if !ev.RequiresSync {
+				continue
+			}
+			forceSync = true
 		case <-notifyCh:
-		case <-pollTicker.C:
+		case <-reconcileTicker.C:
 		}
 
-		detail, fetchErr := h.runtime.GetRunDetail(c.Request.Context(), user, runID, cursor)
+		var detail agent.RunDetailResponse
+		var fetchErr error
+		if forceSync {
+			detail, fetchErr = sr.GetRunDetail(c.Request.Context(), user, runID, cursor)
+		} else {
+			detail, fetchErr = sr.GetRunStreamUpdate(c.Request.Context(), user, runID, cursor)
+		}
 		if fetchErr != nil {
+			if c.Request.Context().Err() != nil {
+				return
+			}
 			_, code, msg := agent.ExtractErrorInfo(fetchErr)
 			if code == "" {
 				code = "STREAM_ERROR"
@@ -282,13 +383,20 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 			return
 		}
 		for _, step := range detail.Steps {
-			sse.send("step", step)
+			if !sse.send("step", step) {
+				return
+			}
 			if step.Seq > cursor {
 				cursor = step.Seq
 			}
 		}
-		latest = detail
+		if forceSync && !isAgentRunTerminalOrPaused(detail.Run.Status) {
+			if !sse.send("sync", detail) {
+				return
+			}
+		}
 		if isAgentRunTerminalOrPaused(detail.Run.Status) {
+			drainPendingDeltas()
 			sse.send("sync", detail)
 			sse.send("done", gin.H{
 				"runId":   detail.Run.ID,
