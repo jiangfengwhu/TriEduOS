@@ -39,6 +39,14 @@ func NewAuthenticator(jwtSecret, cookieName string, sessions SessionResolver) *A
 	}
 }
 
+// CookieName returns the configured session cookie name.
+func (a *Authenticator) CookieName() string {
+	if a == nil || strings.TrimSpace(a.cookieName) == "" {
+		return DefaultSessionCookieName
+	}
+	return a.cookieName
+}
+
 // ExtractToken reads the credential from Authorization: Bearer <token> or the session cookie.
 func (a *Authenticator) ExtractToken(r *http.Request) string {
 	if r == nil {

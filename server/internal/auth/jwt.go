@@ -28,6 +28,7 @@ type AuthUser struct {
 	DisplayNameEn   string `json:"displayNameEn"`
 	Role            string `json:"role"`
 	PreferredLocale string `json:"preferredLocale"`
+	IsDemo          bool   `json:"isDemo,omitempty"`
 }
 
 // JWTClaims represents the standard + TriEduOS claims embedded in an HS256 JWT.
