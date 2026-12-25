@@ -297,7 +297,7 @@ func TestAdapters_CustomBaseURL_IsolatesServerAPIKeyAndRedactsErrors(t *testing.
 			if _, err := reg.Chat(context.Background(), ChatRequest{
 				Provider:      p.id,
 				BaseURL:       spy.URL,
-				AllowFallback: BoolPtr(true),
+				AllowFallback: new(true),
 				Messages:      []Message{{Role: "user", Content: "hi"}},
 			}); err == nil || !errors.Is(err, ErrCustomEndpointRequiresAPIKey) {
 				t.Fatalf("%s: Registry.Chat expected ErrCustomEndpointRequiresAPIKey, got %v", p.name, err)
@@ -326,7 +326,7 @@ func TestAdapters_CustomBaseURL_IsolatesServerAPIKeyAndRedactsErrors(t *testing.
 				Provider:      p.id,
 				APIKey:        callerKey,
 				BaseURL:       spy.URL,
-				AllowFallback: BoolPtr(false),
+				AllowFallback: new(false),
 				Messages:      []Message{{Role: "user", Content: "hi"}},
 			})
 			if err == nil {

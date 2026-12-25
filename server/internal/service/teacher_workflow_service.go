@@ -1,11 +1,12 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -609,7 +610,7 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 					optLabels = append(optLabels, k)
 				}
 			}
-			sort.Strings(optLabels)
+			slices.Sort(optLabels)
 			maxWrongCnt := 0
 			mostWrongOpt := ""
 			for _, label := range optLabels {
@@ -646,7 +647,7 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 			for k := range subjectiveErrSet {
 				subjErrs = append(subjErrs, k)
 			}
-			sort.Strings(subjErrs)
+			slices.Sort(subjErrs)
 			if len(subjErrs) > 6 {
 				subjErrs = subjErrs[:6]
 			}
@@ -672,20 +673,20 @@ func AnalyzeAssignmentQuestions(questionsJSON string, submissions []SubmissionAn
 	}
 
 	// Sort by scoreRate ascending (lowest score rate first; nil at end)
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].ScoreRate == nil && items[j].ScoreRate == nil {
-			return items[i].Index < items[j].Index
+	slices.SortStableFunc(items, func(a, b QuestionAnalyticsItem) int {
+		if a.ScoreRate == nil && b.ScoreRate == nil {
+			return cmp.Compare(a.Index, b.Index)
 		}
-		if items[i].ScoreRate == nil {
-			return false
+		if a.ScoreRate == nil {
+			return 1
 		}
-		if items[j].ScoreRate == nil {
-			return true
+		if b.ScoreRate == nil {
+			return -1
 		}
-		if math.Abs(*items[i].ScoreRate-*items[j].ScoreRate) < 0.01 {
-			return items[i].Index < items[j].Index
+		if math.Abs(*a.ScoreRate-*b.ScoreRate) < 0.01 {
+			return cmp.Compare(a.Index, b.Index)
 		}
-		return *items[i].ScoreRate < *items[j].ScoreRate
+		return cmp.Compare(*a.ScoreRate, *b.ScoreRate)
 	})
 
 	return items
@@ -920,8 +921,8 @@ func (s *TeacherWorkflowService) GetStudentProfile360(ctx context.Context, user 
 						})
 					}
 				}
-				sort.Slice(weakNodes, func(i, j int) bool {
-					return weakNodes[i]["pKnow"].(float64) < weakNodes[j]["pKnow"].(float64)
+				slices.SortFunc(weakNodes, func(a, b map[string]any) int {
+					return cmp.Compare(a["pKnow"].(float64), b["pKnow"].(float64))
 				})
 				if len(weakNodes) > 8 {
 					weakNodes = weakNodes[:8]

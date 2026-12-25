@@ -8,40 +8,40 @@ import (
 )
 
 const (
-	DefaultListenAddr          = ":8787"
-	DefaultAppEnv              = "development"
-	DefaultAppDomain           = "eduos.297782.xyz"
-	DefaultDatabaseURL         = "postgres://trieduos:trieduos@127.0.0.1:5432/trieduos?sslmode=disable"
-	DefaultDBMaxConns          = int32(20)
-	DefaultDBMinConns          = int32(2)
-	DefaultDBMaxConnLifetime   = 30 * time.Minute
-	DefaultDBMaxConnIdleTime   = 5 * time.Minute
-	DefaultDBHealthCheckPeriod = 1 * time.Minute
-	DefaultMigrationsDir       = "server/migrations"
-	DefaultStorageDir          = "data/storage"
-	DefaultStaticDir           = "dist/client"
-	DefaultJWTSecret           = "trieduos-dev-jwt-secret-change-in-production"
-	MinProductionJWTSecretBytes = 32
-	DefaultSessionCookieName   = "trieduos_session"
-	DefaultAIDefaultProvider   = "openai"
-	DefaultOpenAIBaseURL       = "https://api.openai.com/v1"
-	DefaultOpenAIModel         = "gpt-4o-mini"
-	DefaultGeminiBaseURL       = "https://generativelanguage.googleapis.com/v1beta"
-	DefaultGeminiModel         = "gemini-2.0-flash"
-	DefaultAnthropicBaseURL    = "https://api.anthropic.com/v1"
-	DefaultAnthropicModel      = "claude-3-5-sonnet-latest"
-	DefaultCustomAIModel       = "gpt-4o-mini"
-	DefaultMailFromName        = "TriEduOS"
-	DefaultMailSMTPPort        = 587
-	DefaultMailResendBaseURL   = "https://api.resend.com"
-	DefaultMailTimeout            = 8 * time.Second
-	MinMailTimeout                = 5 * time.Second
-	MaxMailTimeout                = 10 * time.Second
-	DefaultObsEventRetentionDays  = 30
-	DefaultObsGroupRetentionDays  = 90
-	DefaultObsCleanupInterval     = 6 * time.Hour
-	DefaultObsCleanupBatchSize    = 500
-	DefaultObsCleanupBudget       = 30 * time.Second
+	DefaultListenAddr            = ":8787"
+	DefaultAppEnv                = "development"
+	DefaultAppDomain             = "eduos.297782.xyz"
+	DefaultDatabaseURL           = "postgres://trieduos:trieduos@127.0.0.1:5432/trieduos?sslmode=disable"
+	DefaultDBMaxConns            = int32(20)
+	DefaultDBMinConns            = int32(2)
+	DefaultDBMaxConnLifetime     = 30 * time.Minute
+	DefaultDBMaxConnIdleTime     = 5 * time.Minute
+	DefaultDBHealthCheckPeriod   = 1 * time.Minute
+	DefaultMigrationsDir         = "server/migrations"
+	DefaultStorageDir            = "data/storage"
+	DefaultStaticDir             = "dist/client"
+	DefaultJWTSecret             = "trieduos-dev-jwt-secret-change-in-production"
+	MinProductionJWTSecretBytes  = 32
+	DefaultSessionCookieName     = "trieduos_session"
+	DefaultAIDefaultProvider     = "openai"
+	DefaultOpenAIBaseURL         = "https://api.openai.com/v1"
+	DefaultOpenAIModel           = "gpt-4o-mini"
+	DefaultGeminiBaseURL         = "https://generativelanguage.googleapis.com/v1beta"
+	DefaultGeminiModel           = "gemini-2.0-flash"
+	DefaultAnthropicBaseURL      = "https://api.anthropic.com/v1"
+	DefaultAnthropicModel        = "claude-3-5-sonnet-latest"
+	DefaultCustomAIModel         = "gpt-4o-mini"
+	DefaultMailFromName          = "TriEduOS"
+	DefaultMailSMTPPort          = 587
+	DefaultMailResendBaseURL     = "https://api.resend.com"
+	DefaultMailTimeout           = 8 * time.Second
+	MinMailTimeout               = 5 * time.Second
+	MaxMailTimeout               = 10 * time.Second
+	DefaultObsEventRetentionDays = 30
+	DefaultObsGroupRetentionDays = 90
+	DefaultObsCleanupInterval    = 6 * time.Hour
+	DefaultObsCleanupBatchSize   = 500
+	DefaultObsCleanupBudget      = 30 * time.Second
 )
 
 // MailConfig holds pluggable outbound email gateway configuration (SMTP or Resend).
@@ -95,24 +95,24 @@ type AIConfig struct {
 
 // Config holds runtime configuration for the Go + Gin TriEduOS server.
 type Config struct {
-	ListenAddr          string
-	AppEnv              string
-	GinMode             string
-	AppDomain           string
-	DatabaseURL         string
-	DBMaxConns          int32
-	DBMinConns          int32
-	DBMaxConnLifetime   time.Duration
-	DBMaxConnIdleTime   time.Duration
-	DBHealthCheckPeriod time.Duration
-	MigrationsDir       string
-	StorageDir          string
-	StaticDir           string
-	JWTSecret           string
-	SessionCookieName   string
-	EnableDemoLogin     bool
-	TrustedProxies      []string
-	CORSAllowOrigins    []string
+	ListenAddr            string
+	AppEnv                string
+	GinMode               string
+	AppDomain             string
+	DatabaseURL           string
+	DBMaxConns            int32
+	DBMinConns            int32
+	DBMaxConnLifetime     time.Duration
+	DBMaxConnIdleTime     time.Duration
+	DBHealthCheckPeriod   time.Duration
+	MigrationsDir         string
+	StorageDir            string
+	StaticDir             string
+	JWTSecret             string
+	SessionCookieName     string
+	EnableDemoLogin       bool
+	TrustedProxies        []string
+	CORSAllowOrigins      []string
 	LogLevel              string
 	ObsEventRetentionDays int
 	ObsGroupRetentionDays int
@@ -131,10 +131,7 @@ func Load() Config {
 	appDomain := firstNonEmpty(os.Getenv("APP_DOMAIN"), DefaultAppDomain)
 	databaseURL := firstNonEmpty(os.Getenv("DATABASE_URL"), DefaultDatabaseURL)
 	dbMaxConns := parsePositiveInt32(os.Getenv("DB_MAX_CONNS"), DefaultDBMaxConns)
-	dbMinConns := parseNonNegativeInt32(os.Getenv("DB_MIN_CONNS"), DefaultDBMinConns)
-	if dbMinConns > dbMaxConns {
-		dbMinConns = dbMaxConns
-	}
+	dbMinConns := min(parseNonNegativeInt32(os.Getenv("DB_MIN_CONNS"), DefaultDBMinConns), dbMaxConns)
 	dbMaxConnLifetime := parsePositiveDuration(os.Getenv("DB_MAX_CONN_LIFETIME"), DefaultDBMaxConnLifetime)
 	dbMaxConnIdleTime := parsePositiveDuration(os.Getenv("DB_MAX_CONN_IDLE_TIME"), DefaultDBMaxConnIdleTime)
 	dbHealthCheckPeriod := parsePositiveDuration(os.Getenv("DB_HEALTH_CHECK_PERIOD"), DefaultDBHealthCheckPeriod)

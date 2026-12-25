@@ -26,12 +26,12 @@ func TestFormatMistakeItem_IncludesSchedulePreviewAndTextbookTitles(t *testing.T
 		Difficulty:      "medium",
 		MasteryStatus:   "unmastered",
 		SourceType:      "manual",
-		TextbookID:      strPtr("tb_1"),
-		ChapterID:       strPtr("ch_1"),
-		TextbookTitle:   strPtr("九年级数学上册"),
-		TextbookTitleEn: strPtr("Grade 9 Math Vol.1"),
-		ChapterTitle:    strPtr("第二十二章 二次函数"),
-		ChapterTitleEn:  strPtr("Chapter 22 Quadratic Functions"),
+		TextbookID:      new("tb_1"),
+		ChapterID:       new("ch_1"),
+		TextbookTitle:   new("九年级数学上册"),
+		TextbookTitleEn: new("Grade 9 Math Vol.1"),
+		ChapterTitle:    new("第二十二章 二次函数"),
+		ChapterTitleEn:  new("Chapter 22 Quadratic Functions"),
 		CreatedAt:       now,
 		UpdatedAt:       now,
 	}
@@ -65,8 +65,8 @@ func TestMergeMistakeUpdate_PointerClearAndTextbookRebind(t *testing.T) {
 		Difficulty:     "medium",
 		MasteryStatus:  "unmastered",
 		Notes:          "原笔记",
-		TextbookID:     strPtr("tb_old"),
-		ChapterID:      strPtr("ch_old"),
+		TextbookID:     new("tb_old"),
+		ChapterID:      new("ch_old"),
 	}
 
 	// 1. Partial update (only masteryStatus) must NOT clear omitted fields

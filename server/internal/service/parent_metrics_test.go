@@ -6,14 +6,15 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
-func floatPtr(v float64) *float64 { return &v }
+//go:fix inline
+func floatPtr(v float64) *float64 { return new(v) }
 
 func TestComputeNormalizedAverageScore(t *testing.T) {
 	t.Run("normalizes mixed maxScore quizzes and exams into percentage mean", func(t *testing.T) {
 		// 18/20 = 90%, 80/100 = 80% => normalized mean = 85% (not raw mean 49)
 		avg := ComputeNormalizedAverageScore([]NormalizedScoreItem{
-			{Score: floatPtr(18), MaxScore: 20},
-			{Score: floatPtr(80), MaxScore: 100},
+			{Score: new(float64(18)), MaxScore: 20},
+			{Score: new(float64(80)), MaxScore: 100},
 		})
 		if avg == nil || *avg != 85 {
 			t.Fatalf("expected normalized average 85, got %v", avg)
@@ -31,8 +32,8 @@ func TestComputeNormalizedAverageScore(t *testing.T) {
 
 	t.Run("falls back to maxScore 100 when maxScore is non-positive", func(t *testing.T) {
 		avg := ComputeNormalizedAverageScoreFloat([]NormalizedScoreItem{
-			{Score: floatPtr(92), MaxScore: 0},
-			{Score: floatPtr(15), MaxScore: 20},
+			{Score: new(float64(92)), MaxScore: 0},
+			{Score: new(float64(15)), MaxScore: 20},
 		})
 		// 92% and 75% => 83.5%
 		if avg == nil || *avg != 83.5 {

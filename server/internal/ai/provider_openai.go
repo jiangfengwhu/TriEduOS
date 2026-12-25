@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -557,7 +557,7 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		for idx := range streamedToolCalls {
 			indices = append(indices, idx)
 		}
-		sort.Ints(indices)
+		slices.Sort(indices)
 		for _, idx := range indices {
 			entry := streamedToolCalls[idx]
 			name := strings.TrimSpace(entry.name)

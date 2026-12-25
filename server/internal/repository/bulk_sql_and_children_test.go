@@ -94,7 +94,7 @@ func seedExtraStudents(t *testing.T, ctx context.Context, pool *pgxpool.Pool, pr
 	namesZh := make([]string, count)
 	namesEn := make([]string, count)
 	rpIDs := make([]string, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		id := fmt.Sprintf("%s_%03d", prefix, i)
 		ids[i] = id
 		emails[i] = fmt.Sprintf("%s@test.edu", id)
@@ -133,7 +133,7 @@ func TestDispatchNotifications_BatchAndPreferenceFilter(t *testing.T) {
 	studentIDs := seedExtraStudents(t, ctx, pool, "usr_ntf_stu", 520)
 
 	// Disable attendance alerts for the first 10 students
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		_, err := pool.Exec(
 			ctx,
 			`INSERT INTO notification_preferences (user_id, enable_attendance_alerts)
@@ -162,7 +162,7 @@ func TestDispatchNotifications_BatchAndPreferenceFilter(t *testing.T) {
 		})
 	}
 	// 10 announcement items for the disabled users (should NOT be filtered by attendance preference)
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		items = append(items, NotificationInput{
 			SchoolID: "sch_triedu_01",
 			UserID:   studentIDs[i],
@@ -372,7 +372,7 @@ func TestBulkReplaceAndInsert_SetBasedAndQueryCount(t *testing.T) {
 
 	slots := make([]TimetableSlotInsert, 0, 30)
 	days := []string{"Mon", "Tue", "Wed", "Thu", "Fri"}
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		cls := "cls_mid_8a"
 		if i >= 15 {
 			cls = "cls_elem_5a"

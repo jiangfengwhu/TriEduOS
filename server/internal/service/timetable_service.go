@@ -1,9 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -58,13 +59,13 @@ func ExtractSchoolTimetableFacets(slots []repository.TimetableSlot) (teachers []
 	for teacher := range teacherSet {
 		teachers = append(teachers, teacher)
 	}
-	sort.Strings(teachers)
+	slices.Sort(teachers)
 
 	rooms = make([]string, 0, len(roomSet))
 	for room := range roomSet {
 		rooms = append(rooms, room)
 	}
-	sort.Strings(rooms)
+	slices.Sort(rooms)
 
 	return teachers, rooms
 }
@@ -115,12 +116,11 @@ type TimetableBulkSaveResponse struct {
 }
 
 func sortTimetableSlots(slots []repository.TimetableSlot) {
-	sort.SliceStable(slots, func(i, j int) bool {
-		di, dj := DayOrder(slots[i].DayOfWeek), DayOrder(slots[j].DayOfWeek)
-		if di != dj {
-			return di < dj
+	slices.SortStableFunc(slots, func(a, b repository.TimetableSlot) int {
+		if c := cmp.Compare(DayOrder(a.DayOfWeek), DayOrder(b.DayOfWeek)); c != 0 {
+			return c
 		}
-		return slots[i].StartTime < slots[j].StartTime
+		return cmp.Compare(a.StartTime, b.StartTime)
 	})
 }
 

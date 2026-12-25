@@ -159,7 +159,7 @@ func TestChatWithTools_AutomaticReActFallbackOnUnsupportedUpstream(t *testing.T)
 		APIKey:        "sk-react-test",
 		BaseURL:       upstream.URL,
 		Model:         "legacy-chat-7b",
-		AllowFallback: BoolPtr(false),
+		AllowFallback: new(false),
 		Locale:        "zh-CN",
 		Messages:      []Message{{Role: "user", Content: "查一下周一的课表"}},
 		Tools:         tools,
@@ -301,4 +301,3 @@ func TestBuildMockReactPlanWithContext_NoBlindToolsZeroFallback(t *testing.T) {
 		t.Fatalf("expected plain-text stop reply for unmatched prompt, got %+v", parsed)
 	}
 }
-

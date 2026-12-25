@@ -299,10 +299,7 @@ func (r *AttendanceRepository) BulkInsertHomeSchoolMessages(ctx context.Context,
 	const batchSize = 500
 	totalInserted := 0
 	for start := 0; start < len(msgs); start += batchSize {
-		end := start + batchSize
-		if end > len(msgs) {
-			end = len(msgs)
-		}
+		end := min(start+batchSize, len(msgs))
 		chunk := msgs[start:end]
 		n := len(chunk)
 

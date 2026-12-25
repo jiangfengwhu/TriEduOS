@@ -47,9 +47,9 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"studentId":            {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "已绑定子女的学生 ID（省略时自动选取第一位已绑定子女）"},
+				"studentId":            {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "已绑定子女的学生 ID（省略时自动选取第一位已绑定子女）"},
 				"includeWeeklyReports": {Type: "boolean", Description: "是否附带近期成长周报列表，默认 true"},
 			},
 		},
@@ -281,9 +281,9 @@ func getChildCompanionOverviewTool() *ToolDefinition {
 			}
 
 			return ToolHandlerResult{
-				CardType: "companion_overview",
-				Title:    fmt.Sprintf("%s 的实时伴学概览", childName),
-				Summary:  summaryParts[0],
+				CardType:   "companion_overview",
+				Title:      fmt.Sprintf("%s 的实时伴学概览", childName),
+				Summary:    summaryParts[0],
 				LLMSummary: strings.Join(summaryParts, "；"),
 				Metrics: []ResultCardMetric{
 					{Label: "平均分", Value: avgScore},
@@ -320,12 +320,12 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId"},
 			Properties: map[string]*JSONSchema{
-				"classId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
-				"search":  {Type: "string", MaxLength: IntPtr(64), Description: "可选，按学生或家长姓名模糊筛选"},
-				"limit":   {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+				"classId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
+				"search":  {Type: "string", MaxLength: new(64), Description: "可选，按学生或家长姓名模糊筛选"},
+				"limit":   {Type: "integer", Minimum: new(1.0), Maximum: new(50.0), Description: "返回条数上限（默认最多 20 条）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -334,10 +334,7 @@ func listClassStudentsAndParentsTool() *ToolDefinition {
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			classID := strArg(args, "classId")
 			search := strings.ToLower(strings.TrimSpace(strArg(args, "search")))
-			limit := intArg(args, "limit", execCtx.MaxListItems)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), execCtx.MaxListItems)
 
 			students, err := execCtx.Services.ClassSvc.ListClassStudents(ctx, execCtx.User, classID)
 			if err != nil {
@@ -466,15 +463,15 @@ func sendHomeSchoolMessageTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"studentId", "body"},
 			Properties: map[string]*JSONSchema{
-				"studentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "关联学生 ID"},
-				"teacherId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "家长发消息时必填：目标教师 ID"},
-				"parentId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "教师发消息时必填：目标家长 ID"},
-				"classId":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选关联班级 ID"},
-				"subject":   {Type: "string", MaxLength: IntPtr(120), Description: "可选消息主题"},
-				"body":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(2000), Description: "私信正文内容"},
+				"studentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "关联学生 ID"},
+				"teacherId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "家长发消息时必填：目标教师 ID"},
+				"parentId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "教师发消息时必填：目标家长 ID"},
+				"classId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选关联班级 ID"},
+				"subject":   {Type: "string", MaxLength: new(120), Description: "可选消息主题"},
+				"body":      {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "私信正文内容"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -559,12 +556,12 @@ func listAndAckNotificationsTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
 				"unreadOnly":        {Type: "boolean", Description: "是否仅查看未读通知"},
 				"category":          {Type: "string", Enum: []any{"grade", "assignment", "announcement", "attendance", "message", "agent"}, Description: "按通知分类筛选"},
-				"limit":             {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(30), Description: "返回条数上限（默认最多 20 条）"},
-				"ackNotificationId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，将指定通知 ID 标记为已读"},
+				"limit":             {Type: "integer", Minimum: new(1.0), Maximum: new(30.0), Description: "返回条数上限（默认最多 20 条）"},
+				"ackNotificationId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，将指定通知 ID 标记为已读"},
 				"markAllRead":       {Type: "boolean", Description: "可选，为 true 时将当前用户所有未读通知标记为已读"},
 			},
 		},
@@ -586,10 +583,7 @@ func listAndAckNotificationsTool() *ToolDefinition {
 				markedAllCount = mapInt(res, "markedCount")
 			}
 
-			limit := intArg(args, "limit", execCtx.MaxListItems)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), execCtx.MaxListItems)
 			list, err := execCtx.Services.CommSvc.ListNotifications(
 				ctx,
 				execCtx.User,

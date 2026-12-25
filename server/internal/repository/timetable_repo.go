@@ -408,10 +408,7 @@ func (r *TimetableRepository) BulkReplaceAndInsert(
 		ts := now.UTC()
 		const batchSize = 500
 		for start := 0; start < len(slots); start += batchSize {
-			end := start + batchSize
-			if end > len(slots) {
-				end = len(slots)
-			}
+			end := min(start+batchSize, len(slots))
 			chunk := slots[start:end]
 			n := len(chunk)
 

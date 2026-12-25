@@ -171,10 +171,7 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			return
 		}
 		if schoolID != "" {
-			schoolRPMLimit := g.defaultSchoolRPM
-			if schoolRPMLimit < userRPMLimit {
-				schoolRPMLimit = userRPMLimit
-			}
+			schoolRPMLimit := max(g.defaultSchoolRPM, userRPMLimit)
 			if allowed, retryAfter := g.allowRPM(g.schoolRPMBucket, "school:"+schoolID, schoolRPMLimit); !allowed {
 				g.abortTooManyRequests(c, "AI_SCHOOL_RPM_LIMITED", retryAfter, "当前学校 AI 请求频率已达上限，请稍后再试。")
 				return
@@ -205,10 +202,7 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 		}
 
 		// 3. In-flight Concurrency Semaphore (applies to both platform-key and BYOK requests).
-		schoolMaxConcurr := g.defaultSchoolConcur
-		if schoolMaxConcurr < userMaxConcurr {
-			schoolMaxConcurr = userMaxConcurr
-		}
+		schoolMaxConcurr := max(g.defaultSchoolConcur, userMaxConcurr)
 		release, code, msg := g.acquireConcurrency(userKey, userMaxConcurr, schoolID, schoolMaxConcurr)
 		if code != "" {
 			g.abortTooManyRequests(c, code, 3*time.Second, msg)
@@ -257,10 +251,7 @@ func (g *AIGovernor) allowRPM(buckets map[string]*rateLimitBucket, key string, l
 	b.lastSeen = now
 
 	if len(b.timestamps) >= limit {
-		retryAfter := b.timestamps[0].Add(g.rpmWindow).Sub(now)
-		if retryAfter < time.Second {
-			retryAfter = time.Second
-		}
+		retryAfter := max(b.timestamps[0].Add(g.rpmWindow).Sub(now), time.Second)
 		return false, retryAfter
 	}
 
@@ -307,10 +298,7 @@ func (g *AIGovernor) acquireConcurrency(userKey string, userLimit int, schoolID 
 }
 
 func (g *AIGovernor) abortTooManyRequests(c *gin.Context, code string, retryAfter time.Duration, message string) {
-	secs := int(math.Ceil(retryAfter.Seconds()))
-	if secs < 1 {
-		secs = 1
-	}
+	secs := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	c.Header("Retry-After", strconv.Itoa(secs))
 	apierror.WriteError(c, apierror.TooManyRequests(code, message), g.isProd)
 }

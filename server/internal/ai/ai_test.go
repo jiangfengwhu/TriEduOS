@@ -15,7 +15,8 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 )
 
-func boolPtr(v bool) *bool { return &v }
+//go:fix inline
+func boolPtr(v bool) *bool { return new(v) }
 
 func TestNormalizeProviderID(t *testing.T) {
 	cases := []struct {
@@ -339,7 +340,7 @@ func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
 		APIKey:        secretKey,
 		BaseURL:       srv.URL,
 		Model:         "deepseek-chat",
-		AllowFallback: boolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "ping"}},
 	})
 	if err == nil {
@@ -356,7 +357,7 @@ func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
 		APIKey:        secretKey,
 		BaseURL:       srv.URL,
 		Model:         "deepseek-chat",
-		AllowFallback: boolPtr(true),
+		AllowFallback: new(true),
 		Role:          "student",
 		Locale:        "zh-CN",
 		Messages:      []Message{{Role: "user", Content: "二次函数怎么求顶点？"}},
@@ -371,7 +372,7 @@ func TestCustomProvider_RequestOverrideAndFallbackSanitization(t *testing.T) {
 	// Unconfigured provider with allowFallback=true -> local demo fallback to mock with transparent UsedFallback & FallbackReason.
 	fbRes, err := reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: boolPtr(true),
+		AllowFallback: new(true),
 		Role:          "student",
 		Locale:        "zh-CN",
 		Messages:      []Message{{Role: "user", Content: "二次函数怎么求顶点？"}},
@@ -641,13 +642,13 @@ func TestStructuredGenerators_FallbackAndUpstream(t *testing.T) {
 		WeekStart:             "2026-04-01",
 		WeekEnd:               "2026-04-07",
 		Metrics: ParentWeeklyReportMetrics{
-			CompletedAssignments: 3,
-			TotalAssignments:     4,
-			AverageScore:         &avg,
-			AttendanceRate:       90,
+			CompletedAssignments:   3,
+			TotalAssignments:       4,
+			AverageScore:           &avg,
+			AttendanceRate:         90,
 			AttendanceRecordsCount: 5,
-			PresentCount:         4,
-			LateCount:            1,
+			PresentCount:           4,
+			LateCount:              1,
 		},
 	})
 	if err != nil || !strings.Contains(reportEn.Title, "Ming Li") || len(reportEn.ParentActionItems) < 3 {
@@ -868,7 +869,7 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		if len(res.ToolTrace) != 4 {
 			t.Fatalf("expected 4 trace entries, got %d", len(res.ToolTrace))
 		}
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			wantID := fmt.Sprintf("call_%d", i)
 			if res.ToolTrace[i].ToolCallID != wantID {
 				t.Fatalf("trace[%d].ToolCallID = %q, want %q", i, res.ToolTrace[i].ToolCallID, wantID)
@@ -882,7 +883,7 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		if len(gotMsgs) != 4 {
 			t.Fatalf("expected 4 tool messages sent to LLM, got %v", gotMsgs)
 		}
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			wantPrefix := fmt.Sprintf("call_%d:", i)
 			if !strings.HasPrefix(gotMsgs[i], wantPrefix) {
 				t.Fatalf("tool message[%d] = %q, want prefix %q", i, gotMsgs[i], wantPrefix)
@@ -894,7 +895,7 @@ func TestRegistry_ChatWithTools_ParallelExecutionOrderingAndSafety(t *testing.T)
 		const totalCalls = 10
 		const limit = 3
 		calls := make([]ToolCall, totalCalls)
-		for i := 0; i < totalCalls; i++ {
+		for i := range totalCalls {
 			calls[i] = ToolCall{ID: fmt.Sprintf("c_%d", i), Name: "work"}
 		}
 		allowed := map[string]ToolDefinition{"work": {Name: "work"}}

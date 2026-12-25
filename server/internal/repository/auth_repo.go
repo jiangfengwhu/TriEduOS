@@ -899,10 +899,7 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 		if avgScore != nil {
 			scoreInt = int(math.Round(*avgScore))
 		}
-		totalAssignments := completedCnt
-		if totalAssignments < 0 {
-			totalAssignments = 0
-		}
+		totalAssignments := max(completedCnt, 0)
 
 		results = append(results, LinkedChildSummary{
 			StudentID:            studentID,

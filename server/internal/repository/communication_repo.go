@@ -1,11 +1,12 @@
 package repository
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -857,13 +858,7 @@ func (r *CommunicationRepository) GetAnnouncementReceipts(ctx context.Context, a
 			order = append(order, pid)
 		}
 		if sname != nil && *sname != "" {
-			found := false
-			for _, existing := range item.StudentNames {
-				if existing == *sname {
-					found = true
-					break
-				}
-			}
+			found := slices.Contains(item.StudentNames, *sname)
 			if !found {
 				item.StudentNames = append(item.StudentNames, *sname)
 			}
@@ -1323,20 +1318,20 @@ func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentI
 		}
 	}
 
-	sort.Slice(teachers, func(i, j int) bool {
-		if teachers[i].UnreadCount != teachers[j].UnreadCount {
-			return teachers[i].UnreadCount > teachers[j].UnreadCount
+	slices.SortFunc(teachers, func(a, b HomeSchoolContactTeacher) int {
+		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
+			return c
 		}
-		if teachers[i].LastMessageAt != nil && teachers[j].LastMessageAt != nil {
-			return *teachers[i].LastMessageAt > *teachers[j].LastMessageAt
+		if a.LastMessageAt != nil && b.LastMessageAt != nil {
+			return cmp.Compare(*b.LastMessageAt, *a.LastMessageAt)
 		}
-		if teachers[i].LastMessageAt != nil {
-			return true
+		if a.LastMessageAt != nil {
+			return -1
 		}
-		if teachers[j].LastMessageAt != nil {
-			return false
+		if b.LastMessageAt != nil {
+			return 1
 		}
-		return teachers[i].DisplayName < teachers[j].DisplayName
+		return cmp.Compare(a.DisplayName, b.DisplayName)
 	})
 
 	return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: totalUnread}, nil
@@ -1504,20 +1499,20 @@ func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teache
 		}
 	}
 
-	sort.Slice(contacts, func(i, j int) bool {
-		if contacts[i].UnreadCount != contacts[j].UnreadCount {
-			return contacts[i].UnreadCount > contacts[j].UnreadCount
+	slices.SortFunc(contacts, func(a, b HomeSchoolContactParent) int {
+		if c := cmp.Compare(b.UnreadCount, a.UnreadCount); c != 0 {
+			return c
 		}
-		if contacts[i].LastMessageAt != nil && contacts[j].LastMessageAt != nil {
-			return *contacts[i].LastMessageAt > *contacts[j].LastMessageAt
+		if a.LastMessageAt != nil && b.LastMessageAt != nil {
+			return cmp.Compare(*b.LastMessageAt, *a.LastMessageAt)
 		}
-		if contacts[i].LastMessageAt != nil {
-			return true
+		if a.LastMessageAt != nil {
+			return -1
 		}
-		if contacts[j].LastMessageAt != nil {
-			return false
+		if b.LastMessageAt != nil {
+			return 1
 		}
-		return contacts[i].StudentName < contacts[j].StudentName
+		return cmp.Compare(a.StudentName, b.StudentName)
 	})
 
 	return TeacherThreadsResponse{Contacts: contacts, TotalUnread: totalUnread}, nil
@@ -2193,4 +2188,3 @@ func (r *CommunicationRepository) LoadTeacherBatchRecipientContext(
 
 	return res, nil
 }
-

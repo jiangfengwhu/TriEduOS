@@ -1,9 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -107,8 +108,8 @@ func (p *PIISanitizer) ensureSorted() {
 	if !p.dirty {
 		return
 	}
-	sort.Slice(p.knownList, func(i, j int) bool {
-		return len(p.knownList[i]) > len(p.knownList[j])
+	slices.SortFunc(p.knownList, func(a, b string) int {
+		return cmp.Compare(len(b), len(a))
 	})
 	p.dirty = false
 }

@@ -157,7 +157,7 @@ func TestOpenAI_StreamErrorEventAndFinishReasonTruncated(t *testing.T) {
 		var chunks []string
 		_, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		}, func(delta string, _ StreamDeltaMeta) {
 			chunks = append(chunks, delta)
@@ -186,7 +186,7 @@ func TestOpenAI_StreamErrorEventAndFinishReasonTruncated(t *testing.T) {
 		}, srv.Client())
 		resp, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "long answer"}},
 		}, nil)
 		if err != nil {
@@ -216,7 +216,7 @@ func TestAnthropicAndGemini_StreamErrorAndFinishReason(t *testing.T) {
 		}, srv.Client())
 		resp, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderAnthropic,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		}, nil)
 		if err != nil {
@@ -242,7 +242,7 @@ func TestAnthropicAndGemini_StreamErrorAndFinishReason(t *testing.T) {
 		}, srv.Client())
 		_, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderAnthropic,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "Overloaded") {
@@ -265,7 +265,7 @@ func TestAnthropicAndGemini_StreamErrorAndFinishReason(t *testing.T) {
 		}, srv.Client())
 		resp, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderGemini,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		}, nil)
 		if err != nil {
@@ -299,7 +299,7 @@ func TestRegistry_ContextLengthExceededRetriesOnceWithAggressiveTrim(t *testing.
 	}, srv.Client())
 	resp, err := reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(false),
+		AllowFallback: new(false),
 		Messages: []Message{
 			{Role: "system", Content: "sys"},
 			{Role: "user", Content: strings.Repeat("旧历史", 500)},
@@ -351,8 +351,8 @@ func TestOpenAI_ResponseFormatAndHTTP400FallbackRetry(t *testing.T) {
 	}, srv.Client())
 	resp, err := reg.Chat(context.Background(), ChatRequest{
 		Provider:       ProviderOpenAI,
-		AllowFallback:  BoolPtr(false),
-		Temperature:    Float64Ptr(0),
+		AllowFallback:  new(false),
+		Temperature:    new(0.0),
 		ResponseFormat: "json_object",
 		Messages:       []Message{{Role: "user", Content: "return json"}},
 	})
@@ -405,7 +405,7 @@ func TestChatWithToolsStream_LiveStreamingOpenAI(t *testing.T) {
 		context.Background(),
 		ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "查一下数学"}},
 			Tools: []ToolDefinition{{
 				Name:        "lookup",

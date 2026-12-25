@@ -41,22 +41,22 @@ type sessionRow struct {
 }
 
 type runRow struct {
-	ID              string
-	SessionID       string
-	SchoolID        string
-	UserID          string
-	Role            string
-	StudentID       *string
-	Status          string
-	Provider        *string
-	Model           *string
-	Locale          string
-	InputMessage    string
-	MessagesJSON    string
-	FinalOutput     string
-	ResultCardsJSON string
-	ErrorCode       *string
-	ErrorMessage    *string
+	ID               string
+	SessionID        string
+	SchoolID         string
+	UserID           string
+	Role             string
+	StudentID        *string
+	Status           string
+	Provider         *string
+	Model            *string
+	Locale           string
+	InputMessage     string
+	MessagesJSON     string
+	FinalOutput      string
+	ResultCardsJSON  string
+	ErrorCode        *string
+	ErrorMessage     *string
 	LastSeq          int
 	PromptTokens     int
 	CompletionTokens int
@@ -65,11 +65,11 @@ type runRow struct {
 	LatencyMs        int64
 	LLMCallsCount    int
 	HeartbeatAt      time.Time
-	TimeoutAt       time.Time
-	StartedAt       *time.Time
-	CompletedAt     *time.Time
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	TimeoutAt        time.Time
+	StartedAt        *time.Time
+	CompletedAt      *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type stepRow struct {
@@ -180,21 +180,21 @@ func mapRunRow(r runRow) RunItem {
 		cards = []map[string]any{}
 	}
 	return RunItem{
-		ID:           r.ID,
-		SessionID:    r.SessionID,
-		SchoolID:     r.SchoolID,
-		UserID:       r.UserID,
-		Role:         r.Role,
-		StudentID:    r.StudentID,
-		Status:       r.Status,
-		Provider:     r.Provider,
-		Model:        r.Model,
-		Locale:       locale,
-		InputMessage: r.InputMessage,
-		FinalOutput:  r.FinalOutput,
-		ResultCards:  cards,
-		ErrorCode:    r.ErrorCode,
-		ErrorMessage: r.ErrorMessage,
+		ID:               r.ID,
+		SessionID:        r.SessionID,
+		SchoolID:         r.SchoolID,
+		UserID:           r.UserID,
+		Role:             r.Role,
+		StudentID:        r.StudentID,
+		Status:           r.Status,
+		Provider:         r.Provider,
+		Model:            r.Model,
+		Locale:           locale,
+		InputMessage:     r.InputMessage,
+		FinalOutput:      r.FinalOutput,
+		ResultCards:      cards,
+		ErrorCode:        r.ErrorCode,
+		ErrorMessage:     r.ErrorMessage,
 		LastSeq:          r.LastSeq,
 		PromptTokens:     r.PromptTokens,
 		CompletionTokens: r.CompletionTokens,
@@ -203,11 +203,11 @@ func mapRunRow(r runRow) RunItem {
 		LatencyMs:        r.LatencyMs,
 		LLMCallsCount:    r.LLMCallsCount,
 		HeartbeatAt:      formatTime(r.HeartbeatAt),
-		TimeoutAt:    formatTime(r.TimeoutAt),
-		StartedAt:    formatTimePtr(r.StartedAt),
-		CompletedAt:  formatTimePtr(r.CompletedAt),
-		CreatedAt:    formatTime(r.CreatedAt),
-		UpdatedAt:    formatTime(r.UpdatedAt),
+		TimeoutAt:        formatTime(r.TimeoutAt),
+		StartedAt:        formatTimePtr(r.StartedAt),
+		CompletedAt:      formatTimePtr(r.CompletedAt),
+		CreatedAt:        formatTime(r.CreatedAt),
+		UpdatedAt:        formatTime(r.UpdatedAt),
 	}
 }
 
@@ -720,7 +720,7 @@ func strPtr(s string) *string {
 
 func buildInClause(startIdx, count int) string {
 	parts := make([]string, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		parts[i] = fmt.Sprintf("$%d", startIdx+i)
 	}
 	return strings.Join(parts, ",")

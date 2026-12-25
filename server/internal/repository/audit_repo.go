@@ -156,10 +156,7 @@ func (r *AuditRepository) List(ctx context.Context, filter SecurityAuditLogFilte
 	} else if limit > 100 {
 		limit = 100
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	whereParts := []string{"school_id = $1"}
 	args := []any{schoolID}

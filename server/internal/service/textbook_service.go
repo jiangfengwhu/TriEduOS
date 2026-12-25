@@ -857,10 +857,7 @@ func (s *TextbookService) CreateAnnotation(ctx context.Context, user *auth.AuthU
 	if !allowed {
 		return repository.DocumentAnnotationItem{}, apierror.Forbidden("FORBIDDEN", "Not authorized to annotate this document")
 	}
-	pn := in.PageNumber
-	if pn < 1 {
-		pn = 1
-	}
+	pn := max(in.PageNumber, 1)
 	color := in.Color
 	if color != "yellow" && color != "green" && color != "blue" && color != "pink" {
 		color = "yellow"

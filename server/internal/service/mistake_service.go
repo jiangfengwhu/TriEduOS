@@ -589,10 +589,7 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	if stateVal < FSRSStateNew || stateVal > FSRSStateRelearning {
 		stateVal = FSRSStateNew
 	}
-	practiceCount := snap.PracticeCount
-	if practiceCount < 0 {
-		practiceCount = 0
-	}
+	practiceCount := max(snap.PracticeCount, 0)
 
 	tx, err := s.repo.Pool().Begin(ctx)
 	if err != nil {
@@ -669,10 +666,10 @@ type MistakeImportCandidate struct {
 }
 
 // SelectMistakeImportCandidates filters submission questions for mistake notebook import.
-// - When questionID is specified, imports that specific question (manual single-question import).
-// - When importing a whole paper with structured questions, skips correctly answered objective questions
-//   and skips subjective questions where teacher-recorded score >= maxPoints.
-// - Only falls back to whole-submission import when the assignment has no structured questions.
+//   - When questionID is specified, imports that specific question (manual single-question import).
+//   - When importing a whole paper with structured questions, skips correctly answered objective questions
+//     and skips subjective questions where teacher-recorded score >= maxPoints.
+//   - Only falls back to whole-submission import when the assignment has no structured questions.
 func SelectMistakeImportCandidates(
 	questions []AssignmentQuestion,
 	ansByQ map[string]string,

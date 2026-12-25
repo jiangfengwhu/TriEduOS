@@ -39,7 +39,7 @@ func buildStructuredChatRequest(cfg RequestProviderConfig, role, locale string, 
 		BaseURL:       cfg.BaseURL,
 		Role:          role,
 		Locale:        normalizeLocale(locale),
-		AllowFallback: BoolPtr(allowFallback),
+		AllowFallback: new(allowFallback),
 		Messages:      messages,
 	}
 }
@@ -106,9 +106,9 @@ func runStructuredJSON[T any](
 		// Perform a single deterministic corrective retry when the first non-mock output fails validation.
 		if !valid && ctx.Err() == nil {
 			retryReq := req
-			retryReq.Temperature = Float64Ptr(0)
+			retryReq.Temperature = new(0.0)
 			retryReq.ResponseFormat = "json_object"
-			retryReq.AllowFallback = BoolPtr(false)
+			retryReq.AllowFallback = new(false)
 			retryReq.Messages = append(append([]Message{}, req.Messages...),
 				Message{Role: "assistant", Content: aiResp.Reply},
 				Message{
@@ -438,7 +438,7 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     strings.Join(lines, "\n"),
 			AllowFallback:  true,
-			Temperature:    Float64Ptr(0.2),
+			Temperature:    new(0.2),
 			ResponseFormat: "json_object",
 			Validate: func(parsed map[string]any) (bool, string) {
 				objs := toStringSlice(parsed["objectives"], nil)
@@ -738,7 +738,7 @@ func GenerateStructuredAssignmentContent(ctx context.Context, registry *Registry
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     strings.Join(lines, "\n"),
 			AllowFallback:  true,
-			Temperature:    Float64Ptr(0.2),
+			Temperature:    new(0.2),
 			ResponseFormat: "json_object",
 			Validate: func(parsed map[string]any) (bool, string) {
 				rawQs, ok := parsed["questions"].([]any)
@@ -847,16 +847,16 @@ type AIRubricScoreSuggestion struct {
 }
 
 type AIGradeSuggestion struct {
-	SuggestedScore int                         `json:"suggestedScore"`
-	MaxScore       int                         `json:"maxScore"`
-	Strengths      []string                    `json:"strengths"`
-	Weaknesses     []string                    `json:"weaknesses"`
-	KnowledgeGaps  []string                    `json:"knowledgeGaps"`
-	Feedback       string                      `json:"feedback"`
-	RubricScores   []AIRubricScoreSuggestion   `json:"rubricScores,omitempty"`
-	Provider       ProviderID                  `json:"provider"`
-	Model          string                      `json:"model"`
-	UsedFallback   bool                        `json:"usedFallback"`
+	SuggestedScore int                       `json:"suggestedScore"`
+	MaxScore       int                       `json:"maxScore"`
+	Strengths      []string                  `json:"strengths"`
+	Weaknesses     []string                  `json:"weaknesses"`
+	KnowledgeGaps  []string                  `json:"knowledgeGaps"`
+	Feedback       string                    `json:"feedback"`
+	RubricScores   []AIRubricScoreSuggestion `json:"rubricScores,omitempty"`
+	Provider       ProviderID                `json:"provider"`
+	Model          string                    `json:"model"`
+	UsedFallback   bool                      `json:"usedFallback"`
 }
 
 func buildFallbackRubricScores(rubric []GeneratedAssignmentRubricItem, ratio float64, locale string) []AIRubricScoreSuggestion {
@@ -1037,7 +1037,7 @@ func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in Submi
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     userPrompt,
 			AllowFallback:  true,
-			Temperature:    Float64Ptr(0),
+			Temperature:    new(0.0),
 			ResponseFormat: "json_object",
 			Validate: func(parsed map[string]any) (bool, string) {
 				if _, ok := floatVal(parsed["suggestedScore"]); ok {
@@ -1274,7 +1274,7 @@ func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, 
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     strings.Join(lines, "\n"),
 			AllowFallback:  true,
-			Temperature:    Float64Ptr(0.2),
+			Temperature:    new(0.2),
 			ResponseFormat: "json_object",
 			Validate: func(parsed map[string]any) (bool, string) {
 				rawQs, ok := parsed["questions"].([]any)
@@ -1420,18 +1420,12 @@ func buildFallbackSocraticReply(in SocraticTutorInput, locale string) string {
 	if maxHint <= 0 {
 		maxHint = 4
 	}
-	hintLvl := in.HintLevel
-	if hintLvl < 1 {
-		hintLvl = 1
-	}
-	if hintLvl > maxHint {
-		hintLvl = maxHint
-	}
+	hintLvl := min(max(in.HintLevel, 1), maxHint)
 	stageTitle, stageDesc := socraticStageLabel(in.ScaffoldStage, locale)
 
 	curriculumLine := ""
 	weakPrereqLine := ""
-	for _, line := range strings.Split(in.ContextSummary, "\n") {
+	for line := range strings.SplitSeq(in.ContextSummary, "\n") {
 		if curriculumLine == "" && (strings.HasPrefix(line, "Regional Textbook:") || strings.HasPrefix(line, "Textbook Chapter:") || strings.HasPrefix(line, "校本讲义片段:")) {
 			curriculumLine = line
 		}
@@ -1486,13 +1480,7 @@ func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message 
 	if maxHint <= 0 {
 		maxHint = 4
 	}
-	hintLvl := in.HintLevel
-	if hintLvl < 1 {
-		hintLvl = 1
-	}
-	if hintLvl > maxHint {
-		hintLvl = maxHint
-	}
+	hintLvl := min(max(in.HintLevel, 1), maxHint)
 	stageTitle, stageDesc := socraticStageLabel(in.ScaffoldStage, locale)
 
 	var sysParts []string
@@ -1746,11 +1734,11 @@ func buildFallbackWeeklyReport(in ParentWeeklyReportInput, locale string) Parent
 			tips = append(tips, a.Title)
 		}
 		return ParentWeeklyReportAIResult{
-			Title:       fmt.Sprintf("%s Weekly Growth Notes (%s)", name, periodShort),
-			Summary:     fmt.Sprintf("From %s to %s, %s %s, finished %d/%d assignments, and %s. In the mistake notebook, %d item(s) were revisited this week (%d mastered), bringing cumulative mastery to %d/%d. Small, steady steps add up wonderfully.", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
-			Highlights:  []string{fmt.Sprintf("Completed %d/%d planned assignments this week with steady effort.", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("Cumulative mistake mastery reached %d/%d — every revisited problem builds lasting confidence.", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
-			WeakPoints:  weakPoints,
-			StudyHabits: []string{"Showing consistent engagement with homework and mistake reflection; short, relaxed daily check-ins work best."},
+			Title:             fmt.Sprintf("%s Weekly Growth Notes (%s)", name, periodShort),
+			Summary:           fmt.Sprintf("From %s to %s, %s %s, finished %d/%d assignments, and %s. In the mistake notebook, %d item(s) were revisited this week (%d mastered), bringing cumulative mastery to %d/%d. Small, steady steps add up wonderfully.", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+			Highlights:        []string{fmt.Sprintf("Completed %d/%d planned assignments this week with steady effort.", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("Cumulative mistake mastery reached %d/%d — every revisited problem builds lasting confidence.", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
+			WeakPoints:        weakPoints,
+			StudyHabits:       []string{"Showing consistent engagement with homework and mistake reflection; short, relaxed daily check-ins work best."},
 			ParentTips:        tips,
 			ParentActionItems: actions,
 		}
@@ -1920,7 +1908,7 @@ func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in Pare
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     strings.Join(lines, "\n"),
 			AllowFallback:  true,
-			Temperature:    Float64Ptr(0.2),
+			Temperature:    new(0.2),
 			ResponseFormat: "json_object",
 			Validate: func(parsed map[string]any) (bool, string) {
 				if strVal(parsed["summary"]) == "" {
@@ -2009,7 +1997,7 @@ func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in P
 			SystemPrompt:   systemPrompt,
 			UserPrompt:     userPrompt,
 			AllowFallback:  false,
-			Temperature:    Float64Ptr(0),
+			Temperature:    new(0.0),
 			ResponseFormat: "json_object",
 		},
 		func(parsed map[string]any) *PracticeSubjectiveGradeResult {
@@ -2248,8 +2236,8 @@ func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in Recognize
 		BaseURL:        NormalizeBaseURL(in.BaseURL),
 		Role:           "student",
 		Locale:         locale,
-		AllowFallback:  BoolPtr(false),
-		Temperature:    Float64Ptr(0),
+		AllowFallback:  new(false),
+		Temperature:    new(0.0),
 		ResponseFormat: "json_object",
 		Messages: []Message{
 			{Role: "system", Content: systemPrompt},

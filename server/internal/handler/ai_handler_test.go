@@ -26,7 +26,7 @@ func TestSSEWriter_HeartbeatMonotonicIDsAndCleanClose(t *testing.T) {
 
 	// Concurrently emit events while heartbeats are ticking to verify race-safety
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

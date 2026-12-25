@@ -775,10 +775,7 @@ func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 			liveParts = append(liveParts, "当前页面: "+tab)
 		}
 		if len(liveCtx.Entities) > 0 {
-			limit := len(liveCtx.Entities)
-			if limit > 5 {
-				limit = 5
-			}
+			limit := min(len(liveCtx.Entities), 5)
 			entLabels := make([]string, 0, limit)
 			for _, e := range liveCtx.Entities[:limit] {
 				sub := ""

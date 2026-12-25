@@ -325,7 +325,7 @@ func TestStreamingTTFTCollectedAcrossAnthropicAndGeminiAndMock(t *testing.T) {
 
 	anthRes, err := reg.ChatStream(context.Background(), ChatRequest{
 		Provider:      ProviderAnthropic,
-		AllowFallback: BoolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "hi"}},
 	}, func(string, StreamDeltaMeta) {})
 	if err != nil {
@@ -337,7 +337,7 @@ func TestStreamingTTFTCollectedAcrossAnthropicAndGeminiAndMock(t *testing.T) {
 
 	gemRes, err := reg.ChatStream(context.Background(), ChatRequest{
 		Provider:      ProviderGemini,
-		AllowFallback: BoolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "hi"}},
 	}, func(string, StreamDeltaMeta) {})
 	if err != nil {

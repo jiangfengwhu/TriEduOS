@@ -9,7 +9,8 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
-func strPtr(v string) *string { return &v }
+//go:fix inline
+func strPtr(v string) *string { return new(v) }
 
 func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T) {
 	svc := &AssignmentService{}
@@ -37,19 +38,19 @@ func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T)
 	answersJSON := `[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"物体保持静止或匀速直线运动"}]`
 
 	rec := repository.AssignmentRecord{
-		ID:            "asg_1",
-		CourseID:      "crs_1",
-		ClassID:       "cls_1",
-		TeacherUserID: "tch_1",
-		TitleZh:       "单元测试",
-		TitleEn:       "Unit Quiz",
-		QuestionsJSON: string(qsJSON),
-		RubricJSON:    "[]",
-		DueAt:         now.Add(24 * time.Hour),
-		MaxScore:      30,
-		Status:        "published",
+		ID:             "asg_1",
+		CourseID:       "crs_1",
+		ClassID:        "cls_1",
+		TeacherUserID:  "tch_1",
+		TitleZh:        "单元测试",
+		TitleEn:        "Unit Quiz",
+		QuestionsJSON:  string(qsJSON),
+		RubricJSON:     "[]",
+		DueAt:          now.Add(24 * time.Hour),
+		MaxScore:       30,
+		Status:         "published",
 		AssignmentType: "quiz",
-		CreatedAt:     now.Add(-2 * time.Hour),
+		CreatedAt:      now.Add(-2 * time.Hour),
 	}
 
 	// Non-graded statuses MUST strip answerKey and omit questionGrades
@@ -59,9 +60,9 @@ func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T)
 			Student:          student,
 			ClassName:        "八年级1班",
 			ClassNameEn:      "Grade 8 Class 1",
-			SubmissionID:     strPtr("sub_1"),
-			SubmissionStatus: strPtr(status),
-			AnswersJSON:      strPtr(answersJSON),
+			SubmissionID:     new("sub_1"),
+			SubmissionStatus: new(status),
+			AnswersJSON:      new(answersJSON),
 			Now:              now,
 		})
 
@@ -93,9 +94,9 @@ func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T)
 		Student:          student,
 		ClassName:        "八年级1班",
 		ClassNameEn:      "Grade 8 Class 1",
-		SubmissionID:     strPtr("sub_1"),
-		SubmissionStatus: strPtr("graded"),
-		AnswersJSON:      strPtr(answersJSON),
+		SubmissionID:     new("sub_1"),
+		SubmissionStatus: new("graded"),
+		AnswersJSON:      new(answersJSON),
 		Now:              now,
 	})
 
@@ -125,12 +126,12 @@ func TestBuildStudentAssignmentItem_AnswerKeyStrippingAndServerNow(t *testing.T)
 func TestBuildQuestionGradeSummaries_MultiAndWrongObjective(t *testing.T) {
 	questions := []AssignmentQuestion{
 		{
-			ID:            "q_single",
-			Prompt:        "Single choice",
-			Points:        5,
-			Type:          "multiple-choice",
-			Options:       []string{"A. 1", "B. 2"},
-			AnswerKey:     "A",
+			ID:        "q_single",
+			Prompt:    "Single choice",
+			Points:    5,
+			Type:      "multiple-choice",
+			Options:   []string{"A. 1", "B. 2"},
+			AnswerKey: "A",
 		},
 		{
 			ID:            "q_multi",
@@ -297,10 +298,10 @@ func TestBuildStudentAssignmentItem_SubjectiveGradesCommentsAndImportedMistakeCo
 		Student:              student,
 		ClassName:            "八年级1班",
 		ClassNameEn:          "Grade 8 Class 1",
-		SubmissionID:         strPtr("sub_subj"),
-		SubmissionStatus:     strPtr("submitted"),
-		AnswersJSON:          strPtr(answersJSON),
-		QuestionScoresJSON:   strPtr(qScoresJSON),
+		SubmissionID:         new("sub_subj"),
+		SubmissionStatus:     new("submitted"),
+		AnswersJSON:          new(answersJSON),
+		QuestionScoresJSON:   new(qScoresJSON),
 		ImportedMistakeCount: 0,
 		Now:                  now,
 	})
@@ -317,10 +318,10 @@ func TestBuildStudentAssignmentItem_SubjectiveGradesCommentsAndImportedMistakeCo
 		Student:              student,
 		ClassName:            "八年级1班",
 		ClassNameEn:          "Grade 8 Class 1",
-		SubmissionID:         strPtr("sub_subj"),
-		SubmissionStatus:     strPtr("graded"),
-		AnswersJSON:          strPtr(answersJSON),
-		QuestionScoresJSON:   strPtr(qScoresJSON),
+		SubmissionID:         new("sub_subj"),
+		SubmissionStatus:     new("graded"),
+		AnswersJSON:          new(answersJSON),
+		QuestionScoresJSON:   new(qScoresJSON),
 		ImportedMistakeCount: 2,
 		Now:                  now,
 	})
@@ -456,12 +457,12 @@ func TestBuildStudentAssignmentItem_CourseNamesAndTopLevelEchoFields(t *testing.
 		ClassNameEn:      "Grade 8 Class 1",
 		CourseNameZh:     "初中数学",
 		CourseNameEn:     "Middle School Math",
-		SubmissionID:     strPtr("sub_echo"),
-		SubmissionStatus: strPtr("submitted"),
-		SubContent:       strPtr("我的解题过程"),
-		SubAttachmentKey: strPtr("uploads/photo.jpg"),
-		AnswersJSON:      strPtr(`[{"questionId":"q1","answer":"A"}]`),
-		FlaggedJSON:      strPtr(`["q2","q3"]`),
+		SubmissionID:     new("sub_echo"),
+		SubmissionStatus: new("submitted"),
+		SubContent:       new("我的解题过程"),
+		SubAttachmentKey: new("uploads/photo.jpg"),
+		AnswersJSON:      new(`[{"questionId":"q1","answer":"A"}]`),
+		FlaggedJSON:      new(`["q2","q3"]`),
 		Now:              now,
 	})
 
@@ -533,9 +534,9 @@ func TestComputeDailyGoal(t *testing.T) {
 	now := time.Date(2026, 6, 10, 14, 0, 0, 0, time.UTC)
 	asgs := []map[string]any{
 		// Historical completed assignment (3 days ago) -> MUST NOT count toward today's goal
-		{"id": "a1", "submissionStatus": "graded", "submittedAt": strPtr("2026-06-07T09:00:00Z"), "dueAt": "2026-06-08T00:00:00Z"},
+		{"id": "a1", "submissionStatus": "graded", "submittedAt": new("2026-06-07T09:00:00Z"), "dueAt": "2026-06-08T00:00:00Z"},
 		// Submitted today -> counts as 1 completed today
-		{"id": "a2", "submissionStatus": "submitted", "submittedAt": strPtr("2026-06-10T08:00:00Z"), "dueAt": "2026-06-10T23:00:00Z"},
+		{"id": "a2", "submissionStatus": "submitted", "submittedAt": new("2026-06-10T08:00:00Z"), "dueAt": "2026-06-10T23:00:00Z"},
 		// Returned assignment -> counts as 1 remaining today
 		{"id": "a3", "submissionStatus": "returned", "dueAt": "2026-06-09T00:00:00Z"},
 		// Pending assignment due today -> counts as 1 remaining today
@@ -592,7 +593,7 @@ func TestBuildStudentProgressPayload_FullContractAndReturnedStatus(t *testing.T)
 		DueCount:                  2,
 		PracticeSessionsCompleted: 3,
 		BySubject: []StudentMistakeSubjectRow{
-			{CourseID: strPtr("crs_math"), Subject: "数学", Total: 4, Mastered: 2},
+			{CourseID: new("crs_math"), Subject: "数学", Total: 4, Mastered: 2},
 		},
 	}
 	attendance := []repository.AttendanceItem{

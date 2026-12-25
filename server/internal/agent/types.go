@@ -53,10 +53,6 @@ type JSONSchema struct {
 	Pattern              string                 `json:"pattern,omitempty"`
 }
 
-func BoolPtr(v bool) *bool        { return &v }
-func IntPtr(v int) *int           { return &v }
-func Float64Ptr(v float64) *float64 { return &v }
-
 // ToAIToolParameters converts JSONSchema into ai.ToolParameterSchema for LLM providers.
 func (s JSONSchema) ToAIToolParameters() ai.ToolParameterSchema {
 	props := make(map[string]map[string]any, len(s.Properties))
@@ -355,24 +351,24 @@ type SessionItem struct {
 }
 
 type RunItem struct {
-	ID           string           `json:"id"`
-	SessionID    string           `json:"sessionId"`
-	SessionTitle string           `json:"sessionTitle,omitempty"`
-	SchoolID     string           `json:"schoolId"`
-	UserID       string           `json:"userId"`
-	Role         string           `json:"role"`
-	StudentID    *string          `json:"studentId"`
-	Status       string           `json:"status"`
-	Provider     *string          `json:"provider"`
-	Model        *string          `json:"model"`
-	Locale       string           `json:"locale"`
-	InputMessage string           `json:"inputMessage"`
-	FinalOutput  string           `json:"finalOutput"`
-	ResultCards  []map[string]any `json:"resultCards"`
-	UsedFallback   bool           `json:"usedFallback,omitempty"`
-	FallbackReason string         `json:"fallbackReason,omitempty"`
-	ErrorCode    *string          `json:"errorCode"`
-	ErrorMessage *string          `json:"errorMessage"`
+	ID               string           `json:"id"`
+	SessionID        string           `json:"sessionId"`
+	SessionTitle     string           `json:"sessionTitle,omitempty"`
+	SchoolID         string           `json:"schoolId"`
+	UserID           string           `json:"userId"`
+	Role             string           `json:"role"`
+	StudentID        *string          `json:"studentId"`
+	Status           string           `json:"status"`
+	Provider         *string          `json:"provider"`
+	Model            *string          `json:"model"`
+	Locale           string           `json:"locale"`
+	InputMessage     string           `json:"inputMessage"`
+	FinalOutput      string           `json:"finalOutput"`
+	ResultCards      []map[string]any `json:"resultCards"`
+	UsedFallback     bool             `json:"usedFallback,omitempty"`
+	FallbackReason   string           `json:"fallbackReason,omitempty"`
+	ErrorCode        *string          `json:"errorCode"`
+	ErrorMessage     *string          `json:"errorMessage"`
 	LastSeq          int              `json:"lastSeq"`
 	PromptTokens     int              `json:"promptTokens"`
 	CompletionTokens int              `json:"completionTokens"`
@@ -381,11 +377,11 @@ type RunItem struct {
 	LatencyMs        int64            `json:"latencyMs"`
 	LLMCallsCount    int              `json:"llmCallsCount"`
 	HeartbeatAt      string           `json:"heartbeatAt"`
-	TimeoutAt    string           `json:"timeoutAt"`
-	StartedAt    *string          `json:"startedAt"`
-	CompletedAt  *string          `json:"completedAt"`
-	CreatedAt    string           `json:"createdAt"`
-	UpdatedAt    string           `json:"updatedAt"`
+	TimeoutAt        string           `json:"timeoutAt"`
+	StartedAt        *string          `json:"startedAt"`
+	CompletedAt      *string          `json:"completedAt"`
+	CreatedAt        string           `json:"createdAt"`
+	UpdatedAt        string           `json:"updatedAt"`
 }
 
 type RunStepItem struct {
@@ -399,34 +395,34 @@ type RunStepItem struct {
 }
 
 type PendingActionItem struct {
-	ID             string          `json:"id"`
-	RunID          string          `json:"runId"`
-	SessionID      string          `json:"sessionId"`
-	StepSeq        int             `json:"stepSeq"`
-	SchoolID       string          `json:"schoolId"`
-	ActorUserID    string          `json:"actorUserId"`
-	ActorRole      string          `json:"actorRole"`
-	ToolName       string          `json:"toolName"`
-	ToolCallID     string          `json:"toolCallId"`
-	RiskLevel      RiskLevel       `json:"riskLevel"`
-	Title          string          `json:"title"`
-	Summary        string          `json:"summary"`
-	ImpactSummary  string          `json:"impactSummary"`
+	ID              string                  `json:"id"`
+	RunID           string                  `json:"runId"`
+	SessionID       string                  `json:"sessionId"`
+	StepSeq         int                     `json:"stepSeq"`
+	SchoolID        string                  `json:"schoolId"`
+	ActorUserID     string                  `json:"actorUserId"`
+	ActorRole       string                  `json:"actorRole"`
+	ToolName        string                  `json:"toolName"`
+	ToolCallID      string                  `json:"toolCallId"`
+	RiskLevel       RiskLevel               `json:"riskLevel"`
+	Title           string                  `json:"title"`
+	Summary         string                  `json:"summary"`
+	ImpactSummary   string                  `json:"impactSummary"`
 	ParamsSnapshot  map[string]any          `json:"paramsSnapshot"`
 	EditableFields  []EditableField         `json:"editableFields"`
 	EditedParams    map[string]any          `json:"editedParams"`
 	WorkspaceTarget *WorkspacePrefillTarget `json:"workspaceTarget,omitempty"`
 	IdempotencyKey  string                  `json:"idempotencyKey"`
-	Status         string          `json:"status"`
-	ExpiresAt      string          `json:"expiresAt"`
-	DecidedBy      *string         `json:"decidedBy"`
-	DecidedAt      *string         `json:"decidedAt"`
-	ConfirmedAt    *string         `json:"confirmedAt"`
-	ExecutedAt     *string         `json:"executedAt"`
-	Result         map[string]any  `json:"result"`
-	ErrorMessage   *string         `json:"errorMessage"`
-	CreatedAt      string          `json:"createdAt"`
-	UpdatedAt      string          `json:"updatedAt"`
+	Status          string                  `json:"status"`
+	ExpiresAt       string                  `json:"expiresAt"`
+	DecidedBy       *string                 `json:"decidedBy"`
+	DecidedAt       *string                 `json:"decidedAt"`
+	ConfirmedAt     *string                 `json:"confirmedAt"`
+	ExecutedAt      *string                 `json:"executedAt"`
+	Result          map[string]any          `json:"result"`
+	ErrorMessage    *string                 `json:"errorMessage"`
+	CreatedAt       string                  `json:"createdAt"`
+	UpdatedAt       string                  `json:"updatedAt"`
 }
 
 type AuditLogItem struct {

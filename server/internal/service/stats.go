@@ -2,7 +2,7 @@ package service
 
 import (
 	"math"
-	"sort"
+	"slices"
 )
 
 // ScoreDistributionStats matches src/shared/types.ts ScoreDistributionStats.
@@ -59,7 +59,7 @@ func ComputeScoreDistribution(rawScores []float64) *ScoreDistributionStats {
 	if len(scores) == 0 {
 		return nil
 	}
-	sort.Float64s(scores)
+	slices.Sort(scores)
 
 	sum := 0.0
 	for _, v := range scores {
@@ -171,15 +171,9 @@ func ClusterStudentScores(rawScores []float64, maxClusters int) [][]float64 {
 	if n == 0 {
 		return [][]float64{}
 	}
-	sort.Float64s(scores)
+	slices.Sort(scores)
 
-	k := maxClusters
-	if k > len(unique) {
-		k = len(unique)
-	}
-	if k < 1 {
-		k = 1
-	}
+	k := max(min(maxClusters, len(unique)), 1)
 	if k == 1 {
 		return [][]float64{scores}
 	}
@@ -187,7 +181,7 @@ func ClusterStudentScores(rawScores []float64, maxClusters int) [][]float64 {
 	// Prefix sums for O(1) within-cluster sum-of-squares cost(i, j)
 	prefSum := make([]float64, n+1)
 	prefSq := make([]float64, n+1)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		prefSum[i+1] = prefSum[i] + scores[i]
 		prefSq[i+1] = prefSq[i] + scores[i]*scores[i]
 	}
@@ -207,11 +201,11 @@ func ClusterStudentScores(rawScores []float64, maxClusters int) [][]float64 {
 	for c := 0; c <= k; c++ {
 		dp[c] = make([]float64, n)
 		bt[c] = make([]int, n)
-		for j := 0; j < n; j++ {
+		for j := range n {
 			dp[c][j] = math.Inf(1)
 		}
 	}
-	for j := 0; j < n; j++ {
+	for j := range n {
 		dp[1][j] = cost(0, j)
 		bt[1][j] = 0
 	}
@@ -244,12 +238,7 @@ func ClusterStudentScores(rawScores []float64, maxClusters int) [][]float64 {
 var ValidAssessmentCategories = []string{"homework", "quiz", "midterm", "final", "participation"}
 
 func IsValidAssessmentCategory(cat string) bool {
-	for _, v := range ValidAssessmentCategories {
-		if v == cat {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(ValidAssessmentCategories, cat)
 }
 
 // ValidateGradebookWeights ensures category weights are non-negative, belong to valid categories,
@@ -348,4 +337,3 @@ func ComputeWeightedGrade(
 	val := round2(weightedSum)
 	return &val, effective
 }
-

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -92,12 +94,7 @@ func roleAllowed(role string, allowed []string) bool {
 	if len(allowed) == 0 {
 		return true
 	}
-	for _, a := range allowed {
-		if a == role {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowed, role)
 }
 
 // Execute runs the unified 7-step Agent tool execution pipeline:
@@ -387,9 +384,7 @@ func enrichToolArgsFromContext(
 	}
 
 	cloned := make(map[string]any, len(src)+2)
-	for k, v := range src {
-		cloned[k] = v
-	}
+	maps.Copy(cloned, src)
 
 	if _, hasProp := tool.InputSchema.Properties["classId"]; hasProp {
 		if strArg(cloned, "classId") == "" {
@@ -433,10 +428,7 @@ func BuildCompactLLMSummary(card ResultCard) string {
 		parts = append(parts, "Metrics: "+strings.Join(mParts, ", "))
 	}
 	if len(card.Items) > 0 {
-		limit := len(card.Items)
-		if limit > 5 {
-			limit = 5
-		}
+		limit := min(len(card.Items), 5)
 		iParts := make([]string, 0, limit)
 		for _, it := range card.Items[:limit] {
 			iParts = append(iParts, it.Title)

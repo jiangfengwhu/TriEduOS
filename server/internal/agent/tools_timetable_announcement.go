@@ -54,12 +54,12 @@ func getTimetableTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"classId":       {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
-				"studentId":     {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "家长查询时可指定已绑定子女的学生 ID"},
-				"teacherUserId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "教师或管理员按任课教师筛选课表"},
-				"room":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "按教室名称筛选"},
+				"classId":       {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
+				"studentId":     {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "家长查询时可指定已绑定子女的学生 ID"},
+				"teacherUserId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "教师或管理员按任课教师筛选课表"},
+				"room":          {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "按教室名称筛选"},
 				"dayOfWeek":     {Type: "string", Enum: []any{"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}, Description: "按星期筛选"},
 			},
 		},
@@ -217,14 +217,14 @@ func publishAnnouncementTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"titleZh", "bodyZh"},
 			Properties: map[string]*JSONSchema{
-				"classId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID（为空时发给全校）"},
-				"titleZh":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "公告中文标题"},
-				"titleEn":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "公告英文标题"},
-				"bodyZh":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(2000), Description: "公告中文正文"},
-				"bodyEn":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(2000), Description: "公告英文正文"},
+				"classId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID（为空时发给全校）"},
+				"titleZh":  {Type: "string", MinLength: new(1), MaxLength: new(120), Description: "公告中文标题"},
+				"titleEn":  {Type: "string", MinLength: new(1), MaxLength: new(160), Description: "公告英文标题"},
+				"bodyZh":   {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "公告中文正文"},
+				"bodyEn":   {Type: "string", MinLength: new(1), MaxLength: new(2000), Description: "公告英文正文"},
 				"audience": {Type: "string", Enum: []any{"all", "teachers", "students", "parents"}, Description: "目标受众范围"},
 				"priority": {Type: "string", Enum: []any{"normal", "important", "urgent"}, Description: "公告优先级"},
 			},
@@ -312,11 +312,11 @@ func remindUnreadParentsTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"announcementId"},
 			Properties: map[string]*JSONSchema{
-				"announcementId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "公告 ID"},
-				"parentIds":      {Type: "array", MaxItems: IntPtr(50), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)}, Description: "可选，仅提醒指定的家长 ID 列表"},
+				"announcementId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "公告 ID"},
+				"parentIds":      {Type: "array", MaxItems: new(50), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，仅提醒指定的家长 ID 列表"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -374,10 +374,10 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId"},
 			Properties: map[string]*JSONSchema{
-				"classId":              {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
+				"classId":              {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
 				"leaveStatus":          {Type: "string", Enum: []any{"pending", "approved", "rejected", "all"}, Description: "请假单状态筛选，默认 pending"},
 				"includeAnnouncements": {Type: "boolean", Description: "是否同时返回班级公告及已读回执统计，默认 true"},
 			},
@@ -442,10 +442,7 @@ func listPendingLeavesAndAnnouncementsTool() *ToolDefinition {
 				if ann.TargetParentCount != nil {
 					totalParents = *ann.TargetParentCount
 				}
-				unread := totalParents - ackCount
-				if unread < 0 {
-					unread = 0
-				}
+				unread := max(totalParents-ackCount, 0)
 				if unread > 0 {
 					unreadAnnCount++
 				}

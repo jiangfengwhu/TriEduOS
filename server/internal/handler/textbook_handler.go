@@ -177,7 +177,7 @@ func (h *TextbookHandler) listDocuments(c *gin.Context) {
 	user := h.currentUser(c)
 	var r2Keys []string
 	if raw := strings.TrimSpace(c.Query("r2Keys")); raw != "" {
-		for _, k := range strings.Split(raw, ",") {
+		for k := range strings.SplitSeq(raw, ",") {
 			if t := strings.TrimSpace(k); t != "" {
 				r2Keys = append(r2Keys, t)
 			}

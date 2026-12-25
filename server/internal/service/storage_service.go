@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -94,9 +95,9 @@ var (
 	}
 
 	mimeAllowedExtensions = map[string][]string{
-		"image/png":  {".png"},
-		"image/jpeg": {".jpg", ".jpeg"},
-		"image/webp": {".webp"},
+		"image/png":       {".png"},
+		"image/jpeg":      {".jpg", ".jpeg"},
+		"image/webp":      {".webp"},
 		"application/pdf": {".pdf"},
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   {".docx"},
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": {".pptx"},
@@ -216,12 +217,7 @@ func extensionMatchesMIME(ext, mime string) bool {
 	if !ok {
 		return false
 	}
-	for _, a := range allowed {
-		if ext == a {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(allowed, ext)
 }
 
 // looksLikeMarkupOrScript detects HTML, SVG, XML, or script payloads even when
@@ -453,10 +449,7 @@ func (s *StorageService) UploadMultipart(
 	if err != nil {
 		return nil, err
 	}
-	sampleLen := len(body)
-	if sampleLen > magicSniffBytes {
-		sampleLen = magicSniffBytes
-	}
+	sampleLen := min(len(body), magicSniffBytes)
 	safeFilename, verifiedCT, err := validateMIMEAndExtension(body[:sampleLen], filename, contentType, category, false)
 	if err != nil {
 		return nil, err
@@ -549,10 +542,7 @@ func (s *StorageService) UploadJSON(
 		contentType = "text/plain; charset=utf-8"
 	}
 
-	sampleLen := len(rawBytes)
-	if sampleLen > magicSniffBytes {
-		sampleLen = magicSniffBytes
-	}
+	sampleLen := min(len(rawBytes), magicSniffBytes)
 	safeFilename, verifiedCT, err := validateMIMEAndExtension(rawBytes[:sampleLen], trimmedName, contentType, category, true)
 	if err != nil {
 		return nil, err

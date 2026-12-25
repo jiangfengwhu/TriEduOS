@@ -1,8 +1,9 @@
 package service
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -113,8 +114,8 @@ func AllocateTeacherQuotas(input TeacherQuotaInput) TeacherQuotaAllocationResult
 			}
 		}
 		// Sort candidates descending by score for fast branch-and-bound pruning.
-		sort.Slice(cands, func(i, j int) bool {
-			return cands[i].score > cands[j].score
+		slices.SortFunc(cands, func(a, b quotaCandidate) int {
+			return cmp.Compare(b.score, a.score)
 		})
 		reqCandidates[rIdx] = cands
 	}
@@ -124,12 +125,11 @@ func AllocateTeacherQuotas(input TeacherQuotaInput) TeacherQuotaAllocationResult
 	for i := range order {
 		order[i] = i
 	}
-	sort.Slice(order, func(i, j int) bool {
-		a, b := order[i], order[j]
-		if len(reqCandidates[a]) != len(reqCandidates[b]) {
-			return len(reqCandidates[a]) < len(reqCandidates[b])
+	slices.SortFunc(order, func(a, b int) int {
+		if c := cmp.Compare(len(reqCandidates[a]), len(reqCandidates[b])); c != 0 {
+			return c
 		}
-		return input.Requirements[a].WeeklyPeriods > input.Requirements[b].WeeklyPeriods
+		return cmp.Compare(input.Requirements[b].WeeklyPeriods, input.Requirements[a].WeeklyPeriods)
 	})
 
 	// Precompute optimistic upper bound from suffix max scores.

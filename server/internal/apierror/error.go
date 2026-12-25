@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -163,9 +164,7 @@ func WriteError(c *gin.Context, err error, isProduction bool) {
 			"code":    appErr.Code,
 			"message": appErr.Message,
 		}
-		for k, v := range appErr.Details {
-			payload[k] = v
-		}
+		maps.Copy(payload, appErr.Details)
 		if reqID != "" {
 			payload["requestId"] = reqID
 		}

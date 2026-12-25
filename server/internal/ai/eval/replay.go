@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -46,9 +47,7 @@ type OfflineReplayTransport struct {
 // NewOfflineReplayTransport constructs an OfflineReplayTransport with sampleID -> reply mappings.
 func NewOfflineReplayTransport(replies map[string]string) *OfflineReplayTransport {
 	copied := make(map[string]string, len(replies))
-	for k, v := range replies {
-		copied[k] = v
-	}
+	maps.Copy(copied, replies)
 	return &OfflineReplayTransport{
 		replies:      copied,
 		capturedMsgs: make(map[string][]ai.Message),
@@ -178,17 +177,15 @@ var _ ai.ProviderAdapter = (*OfflineReplayAdapter)(nil)
 
 func NewOfflineReplayAdapter(replies map[string]string) *OfflineReplayAdapter {
 	copied := make(map[string]string, len(replies))
-	for k, v := range replies {
-		copied[k] = v
-	}
+	maps.Copy(copied, replies)
 	return &OfflineReplayAdapter{replies: copied}
 }
 
-func (a *OfflineReplayAdapter) ID() ai.ProviderID     { return ai.ProviderCustom }
-func (a *OfflineReplayAdapter) Name() string          { return "TriEduOS Offline Eval Replay Adapter" }
-func (a *OfflineReplayAdapter) Mode() string          { return "offline-replay" }
-func (a *OfflineReplayAdapter) DefaultModel() string  { return "triedu-k12-eval-replay-v1" }
-func (a *OfflineReplayAdapter) IsConfigured() bool    { return true }
+func (a *OfflineReplayAdapter) ID() ai.ProviderID                       { return ai.ProviderCustom }
+func (a *OfflineReplayAdapter) Name() string                            { return "TriEduOS Offline Eval Replay Adapter" }
+func (a *OfflineReplayAdapter) Mode() string                            { return "offline-replay" }
+func (a *OfflineReplayAdapter) DefaultModel() string                    { return "triedu-k12-eval-replay-v1" }
+func (a *OfflineReplayAdapter) IsConfigured() bool                      { return true }
 func (a *OfflineReplayAdapter) IsConfiguredForRequest(_, _ string) bool { return true }
 func (a *OfflineReplayAdapter) Capabilities() ai.ProviderCapabilities {
 	return ai.ProviderCapabilities{

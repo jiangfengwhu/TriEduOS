@@ -160,10 +160,7 @@ func (h *AIHandler) rateLimitMiddleware(limiter *aiUserRateLimiter) gin.HandlerF
 			key = "user:" + strings.TrimSpace(user.ID)
 		}
 		if !limiter.Allow(key) {
-			secs := int(limiter.window.Seconds())
-			if secs < 1 {
-				secs = 1
-			}
+			secs := max(int(limiter.window.Seconds()), 1)
 			c.Header("Retry-After", strconv.Itoa(secs))
 			h.writeError(c, apierror.TooManyRequests("RATE_LIMITED", "AI 请求过于频繁，请稍后再试。"))
 			return

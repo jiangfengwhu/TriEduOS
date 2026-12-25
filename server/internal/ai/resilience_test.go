@@ -97,7 +97,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 
 		res, err := reg.Chat(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		})
 		if err != nil || res.Reply != "OpenAI chat ok" || chatAttempts.Load() != 3 {
@@ -107,7 +107,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 		var streamed strings.Builder
 		sRes, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi stream"}},
 		}, func(delta string, _ StreamDeltaMeta) {
 			streamed.WriteString(delta)
@@ -155,7 +155,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 
 		res, err := reg.Chat(context.Background(), ChatRequest{
 			Provider:      ProviderAnthropic,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		})
 		if err != nil || res.Reply != "Anthropic chat ok" || chatAttempts.Load() != 2 {
@@ -165,7 +165,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 		var streamed strings.Builder
 		sRes, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderAnthropic,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi stream"}},
 		}, func(delta string, _ StreamDeltaMeta) {
 			streamed.WriteString(delta)
@@ -210,7 +210,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 
 		res, err := reg.Chat(context.Background(), ChatRequest{
 			Provider:      ProviderGemini,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi"}},
 		})
 		if err != nil || res.Reply != "Gemini chat ok" || chatAttempts.Load() != 2 {
@@ -220,7 +220,7 @@ func TestResilience_RetryRecoveryAcrossAllThreeVendors(t *testing.T) {
 		var streamed strings.Builder
 		sRes, err := reg.ChatStream(context.Background(), ChatRequest{
 			Provider:      ProviderGemini,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "hi stream"}},
 		}, func(delta string, _ StreamDeltaMeta) {
 			streamed.WriteString(delta)
@@ -342,7 +342,7 @@ func TestChatStream_ForbidsRetryAndFailoverAfterFirstDelta(t *testing.T) {
 	var received []string
 	_, err := reg.ChatStream(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "stream test"}},
 	}, func(delta string, _ StreamDeltaMeta) {
 		received = append(received, delta)
@@ -431,11 +431,11 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	}
 
 	// 0. Request-level APIKey override failures must NOT trip the global circuit breaker.
-	for i := 0; i < 3; i++ {
+	for range 3 {
 		_, _ = reg.Chat(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
 			APIKey:        "sk-user-bad-override",
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "override test"}},
 		})
 	}
@@ -444,10 +444,10 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	}
 
 	// 1. Two consecutive server-level 503 failures trip OpenAI breaker to Open and failover to Anthropic.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		resp, err := reg.Chat(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(true),
+			AllowFallback: new(true),
 			Messages:      []Message{{Role: "user", Content: "hello"}},
 		})
 		if err != nil || resp.Provider != ProviderAnthropic || !resp.UsedFallback {
@@ -467,7 +467,7 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	callsBeforeSkip := primaryCalls.Load()
 	resp, err := reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "during cooldown"}},
 	})
 	if err != nil || resp.Provider != ProviderAnthropic || primaryCalls.Load() != callsBeforeSkip {
@@ -482,7 +482,7 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	}
 	resp, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "failed probe"}},
 	})
 	if err != nil || resp.Provider != ProviderAnthropic || primaryCalls.Load() != callsBeforeSkip+1 {
@@ -497,7 +497,7 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	advance(11 * time.Second)
 	resp, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "recovery probe"}},
 	})
 	if err != nil || resp.Provider != ProviderOpenAI || resp.UsedFallback || resp.Reply != "primary recovered" {
@@ -510,11 +510,11 @@ func TestCircuitBreaker_StateMachineListProvidersAndOverrideIsolation(t *testing
 	// 5. Concurrency safety under -race.
 	var wg sync.WaitGroup
 	mgr := NewCircuitBreakerManager(CircuitBreakerConfig{FailureThreshold: 3, Cooldown: 50 * time.Millisecond})
-	for i := 0; i < 16; i++ {
+	for i := range 16 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			for j := 0; j < 20; j++ {
+			for j := range 20 {
 				allowed, isProbe := mgr.Allow(ProviderOpenAI)
 				if allowed {
 					if (idx+j)%3 == 0 {
@@ -586,7 +586,7 @@ func TestRegistry_FailoverParameterIsolationMockFallbackAndTestConnection(t *tes
 		Model:         "gpt-4o-primary-only",
 		APIKey:        primarySecret,
 		BaseURL:       primarySrv.URL,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "test failover"}},
 	})
 	if err != nil {
@@ -610,7 +610,7 @@ func TestRegistry_FailoverParameterIsolationMockFallbackAndTestConnection(t *tes
 	var deltaProvider ProviderID
 	sResp, err := reg.ChatStream(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "test stream failover"}},
 	}, func(delta string, meta StreamDeltaMeta) {
 		deltaProvider = meta.Provider
@@ -639,7 +639,7 @@ func TestRegistry_FailoverParameterIsolationMockFallbackAndTestConnection(t *tes
 	backupFail.Store(true)
 	_, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: BoolPtr(true),
+		AllowFallback: new(true),
 		Messages:      []Message{{Role: "user", Content: "all down"}},
 	})
 	if err == nil {
@@ -689,7 +689,7 @@ func TestChatWithToolsStream_ReActMemoryAndAlternatingLoopDetection(t *testing.T
 
 		resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider:      ProviderOpenAI,
-			AllowFallback: BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      []Message{{Role: "user", Content: "执行两步查询"}},
 			Tools: []ToolDefinition{
 				{Name: "step_one", Description: "first", Parameters: ToolParameterSchema{Type: "object"}},
@@ -753,7 +753,7 @@ func TestChatWithToolsStream_ReActMemoryAndAlternatingLoopDetection(t *testing.T
 
 		resp, err := reg.ChatWithToolsStream(context.Background(), ChatRequest{
 			Provider:       ProviderOpenAI,
-			AllowFallback:  BoolPtr(false),
+			AllowFallback:  new(false),
 			MaxSteps:       8,
 			ToolLoopConfig: &MultiStepConfig{MaxSteps: 8, MaxDuplicateCalls: 2},
 			Messages:       []Message{{Role: "user", Content: "循环测试"}},

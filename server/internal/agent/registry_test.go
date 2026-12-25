@@ -152,18 +152,18 @@ func TestEnrichToolArgsFromContext(t *testing.T) {
 func TestValidateJSONSchema(t *testing.T) {
 	schema := JSONSchema{
 		Type:                 "object",
-		AdditionalProperties: BoolPtr(false),
+		AdditionalProperties: new(false),
 		Required:             []string{"title", "score", "tags"},
 		Properties: map[string]*JSONSchema{
 			"title": {
 				Type:      "string",
-				MinLength: IntPtr(2),
-				MaxLength: IntPtr(20),
+				MinLength: new(2),
+				MaxLength: new(20),
 			},
 			"score": {
 				Type:    "number",
-				Minimum: Float64Ptr(0),
-				Maximum: Float64Ptr(100),
+				Minimum: new(0.0),
+				Maximum: new(100.0),
 			},
 			"priority": {
 				Type: "string",
@@ -175,11 +175,11 @@ func TestValidateJSONSchema(t *testing.T) {
 			},
 			"tags": {
 				Type:     "array",
-				MinItems: IntPtr(1),
-				MaxItems: IntPtr(3),
+				MinItems: new(1),
+				MaxItems: new(3),
 				Items: &JSONSchema{
 					Type:      "string",
-					MinLength: IntPtr(1),
+					MinLength: new(1),
 				},
 			},
 		},
@@ -336,7 +336,7 @@ func TestToolRegistry_ExecuteConfirmationGate(t *testing.T) {
 			Type:     "object",
 			Required: []string{"title"},
 			Properties: map[string]*JSONSchema{
-				"title": {Type: "string", MinLength: IntPtr(1)},
+				"title": {Type: "string", MinLength: new(1)},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
