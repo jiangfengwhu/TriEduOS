@@ -17,12 +17,13 @@
  *   SMOKE_SETTLE_MS          Post-navigation settle wait in ms (default: 1200)
  *   SMOKE_RETRIES            Transient network error retry count (default: 1)
  *   SMOKE_EXECUTABLE_PATH    Optional explicit Chromium binary path
- *   SMOKE_TEACHER_EMAIL      Teacher smoke account email (required in --live mode)
- *   SMOKE_TEACHER_PASSWORD   Teacher smoke account password (required in --live mode)
- *   SMOKE_STUDENT_EMAIL      Student smoke account email (required in --live mode)
- *   SMOKE_STUDENT_PASSWORD   Student smoke account password (required in --live mode)
- *   SMOKE_PARENT_EMAIL       Parent smoke account email (required in --live mode)
- *   SMOKE_PARENT_PASSWORD    Parent smoke account password (required in --live mode)
+ *   SMOKE_ACCOUNT            Optional single secret containing all 3 roles' credentials (3 lines: email<sep>password per role, or 6 lines: alternating email/password for teacher, student, parent)
+ *   SMOKE_TEACHER_EMAIL      Teacher smoke account email (required in --live mode unless SMOKE_ACCOUNT is set)
+ *   SMOKE_TEACHER_PASSWORD   Teacher smoke account password (required in --live mode unless SMOKE_ACCOUNT is set)
+ *   SMOKE_STUDENT_EMAIL      Student smoke account email (required in --live mode unless SMOKE_ACCOUNT is set)
+ *   SMOKE_STUDENT_PASSWORD   Student smoke account password (required in --live mode unless SMOKE_ACCOUNT is set)
+ *   SMOKE_PARENT_EMAIL       Parent smoke account email (required in --live mode unless SMOKE_ACCOUNT is set)
+ *   SMOKE_PARENT_PASSWORD    Parent smoke account password (required in --live mode unless SMOKE_ACCOUNT is set)
  *   GITHUB_STEP_SUMMARY      When set, appends Markdown summary table for GitHub Actions Job Summary
  */
 
@@ -99,11 +100,134 @@ export const SMOKE_CREDENTIAL_ENV_VARS = TRI_ROLE_ENTRIES.flatMap((r) => [
   r.credentialEnv.password,
 ]);
 
+const BASIC_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+$/;
+const THREE_LINE_CREDENTIAL_PATTERN = /^([^\s:,]+)(?:[\t ]+|:[\t ]*|,[\t ]*)(.+)$/;
+
+function buildSmokeAccountFormatError(detail) {
+  return [
+    `[smoke] SMOKE_ACCOUNT 格式不合法：${detail}`,
+    "支持以下两种格式（按教师、学生、家长顺序，自动忽略空行与 \\r）：",
+    "  1) 3 行格式：每行一个角色，使用空格、制表符、英文冒号(:)或逗号(,)分隔邮箱与密码",
+    "  2) 6 行格式：依次为教师邮箱、教师密码、学生邮箱、学生密码、家长邮箱、家长密码",
+    "（为保护凭据安全，错误日志不会输出任何账密原文。）",
+  ].join("\n");
+}
+
+export function parseSmokeAccount(raw) {
+  const normalized = String(raw ?? "").replace(/\r\n?/g, "\n");
+  const lines = normalized
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  if (lines.length !== 3 && lines.length !== 6) {
+    return {
+      ok: false,
+      format: null,
+      credentials: null,
+      errorMessage: buildSmokeAccountFormatError(
+        `实际解析到 ${lines.length} 行非空内容，必须为 3 行（每行邮箱+密码）或 6 行（邮箱与密码逐行交替）。`,
+      ),
+    };
+  }
+
+  const credentials = {};
+
+  if (lines.length === 3) {
+    for (let i = 0; i < TRI_ROLE_ENTRIES.length; i += 1) {
+      const roleSpec = TRI_ROLE_ENTRIES[i];
+      const match = THREE_LINE_CREDENTIAL_PATTERN.exec(lines[i]);
+      if (!match) {
+        return {
+          ok: false,
+          format: null,
+          credentials: null,
+          errorMessage: buildSmokeAccountFormatError(
+            `第 ${i + 1} 行（${roleSpec.roleLabel}）缺少有效分隔符或缺少邮箱/密码。`,
+          ),
+        };
+      }
+
+      const email = match[1].trim();
+      const password = match[2];
+      if (!BASIC_EMAIL_PATTERN.test(email)) {
+        return {
+          ok: false,
+          format: null,
+          credentials: null,
+          errorMessage: buildSmokeAccountFormatError(
+            `第 ${i + 1} 行（${roleSpec.roleLabel}）邮箱格式无效。`,
+          ),
+        };
+      }
+      if (password.trim().length === 0) {
+        return {
+          ok: false,
+          format: null,
+          credentials: null,
+          errorMessage: buildSmokeAccountFormatError(
+            `第 ${i + 1} 行（${roleSpec.roleLabel}）缺少密码。`,
+          ),
+        };
+      }
+
+      credentials[roleSpec.role] = { email, password };
+    }
+
+    return {
+      ok: true,
+      format: "3-line",
+      credentials,
+      errorMessage: null,
+    };
+  }
+
+  for (let i = 0; i < TRI_ROLE_ENTRIES.length; i += 1) {
+    const roleSpec = TRI_ROLE_ENTRIES[i];
+    const emailLineNo = i * 2 + 1;
+    const passwordLineNo = i * 2 + 2;
+    const email = lines[i * 2];
+    const password = lines[i * 2 + 1];
+
+    if (!BASIC_EMAIL_PATTERN.test(email)) {
+      return {
+        ok: false,
+        format: null,
+        credentials: null,
+        errorMessage: buildSmokeAccountFormatError(
+          `第 ${emailLineNo} 行（${roleSpec.roleLabel}邮箱）格式无效。`,
+        ),
+      };
+    }
+    if (password.length === 0) {
+      return {
+        ok: false,
+        format: null,
+        credentials: null,
+        errorMessage: buildSmokeAccountFormatError(
+          `第 ${passwordLineNo} 行（${roleSpec.roleLabel}密码）为空。`,
+        ),
+      };
+    }
+
+    credentials[roleSpec.role] = { email, password };
+  }
+
+  return {
+    ok: true,
+    format: "6-line",
+    credentials,
+    errorMessage: null,
+  };
+}
+
 export function resolveRoleAuthPlan(argv = [], env = {}) {
   const isLive = argv.includes("--live");
   const missingEnvVars = [];
   const roleAuthMap = {};
 
+  const individualByRole = {};
+  let allSixIndividualPresent = true;
   for (const roleSpec of TRI_ROLE_ENTRIES) {
     const emailKey = roleSpec.credentialEnv.email;
     const passwordKey = roleSpec.credentialEnv.password;
@@ -111,8 +235,53 @@ export function resolveRoleAuthPlan(argv = [], env = {}) {
     const password = String(env[passwordKey] ?? "");
     const hasEmail = email.length > 0;
     const hasPassword = password.trim().length > 0;
+    if (!hasEmail || !hasPassword) {
+      allSixIndividualPresent = false;
+    }
+    individualByRole[roleSpec.role] = {
+      emailKey,
+      passwordKey,
+      email,
+      password,
+      hasEmail,
+      hasPassword,
+    };
+  }
 
-    if (isLive) {
+  const rawSmokeAccount = String(env.SMOKE_ACCOUNT ?? "");
+  const hasSmokeAccount = rawSmokeAccount.trim().length > 0;
+  let parsedSmokeAccount = null;
+
+  if (!allSixIndividualPresent && hasSmokeAccount) {
+    parsedSmokeAccount = parseSmokeAccount(rawSmokeAccount);
+    if (!parsedSmokeAccount.ok) {
+      for (const roleSpec of TRI_ROLE_ENTRIES) {
+        roleAuthMap[roleSpec.role] = { mode: "credentials", email: "", password: "" };
+      }
+      return {
+        ok: false,
+        isLive,
+        missingEnvVars: [],
+        roleAuthMap,
+        errorMessage: parsedSmokeAccount.errorMessage,
+      };
+    }
+  }
+
+  for (const roleSpec of TRI_ROLE_ENTRIES) {
+    const { emailKey, passwordKey, email, password, hasEmail, hasPassword } =
+      individualByRole[roleSpec.role];
+
+    if (hasEmail && hasPassword) {
+      roleAuthMap[roleSpec.role] = {
+        mode: "credentials",
+        email,
+        password,
+      };
+      continue;
+    }
+
+    if (hasEmail || hasPassword) {
       if (!hasEmail) missingEnvVars.push(emailKey);
       if (!hasPassword) missingEnvVars.push(passwordKey);
       roleAuthMap[roleSpec.role] = {
@@ -123,19 +292,22 @@ export function resolveRoleAuthPlan(argv = [], env = {}) {
       continue;
     }
 
-    if (hasEmail && hasPassword) {
+    if (parsedSmokeAccount?.ok) {
+      const accountCreds = parsedSmokeAccount.credentials[roleSpec.role];
       roleAuthMap[roleSpec.role] = {
         mode: "credentials",
-        email,
-        password,
+        email: accountCreds.email,
+        password: accountCreds.password,
       };
-    } else if (hasEmail || hasPassword) {
-      if (!hasEmail) missingEnvVars.push(emailKey);
-      if (!hasPassword) missingEnvVars.push(passwordKey);
+      continue;
+    }
+
+    if (isLive) {
+      missingEnvVars.push(emailKey, passwordKey);
       roleAuthMap[roleSpec.role] = {
         mode: "credentials",
-        email,
-        password,
+        email: "",
+        password: "",
       };
     } else {
       roleAuthMap[roleSpec.role] = {
@@ -146,15 +318,17 @@ export function resolveRoleAuthPlan(argv = [], env = {}) {
 
   if (missingEnvVars.length > 0) {
     const reason = isLive
-      ? "处于 --live 实机冒烟模式（生产环境已关闭免密演示登录），必须提供完整的三端邮箱+密码凭据环境变量。"
+      ? "处于 --live 实机冒烟模式（生产环境已关闭免密演示登录），必须提供完整的三端邮箱+密码凭据环境变量（或配置单个 SMOKE_ACCOUNT）。"
       : "检测到部分角色仅配置了邮箱或密码中的一项，请补全缺失的配对环境变量（或同时留空以回退本地免密演示登录）。";
     const errorMessage = [
       `[smoke] 缺少必需的冒烟账号凭据环境变量：${missingEnvVars.join(", ")}`,
       reason,
-      "请在运行环境或 GitHub Actions Secrets 中配置以下 6 个环境变量：",
-      "  - SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD（教师端测试账号）",
-      "  - SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD（学生端测试账号）",
-      "  - SMOKE_PARENT_EMAIL / SMOKE_PARENT_PASSWORD（家长端测试账号）",
+      "请在运行环境或 GitHub Actions Secrets 中配置以下任一方式：",
+      "  方式一（推荐）：配置单个 SMOKE_ACCOUNT（3 行：每行邮箱+密码，或 6 行：邮箱与密码逐行交替，依次为教师、学生、家长）",
+      "  方式二（兼容）：配置以下 6 个独立环境变量：",
+      "    - SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD（教师端测试账号）",
+      "    - SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD（学生端测试账号）",
+      "    - SMOKE_PARENT_EMAIL / SMOKE_PARENT_PASSWORD（家长端测试账号）",
     ].join("\n");
 
     return {
@@ -604,6 +778,8 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         "  --dry-run   Print resolved configuration & 18 target entries without launching Chromium",
         "",
         "Credential environment variables (required in --live mode; optional in local/CI mode):",
+        "  SMOKE_ACCOUNT (single secret: 3 lines 'email<sep>password' or 6 alternating lines for teacher/student/parent)",
+        "  or 6 individual variables:",
         "  SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD",
         "  SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD",
         "  SMOKE_PARENT_EMAIL  / SMOKE_PARENT_PASSWORD",
@@ -654,19 +830,27 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   if (!authPlan.ok) {
     console.error(authPlan.errorMessage);
     if (env.GITHUB_STEP_SUMMARY) {
-      appendFileSync(
-        env.GITHUB_STEP_SUMMARY,
-        [
-          "## ❌ TriEduOS 三端 18 入口冒烟未执行：缺少凭据环境变量",
-          "",
-          `- **目标地址**：\`${baseUrl}\``,
+      const summaryLines = [
+        "## ❌ TriEduOS 三端 18 入口冒烟未执行：凭据配置校验失败",
+        "",
+        `- **目标地址**：\`${baseUrl}\``,
+      ];
+      if (authPlan.missingEnvVars.length > 0) {
+        summaryLines.push(
           `- **缺失环境变量**：${authPlan.missingEnvVars.map((k) => `\`${k}\``).join("、")}`,
           "",
-          "生产环境已关闭免密演示登录，请配置完整的 6 个 `SMOKE_*` Secrets/环境变量后重试。",
+          "生产环境已关闭免密演示登录，请配置单个 `SMOKE_ACCOUNT` 或完整的 6 个 `SMOKE_*` Secrets/环境变量后重试。",
+        );
+      } else {
+        summaryLines.push(
           "",
-        ].join("\n"),
-        "utf8",
-      );
+          "```text",
+          authPlan.errorMessage,
+          "```",
+        );
+      }
+      summaryLines.push("");
+      appendFileSync(env.GITHUB_STEP_SUMMARY, summaryLines.join("\n"), "utf8");
     }
     return { exitCode: 1, report: null };
   }
