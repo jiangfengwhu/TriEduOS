@@ -457,6 +457,9 @@ export function GlobalAgentDrawer({
                 onConsumeLaunchContext={consumeSocraticLaunchContext}
                 initialSessionId={sharedTutorSessionId}
                 onSessionChange={setSharedTutorSessionId}
+                agentContext={agentContext}
+                focusedEntityKey={focusedEntityKey}
+                detachedContextKeys={detachedContextKeys}
               />
             </Suspense>
           </div>

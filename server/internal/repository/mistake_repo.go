@@ -158,6 +158,203 @@ func (r *MistakeRepository) GetMistakeByID(ctx context.Context, id string) (*Mis
 	return m, nil
 }
 
+// ==================== Review Logs & Stats ====================
+
+type MistakeReviewLogRow struct {
+	ID            string
+	MistakeID     string
+	StudentUserID string
+	Rating        int
+	ElapsedMs     *int
+	Source        string
+	ReviewedAt    time.Time
+}
+
+type RatingDistribution struct {
+	Again int `json:"again"`
+	Hard  int `json:"hard"`
+	Good  int `json:"good"`
+	Easy  int `json:"easy"`
+}
+
+type MistakeReviewDayCount struct {
+	Date  string `json:"date"`
+	Count int    `json:"count"`
+}
+
+type MistakeReviewStats struct {
+	ReviewedToday           int                     `json:"reviewedToday"`
+	RatingDistributionToday RatingDistribution      `json:"ratingDistributionToday"`
+	AvgElapsedMsToday       int                     `json:"avgElapsedMsToday"`
+	StreakDays              int                     `json:"streakDays"`
+	Last7Days               []MistakeReviewDayCount `json:"last7Days"`
+}
+
+func (r *MistakeRepository) CountStudentMistakes(ctx context.Context, studentID string) (int, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	var count int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM student_mistakes WHERE student_user_id = $1`, studentID).Scan(&count); err != nil {
+		return 0, apierror.Internal("Failed to count student mistakes")
+	}
+	return count, nil
+}
+
+func (r *MistakeRepository) GetReviewLogByID(ctx context.Context, logID string) (*MistakeReviewLogRow, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var row MistakeReviewLogRow
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, mistake_id, student_user_id, rating, elapsed_ms, source, reviewed_at
+		 FROM mistake_review_logs WHERE id = $1 LIMIT 1`,
+		logID,
+	).Scan(&row.ID, &row.MistakeID, &row.StudentUserID, &row.Rating, &row.ElapsedMs, &row.Source, &row.ReviewedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Review log not found")
+		}
+		return nil, apierror.Internal("Failed to load review log")
+	}
+	return &row, nil
+}
+
+func (r *MistakeRepository) GetLatestReviewLogIDForMistake(ctx context.Context, mistakeID, studentID string) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	var latestID string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id FROM mistake_review_logs
+		 WHERE mistake_id = $1 AND student_user_id = $2
+		 ORDER BY reviewed_at DESC, id DESC LIMIT 1`,
+		mistakeID, studentID,
+	).Scan(&latestID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		return "", apierror.Internal("Failed to load latest review log")
+	}
+	return latestID, nil
+}
+
+// ComputeReviewStreakDays computes consecutive review days ending today (or yesterday if today has 0).
+func ComputeReviewStreakDays(dayCounts map[string]int, nowUTC time.Time) int {
+	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	cursor := today
+	if dayCounts[today.Format("2006-01-02")] <= 0 {
+		yesterday := today.AddDate(0, 0, -1)
+		if dayCounts[yesterday.Format("2006-01-02")] <= 0 {
+			return 0
+		}
+		cursor = yesterday
+	}
+	streak := 0
+	for dayCounts[cursor.Format("2006-01-02")] > 0 {
+		streak++
+		cursor = cursor.AddDate(0, 0, -1)
+		if streak >= 365 {
+			break
+		}
+	}
+	return streak
+}
+
+// BuildLast7DaysSeries constructs an ordered 7-day slice ending on nowUTC's date.
+func BuildLast7DaysSeries(dayCounts map[string]int, nowUTC time.Time) []MistakeReviewDayCount {
+	today := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	series := make([]MistakeReviewDayCount, 0, 7)
+	for offset := 6; offset >= 0; offset-- {
+		d := today.AddDate(0, 0, -offset).Format("2006-01-02")
+		series = append(series, MistakeReviewDayCount{
+			Date:  d,
+			Count: dayCounts[d],
+		})
+	}
+	return series
+}
+
+func (r *MistakeRepository) GetReviewStats(ctx context.Context, studentID string, now time.Time) (MistakeReviewStats, error) {
+	nowUTC := now.UTC()
+	todayStart := time.Date(nowUTC.Year(), nowUTC.Month(), nowUTC.Day(), 0, 0, 0, 0, time.UTC)
+	stats := MistakeReviewStats{
+		Last7Days: BuildLast7DaysSeries(map[string]int{}, nowUTC),
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return stats, err
+	}
+
+	// 1. Today's rating distribution & elapsed time average
+	rowsToday, err := r.pool.Query(
+		ctx,
+		`SELECT rating, elapsed_ms FROM mistake_review_logs
+		 WHERE student_user_id = $1 AND reviewed_at >= $2`,
+		studentID, todayStart,
+	)
+	if err != nil {
+		return stats, apierror.Internal("Failed to aggregate today's review stats")
+	}
+	defer rowsToday.Close()
+
+	var elapsedSum int64
+	var elapsedCount int64
+	for rowsToday.Next() {
+		var rating int
+		var elapsedMs *int
+		if rowsToday.Scan(&rating, &elapsedMs) == nil {
+			stats.ReviewedToday++
+			switch rating {
+			case 1:
+				stats.RatingDistributionToday.Again++
+			case 2:
+				stats.RatingDistributionToday.Hard++
+			case 3:
+				stats.RatingDistributionToday.Good++
+			case 4:
+				stats.RatingDistributionToday.Easy++
+			}
+			if elapsedMs != nil && *elapsedMs > 0 {
+				elapsedSum += int64(*elapsedMs)
+				elapsedCount++
+			}
+		}
+	}
+	if elapsedCount > 0 {
+		stats.AvgElapsedMsToday = int(elapsedSum / elapsedCount)
+	}
+
+	// 2. Daily counts over recent 90 days for streak and 7-day trend (uses idx_mistake_review_logs_student)
+	since := todayStart.AddDate(0, 0, -90)
+	rowsDays, err := r.pool.Query(
+		ctx,
+		`SELECT to_char(date_trunc('day', reviewed_at AT TIME ZONE 'UTC'), 'YYYY-MM-DD') AS day_key, COUNT(*)
+		 FROM mistake_review_logs
+		 WHERE student_user_id = $1 AND reviewed_at >= $2
+		 GROUP BY day_key`,
+		studentID, since,
+	)
+	if err != nil {
+		return stats, apierror.Internal("Failed to aggregate review streak stats")
+	}
+	defer rowsDays.Close()
+
+	dayCounts := make(map[string]int)
+	for rowsDays.Next() {
+		var dayKey string
+		var cnt int
+		if rowsDays.Scan(&dayKey, &cnt) == nil {
+			dayCounts[dayKey] = cnt
+		}
+	}
+	stats.StreakDays = ComputeReviewStreakDays(dayCounts, nowUTC)
+	stats.Last7Days = BuildLast7DaysSeries(dayCounts, nowUTC)
+	return stats, nil
+}
+
 // ==================== Practice Sessions ====================
 
 type PracticeSessionRow struct {

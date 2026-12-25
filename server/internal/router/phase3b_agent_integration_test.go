@@ -321,6 +321,20 @@ func TestPhase3B_BackgroundDecoupledFromClientDisconnect_AndNotifications(t *tes
 	if !strings.Contains(finalOut, "后台任务已在客户端断开后独立完成") {
 		t.Fatalf("unexpected finalOutput: %q", finalOut)
 	}
+	steps, _ := detail["steps"].([]any)
+	hasCompletedStatusStep := false
+	for _, raw := range steps {
+		st, _ := raw.(map[string]any)
+		if st["stepType"] == "status_change" {
+			payload, _ := st["payload"].(map[string]any)
+			if payload["status"] == "completed" {
+				hasCompletedStatusStep = true
+			}
+		}
+	}
+	if !hasCompletedStatusStep {
+		t.Fatalf("expected status_change(completed) step to be visible immediately upon status=completed, got steps: %+v", steps)
+	}
 
 	var notifCount int
 	err := env.pool.QueryRow(context.Background(), `
@@ -407,6 +421,16 @@ func TestPhase3B_HITL_FullLifecycle_Idempotency_Cancel_And_Expiry(t *testing.T) 
 	}
 	runID := decodeJSONMap(t, runRec)["run"].(map[string]any)["id"].(string)
 	paused := waitForRunStatus(t, env, teacherToken, runID, "awaiting_confirmation")
+
+	var hitlNotifCount int
+	if err := env.pool.QueryRow(context.Background(), `
+		SELECT COUNT(*) FROM notifications
+		WHERE user_id = $1 AND category = 'agent' AND target_entity_id = $2`, teacherID, runID).Scan(&hitlNotifCount); err != nil {
+		t.Fatalf("query awaiting_confirmation notifications failed: %v", err)
+	}
+	if hitlNotifCount == 0 {
+		t.Fatalf("expected agent notification persisted immediately upon awaiting_confirmation")
+	}
 
 	var annCount int
 	_ = env.pool.QueryRow(context.Background(), `SELECT COUNT(*) FROM announcements WHERE class_id = $1`, classID).Scan(&annCount)

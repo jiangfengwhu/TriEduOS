@@ -65,6 +65,7 @@ import {
 import { formatGradeLevel, formatLocalDateTime } from "../lib/datetime";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { generateQrSvgData } from "../lib/qrcode";
+import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
 interface TeacherWorkspaceProps {
   activeTab: string;
@@ -566,7 +567,22 @@ export function TeacherWorkspace({
                   {subtabStatsExpanded ? t.teacher.collapseStatsBtn : t.teacher.expandStatsBtn}
                 </span>
               </button>
-              {activeTab !== "grading" && (
+              {activeTab === "admin" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const input = document.querySelector<HTMLInputElement>(
+                      "#main-content input[type='text']",
+                    );
+                    input?.scrollIntoView({ behavior: "smooth", block: "center" });
+                    input?.focus();
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-white px-3 py-1 text-xs font-semibold text-indigo-700 shadow-2xs transition hover:bg-indigo-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{locale === "en" ? "New Announcement" : "发布公告"}</span>
+                </button>
+              ) : activeTab === "grading" && gradingSubtab === "gradebook" ? (
                 <button
                   type="button"
                   onClick={handleQuickNewAssignment}
@@ -575,7 +591,16 @@ export function TeacherWorkspace({
                   <Plus className="h-3.5 w-3.5" />
                   <span>{t.teacher.quickNewAssignmentBtn}</span>
                 </button>
-              )}
+              ) : activeTab === "classes" || activeTab === "textbooks" ? (
+                <button
+                  type="button"
+                  onClick={handleQuickNewAssignment}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/25 bg-white/10 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-white/20"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t.teacher.quickNewAssignmentBtn}</span>
+                </button>
+              ) : null}
             </div>
           </div>
           {showExpandedStats && (
@@ -709,10 +734,18 @@ export function TeacherWorkspace({
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </p>
                         </div>
-                        <span className="shrink-0 whitespace-nowrap rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 tabular-nums">
-                          {t.teacher.submittedProgress}: {asg.submittedCount ?? 0}/
-                          {asg.totalStudents ?? 40}
-                        </span>
+                        {(() => {
+                          const submitted = asg.submittedCount ?? 0;
+                          const total = asg.totalStudents ?? 0;
+                          return (
+                            <span
+                              data-testid="assignment-submission-badge"
+                              className={`shrink-0 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums ${getSubmissionProgressClasses(submitted, total)}`}
+                            >
+                              {t.teacher.submittedProgress}: {submitted}/{total}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </button>
                   ))}

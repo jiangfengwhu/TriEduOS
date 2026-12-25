@@ -177,13 +177,21 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 	runID := strings.TrimSpace(c.Param("runId"))
 	afterSeq := parseNonNegativeIntQuery(c, "afterSeq", 0)
 
+	wantsSSE := wantsSSEStream(c, false)
+	var notifyCh <-chan struct{}
+	if wantsSSE {
+		var unsub func()
+		notifyCh, unsub = h.runtime.SubscribeRun(runID)
+		defer unsub()
+	}
+
 	initial, err := h.runtime.GetRunDetail(c.Request.Context(), user, runID, afterSeq)
 	if err != nil {
 		apierror.WriteError(c, err, h.isProd)
 		return
 	}
 
-	if !wantsSSEStream(c, false) {
+	if !wantsSSE {
 		c.JSON(http.StatusOK, initial)
 		return
 	}
@@ -212,9 +220,6 @@ func (h *AgentHandler) streamRunEvents(c *gin.Context) {
 		})
 		return
 	}
-
-	notifyCh, unsub := h.runtime.SubscribeRun(runID)
-	defer unsub()
 
 	pollTicker := time.NewTicker(400 * time.Millisecond)
 	defer pollTicker.Stop()

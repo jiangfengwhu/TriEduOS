@@ -19,6 +19,72 @@ type AssignmentQuestion struct {
 	AnswerKey     string   `json:"answerKey,omitempty"`
 }
 
+// QuestionGradeSummary represents dynamically computed per-question grading feedback for graded submissions.
+type QuestionGradeSummary struct {
+	QuestionID    string `json:"questionId"`
+	IsObjective   bool   `json:"isObjective"`
+	IsCorrect     *bool  `json:"isCorrect,omitempty"`
+	EarnedPoints  *int   `json:"earnedPoints,omitempty"`
+	MaxPoints     int    `json:"maxPoints"`
+	StudentAnswer string `json:"studentAnswer"`
+	AnswerKey     string `json:"answerKey,omitempty"`
+}
+
+// IsObjectiveAssignmentQuestion reports whether an assignment question can be deterministically auto-graded.
+func IsObjectiveAssignmentQuestion(q AssignmentQuestion) bool {
+	if strings.TrimSpace(q.AnswerKey) == "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(q.Type)) {
+	case "single_choice", "single-choice", "multiple_choice", "multiple-choice", "true_false", "true-false":
+		return true
+	default:
+		return false
+	}
+}
+
+// BuildQuestionGradeSummaries dynamically computes per-question objective grading results
+// from existing assignment questions and student submission answers (zero schema changes).
+func BuildQuestionGradeSummaries(questions []AssignmentQuestion, answers []map[string]any) []QuestionGradeSummary {
+	if len(questions) == 0 {
+		return []QuestionGradeSummary{}
+	}
+	ansByQID := make(map[string]string, len(answers))
+	for _, a := range answers {
+		qid, _ := a["questionId"].(string)
+		ans, _ := a["answer"].(string)
+		if qid != "" {
+			ansByQID[qid] = ans
+		}
+	}
+	out := make([]QuestionGradeSummary, 0, len(questions))
+	for _, q := range questions {
+		pts := q.Points
+		if pts <= 0 {
+			pts = 10
+		}
+		studentAns := ansByQID[q.ID]
+		summary := QuestionGradeSummary{
+			QuestionID:    q.ID,
+			IsObjective:   IsObjectiveAssignmentQuestion(q),
+			MaxPoints:     pts,
+			StudentAnswer: studentAns,
+			AnswerKey:     strings.TrimSpace(q.AnswerKey),
+		}
+		if summary.IsObjective {
+			correct := GradeObjectiveAssignmentQuestion(studentAns, q)
+			earned := 0
+			if correct {
+				earned = pts
+			}
+			summary.IsCorrect = &correct
+			summary.EarnedPoints = &earned
+		}
+		out = append(out, summary)
+	}
+	return out
+}
+
 // PracticeQuestionItem mirrors src/shared/types.ts PracticeQuestionItem.
 type PracticeQuestionItem struct {
 	ID              string   `json:"id"`
@@ -304,7 +370,7 @@ type ObjectiveEvalResult struct {
 // IsObjectiveQuestionType reports whether a question type is auto-gradable when an AnswerKey is present.
 func IsObjectiveQuestionType(qType string) bool {
 	switch strings.ToLower(strings.TrimSpace(qType)) {
-	case "single_choice", "multiple_choice", "multiple-choice", "true_false":
+	case "single_choice", "single-choice", "multiple_choice", "multiple-choice", "true_false", "true-false":
 		return true
 	default:
 		return false

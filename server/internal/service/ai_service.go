@@ -371,8 +371,10 @@ func (s *AIService) RecognizeMistakePhoto(ctx context.Context, in ai.RecognizeMi
 
 type GeneratePracticeRequest struct {
 	ai.RequestProviderConfig
-	KnowledgePoint string `json:"knowledgePoint,omitempty"`
-	QuestionCount  int    `json:"questionCount,omitempty"`
+	KnowledgePoint string  `json:"knowledgePoint,omitempty"`
+	QuestionCount  int     `json:"questionCount,omitempty"`
+	TextbookID     *string `json:"textbookId,omitempty"`
+	ChapterID      *string `json:"chapterId,omitempty"`
 }
 
 type GeneratePracticeResponse struct {
@@ -395,7 +397,18 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		return GeneratePracticeResponse{}, apierror.Forbidden("FORBIDDEN", "You do not own this mistake entry")
 	}
 
-	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(mst.TextbookID), derefStr(mst.ChapterID))
+	effectiveTextbookID := mst.TextbookID
+	if (effectiveTextbookID == nil || strings.TrimSpace(*effectiveTextbookID) == "") && in.TextbookID != nil && strings.TrimSpace(*in.TextbookID) != "" {
+		v := strings.TrimSpace(*in.TextbookID)
+		effectiveTextbookID = &v
+	}
+	effectiveChapterID := mst.ChapterID
+	if (effectiveChapterID == nil || strings.TrimSpace(*effectiveChapterID) == "") && in.ChapterID != nil && strings.TrimSpace(*in.ChapterID) != "" {
+		v := strings.TrimSpace(*in.ChapterID)
+		effectiveChapterID = &v
+	}
+
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(effectiveTextbookID), derefStr(effectiveChapterID))
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
 		Subject:               mst.Subject,
@@ -415,8 +428,8 @@ func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.A
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		MistakeID:      &mst.ID,
-		TextbookID:     mst.TextbookID,
-		ChapterID:      mst.ChapterID,
+		TextbookID:     effectiveTextbookID,
+		ChapterID:      effectiveChapterID,
 		Subject:        mst.Subject,
 		KnowledgePoint: mst.KnowledgePoint,
 		Title:          gen.Title,
@@ -535,6 +548,88 @@ func (s *AIService) ListTutorSessions(ctx context.Context, student *auth.AuthUse
 	return s.aiRepo.ListTutorSessions(ctx, student.ID)
 }
 
+const MaxTutorHintLevel = 4
+
+// ComputeNextHintLevel counts only historical assistant turns where a hint was actually
+// requested (hintLevel > 0). First hint is 1, capped at MaxTutorHintLevel (4).
+// Historical messages lacking hint metadata default to hintLevel == 0 (non-hint).
+func ComputeNextHintLevel(messages []repository.TutorMessageItem, requestHint bool) (hintLevel int, hintsUsedAfter int) {
+	hintsUsed := 0
+	for _, m := range messages {
+		if m.Role == "assistant" && m.HintLevel > 0 {
+			hintsUsed++
+		}
+	}
+	if !requestHint {
+		if hintsUsed > MaxTutorHintLevel {
+			hintsUsed = MaxTutorHintLevel
+		}
+		return 0, hintsUsed
+	}
+	next := hintsUsed + 1
+	if next > MaxTutorHintLevel {
+		next = MaxTutorHintLevel
+	}
+	return next, next
+}
+
+// ComputeTutorScaffoldStage derives the current 4-stage Socratic scaffolding step:
+// "understand" (审题) -> "plan" (思路) -> "derive" (推演) -> "verify" (验证).
+func ComputeTutorScaffoldStage(messages []repository.TutorMessageItem, studentMsg string, requestHint bool, hintsUsed int) string {
+	userTurns := 0
+	for _, m := range messages {
+		if m.Role == "user" {
+			userTurns++
+		}
+	}
+	lower := strings.ToLower(strings.TrimSpace(studentMsg))
+	if lower != "" {
+		if strings.Contains(lower, "验证") || strings.Contains(lower, "检验") || strings.Contains(lower, "检查") ||
+			strings.Contains(lower, "学会了") || strings.Contains(lower, "懂了") || strings.Contains(lower, "verify") ||
+			strings.Contains(lower, "check my work") {
+			return "verify"
+		}
+		if strings.Contains(lower, "推导") || strings.Contains(lower, "列式") || strings.Contains(lower, "计算") ||
+			strings.Contains(lower, "代入") || strings.Contains(lower, "derive") || strings.Contains(lower, "=") {
+			if userTurns >= 1 {
+				return "derive"
+			}
+		}
+		if strings.Contains(lower, "思路") || strings.Contains(lower, "方法") || strings.Contains(lower, "公式") ||
+			strings.Contains(lower, "第一步") || strings.Contains(lower, "strategy") || strings.Contains(lower, "plan") {
+			if userTurns == 0 {
+				return "plan"
+			}
+		}
+	}
+
+	effectiveTurns := userTurns
+	if studentMsg != "" {
+		effectiveTurns++
+	}
+	if hintsUsed >= 4 || effectiveTurns >= 4 {
+		return "verify"
+	}
+	if hintsUsed == 3 || effectiveTurns == 3 {
+		return "derive"
+	}
+	if hintsUsed == 2 || effectiveTurns == 2 || (requestHint && hintsUsed >= 1 && effectiveTurns >= 2) {
+		return "plan"
+	}
+	return "understand"
+}
+
+func decorateTutorDetail(detail *repository.TutorSessionDetail) *repository.TutorSessionDetail {
+	if detail == nil {
+		return nil
+	}
+	_, hintsUsed := ComputeNextHintLevel(detail.Messages, false)
+	detail.HintsUsed = hintsUsed
+	detail.MaxHintLevel = MaxTutorHintLevel
+	detail.ScaffoldStage = ComputeTutorScaffoldStage(detail.Messages, "", false, hintsUsed)
+	return detail
+}
+
 func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUser, in CreateTutorSessionInput) (*repository.TutorSessionDetail, error) {
 	title := strings.TrimSpace(in.Title)
 	subject := strings.TrimSpace(in.Subject)
@@ -583,7 +678,7 @@ func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUs
 		}
 	}
 
-	return s.aiRepo.CreateTutorSession(ctx, repository.CreateTutorSessionRowInput{
+	detail, err := s.aiRepo.CreateTutorSession(ctx, repository.CreateTutorSessionRowInput{
 		SchoolID:       student.SchoolID,
 		StudentUserID:  student.ID,
 		Title:          title,
@@ -596,10 +691,18 @@ func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUs
 		KnowledgePoint: kp,
 		Locale:         locale,
 	})
+	if err != nil {
+		return nil, err
+	}
+	return decorateTutorDetail(detail), nil
 }
 
 func (s *AIService) GetTutorSessionDetail(ctx context.Context, student *auth.AuthUser, sessionID string) (*repository.TutorSessionDetail, error) {
-	return s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return decorateTutorDetail(detail), nil
 }
 
 func (s *AIService) DeleteTutorSession(ctx context.Context, student *auth.AuthUser, sessionID string) error {
@@ -608,25 +711,31 @@ func (s *AIService) DeleteTutorSession(ctx context.Context, student *auth.AuthUs
 
 type SendTutorMessageInput struct {
 	ai.RequestProviderConfig
-	Content     string `json:"content"`
-	RequestHint bool   `json:"requestHint"`
-	Stream      bool   `json:"stream"`
+	Content      string                  `json:"content"`
+	RequestHint  bool                    `json:"requestHint"`
+	Stream       bool                    `json:"stream"`
+	AgentContext *ai.AgentContextPayload `json:"agentContext,omitempty"`
 }
 
 type SendTutorMessageResponse struct {
 	Session          repository.TutorSessionItem `json:"session"`
 	UserMessage      repository.TutorMessageItem `json:"userMessage"`
 	AssistantMessage repository.TutorMessageItem `json:"assistantMessage"`
+	ScaffoldStage    string                      `json:"scaffoldStage"`
+	HintsUsed        int                         `json:"hintsUsed"`
+	MaxHintLevel     int                         `json:"maxHintLevel"`
 	Provider         ai.ProviderID               `json:"provider"`
 	Model            string                      `json:"model"`
 	UsedFallback     bool                        `json:"usedFallback"`
 }
 
 type PreparedTutorTurn struct {
-	SessionID string
-	Content   string
-	HintLevel int
-	Input     ai.SocraticTutorInput
+	SessionID     string
+	Content       string
+	HintLevel     int
+	HintsUsed     int
+	ScaffoldStage string
+	Input         ai.SocraticTutorInput
 }
 
 func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
@@ -643,19 +752,13 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 		return nil, err
 	}
 
-	ctxSummary := s.aiRepo.BuildTutorContextSummary(ctx, student.ID, detail.Session)
-	prevAssistant := 0
+	ctxSummary := s.aiRepo.BuildTutorContextSummaryWithOptions(ctx, student.ID, student.SchoolID, detail.Session, in.AgentContext)
 	history := make([]ai.Message, 0, len(detail.Messages))
 	for _, m := range detail.Messages {
-		if m.Role == "assistant" {
-			prevAssistant++
-		}
 		history = append(history, ai.Message{Role: m.Role, Content: m.Content})
 	}
-	hintLevel := 0
-	if in.RequestHint {
-		hintLevel = prevAssistant + 1
-	}
+	hintLevel, hintsUsedAfter := ComputeNextHintLevel(detail.Messages, in.RequestHint)
+	scaffoldStage := ComputeTutorScaffoldStage(detail.Messages, content, in.RequestHint, hintsUsedAfter)
 
 	locale := detail.Session.Locale
 	if in.Locale == "en" {
@@ -671,9 +774,11 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	}
 
 	return &PreparedTutorTurn{
-		SessionID: sessionID,
-		Content:   content,
-		HintLevel: hintLevel,
+		SessionID:     sessionID,
+		Content:       content,
+		HintLevel:     hintLevel,
+		HintsUsed:     hintsUsedAfter,
+		ScaffoldStage: scaffoldStage,
 		Input: ai.SocraticTutorInput{
 			RequestProviderConfig: in.RequestProviderConfig,
 			Subject:               detail.Session.Subject,
@@ -681,7 +786,9 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 			History:               history,
 			StudentMessage:        content,
 			HintLevel:             displayHint,
+			MaxHintLevel:          MaxTutorHintLevel,
 			RequestHint:           in.RequestHint,
+			ScaffoldStage:         scaffoldStage,
 		},
 	}, nil
 }
@@ -699,6 +806,9 @@ func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser
 		Session:          sess,
 		UserMessage:      uMsg,
 		AssistantMessage: aMsg,
+		ScaffoldStage:    turn.ScaffoldStage,
+		HintsUsed:        turn.HintsUsed,
+		MaxHintLevel:     MaxTutorHintLevel,
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
@@ -718,9 +828,313 @@ func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.Au
 		Session:          sess,
 		UserMessage:      uMsg,
 		AssistantMessage: aMsg,
+		ScaffoldStage:    turn.ScaffoldStage,
+		HintsUsed:        turn.HintsUsed,
+		MaxHintLevel:     MaxTutorHintLevel,
 		Provider:         aiRes.Provider,
 		Model:            aiRes.Model,
 		UsedFallback:     aiRes.UsedFallback,
+	}, nil
+}
+
+// ==================== Tutor Mastery Variant Check & BKT Write-Back ====================
+
+type TutorMasteryCheckRequest struct {
+	ai.RequestProviderConfig
+	KnowledgePoint string                  `json:"knowledgePoint,omitempty"`
+	AgentContext   *ai.AgentContextPayload `json:"agentContext,omitempty"`
+}
+
+type TutorMasteryCheckResponse struct {
+	PracticeSession map[string]any          `json:"practiceSession"`
+	Question        ai.PracticeQuestionItem `json:"question"`
+	KnowledgePoint  string                  `json:"knowledgePoint"`
+	Provider        ai.ProviderID           `json:"provider"`
+	Model           string                  `json:"model"`
+	UsedFallback    bool                    `json:"usedFallback"`
+}
+
+func (s *AIService) GenerateTutorMasteryCheck(
+	ctx context.Context,
+	student *auth.AuthUser,
+	sessionID string,
+	in TutorMasteryCheckRequest,
+) (TutorMasteryCheckResponse, error) {
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return TutorMasteryCheckResponse{}, err
+	}
+	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	if err != nil {
+		return TutorMasteryCheckResponse{}, err
+	}
+
+	subject := strings.TrimSpace(detail.Session.Subject)
+	if subject == "" {
+		subject = "综合学科"
+	}
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	if kp == "" {
+		kp = strings.TrimSpace(detail.Session.KnowledgePoint)
+	}
+	if kp == "" && detail.Session.ChapterTitle != nil && *detail.Session.ChapterTitle != "" {
+		kp = *detail.Session.ChapterTitle
+	}
+	if kp == "" {
+		kp = detail.Session.Title
+	}
+
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(detail.Session.TextbookID), derefStr(detail.Session.ChapterID))
+	lastStudentPrompt := ""
+	for i := len(detail.Messages) - 1; i >= 0; i-- {
+		if detail.Messages[i].Role == "user" {
+			lastStudentPrompt = detail.Messages[i].Content
+			break
+		}
+	}
+	if lastStudentPrompt == "" {
+		lastStudentPrompt = fmt.Sprintf("围绕「%s」的同类变式巩固验证题", kp)
+	}
+
+	locale := detail.Session.Locale
+	if in.Locale == "en" {
+		locale = "en"
+	} else if in.Locale == "zh-CN" {
+		locale = "zh-CN"
+	}
+	in.Locale = locale
+
+	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
+		RequestProviderConfig: in.RequestProviderConfig,
+		Subject:               subject,
+		KnowledgePoint:        kp,
+		QuestionText:          lastStudentPrompt,
+		ErrorReason:           "苏格拉底结课变式自测（验证真正掌握）",
+		QuestionCount:         1,
+		TextbookContext:       tbCtx,
+	})
+	if err != nil {
+		return TutorMasteryCheckResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+	if len(gen.Questions) == 0 {
+		return TutorMasteryCheckResponse{}, apierror.Internal("Failed to generate variant self-check question")
+	}
+	q := gen.Questions[0]
+	q.Points = 100
+
+	title := fmt.Sprintf("「%s」同类变式自测", kp)
+	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+		SchoolID:       student.SchoolID,
+		StudentUserID:  student.ID,
+		MistakeID:      detail.Session.MistakeID,
+		TextbookID:     detail.Session.TextbookID,
+		ChapterID:      detail.Session.ChapterID,
+		Subject:        subject,
+		KnowledgePoint: kp,
+		Title:          title,
+		Questions:      []ai.PracticeQuestionItem{q},
+		AIProvider:     string(gen.Provider),
+		AIModel:        gen.Model,
+	})
+	if err != nil {
+		return TutorMasteryCheckResponse{}, apierror.Internal("Failed to save mastery check practice session")
+	}
+
+	return TutorMasteryCheckResponse{
+		PracticeSession: repository.FormatPracticeSessionJSON(*saved),
+		Question:        q,
+		KnowledgePoint:  kp,
+		Provider:        gen.Provider,
+		Model:           gen.Model,
+		UsedFallback:    gen.UsedFallback,
+	}, nil
+}
+
+type SubmitTutorMasteryCheckRequest struct {
+	ai.RequestProviderConfig
+	Answer string `json:"answer"`
+}
+
+type SubmitTutorMasteryCheckResponse struct {
+	PracticeSession map[string]any              `json:"practiceSession"`
+	IsCorrect       bool                        `json:"isCorrect"`
+	Score           float64                     `json:"score"`
+	Feedback        string                      `json:"feedback"`
+	ReferenceAnswer string                      `json:"referenceAnswer"`
+	Explanation     string                      `json:"explanation"`
+	BKTUpdate       *repository.BKTUpdateResult `json:"bktUpdate,omitempty"`
+}
+
+func (s *AIService) SubmitTutorMasteryCheck(
+	ctx context.Context,
+	student *auth.AuthUser,
+	sessionID, practiceID string,
+	in SubmitTutorMasteryCheckRequest,
+) (SubmitTutorMasteryCheckResponse, error) {
+	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	if err != nil {
+		return SubmitTutorMasteryCheckResponse{}, err
+	}
+	sess, err := s.mistakeRepo.GetPracticeSessionByID(ctx, practiceID)
+	if err != nil {
+		return SubmitTutorMasteryCheckResponse{}, err
+	}
+	if sess.StudentUserID != student.ID {
+		return SubmitTutorMasteryCheckResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized to submit this mastery check")
+	}
+
+	var questions []PracticeQuestionItem
+	_ = json.Unmarshal([]byte(sess.QuestionsJSON), &questions)
+	if len(questions) == 0 {
+		return SubmitTutorMasteryCheckResponse{}, apierror.BadRequest("INVALID_PRACTICE", "No question found in mastery check session")
+	}
+	q := questions[0]
+	studentAns := strings.TrimSpace(in.Answer)
+	pts := q.Points
+	if pts <= 0 {
+		pts = 100
+	}
+
+	var isCorrect bool
+	var earned int
+	var feedback string
+	if q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "multiple-choice" || q.Type == "true_false" {
+		isCorrect = GradeMultipleChoiceAnswer(studentAns, q.ReferenceAnswer, q.Options)
+		if isCorrect {
+			earned = pts
+			feedback = "回答正确！说明你已经真正掌握了这类题的核心思路。"
+		} else {
+			feedback = "还差一点点，参考答案：" + q.ReferenceAnswer + "。建议结合解析再复盘关键一步。"
+		}
+	} else {
+		usedAI := false
+		if s.registry != nil && studentAns != "" {
+			if aiGraded, _ := ai.GradePracticeSubjectiveAnswer(ctx, s.registry, ai.PracticeSubjectiveGradeInput{
+				RequestProviderConfig: in.RequestProviderConfig,
+				Subject:               sess.Subject,
+				QuestionPrompt:        q.Prompt,
+				ReferenceAnswer:       q.ReferenceAnswer,
+				Explanation:           q.Explanation,
+				StudentAnswer:         studentAns,
+				MaxPoints:             pts,
+			}); aiGraded != nil {
+				isCorrect = aiGraded.IsCorrect
+				earned = aiGraded.EarnedPoints
+				feedback = aiGraded.Feedback
+				usedAI = true
+			}
+		}
+		if !usedAI {
+			isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
+		}
+	}
+
+	score := 0.0
+	if pts > 0 {
+		score = float64(earned) / float64(pts) * 100.0
+	}
+	gradedAnswers := []map[string]any{{
+		"questionId":    q.ID,
+		"studentAnswer": studentAns,
+		"answer":        studentAns,
+		"isCorrect":     isCorrect,
+		"earnedPoints":  earned,
+		"maxPoints":     pts,
+		"feedback":      feedback,
+	}}
+	ansJSON, _ := json.Marshal(gradedAnswers)
+	now := time.Now().UTC()
+	_, err = s.mistakeRepo.Pool().Exec(
+		ctx,
+		`UPDATE student_practice_sessions
+		 SET answers_json = $1, score = $2, status = 'completed', completed_at = $3
+		 WHERE id = $4`,
+		string(ansJSON), score, now, practiceID,
+	)
+	if err != nil {
+		return SubmitTutorMasteryCheckResponse{}, apierror.Internal("Failed to persist mastery check submission")
+	}
+
+	kp := strings.TrimSpace(sess.KnowledgePoint)
+	if kp == "" {
+		kp = strings.TrimSpace(detail.Session.KnowledgePoint)
+	}
+	bktUpdate, _ := s.aiRepo.UpdateBKTMasteryForKnowledgePoint(ctx, student.ID, student.SchoolID, kp, sess.Subject, isCorrect)
+
+	updated, err := s.mistakeRepo.GetPracticeSessionByID(ctx, practiceID)
+	if err != nil {
+		return SubmitTutorMasteryCheckResponse{}, err
+	}
+	return SubmitTutorMasteryCheckResponse{
+		PracticeSession: repository.FormatPracticeSessionJSON(*updated),
+		IsCorrect:       isCorrect,
+		Score:           score,
+		Feedback:        feedback,
+		ReferenceAnswer: q.ReferenceAnswer,
+		Explanation:     q.Explanation,
+		BKTUpdate:       bktUpdate,
+	}, nil
+}
+
+// GenerateWeakPointPractice generates a targeted practice session for a student's weak knowledge point.
+func (s *AIService) GenerateWeakPointPractice(
+	ctx context.Context,
+	student *auth.AuthUser,
+	subject, knowledgePoint string,
+	questionCount int,
+	locale string,
+) (GeneratePracticeResponse, error) {
+	subj := strings.TrimSpace(subject)
+	if subj == "" {
+		subj = "数学"
+	}
+	kp := strings.TrimSpace(knowledgePoint)
+	if kp == "" {
+		kp = subj + "薄弱知识点"
+	}
+	if questionCount < 1 {
+		questionCount = 3
+	}
+	if questionCount > 5 {
+		questionCount = 5
+	}
+	if locale != "en" {
+		locale = "zh-CN"
+	}
+
+	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
+		RequestProviderConfig: ai.RequestProviderConfig{Locale: locale},
+		Subject:               subj,
+		KnowledgePoint:        kp,
+		QuestionText:          fmt.Sprintf("针对薄弱知识点「%s」的专项巩固训练", kp),
+		ErrorReason:           "BKT 薄弱点专项突破练习",
+		QuestionCount:         questionCount,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", err.Error())
+	}
+
+	title := gen.Title
+	if title == "" {
+		title = kp + " 薄弱点专项练习"
+	}
+	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+		SchoolID:       student.SchoolID,
+		StudentUserID:  student.ID,
+		Subject:        subj,
+		KnowledgePoint: kp,
+		Title:          title,
+		Questions:      gen.Questions,
+		AIProvider:     string(gen.Provider),
+		AIModel:        gen.Model,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.Internal("Failed to save weak point practice session")
+	}
+	return GeneratePracticeResponse{
+		Session:      repository.FormatPracticeSessionJSON(*saved),
+		Provider:     gen.Provider,
+		Model:        gen.Model,
+		UsedFallback: gen.UsedFallback,
 	}, nil
 }
 

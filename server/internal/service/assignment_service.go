@@ -284,7 +284,8 @@ func (s *AssignmentService) formatAssignmentForUser(
 	if kps == nil {
 		kps = make([]string, 0)
 	}
-	isScheduled := a.PublishAt != nil && a.PublishAt.After(time.Now().UTC())
+	now := time.Now().UTC()
+	isScheduled := a.PublishAt != nil && a.PublishAt.After(now)
 
 	return map[string]any{
 		"id":               a.ID,
@@ -308,6 +309,7 @@ func (s *AssignmentService) formatAssignmentForUser(
 		"chapterId":        a.ChapterID,
 		"knowledgePoints":  kps,
 		"timeLimitMinutes": a.TimeLimitMinutes,
+		"serverNow":        repository.FormatISO(now),
 		"createdAt":        repository.FormatISO(a.CreatedAt),
 	}
 }
@@ -924,7 +926,9 @@ func (s *AssignmentService) StartAssignmentAttempt(ctx context.Context, student 
 		"submissionId":     subID,
 		"assignmentId":     assignmentID,
 		"startedAt":        repository.FormatISO(startedAt),
+		"deadlineAt":       expiresAt,
 		"expiresAt":        expiresAt,
+		"serverNow":        repository.FormatISO(now),
 		"timeLimitMinutes": rec.TimeLimitMinutes,
 		"status":           status,
 	}, nil
@@ -934,6 +938,7 @@ type SubmitAssignmentInput struct {
 	Content            string           `json:"content"`
 	AttachmentKey      *string          `json:"attachmentKey"`
 	Answers            []map[string]any `json:"answers"`
+	QuizAnswers        []map[string]any `json:"quizAnswers"`
 	FlaggedQuestionIDs []string         `json:"flaggedQuestionIds"`
 }
 
@@ -968,8 +973,12 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	var questions []AssignmentQuestion
 	_ = json.Unmarshal([]byte(rec.QuestionsJSON), &questions)
 
+	rawAnswers := in.Answers
+	if len(rawAnswers) == 0 && len(in.QuizAnswers) > 0 {
+		rawAnswers = in.QuizAnswers
+	}
 	ansByQID := make(map[string]string)
-	for _, a := range in.Answers {
+	for _, a := range rawAnswers {
 		qid, _ := a["questionId"].(string)
 		ans, _ := a["answer"].(string)
 		if qid != "" {
@@ -1010,7 +1019,7 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		}
 	}
 
-	ansJSON, _ := json.Marshal(in.Answers)
+	ansJSON, _ := json.Marshal(rawAnswers)
 	if string(ansJSON) == "null" {
 		ansJSON = []byte("[]")
 	}
@@ -1058,8 +1067,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		"studentUserId":        student.ID,
 		"content":              strings.TrimSpace(in.Content),
 		"attachmentKey":        in.AttachmentKey,
-		"answers":              in.Answers,
-		"quizAnswers":          in.Answers,
+		"answers":              rawAnswers,
+		"quizAnswers":          rawAnswers,
 		"score":                score,
 		"feedback":             feedback,
 		"autoObjectiveScore":   evalRes.AutoObjectiveScore,
@@ -1629,6 +1638,121 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 
 // ==================== Student Hub, Assignments, Progress & Workspace ====================
 
+// StudentAssignmentRowParams holds scanned fields for building a student-facing assignment payload.
+type StudentAssignmentRowParams struct {
+	Assignment       repository.AssignmentRecord
+	Student          *auth.AuthUser
+	ClassName        string
+	ClassNameEn      string
+	SubmissionID     *string
+	SubmissionStatus *string
+	Score            *float64
+	Feedback         *string
+	SubContent       *string
+	SubAttachmentKey *string
+	AnswersJSON      *string
+	SubmittedAt      *time.Time
+	GradedAt         *time.Time
+	ReturnedAt       *time.Time
+	ReturnReason     *string
+	RevisionCount    *int
+	StartedAt        *time.Time
+	FlaggedJSON      *string
+	AISuggestedScore *float64
+	AIFeedbackJSON   *string
+	RubricScoresJSON *string
+	Now              time.Time
+}
+
+// BuildStudentAssignmentItem serializes an assignment + student submission row into the student API payload,
+// stripping answerKey whenever submissionStatus != "graded" and attaching dynamic questionGrades when graded.
+func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowParams) map[string]any {
+	st := "pending"
+	if p.SubmissionStatus != nil && *p.SubmissionStatus != "" {
+		st = *p.SubmissionStatus
+	}
+	now := p.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
+	item := s.formatAssignmentForUser(p.Assignment, p.Student, st)
+	item["serverNow"] = repository.FormatISO(now)
+	item["className"] = p.ClassName
+	item["classNameEn"] = p.ClassNameEn
+	item["submissionStatus"] = st
+	item["submissionId"] = p.SubmissionID
+	item["score"] = p.Score
+	item["feedback"] = p.Feedback
+	item["submittedAt"] = repository.FormatISOPtr(p.SubmittedAt)
+	item["gradedAt"] = repository.FormatISOPtr(p.GradedAt)
+	item["returnedAt"] = repository.FormatISOPtr(p.ReturnedAt)
+	item["returnReason"] = p.ReturnReason
+	item["startedAt"] = repository.FormatISOPtr(p.StartedAt)
+	item["aiSuggestedScore"] = p.AISuggestedScore
+	item["isOverdue"] = st == "pending" && p.Assignment.DueAt.Before(now)
+
+	subContentStr := ""
+	if p.SubContent != nil {
+		subContentStr = *p.SubContent
+	}
+	item["submissionContent"] = subContentStr
+	item["submissionAttachmentKey"] = p.SubAttachmentKey
+
+	answers := make([]map[string]any, 0)
+	if p.AnswersJSON != nil && *p.AnswersJSON != "" {
+		_ = json.Unmarshal([]byte(*p.AnswersJSON), &answers)
+		if answers == nil {
+			answers = make([]map[string]any, 0)
+		}
+	}
+	item["quizAnswers"] = answers
+
+	flagged := make([]string, 0)
+	if p.FlaggedJSON != nil && *p.FlaggedJSON != "" {
+		_ = json.Unmarshal([]byte(*p.FlaggedJSON), &flagged)
+		if flagged == nil {
+			flagged = make([]string, 0)
+		}
+	}
+	item["flaggedQuestionIds"] = flagged
+
+	var aiFB any
+	if p.AIFeedbackJSON != nil && *p.AIFeedbackJSON != "" {
+		_ = json.Unmarshal([]byte(*p.AIFeedbackJSON), &aiFB)
+	}
+	item["aiFeedback"] = aiFB
+
+	var rubScores any
+	if p.RubricScoresJSON != nil && *p.RubricScoresJSON != "" {
+		_ = json.Unmarshal([]byte(*p.RubricScoresJSON), &rubScores)
+	}
+	if rubScores != nil {
+		item["rubricScores"] = rubScores
+	}
+
+	if p.RevisionCount != nil {
+		item["revisionCount"] = *p.RevisionCount
+	} else {
+		item["revisionCount"] = 0
+	}
+
+	if st == "graded" {
+		var rawQuestions []AssignmentQuestion
+		_ = json.Unmarshal([]byte(p.Assignment.QuestionsJSON), &rawQuestions)
+		item["questionGrades"] = BuildQuestionGradeSummaries(rawQuestions, answers)
+	}
+
+	if p.SubmissionID != nil {
+		item["submission"] = map[string]any{
+			"id": p.SubmissionID, "status": st, "score": p.Score, "feedback": p.Feedback,
+			"content": p.SubContent, "attachmentKey": p.SubAttachmentKey, "answers": answers,
+			"submittedAt": repository.FormatISOPtr(p.SubmittedAt), "gradedAt": repository.FormatISOPtr(p.GradedAt),
+		}
+	}
+	return item
+}
+
 func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student *auth.AuthUser) ([]map[string]any, error) {
 	rows, err := s.repo.Pool().Query(
 		ctx,
@@ -1638,7 +1762,8 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        a.textbook_id, a.chapter_id, a.knowledge_points_json, a.time_limit_minutes, a.created_at,
 		        gc.class_name, gc.class_name_en,
 		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
-		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at
+		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
+		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
@@ -1653,13 +1778,15 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 	}
 	defer rows.Close()
 
+	now := time.Now().UTC()
 	out := make([]map[string]any, 0)
 	for rows.Next() {
 		var (
 			a                                                               repository.AssignmentRecord
 			cname, cnameEn                                                  string
 			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
-			score                                                           *float64
+			flaggedJSON, aiFBJSON, rubScoresJSON                            *string
+			score, aiScore                                                  *float64
 			subAt, gradAt, retAt, startAt                                   *time.Time
 			revCount                                                        *int
 		)
@@ -1671,41 +1798,34 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&cname, &cnameEn,
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
+			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
 		) != nil {
 			continue
 		}
-		st := "pending"
-		if subStatus != nil && *subStatus != "" {
-			st = *subStatus
-		}
-		item := s.formatAssignmentForUser(a, student, st)
-		item["className"] = cname
-		item["classNameEn"] = cnameEn
-		item["submissionStatus"] = st
-		item["submissionId"] = subID
-		item["score"] = score
-		item["feedback"] = fb
-		item["submittedAt"] = repository.FormatISOPtr(subAt)
-		item["gradedAt"] = repository.FormatISOPtr(gradAt)
-		item["returnedAt"] = repository.FormatISOPtr(retAt)
-		item["returnReason"] = retReason
-		item["startedAt"] = repository.FormatISOPtr(startAt)
-		if revCount != nil {
-			item["revisionCount"] = *revCount
-		} else {
-			item["revisionCount"] = 0
-		}
-		if subID != nil {
-			answers := make([]map[string]any, 0)
-			if ansJSON != nil && *ansJSON != "" {
-				_ = json.Unmarshal([]byte(*ansJSON), &answers)
-			}
-			item["submission"] = map[string]any{
-				"id": subID, "status": st, "score": score, "feedback": fb,
-				"content": subContent, "attachmentKey": subAttKey, "answers": answers,
-				"submittedAt": repository.FormatISOPtr(subAt), "gradedAt": repository.FormatISOPtr(gradAt),
-			}
-		}
+		item := s.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+			Assignment:       a,
+			Student:          student,
+			ClassName:        cname,
+			ClassNameEn:      cnameEn,
+			SubmissionID:     subID,
+			SubmissionStatus: subStatus,
+			Score:            score,
+			Feedback:         fb,
+			SubContent:       subContent,
+			SubAttachmentKey: subAttKey,
+			AnswersJSON:      ansJSON,
+			SubmittedAt:      subAt,
+			GradedAt:         gradAt,
+			ReturnedAt:       retAt,
+			ReturnReason:     retReason,
+			RevisionCount:    revCount,
+			StartedAt:        startAt,
+			FlaggedJSON:      flaggedJSON,
+			AISuggestedScore: aiScore,
+			AIFeedbackJSON:   aiFBJSON,
+			RubricScoresJSON: rubScoresJSON,
+			Now:              now,
+		})
 		out = append(out, item)
 	}
 	return out, nil

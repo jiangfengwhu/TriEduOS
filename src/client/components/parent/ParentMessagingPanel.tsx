@@ -229,12 +229,19 @@ export function ParentMessagingPanel({
     [t, isNearBottom, scrollToBottom],
   );
 
-  // Initial load on student change
+  // Initial load on student change — strictly isolate all child-scoped state
   useEffect(() => {
     setSelectedTeacherId(null);
     setMobileThreadOpen(false);
     setMessages([]);
     setTeachers([]);
+    setSubject("");
+    setBody("");
+    setPendingAttachment(null);
+    setFallbackNotice(false);
+    setVisibleTranslations({});
+    setError(null);
+    setLightboxUrl(null);
     prevMsgCountRef.current = 0;
     if (!studentId) return;
     const controller = new AbortController();

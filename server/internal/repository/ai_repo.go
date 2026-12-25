@@ -371,15 +371,15 @@ func (r *AIRepository) SavePracticeSession(ctx context.Context, in SavePracticeS
 
 	var p PracticeSessionRow
 	err = r.pool.QueryRow(ctx,
-		`SELECT id, school_id, student_user_id, mistake_id, subject, knowledge_point, title,
-		        questions_json, answers_json, score, max_score, status, ai_provider, ai_model,
-		        created_at, completed_at
+		`SELECT id, school_id, student_user_id, mistake_id, textbook_id, chapter_id,
+		        subject, knowledge_point, title, questions_json, answers_json,
+		        score, max_score, status, ai_provider, ai_model, created_at, completed_at
 		 FROM student_practice_sessions WHERE id = $1 LIMIT 1`,
 		id,
 	).Scan(
-		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.Subject, &p.KnowledgePoint, &p.Title,
-		&p.QuestionsJSON, &p.AnswersJSON, &p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel,
-		&p.CreatedAt, &p.CompletedAt,
+		&p.ID, &p.SchoolID, &p.StudentUserID, &p.MistakeID, &p.TextbookID, &p.ChapterID,
+		&p.Subject, &p.KnowledgePoint, &p.Title, &p.QuestionsJSON, &p.AnswersJSON,
+		&p.Score, &p.MaxScore, &p.Status, &p.AIProvider, &p.AIModel, &p.CreatedAt, &p.CompletedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -425,8 +425,11 @@ type TutorMessageItem struct {
 }
 
 type TutorSessionDetail struct {
-	Session  TutorSessionItem   `json:"session"`
-	Messages []TutorMessageItem `json:"messages"`
+	Session       TutorSessionItem   `json:"session"`
+	Messages      []TutorMessageItem `json:"messages"`
+	ScaffoldStage string             `json:"scaffoldStage,omitempty"`
+	HintsUsed     int                `json:"hintsUsed"`
+	MaxHintLevel  int                `json:"maxHintLevel"`
 }
 
 func scanTutorSession(row pgx.Row) (*TutorSessionItem, error) {
@@ -623,15 +626,102 @@ func (r *AIRepository) DeleteTutorSession(ctx context.Context, studentID, sessio
 	return err
 }
 
+const (
+	MaxTutorContextRunes        = 2400
+	tutorCoreSectionBudget      = 700
+	tutorLiveSectionBudget      = 450
+	tutorBKTSectionBudget       = 400
+	tutorCoursewareSectionLimit = 850
+)
+
+type TutorContextSection struct {
+	Priority int
+	MaxRunes int
+	Content  string
+}
+
+func truncateContextRunes(s string, maxRunes int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxRunes <= 0 || trimmed == "" {
+		return ""
+	}
+	r := []rune(trimmed)
+	if len(r) <= maxRunes {
+		return trimmed
+	}
+	if maxRunes <= 1 {
+		return string(r[:maxRunes])
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
+// AssembleTutorContextWithBudget combines priority-ordered context sections while enforcing
+// per-section and overall rune budgets so prompts stay bounded and fast.
+func AssembleTutorContextWithBudget(sections []TutorContextSection, maxRunes int) string {
+	if maxRunes <= 0 {
+		maxRunes = MaxTutorContextRunes
+	}
+	ordered := make([]TutorContextSection, len(sections))
+	copy(ordered, sections)
+	// Insertion sort by ascending Priority (1 = highest priority)
+	for i := 1; i < len(ordered); i++ {
+		cur := ordered[i]
+		j := i - 1
+		for j >= 0 && ordered[j].Priority > cur.Priority {
+			ordered[j+1] = ordered[j]
+			j--
+		}
+		ordered[j+1] = cur
+	}
+
+	var kept []string
+	used := 0
+	for _, sec := range ordered {
+		text := strings.TrimSpace(sec.Content)
+		if text == "" {
+			continue
+		}
+		if sec.MaxRunes > 0 {
+			text = truncateContextRunes(text, sec.MaxRunes)
+		}
+		sepLen := 0
+		if len(kept) > 0 {
+			sepLen = 1 // "\n"
+		}
+		remaining := maxRunes - used - sepLen
+		if remaining <= 12 {
+			break
+		}
+		r := []rune(text)
+		if len(r) > remaining {
+			text = truncateContextRunes(text, remaining)
+			r = []rune(text)
+		}
+		kept = append(kept, text)
+		used += sepLen + len(r)
+	}
+	return strings.Join(kept, "\n")
+}
+
 func (r *AIRepository) BuildTutorContextSummary(ctx context.Context, studentID string, sess TutorSessionItem) string {
-	var parts []string
+	return r.BuildTutorContextSummaryWithOptions(ctx, studentID, "", sess, nil)
+}
+
+func (r *AIRepository) BuildTutorContextSummaryWithOptions(
+	ctx context.Context,
+	studentID, schoolID string,
+	sess TutorSessionItem,
+	liveCtx *ai.AgentContextPayload,
+) string {
+	var coreParts []string
+	var chapterKeyPoints []string
 	if sess.Subject != "" {
-		parts = append(parts, "Subject: "+sess.Subject)
+		coreParts = append(coreParts, "Subject: "+sess.Subject)
 	}
 	if sess.AssignmentID != nil && *sess.AssignmentID != "" {
 		var titleZh, descZh string
 		if err := r.pool.QueryRow(ctx, `SELECT title_zh, description_zh FROM assignments WHERE id = $1 LIMIT 1`, *sess.AssignmentID).Scan(&titleZh, &descZh); err == nil {
-			parts = append(parts, fmt.Sprintf("Linked Assignment: %s — %s", titleZh, descZh))
+			coreParts = append(coreParts, fmt.Sprintf("Linked Assignment: %s — %s", titleZh, truncateContextRunes(descZh, 180)))
 		}
 	}
 	if sess.MistakeID != nil && *sess.MistakeID != "" {
@@ -641,34 +731,392 @@ func (r *AIRepository) BuildTutorContextSummary(ctx context.Context, studentID s
 			 FROM student_mistakes WHERE id = $1 AND student_user_id = $2 LIMIT 1`,
 			*sess.MistakeID, studentID,
 		).Scan(&kp, &qText, &stuAns, &errReason); err == nil {
-			parts = append(parts, fmt.Sprintf(`Linked Mistake (%s): Question="%s", Student's prior wrong answer="%s", Error reason="%s"`, kp, qText, stuAns, errReason))
+			coreParts = append(coreParts, fmt.Sprintf(`Linked Mistake (%s): Question="%s", Student's prior wrong answer="%s", Error reason="%s"`, kp, truncateContextRunes(qText, 160), truncateContextRunes(stuAns, 80), truncateContextRunes(errReason, 80)))
 		}
 	}
-	if (sess.TextbookID != nil && *sess.TextbookID != "") || (sess.ChapterID != nil && *sess.ChapterID != "") {
-		tbID, chID := "", ""
-		if sess.TextbookID != nil {
-			tbID = *sess.TextbookID
-		}
-		if sess.ChapterID != nil {
-			chID = *sess.ChapterID
-		}
+	tbID, chID := "", ""
+	if sess.TextbookID != nil {
+		tbID = *sess.TextbookID
+	}
+	if sess.ChapterID != nil {
+		chID = *sess.ChapterID
+	}
+	if tbID != "" || chID != "" {
 		if tbCtx, err := r.GetTextbookChapterContext(ctx, tbID, chID); err == nil && tbCtx != nil {
-			parts = append(parts, fmt.Sprintf("Regional Textbook: %s %s (%s, %s, %s)", tbCtx.RegionNameZh, tbCtx.TitleZh, tbCtx.EditionName, tbCtx.Publisher, tbCtx.SchoolSystem))
+			coreParts = append(coreParts, fmt.Sprintf("Regional Textbook: %s %s (%s, %s, %s)", tbCtx.RegionNameZh, tbCtx.TitleZh, tbCtx.EditionName, tbCtx.Publisher, tbCtx.SchoolSystem))
 			if tbCtx.ChapterTitleZh != "" {
-				parts = append(parts, fmt.Sprintf("Textbook Chapter: %s %s", tbCtx.ChapterCode, tbCtx.ChapterTitleZh))
+				coreParts = append(coreParts, fmt.Sprintf("Textbook Chapter: %s %s", tbCtx.ChapterCode, tbCtx.ChapterTitleZh))
 			}
 			if tbCtx.LearningObjectives != "" {
-				parts = append(parts, "Chapter Objectives: "+tbCtx.LearningObjectives)
+				coreParts = append(coreParts, "Chapter Objectives: "+truncateContextRunes(tbCtx.LearningObjectives, 140))
 			}
 			if len(tbCtx.KeyPoints) > 0 {
-				parts = append(parts, "Core Knowledge Points: "+strings.Join(tbCtx.KeyPoints, " / "))
+				chapterKeyPoints = tbCtx.KeyPoints
+				coreParts = append(coreParts, "Core Knowledge Points: "+strings.Join(tbCtx.KeyPoints, " / "))
 			}
 		}
 	}
-	if sess.KnowledgePoint != "" {
-		parts = append(parts, "Focus Knowledge Point: "+sess.KnowledgePoint)
+	focusKP := strings.TrimSpace(sess.KnowledgePoint)
+	if focusKP != "" {
+		coreParts = append(coreParts, "Focus Knowledge Point: "+focusKP)
 	}
-	return strings.Join(parts, "\n")
+
+	// Priority 2: Live workspace context synced from drawer capsule
+	var liveParts []string
+	var docIDsFromLive []string
+	if liveCtx != nil {
+		tab := strings.TrimSpace(liveCtx.TabLabel)
+		if tab == "" {
+			tab = strings.TrimSpace(liveCtx.ActiveTab)
+		}
+		if tab != "" {
+			liveParts = append(liveParts, "当前页面: "+tab)
+		}
+		if len(liveCtx.Entities) > 0 {
+			limit := len(liveCtx.Entities)
+			if limit > 5 {
+				limit = 5
+			}
+			entLabels := make([]string, 0, limit)
+			for _, e := range liveCtx.Entities[:limit] {
+				sub := ""
+				if e.Sublabel != "" {
+					sub = " (" + e.Sublabel + ")"
+				}
+				entLabels = append(entLabels, fmt.Sprintf("[%s] %s%s", e.Type, e.Label, sub))
+				if focusKP == "" && (e.Type == "knowledge_node" || e.Type == "mistake" || e.Type == "chapter") && strings.TrimSpace(e.Label) != "" {
+					focusKP = strings.TrimSpace(e.Label)
+				}
+				if e.Type == "textbook" && tbID == "" {
+					tbID = strings.TrimSpace(e.ID)
+				}
+				if e.Type == "chapter" && chID == "" {
+					chID = strings.TrimSpace(e.ID)
+				}
+				if e.Type == "document" && strings.TrimSpace(e.ID) != "" {
+					docIDsFromLive = append(docIDsFromLive, strings.TrimSpace(e.ID))
+				}
+			}
+			liveParts = append(liveParts, "聚焦上下文实体: "+strings.Join(entLabels, "；"))
+		}
+		if strings.TrimSpace(liveCtx.Summary) != "" {
+			liveParts = append(liveParts, "工作台摘要: "+truncateContextRunes(liveCtx.Summary, 220))
+		}
+	}
+
+	// Priority 3: BKT weak prerequisite concepts for the focus knowledge point / chapter
+	bktLine := r.buildBKTWeakPrerequisitesLine(ctx, studentID, focusKP, chapterKeyPoints, sess.Subject)
+
+	// Priority 4: School courseware / textbook document excerpts
+	coursewareLine := ""
+	if r.pool != nil {
+		if schoolID == "" {
+			_ = r.pool.QueryRow(ctx, `SELECT school_id FROM users WHERE id = $1 LIMIT 1`, studentID).Scan(&schoolID)
+		}
+		var cwText string
+		if len(docIDsFromLive) > 0 {
+			cwText = r.buildDocumentExcerptByIDs(ctx, schoolID, docIDsFromLive, tutorCoursewareSectionLimit)
+		}
+		if cwText == "" && (tbID != "" || chID != "") {
+			cwText, _ = r.BuildCoursewareContext(ctx, schoolID, nil, tbID, chID, tutorCoursewareSectionLimit)
+		}
+		if strings.TrimSpace(cwText) != "" {
+			coursewareLine = "校本讲义片段:\n" + cwText
+		}
+	}
+
+	return AssembleTutorContextWithBudget([]TutorContextSection{
+		{Priority: 1, MaxRunes: tutorCoreSectionBudget, Content: strings.Join(coreParts, "\n")},
+		{Priority: 2, MaxRunes: tutorLiveSectionBudget, Content: strings.Join(liveParts, "\n")},
+		{Priority: 3, MaxRunes: tutorBKTSectionBudget, Content: bktLine},
+		{Priority: 4, MaxRunes: tutorCoursewareSectionLimit, Content: coursewareLine},
+	}, MaxTutorContextRunes)
+}
+
+func (r *AIRepository) buildDocumentExcerptByIDs(ctx context.Context, schoolID string, docIDs []string, maxChars int) string {
+	if r.pool == nil || len(docIDs) == 0 {
+		return ""
+	}
+	if maxChars <= 0 {
+		maxChars = tutorCoursewareSectionLimit
+	}
+	var sb strings.Builder
+	for _, docID := range docIDs {
+		var filename string
+		if err := r.pool.QueryRow(ctx, `SELECT filename FROM textbook_documents WHERE id = $1 AND ($2 = '' OR school_id = $2) LIMIT 1`, docID, schoolID).Scan(&filename); err != nil {
+			continue
+		}
+		rows, err := r.pool.Query(ctx,
+			`SELECT page_number, heading, content FROM textbook_document_chunks WHERE document_id = $1 ORDER BY chunk_index ASC LIMIT 6`,
+			docID,
+		)
+		if err != nil {
+			continue
+		}
+		sb.WriteString(fmt.Sprintf("[讲义: %s]\n", filename))
+		for rows.Next() {
+			var page int
+			var heading, content string
+			if err := rows.Scan(&page, &heading, &content); err == nil {
+				if heading != "" {
+					sb.WriteString(fmt.Sprintf("## %s (p.%d)\n", heading, page))
+				}
+				if content != "" {
+					sb.WriteString(content + "\n")
+				}
+			}
+			if len([]rune(sb.String())) >= maxChars {
+				break
+			}
+		}
+		rows.Close()
+		if len([]rune(sb.String())) >= maxChars {
+			break
+		}
+	}
+	return truncateContextRunes(sb.String(), maxChars)
+}
+
+func (r *AIRepository) buildBKTWeakPrerequisitesLine(
+	ctx context.Context,
+	studentID, focusKP string,
+	chapterKeyPoints []string,
+	subject string,
+) string {
+	if r.pool == nil || strings.TrimSpace(studentID) == "" {
+		return ""
+	}
+	type kgNode struct {
+		ID      string
+		NameZh  string
+		NameEn  string
+		Subject string
+		PKnow   float64
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT kn.id, kn.name_zh, kn.name_en, kn.subject_zh, COALESCE(m.p_know, 0.25)
+		FROM knowledge_nodes kn
+		LEFT JOIN student_knowledge_mastery m ON m.node_id = kn.id AND m.student_user_id = $1
+		LIMIT 200`, studentID)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+
+	nodeByID := make(map[string]kgNode)
+	var allNodes []kgNode
+	for rows.Next() {
+		var n kgNode
+		if err := rows.Scan(&n.ID, &n.NameZh, &n.NameEn, &n.Subject, &n.PKnow); err == nil {
+			nodeByID[n.ID] = n
+			allNodes = append(allNodes, n)
+		}
+	}
+	if len(allNodes) == 0 {
+		return ""
+	}
+
+	// Find candidate target nodes matching focusKP or chapterKeyPoints
+	candidates := make([]string, 0, len(chapterKeyPoints)+1)
+	if strings.TrimSpace(focusKP) != "" {
+		candidates = append(candidates, strings.TrimSpace(focusKP))
+	}
+	candidates = append(candidates, chapterKeyPoints...)
+
+	var targetIDs []string
+	for _, cand := range candidates {
+		candLower := strings.ToLower(cand)
+		for _, n := range allNodes {
+			zhLower := strings.ToLower(n.NameZh)
+			enLower := strings.ToLower(n.NameEn)
+			if zhLower == candLower || enLower == candLower ||
+				(len([]rune(candLower)) >= 2 && (strings.Contains(zhLower, candLower) || strings.Contains(candLower, zhLower))) {
+				targetIDs = append(targetIDs, n.ID)
+				break
+			}
+		}
+		if len(targetIDs) >= 2 {
+			break
+		}
+	}
+
+	// Build reverse prerequisite adjacency map
+	edgeRows, err := r.pool.Query(ctx, `SELECT source_node_id, target_node_id FROM knowledge_edges`)
+	reverseAdj := make(map[string][]string)
+	if err == nil {
+		for edgeRows.Next() {
+			var src, dst string
+			if err := edgeRows.Scan(&src, &dst); err == nil {
+				reverseAdj[dst] = append(reverseAdj[dst], src)
+			}
+		}
+		edgeRows.Close()
+	}
+
+	var weakLabels []string
+	seenWeak := make(map[string]struct{})
+	const weakThreshold = 0.60
+
+	if len(targetIDs) > 0 {
+		queue := make([]string, 0)
+		visited := make(map[string]struct{})
+		for _, tid := range targetIDs {
+			queue = append(queue, reverseAdj[tid]...)
+		}
+		for len(queue) > 0 {
+			curr := queue[0]
+			queue = queue[1:]
+			if _, ok := visited[curr]; ok {
+				continue
+			}
+			visited[curr] = struct{}{}
+			if n, ok := nodeByID[curr]; ok && n.PKnow < weakThreshold {
+				if _, dup := seenWeak[n.ID]; !dup {
+					seenWeak[n.ID] = struct{}{}
+					weakLabels = append(weakLabels, fmt.Sprintf("%s（掌握度 %.0f%%）", n.NameZh, math.Round(n.PKnow*100)))
+				}
+			}
+			queue = append(queue, reverseAdj[curr]...)
+		}
+	}
+
+	// Fallback: if no prerequisite ancestors matched, surface up to 3 weakest nodes in the same subject
+	if len(weakLabels) == 0 && strings.TrimSpace(subject) != "" {
+		subjLower := strings.ToLower(strings.TrimSpace(subject))
+		for _, n := range allNodes {
+			if n.PKnow < weakThreshold && (strings.Contains(strings.ToLower(n.Subject), subjLower) || strings.Contains(subjLower, strings.ToLower(n.Subject))) {
+				weakLabels = append(weakLabels, fmt.Sprintf("%s（掌握度 %.0f%%）", n.NameZh, math.Round(n.PKnow*100)))
+				if len(weakLabels) >= 3 {
+					break
+				}
+			}
+		}
+	}
+
+	if len(weakLabels) == 0 {
+		return ""
+	}
+	if len(weakLabels) > 5 {
+		weakLabels = weakLabels[:5]
+	}
+	return "BKT 薄弱前置点: " + strings.Join(weakLabels, "、")
+}
+
+type BKTUpdateResult struct {
+	Matched     bool    `json:"matched"`
+	NodeID      string  `json:"nodeId,omitempty"`
+	NodeName    string  `json:"nodeName,omitempty"`
+	PKnowBefore float64 `json:"pKnowBefore"`
+	PKnowAfter  float64 `json:"pKnowAfter"`
+	MasteryBand string  `json:"masteryBand"`
+}
+
+func (r *AIRepository) UpdateBKTMasteryForKnowledgePoint(
+	ctx context.Context,
+	studentID, schoolID, knowledgePoint, subject string,
+	isCorrect bool,
+) (*BKTUpdateResult, error) {
+	if r.pool == nil {
+		return &BKTUpdateResult{Matched: false}, nil
+	}
+	kp := strings.TrimSpace(knowledgePoint)
+	var nodeID, nodeName string
+	if kp != "" {
+		err := r.pool.QueryRow(ctx,
+			`SELECT id, name_zh FROM knowledge_nodes
+			 WHERE name_zh = $1 OR name_en = $1 OR name_zh ILIKE $2
+			 ORDER BY CASE WHEN name_zh = $1 OR name_en = $1 THEN 0 ELSE 1 END
+			 LIMIT 1`,
+			kp, "%"+kp+"%",
+		).Scan(&nodeID, &nodeName)
+		if err != nil {
+			nodeID = ""
+		}
+	}
+	if nodeID == "" && strings.TrimSpace(subject) != "" {
+		_ = r.pool.QueryRow(ctx,
+			`SELECT id, name_zh FROM knowledge_nodes
+			 WHERE subject_zh ILIKE $1 OR subject_en ILIKE $1
+			 LIMIT 1`,
+			"%"+strings.TrimSpace(subject)+"%",
+		).Scan(&nodeID, &nodeName)
+	}
+	if nodeID == "" {
+		return &BKTUpdateResult{Matched: false}, nil
+	}
+
+	pKnow, pInit, pTransit, pGuess, pSlip := 0.25, 0.25, 0.15, 0.20, 0.10
+	attempts, correct := 0, 0
+	_ = r.pool.QueryRow(ctx,
+		`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
+		 FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2 LIMIT 1`,
+		studentID, nodeID,
+	).Scan(&pKnow, &pInit, &pTransit, &pGuess, &pSlip, &attempts, &correct)
+
+	before := pKnow
+	var pLGivenObs float64
+	if isCorrect {
+		num := pKnow * (1.0 - pSlip)
+		den := num + (1.0-pKnow)*pGuess
+		if den > 0 {
+			pLGivenObs = num / den
+		} else {
+			pLGivenObs = pKnow
+		}
+		correct++
+	} else {
+		num := pKnow * pSlip
+		den := num + (1.0-pKnow)*(1.0-pGuess)
+		if den > 0 {
+			pLGivenObs = num / den
+		} else {
+			pLGivenObs = pKnow
+		}
+	}
+	pNext := pLGivenObs + (1.0-pLGivenObs)*pTransit
+	if pNext < 0.001 {
+		pNext = 0.001
+	}
+	if pNext > 0.999 {
+		pNext = 0.999
+	}
+	pNext = math.Round(pNext*100000) / 100000
+	attempts++
+
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(ctx,
+		`INSERT INTO student_knowledge_mastery (
+		   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
+		   attempts, correct_count, last_event_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+		 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
+		   p_know = EXCLUDED.p_know,
+		   attempts = EXCLUDED.attempts,
+		   correct_count = EXCLUDED.correct_count,
+		   last_event_at = EXCLUDED.last_event_at,
+		   updated_at = EXCLUDED.updated_at`,
+		"skm_"+ai.RandomHex(5), schoolID, studentID, nodeID,
+		pNext, pInit, pTransit, pGuess, pSlip,
+		attempts, correct, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	band := "weak"
+	if pNext >= 0.75 {
+		band = "mastered"
+	} else if pNext >= 0.50 {
+		band = "developing"
+	}
+	return &BKTUpdateResult{
+		Matched:     true,
+		NodeID:      nodeID,
+		NodeName:    nodeName,
+		PKnowBefore: before,
+		PKnowAfter:  pNext,
+		MasteryBand: band,
+	}, nil
 }
 
 // ==================== Parent AI Context & Weekly Report ====================
@@ -774,32 +1222,37 @@ func (r *AIRepository) GetChildAIContextSummary(ctx context.Context, user *auth.
 	// Assignments
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT COALESCE(s.status, 'pending'), s.score
+			`SELECT COALESCE(s.status, 'pending'), s.score, a.max_score
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'`,
 			studentID, classIDs,
 		)
 		if err == nil {
-			var scoreSum float64
+			var pctSum float64
 			graded := 0
 			for aRows.Next() {
 				var st string
 				var sc *float64
-				if err := aRows.Scan(&st, &sc); err == nil {
+				var maxScore int
+				if err := aRows.Scan(&st, &sc, &maxScore); err == nil {
 					out.TotalAssignments++
 					if st == "submitted" || st == "graded" || st == "late" {
 						out.CompletedAssignments++
 					}
 					if sc != nil {
-						scoreSum += *sc
+						denom := float64(maxScore)
+						if denom <= 0 {
+							denom = 100
+						}
+						pctSum += (*sc / denom) * 100.0
 						graded++
 					}
 				}
 			}
 			aRows.Close()
 			if graded > 0 {
-				avg := math.Round((scoreSum/float64(graded))*10) / 10
+				avg := math.Round((pctSum/float64(graded))*10) / 10
 				out.AverageScore = &avg
 			}
 		}
@@ -867,28 +1320,41 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 	// Assignments
 	if len(classIDs) > 0 {
 		aRows, err := r.pool.Query(ctx,
-			`SELECT a.title_zh, COALESCE(s.status, 'pending'), s.score, COALESCE(s.feedback, '')
+			`SELECT a.title_zh, COALESCE(s.status, 'pending'), s.score, a.max_score, COALESCE(s.feedback, '')
 			 FROM assignments a
 			 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
 			 WHERE a.class_id = ANY($2) AND a.status != 'draft'
 			   AND ((a.due_at >= $3::timestamptz AND a.due_at <= $4::timestamptz)
-			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz))`,
+			        OR (s.submitted_at >= $3::timestamptz AND s.submitted_at <= $4::timestamptz)
+			        OR s.status = 'returned')`,
 			studentID, classIDs, startTS, endTS,
 		)
 		if err == nil {
-			var scoreSum float64
+			var pctSum float64
 			for aRows.Next() {
 				var title, st, fb string
 				var sc *float64
-				if err := aRows.Scan(&title, &st, &sc, &fb); err == nil {
+				var maxScore int
+				if err := aRows.Scan(&title, &st, &sc, &maxScore, &fb); err == nil {
 					agg.TotalAssignments++
 					if st == "submitted" || st == "graded" || st == "late" {
 						agg.CompletedAssignments++
 					}
+					if st == "returned" {
+						note := strings.TrimSpace(fb)
+						if note == "" {
+							note = "已退回订正，建议在家核对并重新提交"
+						}
+						agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s（待订正）: %s", title, note))
+					}
 					if sc != nil {
 						agg.GradedAssignments++
-						scoreSum += *sc
-						if strings.TrimSpace(fb) != "" {
+						denom := float64(maxScore)
+						if denom <= 0 {
+							denom = 100
+						}
+						pctSum += (*sc / denom) * 100.0
+						if st != "returned" && strings.TrimSpace(fb) != "" {
 							agg.RecentGradedNotes = append(agg.RecentGradedNotes, fmt.Sprintf("%s: %s", title, strings.TrimSpace(fb)))
 						}
 					}
@@ -896,7 +1362,7 @@ func (r *AIRepository) AggregateWeeklyPeriodData(ctx context.Context, studentID 
 			}
 			aRows.Close()
 			if agg.GradedAssignments > 0 {
-				avg := math.Round((scoreSum/float64(agg.GradedAssignments))*10) / 10
+				avg := math.Round((pctSum/float64(agg.GradedAssignments))*10) / 10
 				agg.AverageScore = &avg
 			}
 		}

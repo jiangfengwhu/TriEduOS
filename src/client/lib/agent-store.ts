@@ -163,6 +163,23 @@ export function mergePendingActions(
   return Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+/**
+ * Strictly scopes pending confirmation actions for parent role:
+ * requires a non-empty `paramsSnapshot.studentId` matching the currently selected child.
+ * Prevents cross-child visibility when `studentId` is missing or belongs to a sibling.
+ */
+export function filterParentPendingActions(
+  actions: readonly AgentPendingActionItem[],
+  selectedChildId?: string | null,
+): AgentPendingActionItem[] {
+  const targetId = selectedChildId?.trim();
+  if (!targetId) return [];
+  return actions.filter((action) => {
+    const snapStudentId = action.paramsSnapshot?.studentId;
+    return typeof snapStudentId === "string" && snapStudentId.trim() === targetId;
+  });
+}
+
 export function isRunActiveStatus(status: AgentRunItem["status"]): boolean {
   return status === "queued" || status === "running";
 }
