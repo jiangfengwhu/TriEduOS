@@ -1445,6 +1445,10 @@ export interface ParentChildHubResponse {
     absent: number;
     excused: number;
     rate: number;
+    absenceCount?: number;
+    excusedDays?: number;
+    unexcusedCount?: number;
+    effectiveTotal?: number;
   };
   attendanceRecords: AttendanceItem[];
   assignmentSummary: {
@@ -1452,6 +1456,7 @@ export interface ParentChildHubResponse {
     completed: number;
     graded: number;
     pending: number;
+    returned?: number;
     averageScore: number | null;
   };
   assignments: ParentChildAssignmentItem[];

@@ -874,6 +874,38 @@ export interface TranslationDictionary {
     textbookWeakPointBadge: string;
     textbookAskAiBtn: string;
     textbookContactTeacherBtn: string;
+    // P1 Parent Companion Hub: Low-anxiety metrics, today overview & tiered homework
+    heroChildBadgePrefix: string;
+    statAttendanceZeroAbsenceHint: string;
+    statAttendanceExcusedHint: string;
+    statAttendanceAbsenceHint: string;
+    statTasksReturnedHint: string;
+    statTasksPendingHint: string;
+    statTasksAllDoneHint: string;
+    statMistakesReviewingHint: string;
+    statMistakesAllMasteredHint: string;
+    statMistakesEmptyHint: string;
+    statNormalizedScoreHint: string;
+    statDrillDownHint: string;
+    todayCompanionTitle: string;
+    todayTimetableLabel: string;
+    todayTimetableEmpty: string;
+    todaySchoolEndLabel: string;
+    todayAttendanceLabel: string;
+    todayAttendanceNotRecorded: string;
+    todayHomeworkDueLabel: string;
+    todayHomeworkOverdueLabel: string;
+    todayHomeworkReturnedLabel: string;
+    todayHomeworkAllClear: string;
+    quickLeaveBtn: string;
+    homeworkFilterAllSubjects: string;
+    homeworkGroupPendingTitle: string;
+    homeworkGroupReturnedTitle: string;
+    homeworkGroupCompletedTitle: string;
+    homeworkGroupEmpty: string;
+    homeworkAskAiBtn: string;
+    weeklyGrowthOpportunitiesTitle: string;
+    weeklyGrowthOpportunitiesHint: string;
   };
   textbooks: {
     title: string;
@@ -1096,6 +1128,9 @@ export interface TranslationDictionary {
     leaveStatusRejected: string;
     leaveStatusCancelled: string;
     leaveCancelBtn: string;
+    leaveCancelConfirmTitle: string;
+    leaveCancelConfirmDesc: string;
+    leaveCancelConfirmBtn: string;
     leaveCancelSuccess: string;
     leaveViewAttachment: string;
     leaveReviewQueueTitle: string;

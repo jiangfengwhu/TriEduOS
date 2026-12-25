@@ -1,8 +1,19 @@
-import { ChevronDown, ChevronUp, Plus, Settings2, Trash2, UserCheck, Users, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Settings2,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentFocusedEntity,
   ClientAISettings,
+  ParentChildAssignmentItem,
   ParentChildHubResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
@@ -26,6 +37,7 @@ import {
   updateParentChildRelationshipApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import { buildHomeworkTutoringContext } from "../lib/parent-hub";
 import { isAbortError } from "../lib/useAsyncResource";
 
 interface ParentWorkspaceProps {
@@ -70,6 +82,7 @@ export function ParentWorkspace({
   const [manageError, setManageError] = useState<string | null>(null);
   const [messagingDraft, setMessagingDraft] = useState<ParentMessagingDraft | null>(null);
   const [aiAdvisorInitialPrompt, setAiAdvisorInitialPrompt] = useState<string | null>(null);
+  const [autoOpenLeaveModal, setAutoOpenLeaveModal] = useState(false);
   const reqSeqRef = useRef(0);
 
   const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
@@ -98,9 +111,10 @@ export function ParentWorkspace({
   );
 
   useEffect(() => {
+    // Immediately clear previous child's hub snapshot so stale sibling data never flashes
+    setHub(null);
+    setHubError(null);
     if (!activeChildId) {
-      setHub(null);
-      setHubError(null);
       return;
     }
     const controller = new AbortController();
@@ -247,9 +261,11 @@ export function ParentWorkspace({
 
   const avgScoreDisplay = hub
     ? hub.assignmentSummary.averageScore !== null
-      ? String(hub.assignmentSummary.averageScore)
+      ? `${hub.assignmentSummary.averageScore}%`
       : "—"
-    : String(dashboard.stats.primaryCount);
+    : dashboard.stats.primaryCount > 0
+      ? `${dashboard.stats.primaryCount}%`
+      : "—";
   const completedDisplay = hub
     ? `${hub.assignmentSummary.completed}/${hub.assignmentSummary.total}`
     : String(dashboard.stats.secondaryCount);
@@ -260,19 +276,123 @@ export function ParentWorkspace({
     ? `${hub.mistakesSummary.masteryRate}%`
     : String(dashboard.stats.quaternaryCount);
 
+  const activeChildName = hub
+    ? pick(hub.child.displayName, hub.child.displayNameEn)
+    : activeChildObj
+      ? pick(activeChildObj.displayName, activeChildObj.displayNameEn)
+      : null;
+  const activeChildClass = hub
+    ? pick(hub.child.className, hub.child.classNameEn)
+    : activeChildObj
+      ? pick(activeChildObj.className, activeChildObj.classNameEn)
+      : null;
+
+  const attendanceMicroCopy = useMemo(() => {
+    if (!hub) return t.parent.statDrillDownHint;
+    const absences = hub.attendanceSummary.absenceCount ?? hub.attendanceSummary.absent;
+    const excusedDays = hub.attendanceSummary.excusedDays ?? hub.attendanceSummary.excused;
+    if (absences > 0) {
+      return t.parent.statAttendanceAbsenceHint.replace("{count}", String(absences));
+    }
+    if (excusedDays > 0) {
+      return t.parent.statAttendanceExcusedHint.replace("{count}", String(excusedDays));
+    }
+    return t.parent.statAttendanceZeroAbsenceHint;
+  }, [hub, t.parent]);
+
+  const tasksMicroCopy = useMemo(() => {
+    if (!hub) return t.parent.statDrillDownHint;
+    const returnedCnt =
+      hub.assignmentSummary.returned ??
+      hub.assignments.filter((a) => a.submissionStatus === "returned").length;
+    if (returnedCnt > 0) {
+      return t.parent.statTasksReturnedHint.replace("{count}", String(returnedCnt));
+    }
+    if (hub.assignmentSummary.pending > 0) {
+      return t.parent.statTasksPendingHint.replace("{count}", String(hub.assignmentSummary.pending));
+    }
+    return t.parent.statTasksAllDoneHint;
+  }, [hub, t.parent]);
+
+  const mistakesMicroCopy = useMemo(() => {
+    if (!hub) return t.parent.statDrillDownHint;
+    if (hub.mistakesSummary.total === 0) {
+      return t.parent.statMistakesEmptyHint;
+    }
+    const inProgress = hub.mistakesSummary.reviewing + hub.mistakesSummary.unmastered;
+    if (inProgress === 0) {
+      return t.parent.statMistakesAllMasteredHint;
+    }
+    return t.parent.statMistakesReviewingHint.replace("{count}", String(inProgress));
+  }, [hub, t.parent]);
+
+  const scrollToOverviewSection = useCallback(
+    (sectionId: string) => {
+      if (activeTab !== "overview") {
+        onChangeTab?.("overview");
+        window.setTimeout(() => {
+          document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 120);
+        return;
+      }
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    },
+    [activeTab, onChangeTab],
+  );
+
+  const handleQuickLeave = useCallback(() => {
+    setAutoOpenLeaveModal(true);
+    onChangeTab?.("attendance");
+  }, [onChangeTab]);
+
+  const handleAskAiForAssignment = useCallback(
+    (asg: ParentChildAssignmentItem) => {
+      const childName = activeChildName ?? "";
+      const { prompt, entity } = buildHomeworkTutoringContext(asg, childName, locale);
+      if (agent) {
+        agent.openDrawer({
+          prompt,
+          autoSend: false,
+          transientEntity: entity,
+        });
+        return;
+      }
+      setAiAdvisorInitialPrompt(prompt);
+      onChangeTab?.("weekly-reports");
+    },
+    [activeChildName, agent, locale, onChangeTab],
+  );
+
   const isOverview = activeTab === "overview";
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-5">
       {/* Warm High-Contrast Editorial Hero Banner */}
       {isOverview ? (
         <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5 md:p-6">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
-                {t.parent.welcomeTitle}
-              </h1>
-              <p className="mt-1 hidden max-w-2xl text-sm text-[var(--parent-accent-ink)] sm:block">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
+                  {t.parent.welcomeTitle}
+                </h1>
+                {activeChildName && (
+                  <span
+                    data-testid="parent-hero-child-badge"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white backdrop-blur-xs"
+                  >
+                    <UserCheck className="h-3.5 w-3.5 text-amber-200" />
+                    <span>{t.parent.heroChildBadgePrefix}</span>
+                    <span>{activeChildName}</span>
+                    {activeChildClass && (
+                      <span className="text-[11px] font-normal text-[var(--parent-accent-ink)]">
+                        · {activeChildClass}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 hidden max-w-2xl text-xs text-[var(--parent-accent-ink)] sm:block sm:text-sm">
                 {t.parent.welcomeSubtitle}
               </p>
             </div>
@@ -304,43 +424,83 @@ export function ParentWorkspace({
           {!mobileKpiExpanded && (
             <div className="mt-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto text-[11px] font-medium tabular-nums md:hidden">
               <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
+                {t.parent.statAttendanceRate}:{" "}
+                <strong className="text-white">{attendanceDisplay}</strong>
               </span>
               <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
                 {t.parent.statCompletedTasks}:{" "}
                 <strong className="text-white">{completedDisplay}</strong>
               </span>
               <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
-                {t.parent.statAttendanceRate}:{" "}
-                <strong className="text-white">{attendanceDisplay}</strong>
+                {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
               </span>
             </div>
           )}
 
           {/* Full 4-Card KPI Grid (Always visible on md+, toggleable on mobile) */}
           <div
-            className={`mt-4 grid-cols-2 gap-3 sm:grid-cols-4 md:mt-5 md:grid ${
+            className={`mt-3 grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3 md:mt-5 md:grid ${
               mobileKpiExpanded ? "grid" : "hidden"
             }`}
           >
-            <ParentStat label={t.parent.statAvgScore} value={avgScoreDisplay} />
-            <ParentStat label={t.parent.statCompletedTasks} value={completedDisplay} />
-            <ParentStat label={t.parent.statAttendanceRate} value={attendanceDisplay} />
-            <ParentStat label={t.parent.statMistakeMastery} value={masteryDisplay} />
+            <ParentStat
+              label={t.parent.statAttendanceRate}
+              value={attendanceDisplay}
+              hint={attendanceMicroCopy}
+              onClick={() => onChangeTab?.("attendance")}
+              testId="parent-stat-attendance"
+            />
+            <ParentStat
+              label={t.parent.statCompletedTasks}
+              value={completedDisplay}
+              hint={tasksMicroCopy}
+              onClick={() => scrollToOverviewSection("parent-assignments-section")}
+              testId="parent-stat-tasks"
+            />
+            <ParentStat
+              label={t.parent.statMistakeMastery}
+              value={masteryDisplay}
+              hint={mistakesMicroCopy}
+              onClick={() => scrollToOverviewSection("parent-mistakes-section")}
+              testId="parent-stat-mistakes"
+            />
+            <ParentStat
+              label={t.parent.statAvgScore}
+              value={avgScoreDisplay}
+              hint={t.parent.statNormalizedScoreHint}
+              onClick={() => scrollToOverviewSection("parent-assignments-section")}
+              testId="parent-stat-score"
+            />
           </div>
         </section>
       ) : (
         <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--parent-accent-bg)] px-4 py-2.5 text-white shadow-xs sm:px-5 sm:py-3">
-          <h1 className="text-sm font-bold tracking-tight text-white sm:text-base md:text-lg">
-            {t.parent.welcomeTitle}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-sm font-bold tracking-tight text-white sm:text-base md:text-lg">
+              {t.parent.welcomeTitle}
+            </h1>
+            {activeChildName && (
+              <span
+                data-testid="parent-hero-child-badge"
+                className="inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/15 px-2.5 py-0.5 text-xs font-semibold text-white"
+              >
+                <UserCheck className="h-3 w-3 text-amber-200" />
+                <span>{activeChildName}</span>
+                {activeChildClass && (
+                  <span className="text-[11px] font-normal text-[var(--parent-accent-ink)]">
+                    · {activeChildClass}
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums sm:text-xs">
-            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
-              {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
-            </span>
             <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
               {t.parent.statAttendanceRate}:{" "}
               <strong className="text-white">{attendanceDisplay}</strong>
+            </span>
+            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
+              {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
             </span>
           </div>
         </section>
@@ -560,6 +720,8 @@ export function ParentWorkspace({
           onChildLinked={handleChildLinked}
           onContactTeacher={handleContactTeacher}
           onOpenWeeklyReports={() => onChangeTab?.("weekly-reports")}
+          onQuickLeave={handleQuickLeave}
+          onAskAiForAssignment={handleAskAiForAssignment}
           onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
         />
       )}
@@ -627,6 +789,8 @@ export function ParentWorkspace({
           loading={loadingHub}
           hubError={hubError}
           hasLinkedChild={Boolean(activeChildId)}
+          autoOpenLeaveModal={autoOpenLeaveModal}
+          onConsumeAutoOpenLeaveModal={() => setAutoOpenLeaveModal(false)}
           onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
           onChildLinked={handleChildLinked}
           onAnnouncementAcknowledged={handleAnnouncementAcknowledged}
@@ -650,11 +814,36 @@ export function ParentWorkspace({
   );
 }
 
-function ParentStat({ label, value }: { label: string; value: string }) {
+function ParentStat({
+  label,
+  value,
+  hint,
+  onClick,
+  testId,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  onClick?: () => void;
+  testId?: string;
+}) {
   return (
-    <div className="rounded-xl border border-white/15 bg-white/10 px-4 py-3 backdrop-blur-xs">
-      <p className="text-xs font-medium text-[var(--parent-accent-ink)]">{label}</p>
-      <p className="mt-1 text-2xl font-bold text-white tabular-nums">{value}</p>
-    </div>
+    <button
+      type="button"
+      data-testid={testId}
+      onClick={onClick}
+      className="group flex flex-col justify-between rounded-xl border border-white/15 bg-white/10 px-3 py-2.5 text-left backdrop-blur-xs transition hover:border-white/30 hover:bg-white/15 focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:outline-none sm:px-4 sm:py-3"
+    >
+      <div className="flex items-center justify-between gap-1">
+        <p className="text-[11px] font-medium text-[var(--parent-accent-ink)] sm:text-xs">{label}</p>
+        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-white/60 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-white" />
+      </div>
+      <p className="mt-1 text-xl font-bold text-white tabular-nums sm:text-2xl">{value}</p>
+      {hint && (
+        <p className="mt-1 line-clamp-1 text-[10px] leading-tight text-[var(--parent-accent-ink)]/90 sm:text-[11px]">
+          {hint}
+        </p>
+      )}
+    </button>
   );
 }

@@ -22,6 +22,7 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
@@ -34,6 +35,8 @@ interface ParentTimetableNoticesPanelProps {
   loading: boolean;
   hubError?: string | null;
   hasLinkedChild?: boolean;
+  autoOpenLeaveModal?: boolean;
+  onConsumeAutoOpenLeaveModal?: () => void;
   onRetry?: () => void;
   onChildLinked?: (studentId: string) => Promise<void>;
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
@@ -52,6 +55,8 @@ export function ParentTimetableNoticesPanel({
   loading,
   hubError,
   hasLinkedChild,
+  autoOpenLeaveModal,
+  onConsumeAutoOpenLeaveModal,
   onRetry,
   onChildLinked,
   onAnnouncementAcknowledged,
@@ -61,6 +66,9 @@ export function ParentTimetableNoticesPanel({
   const l9 = t.loop9;
   const leaveModalTitleId = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const leaveSectionRef = useRef<HTMLElement | null>(null);
+  const leavesSeqRef = useRef(0);
+  const leavesAbortRef = useRef<AbortController | null>(null);
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
   const [ackingId, setAckingId] = useState<string | null>(null);
@@ -88,26 +96,84 @@ export function ParentTimetableNoticesPanel({
   const [leaveNotice, setLeaveNotice] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
-  const loadLeaves = useCallback(async () => {
-    if (!studentId) return;
-    setLoadingLeaves(true);
-    try {
-      const res = await fetchParentLeaveRequests(studentId);
-      setLeaveRequests(res.leaveRequests);
-    } catch {
-      // ignore transient leave fetch errors
-    } finally {
-      setLoadingLeaves(false);
-    }
-  }, [studentId]);
+  const activeStudentIdRef = useRef<string | undefined>(studentId);
+  activeStudentIdRef.current = studentId;
+
+  const loadLeaves = useCallback(
+    async (targetStudentId?: string, externalSignal?: AbortSignal) => {
+      const targetId = targetStudentId ?? activeStudentIdRef.current;
+      if (!targetId) return;
+      leavesAbortRef.current?.abort();
+      const localController = externalSignal ? null : new AbortController();
+      const signal = externalSignal ?? localController?.signal;
+      if (localController) {
+        leavesAbortRef.current = localController;
+      }
+      const seq = ++leavesSeqRef.current;
+      setLoadingLeaves(true);
+      setLeaveError(null);
+      try {
+        const res = await fetchParentLeaveRequests(targetId, signal);
+        if (
+          signal?.aborted ||
+          seq !== leavesSeqRef.current ||
+          activeStudentIdRef.current !== targetId
+        ) {
+          return;
+        }
+        setLeaveRequests(res.leaveRequests);
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          signal?.aborted ||
+          seq !== leavesSeqRef.current ||
+          activeStudentIdRef.current !== targetId
+        ) {
+          return;
+        }
+        setLeaveError(getLocalizedErrorMessage(err, t));
+      } finally {
+        if (
+          !signal?.aborted &&
+          seq === leavesSeqRef.current &&
+          activeStudentIdRef.current === targetId
+        ) {
+          setLoadingLeaves(false);
+        }
+      }
+    },
+    [t],
+  );
 
   useEffect(() => {
-    if (studentId) {
-      void loadLeaves();
-    } else {
-      setLeaveRequests([]);
-    }
+    setLocalAckMap({});
+    setLeaveNotice(null);
+    setLeaveError(null);
+    setAckError(null);
+    setLeaveModalOpen(false);
+    setReason("");
+    setAttachmentKey(null);
+    setAttachmentName(null);
+    setLeaveRequests([]);
+    if (!studentId) return;
+    const controller = new AbortController();
+    leavesAbortRef.current = controller;
+    void loadLeaves(studentId, controller.signal);
+    return () => {
+      controller.abort();
+      if (leavesAbortRef.current === controller) {
+        leavesAbortRef.current = null;
+      }
+    };
   }, [studentId, loadLeaves]);
+
+  useEffect(() => {
+    if (!autoOpenLeaveModal || !studentId) return;
+    setLeaveError(null);
+    setLeaveModalOpen(true);
+    leaveSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    onConsumeAutoOpenLeaveModal?.();
+  }, [autoOpenLeaveModal, studentId, onConsumeAutoOpenLeaveModal]);
 
   async function handleUploadLeaveAttachment(file: File) {
     setUploadingAttachment(true);
@@ -158,9 +224,9 @@ export function ParentTimetableNoticesPanel({
   async function handleCancelLeave(leaveId: string) {
     if (!studentId) return;
     const ok = await confirm({
-      title: l9.leaveCancelBtn,
-      description: l9.leaveCancelBtn,
-      confirmLabel: l9.leaveCancelBtn,
+      title: l9.leaveCancelConfirmTitle,
+      description: l9.leaveCancelConfirmDesc,
+      confirmLabel: l9.leaveCancelConfirmBtn,
       variant: "danger",
     });
     if (!ok) return;
@@ -373,7 +439,7 @@ export function ParentTimetableNoticesPanel({
       </section>
 
       {/* Leave Requests Section */}
-      <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
+      <section ref={leaveSectionRef} className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FilePlus2 className="h-5 w-5 text-[var(--role-primary)]" />

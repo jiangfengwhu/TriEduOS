@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -79,7 +80,7 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			}
 		}
 
-		_, _ = pool.Exec(
+		if _, err := pool.Exec(
 			ctx,
 			`INSERT INTO notifications (
 				id, school_id, user_id, role, category, severity,
@@ -96,6 +97,8 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 			targetView,
 			item.TargetEntityID,
 			item.ChildStudentID,
-		)
+		); err != nil {
+			log.Printf("[notifications] dispatch failed (user=%s category=%s): %v", item.UserID, item.Category, err)
+		}
 	}
 }
