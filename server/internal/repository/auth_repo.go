@@ -740,15 +740,43 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT u.id AS student_id, u.display_name, u.display_name_en, psl.relationship,
-		        COALESCE(gc.class_name, '未加入班级') AS class_name,
-		        COALESCE(gc.class_name_en, 'Not enrolled yet') AS class_name_en
-		 FROM parent_student_links psl
-		 JOIN users u ON u.id = psl.student_user_id
-		 LEFT JOIN role_profiles rp ON rp.user_id = u.id
-		 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
-		 WHERE psl.parent_user_id = $1
-		 ORDER BY psl.is_primary DESC, psl.created_at ASC`,
+		`WITH linked AS (
+			SELECT u.id AS student_id, u.display_name, u.display_name_en,
+			       psl.relationship, psl.is_primary, psl.created_at,
+			       COALESCE(gc.class_name, '未加入班级') AS class_name,
+			       COALESCE(gc.class_name_en, 'Not enrolled yet') AS class_name_en
+			FROM parent_student_links psl
+			JOIN users u ON u.id = psl.student_user_id
+			LEFT JOIN role_profiles rp ON rp.user_id = u.id
+			LEFT JOIN grades_classes gc ON gc.id = rp.class_id
+			WHERE psl.parent_user_id = $1
+		),
+		sub_stats AS (
+			SELECT s.student_user_id,
+			       AVG(s.score) FILTER (WHERE s.score IS NOT NULL) AS avg_score,
+			       COUNT(*) FILTER (WHERE s.status IN ('submitted', 'graded')) AS completed_cnt
+			FROM submissions s
+			WHERE s.student_user_id IN (SELECT student_id FROM linked)
+			GROUP BY s.student_user_id
+		),
+		att_stats AS (
+			SELECT a.student_user_id,
+			       COUNT(*) AS total_att,
+			       COUNT(*) FILTER (WHERE a.status = 'present') AS present_att
+			FROM attendance_records a
+			WHERE a.student_user_id IN (SELECT student_id FROM linked)
+			GROUP BY a.student_user_id
+		)
+		SELECT l.student_id, l.display_name, l.display_name_en, l.relationship,
+		       l.class_name, l.class_name_en,
+		       ss.avg_score,
+		       COALESCE(ss.completed_cnt, 0) AS completed_cnt,
+		       COALESCE(a.total_att, 0) AS total_att,
+		       COALESCE(a.present_att, 0) AS present_att
+		FROM linked l
+		LEFT JOIN sub_stats ss ON ss.student_user_id = l.student_id
+		LEFT JOIN att_stats a ON a.student_user_id = l.student_id
+		ORDER BY l.is_primary DESC, l.created_at ASC`,
 		parentUserID,
 	)
 	if err != nil {
@@ -756,44 +784,25 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 	}
 	defer rows.Close()
 
-	type childBase struct {
-		studentID     string
-		displayName   string
-		displayNameEn string
-		relationship  string
-		className     string
-		classNameEn   string
-	}
-	var bases []childBase
+	results := make([]LinkedChildSummary, 0)
 	for rows.Next() {
-		var b childBase
-		if err := rows.Scan(&b.studentID, &b.displayName, &b.displayNameEn, &b.relationship, &b.className, &b.classNameEn); err != nil {
-			return nil, err
-		}
-		bases = append(bases, b)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	results := make([]LinkedChildSummary, 0, len(bases))
-	for _, b := range bases {
 		var (
-			avgScore     *float64
-			completedCnt int
-			totalAtt     int
-			presentAtt   int
+			studentID     string
+			displayName   string
+			displayNameEn string
+			relationship  string
+			className     string
+			classNameEn   string
+			avgScore      *float64
+			completedCnt  int
+			totalAtt      int
+			presentAtt    int
 		)
-		err := r.pool.QueryRow(
-			ctx,
-			`SELECT
-			   (SELECT AVG(score) FROM submissions WHERE student_user_id = $1 AND score IS NOT NULL),
-			   (SELECT COUNT(*) FROM submissions WHERE student_user_id = $1 AND status IN ('submitted', 'graded')),
-			   (SELECT COUNT(*) FROM attendance_records WHERE student_user_id = $1),
-			   (SELECT COUNT(*) FROM attendance_records WHERE student_user_id = $1 AND status = 'present')`,
-			b.studentID,
-		).Scan(&avgScore, &completedCnt, &totalAtt, &presentAtt)
-		if err != nil {
+		if err := rows.Scan(
+			&studentID, &displayName, &displayNameEn, &relationship,
+			&className, &classNameEn,
+			&avgScore, &completedCnt, &totalAtt, &presentAtt,
+		); err != nil {
 			return nil, err
 		}
 
@@ -811,17 +820,17 @@ func (r *AuthRepository) ListLinkedChildren(ctx context.Context, parentUserID st
 		}
 
 		results = append(results, LinkedChildSummary{
-			StudentID:            b.studentID,
-			DisplayName:          b.displayName,
-			DisplayNameEn:        b.displayNameEn,
-			Relationship:         b.relationship,
-			ClassName:            b.className,
-			ClassNameEn:          b.classNameEn,
+			StudentID:            studentID,
+			DisplayName:          displayName,
+			DisplayNameEn:        displayNameEn,
+			Relationship:         relationship,
+			ClassName:            className,
+			ClassNameEn:          classNameEn,
 			AttendanceRate:       attendanceRate,
 			AverageScore:         scoreInt,
 			CompletedAssignments: completedCnt,
 			TotalAssignments:     totalAssignments,
 		})
 	}
-	return results, nil
+	return results, rows.Err()
 }

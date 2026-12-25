@@ -663,31 +663,50 @@ func (r *ClassRepository) BatchEnrollStudents(ctx context.Context, classID strin
 	if err := RequirePool(r.pool); err != nil {
 		return err
 	}
+
+	uniqueIDs := make([]string, 0, len(studentIDs))
+	seen := make(map[string]struct{}, len(studentIDs))
+	for _, sid := range studentIDs {
+		if sid == "" {
+			continue
+		}
+		if _, ok := seen[sid]; !ok {
+			seen[sid] = struct{}{}
+			uniqueIDs = append(uniqueIDs, sid)
+		}
+	}
+	if len(uniqueIDs) == 0 {
+		return nil
+	}
+
+	enrIDs := make([]string, len(uniqueIDs))
+	for i := range uniqueIDs {
+		enrIDs[i] = auth.NewID("enr", 10)
+	}
+
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	for _, sid := range studentIDs {
-		_, err := tx.Exec(
-			ctx,
-			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
-			 VALUES ($1, $2, $3, 'CSV_IMPORT')
-			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
-			auth.NewID("enr", 10), classID, sid,
-		)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(
-			ctx,
-			`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
-			classID, sid,
-		)
-		if err != nil {
-			return err
-		}
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+		 SELECT id, $1, student_user_id, 'CSV_IMPORT'
+		 FROM UNNEST($2::text[], $3::text[]) AS t(id, student_user_id)
+		 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+		classID, enrIDs, uniqueIDs,
+	); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = ANY($2)`,
+		classID, uniqueIDs,
+	); err != nil {
+		return err
 	}
 
 	return tx.Commit(ctx)

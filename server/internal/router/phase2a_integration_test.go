@@ -28,6 +28,7 @@ type phase2AEnv struct {
 	t          *testing.T
 	engine     *gin.Engine
 	pool       *pgxpool.Pool
+	store      *storage.LocalStorage
 	resetMu    sync.Mutex
 	resetToken map[string]string
 }
@@ -82,6 +83,7 @@ func setupPhase2AEnv(t *testing.T) *phase2AEnv {
 	env := &phase2AEnv{
 		t:          t,
 		pool:       pool,
+		store:      store,
 		resetToken: make(map[string]string),
 	}
 
