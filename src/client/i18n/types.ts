@@ -73,7 +73,6 @@ export interface TranslationDictionary {
     modalSubtitle: string;
     close: string;
     providerSelectLabel: string;
-    modeCloud: string;
     modeExternal: string;
     modeFallback: string;
     chatPlaceholderTeacher: string;

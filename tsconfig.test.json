@@ -4,7 +4,7 @@
     "lib": ["ES2022", "DOM"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
-    "types": ["node", "@cloudflare/workers-types"],
+    "types": ["node"],
     "skipLibCheck": true,
     "isolatedModules": true,
     "noEmit": true,
@@ -16,9 +16,8 @@
     "baseUrl": ".",
     "paths": {
       "@shared/*": ["src/shared/*"],
-      "@worker/*": ["src/worker/*"],
       "@client/*": ["src/client/*"]
     }
   },
-  "include": ["tests", "src/shared", "src/worker", "src/client/i18n"]
+  "include": ["tests", "src/shared", "src/client/i18n"]
 }

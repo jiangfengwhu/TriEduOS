@@ -1,12 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { createApp } from "../src/worker/index";
-import type { Env } from "../src/worker/env";
-import { ApiError } from "../src/client/lib/api";
-import { getLocalizedErrorMessage } from "../src/client/lib/errors";
-import { formatGradeLevel, formatLocalDate, formatLocalDateTime } from "../src/client/lib/datetime";
-import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
+import { describe, expect, it } from "vitest";
 import { en } from "../src/client/i18n/dictionaries/en";
-import { createTestD1Database } from "./helpers/d1-sqlite";
+import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
+import { ApiError } from "../src/client/lib/api";
+import { formatGradeLevel, formatLocalDate, formatLocalDateTime } from "../src/client/lib/datetime";
+import { getLocalizedErrorMessage } from "../src/client/lib/errors";
 
 function collectLeafValues(obj: Record<string, unknown>): string[] {
   const values: string[] = [];
@@ -20,33 +17,7 @@ function collectLeafValues(obj: Record<string, unknown>): string[] {
   return values;
 }
 
-describe("Batch 1 Foundation: Error Envelopes, i18n Copy, Datetime & Parent Hub", () => {
-  const closers: Array<() => void> = [];
-
-  afterEach(() => {
-    while (closers.length > 0) {
-      closers.pop()?.();
-    }
-  });
-
-  it("returns structured JSON 404 envelope for unknown /api/* routes", async () => {
-    const app = createApp();
-    const env: Env = {
-      APP_ENV: "test",
-      APP_DOMAIN: "trieduos.edu",
-      AI_DEFAULT_PROVIDER: "workers-ai",
-    };
-
-    const res = await app.request("/api/does-not-exist", undefined, env);
-    expect(res.status).toBe(404);
-    expect(res.headers.get("content-type")).toContain("application/json");
-    const body = (await res.json()) as {
-      error?: { code?: string; message?: string };
-    };
-    expect(body.error?.code).toBe("NOT_FOUND");
-    expect(body.error?.message).toBeTruthy();
-  });
-
+describe("Batch 1 Foundation: Error Mapping, i18n Copy & Datetime", () => {
   it("maps ApiError codes, HTTP statuses, and network TypeErrors to localized messages", () => {
     expect(
       getLocalizedErrorMessage(
@@ -116,59 +87,5 @@ describe("Batch 1 Foundation: Error Envelopes, i18n Copy, Datetime & Parent Hub"
       expect(allZh, `zh-CN should not contain "${term}"`).not.toContain(term);
       expect(allEn, `en should not contain "${term}"`).not.toContain(term);
     }
-  });
-
-  it("returns bilingual subjectsEn for contact teachers and leaves empty message subject clean", async () => {
-    const { db, close } = createTestD1Database();
-    closers.push(close);
-    const app = createApp();
-    const env: Env = {
-      APP_ENV: "test",
-      APP_DOMAIN: "trieduos.edu",
-      AI_DEFAULT_PROVIDER: "workers-ai",
-      DB: db,
-    };
-
-    const demoLogin = await app.request(
-      "/api/auth/demo",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: "parent" }),
-      },
-      env,
-    );
-    const { token } = (await demoLogin.json()) as { token: string };
-
-    const threadsRes = await app.request(
-      "/api/parent/children/usr_student_01/threads",
-      { headers: { Authorization: `Bearer ${token}` } },
-      env,
-    );
-    expect(threadsRes.status).toBe(200);
-    const threadsData = (await threadsRes.json()) as {
-      teachers: Array<{ teacherId: string; subjects: string[]; subjectsEn?: string[] }>;
-    };
-    expect(threadsData.teachers.length).toBeGreaterThan(0);
-    expect(Array.isArray(threadsData.teachers[0].subjectsEn)).toBe(true);
-
-    // Sending a message without a subject should keep subject empty ("") instead of hardcoded bilingual placeholder
-    const sendRes = await app.request(
-      `/api/parent/children/usr_student_01/threads/${threadsData.teachers[0].teacherId}/messages`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          body: "请问本周作业截止时间是周五吗？",
-        }),
-      },
-      env,
-    );
-    expect(sendRes.status).toBe(201);
-    const sendData = (await sendRes.json()) as { message: { subject: string } };
-    expect(sendData.message.subject).toBe("");
   });
 });

@@ -81,7 +81,7 @@ function normalizeRoom(room?: string | null): string {
 
 /**
  * Shared pure-TS 3D real-time conflict detector (class, teacher, room, blocked windows).
- * Runs identically in Cloudflare Workers and the React client.
+ * Runs cleanly in the React client and Node/TypeScript test environments.
  */
 export function detectTimetableSlotConflicts(
   candidate: TimetableSlotLike,

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildAgentContextPayload,
   buildAgentScopeKey,
@@ -13,25 +13,7 @@ import type {
   AgentPendingActionItem,
   AgentRunItem,
   AgentRunStepItem,
-  CreateAgentRunResponse,
 } from "../src/shared/types";
-import { hashSessionToken } from "../src/worker/auth/crypto";
-import type { Env } from "../src/worker/env";
-import { createApp } from "../src/worker/index";
-import { createTestD1Database } from "./helpers/d1-sqlite";
-
-async function seedSessionToken(db: D1Database, userId: string, token: string): Promise<string> {
-  const tokenHash = await hashSessionToken(token);
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  await db
-    .prepare(
-      `INSERT INTO user_sessions (id, user_id, token_hash, expires_at)
-       VALUES (?, ?, ?, ?)`,
-    )
-    .bind(`ses_${token}`, userId, tokenHash, expiresAt)
-    .run();
-  return token;
-}
 
 describe("Wave 3: Global Agent Store, Context Bridge & Isolation Logic", () => {
   it("isolates scope keys strictly by userId + role + scopeId (including parent multi-child switching)", () => {
@@ -258,96 +240,5 @@ describe("Wave 3: Global Agent Store, Context Bridge & Isolation Logic", () => {
       titleZh: "   ",
     });
     expect(missingRequired.ok).toBe(false);
-  });
-});
-
-describe("Wave 3: Backend agentContext Passthrough Integration", () => {
-  let db: D1Database;
-  let close: () => void;
-  let env: Env;
-  let teacherToken: string;
-
-  beforeEach(async () => {
-    const setup = createTestD1Database();
-    db = setup.db;
-    close = setup.close;
-    env = {
-      APP_ENV: "test",
-      APP_DOMAIN: "297782.xyz",
-      AI_DEFAULT_PROVIDER: "mock",
-      DB: db,
-    };
-    teacherToken = await seedSessionToken(db, "usr_teacher_01", "wave3_teacher_token");
-  });
-
-  afterEach(() => {
-    close();
-  });
-
-  it("injects agentContext into /api/agent/runs and supports /api/ai/chat with agentContext", async () => {
-    const app = createApp();
-
-    // 1. POST /api/agent/runs with agentContext
-    const runRes = await app.request(
-      "/api/agent/runs",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: `trieduos_session=${teacherToken}`,
-        },
-        body: JSON.stringify({
-          message: "分析本班一次函数薄弱点并生成补救建议",
-          locale: "zh-CN",
-          agentContext: {
-            role: "teacher",
-            activeTab: "grading",
-            tabLabel: "作业与批改",
-            classId: "cls_mid_8a",
-            className: "初二（1）班",
-            entities: [{ type: "assignment", id: "asg_mid_math_01", label: "一次函数单元测验" }],
-          },
-        }),
-      },
-      env,
-    );
-
-    expect(runRes.status).toBe(202);
-    const created = (await runRes.json()) as CreateAgentRunResponse;
-    expect(created.run.id).toMatch(/^agrun_/);
-
-    // Verify system context message was persisted into agent_runs.messages_json
-    const row = await db
-      .prepare("SELECT messages_json FROM agent_runs WHERE id = ? LIMIT 1")
-      .bind(created.run.id)
-      .first<{ messages_json: string }>();
-    expect(row?.messages_json).toContain("初二（1）班");
-    expect(row?.messages_json).toContain("一次函数单元测验");
-
-    // 2. POST /api/ai/chat with agentContext remains backwards-compatible
-    const chatRes = await app.request(
-      "/api/ai/chat",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Cookie: `trieduos_session=${teacherToken}`,
-        },
-        body: JSON.stringify({
-          role: "teacher",
-          locale: "zh-CN",
-          agentContext: {
-            role: "teacher",
-            activeTab: "classes",
-            tabLabel: "班级与考勤",
-            classId: "cls_mid_8a",
-            className: "初二（1）班",
-          },
-          messages: [{ role: "user", content: "汇总本周出勤异常情况" }],
-        }),
-      },
-      env,
-    );
-    expect(chatRes.status).toBe(200);
   });
 });
