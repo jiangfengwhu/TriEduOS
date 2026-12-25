@@ -2,9 +2,9 @@
 # TriEduOS 无 Docker 物理机平滑部署与回滚脚本（eduos.297782.xyz，支持免编译预构建产物发布、发布前自动快照备份与 --rollback 一键回滚）
 #
 # 推荐用法（物理机无需安装 Node.js / Go，由 GitHub Actions 同步产物后调用）：
-#   ./deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client
+#   ./deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations
 #
-# 一键回滚至上一可用版本（恢复 /opt/trieduos/backups/prev/ 中的二进制与 dist/client 并复验 /api/health）：
+# 一键回滚至上一可用版本（恢复 /opt/trieduos/backups/prev/ 中的二进制、dist/client 与 migrations 并复验 /api/health）：
 #   ./deploy/baremetal/deploy.sh --rollback
 #
 # 可选本地构建模式（物理机已安装 Node.js 22 与 Go 时）：
@@ -15,9 +15,11 @@
 #   APP_DOMAIN=eduos.297782.xyz
 #   BIN_PATH=/opt/trieduos/trieduos-server
 #   CLIENT_DIR=/opt/trieduos/dist/client
+#   MIGRATIONS_DIR=/opt/trieduos/migrations
 #   BACKUP_DIR=/opt/trieduos/backups/prev
 #   ARTIFACT_BIN=/opt/trieduos/staging/trieduos-server
 #   CLIENT_ARTIFACT_DIR=/opt/trieduos/staging/dist/client
+#   MIGRATIONS_ARTIFACT_DIR=/opt/trieduos/staging/migrations
 #   BUILD_LOCAL=0
 #   ROLLBACK=0
 #   SERVICE_NAME=trieduos
@@ -36,9 +38,11 @@ APP_DIR="${APP_DIR:-${DEFAULT_APP_DIR}}"
 APP_DOMAIN="${APP_DOMAIN:-eduos.297782.xyz}"
 BIN_PATH="${BIN_PATH:-${APP_DIR}/trieduos-server}"
 CLIENT_DIR="${CLIENT_DIR:-${APP_DIR}/dist/client}"
+MIGRATIONS_DIR="${MIGRATIONS_DIR:-${APP_DIR}/migrations}"
 BACKUP_DIR="${BACKUP_DIR:-${APP_DIR}/backups/prev}"
 ARTIFACT_BIN="${ARTIFACT_BIN:-}"
 CLIENT_ARTIFACT_DIR="${CLIENT_ARTIFACT_DIR:-}"
+MIGRATIONS_ARTIFACT_DIR="${MIGRATIONS_ARTIFACT_DIR:-}"
 BUILD_LOCAL="${BUILD_LOCAL:-0}"
 ROLLBACK="${ROLLBACK:-0}"
 SERVICE_NAME="${SERVICE_NAME:-trieduos}"
@@ -47,6 +51,7 @@ HEALTH_RETRIES="${HEALTH_RETRIES:-20}"
 HEALTH_INTERVAL="${HEALTH_INTERVAL:-1}"
 SKIP_NPM_CI="${SKIP_NPM_CI:-0}"
 SKIP_RESTART="${SKIP_RESTART:-0}"
+BACKUP_CREATED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -66,6 +71,14 @@ while [[ $# -gt 0 ]]; do
       CLIENT_ARTIFACT_DIR="$2"
       shift 2
       ;;
+    --migrations-dir)
+      if [[ $# -lt 2 ]]; then
+        echo "错误：--migrations-dir 需要指定数据库迁移脚本目录路径" >&2
+        exit 1
+      fi
+      MIGRATIONS_ARTIFACT_DIR="$2"
+      shift 2
+      ;;
     --build)
       BUILD_LOCAL=1
       shift
@@ -79,7 +92,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '2,28p' "$0"
+      sed -n '2,30p' "$0"
       exit 0
       ;;
     *)
@@ -120,8 +133,9 @@ atomic_replace_dir() {
 }
 
 backup_current_release() {
-  if [[ ! -f "${BIN_PATH}" && ! -d "${CLIENT_DIR}" ]]; then
+  if [[ ! -f "${BIN_PATH}" && ! -d "${CLIENT_DIR}" && ! -d "${MIGRATIONS_DIR}" ]]; then
     log "未检测到现有已部署版本（首次部署），跳过备份到 ${BACKUP_DIR}"
+    BACKUP_CREATED=0
     return 0
   fi
 
@@ -141,8 +155,11 @@ backup_current_release() {
     mkdir -p "${tmp_backup}/dist"
     cp -a "${CLIENT_DIR}" "${tmp_backup}/dist/client"
   fi
-  printf 'backed_up_at=%s\nbin_path=%s\nclient_dir=%s\n' \
-    "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "${BIN_PATH}" "${CLIENT_DIR}" \
+  if [[ -d "${MIGRATIONS_DIR}" ]]; then
+    cp -a "${MIGRATIONS_DIR}" "${tmp_backup}/migrations"
+  fi
+  printf 'backed_up_at=%s\nbin_path=%s\nclient_dir=%s\nmigrations_dir=%s\n' \
+    "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" "${BIN_PATH}" "${CLIENT_DIR}" "${MIGRATIONS_DIR}" \
     > "${tmp_backup}/backup-meta.txt"
 
   if [[ -d "${BACKUP_DIR}" ]]; then
@@ -150,7 +167,53 @@ backup_current_release() {
   fi
   mv "${tmp_backup}" "${BACKUP_DIR}"
   rm -rf "${old_backup}"
+  BACKUP_CREATED=1
   log "已完成发布前快照备份：${BACKUP_DIR}"
+}
+
+restore_from_backup() {
+  if [[ ! -d "${BACKUP_DIR}" ]]; then
+    log "错误：未找到回滚备份目录：${BACKUP_DIR}"
+    return 1
+  fi
+  if [[ ! -f "${BACKUP_DIR}/trieduos-server" ]]; then
+    log "错误：回滚备份中缺少二进制文件：${BACKUP_DIR}/trieduos-server"
+    return 1
+  fi
+
+  local tmp_bin="${BIN_PATH}.rollback.$$"
+  cp -f "${BACKUP_DIR}/trieduos-server" "${tmp_bin}"
+  chmod 0755 "${tmp_bin}"
+  mv -f "${tmp_bin}" "${BIN_PATH}"
+  log "已原子恢复上一版本二进制：${BACKUP_DIR}/trieduos-server -> ${BIN_PATH}"
+
+  if [[ -d "${BACKUP_DIR}/dist/client" ]]; then
+    atomic_replace_dir "${BACKUP_DIR}/dist/client" "${CLIENT_DIR}"
+    log "已原子恢复上一版本前端静态资源：${BACKUP_DIR}/dist/client -> ${CLIENT_DIR}"
+  else
+    log "警告：备份目录中未包含 dist/client，跳过前端静态资源恢复"
+  fi
+
+  if [[ -d "${BACKUP_DIR}/migrations" ]]; then
+    atomic_replace_dir "${BACKUP_DIR}/migrations" "${MIGRATIONS_DIR}"
+    log "已原子恢复上一版本迁移目录：${BACKUP_DIR}/migrations -> ${MIGRATIONS_DIR}"
+  else
+    log "警告：备份目录中未包含 migrations，跳过迁移目录恢复"
+  fi
+  return 0
+}
+
+dump_service_logs() {
+  if ! command -v journalctl >/dev/null 2>&1; then
+    log "未找到 journalctl 命令，跳过服务日志输出"
+    return 0
+  fi
+  log "输出最近 50 行服务诊断日志（journalctl -u ${SERVICE_NAME} -n 50 --no-pager）："
+  if [[ "${EUID}" -eq 0 ]]; then
+    journalctl -u "${SERVICE_NAME}" -n 50 --no-pager || true
+  else
+    sudo journalctl -u "${SERVICE_NAME}" -n 50 --no-pager || true
+  fi
 }
 
 restart_and_verify_health() {
@@ -170,8 +233,14 @@ restart_and_verify_health() {
   fi
 
   log "重新加载 systemd 并重启服务 ${SERVICE_NAME}..."
-  "${SYSTEMCTL[@]}" daemon-reload
-  "${SYSTEMCTL[@]}" restart "${SERVICE_NAME}"
+  if ! "${SYSTEMCTL[@]}" daemon-reload; then
+    log "错误：systemctl daemon-reload 失败"
+    return 1
+  fi
+  if ! "${SYSTEMCTL[@]}" restart "${SERVICE_NAME}"; then
+    log "错误：systemctl restart ${SERVICE_NAME} 失败"
+    return 1
+  fi
 
   log "等待健康检查就绪：${HEALTH_URL}"
   for attempt in $(seq 1 "${HEALTH_RETRIES}"); do
@@ -197,35 +266,14 @@ cd "${APP_DIR}"
 
 if [[ "${ROLLBACK}" == "1" ]]; then
   log "开始回滚 TriEduOS（备份目录：${BACKUP_DIR}）"
-  if [[ ! -d "${BACKUP_DIR}" ]]; then
-    log "错误：未找到回滚备份目录：${BACKUP_DIR}"
-    exit 1
-  fi
-  if [[ ! -f "${BACKUP_DIR}/trieduos-server" ]]; then
-    log "错误：回滚备份中缺少二进制文件：${BACKUP_DIR}/trieduos-server"
-    exit 1
-  fi
-
-  TMP_BIN="${BIN_PATH}.rollback.$$"
-  cp -f "${BACKUP_DIR}/trieduos-server" "${TMP_BIN}"
-  chmod 0755 "${TMP_BIN}"
-  mv -f "${TMP_BIN}" "${BIN_PATH}"
-  log "已原子恢复上一版本二进制：${BACKUP_DIR}/trieduos-server -> ${BIN_PATH}"
-
-  if [[ -d "${BACKUP_DIR}/dist/client" ]]; then
-    atomic_replace_dir "${BACKUP_DIR}/dist/client" "${CLIENT_DIR}"
-    log "已原子恢复上一版本前端静态资源：${BACKUP_DIR}/dist/client -> ${CLIENT_DIR}"
-  else
-    log "警告：备份目录中未包含 dist/client，仅恢复了后端二进制"
-  fi
-
+  restore_from_backup || exit 1
   restart_and_verify_health "回滚"
   exit $?
 fi
 
 log "开始部署 TriEduOS（工作目录：${APP_DIR}）"
 
-# 发布前自动快照备份当前运行版本（二进制与 dist/client）
+# 发布前自动快照备份当前运行版本（二进制、dist/client 与 migrations）
 backup_current_release
 
 if [[ "${BUILD_LOCAL}" == "1" ]]; then
@@ -266,6 +314,19 @@ else
     log "已原子切换前端静态资源：${CLIENT_ARTIFACT_DIR} -> ${CLIENT_DIR}"
   fi
 
+  if [[ -z "${MIGRATIONS_ARTIFACT_DIR}" && -d "${APP_DIR}/staging/migrations" ]]; then
+    MIGRATIONS_ARTIFACT_DIR="${APP_DIR}/staging/migrations"
+  fi
+
+  if [[ -n "${MIGRATIONS_ARTIFACT_DIR}" ]]; then
+    if [[ ! -d "${MIGRATIONS_ARTIFACT_DIR}" ]]; then
+      log "错误：数据库迁移产物目录不存在：${MIGRATIONS_ARTIFACT_DIR}"
+      exit 1
+    fi
+    atomic_replace_dir "${MIGRATIONS_ARTIFACT_DIR}" "${MIGRATIONS_DIR}"
+    log "已原子切换迁移目录：${MIGRATIONS_ARTIFACT_DIR} -> ${MIGRATIONS_DIR}"
+  fi
+
   if [[ -z "${ARTIFACT_BIN}" && -f "${APP_DIR}/staging/trieduos-server" ]]; then
     ARTIFACT_BIN="${APP_DIR}/staging/trieduos-server"
   fi
@@ -288,4 +349,17 @@ else
   fi
 fi
 
-restart_and_verify_health "部署"
+if ! restart_and_verify_health "部署"; then
+  dump_service_logs
+  if [[ "${BACKUP_CREATED}" == "1" && -f "${BACKUP_DIR}/trieduos-server" ]]; then
+    log "检测到可用历史快照，开始自动回滚至上一版本..."
+    if restore_from_backup && restart_and_verify_health "自动回滚"; then
+      log "自动回滚成功且 /api/health 恢复健康；本次部署仍以非零状态码退出以阻断异常发布。"
+    else
+      log "错误：自动回滚或回滚后 /api/health 复验失败，请立即人工介入排查！"
+    fi
+  else
+    log "警告：未检测到可用历史快照（首次部署或备份缺失），无法执行自动回滚。"
+  fi
+  exit 1
+fi

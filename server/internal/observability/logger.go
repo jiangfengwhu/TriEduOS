@@ -100,12 +100,15 @@ func GenerateRequestID() string {
 }
 
 // RedactingHandler wraps any slog.Handler to automatically mask sensitive keys and PII/tokens
-// before records are serialized.
+// and inject request_id / trace_id from ctx before records are serialized.
 type RedactingHandler struct {
-	next slog.Handler
+	next         slog.Handler
+	hasRequestID bool
+	hasTraceID   bool
+	inGroup      bool
 }
 
-// NewRedactingHandler wraps next with automatic redaction.
+// NewRedactingHandler wraps next with automatic redaction and context trace propagation.
 func NewRedactingHandler(next slog.Handler) *RedactingHandler {
 	return &RedactingHandler{next: next}
 }
@@ -116,23 +119,69 @@ func (h *RedactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
 
 func (h *RedactingHandler) Handle(ctx context.Context, r slog.Record) error {
 	clean := slog.NewRecord(r.Time, r.Level, RedactString(r.Message, DefaultMaxMsgBytes), r.PC)
+	recHasReqID := h.hasRequestID
+	recHasTraceID := h.hasTraceID
+
 	r.Attrs(func(a slog.Attr) bool {
+		if !h.inGroup {
+			switch a.Key {
+			case GinRequestIDKey:
+				recHasReqID = true
+			case GinTraceIDKey:
+				recHasTraceID = true
+			}
+		}
 		clean.AddAttrs(redactAttr(a))
 		return true
 	})
+
+	if !h.inGroup {
+		if reqID := RequestIDFromContext(ctx); reqID != "" {
+			if !recHasReqID {
+				clean.AddAttrs(slog.String(GinRequestIDKey, reqID))
+			}
+			if !recHasTraceID {
+				clean.AddAttrs(slog.String(GinTraceIDKey, reqID))
+			}
+		}
+	}
+
 	return h.next.Handle(ctx, clean)
 }
 
 func (h *RedactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	redacted := make([]slog.Attr, 0, len(attrs))
+	hasReqID := h.hasRequestID
+	hasTraceID := h.hasTraceID
 	for _, a := range attrs {
+		if !h.inGroup {
+			switch a.Key {
+			case GinRequestIDKey:
+				hasReqID = true
+			case GinTraceIDKey:
+				hasTraceID = true
+			}
+		}
 		redacted = append(redacted, redactAttr(a))
 	}
-	return &RedactingHandler{next: h.next.WithAttrs(redacted)}
+	return &RedactingHandler{
+		next:         h.next.WithAttrs(redacted),
+		hasRequestID: hasReqID,
+		hasTraceID:   hasTraceID,
+		inGroup:      h.inGroup,
+	}
 }
 
 func (h *RedactingHandler) WithGroup(name string) slog.Handler {
-	return &RedactingHandler{next: h.next.WithGroup(name)}
+	if name == "" {
+		return h
+	}
+	return &RedactingHandler{
+		next:         h.next.WithGroup(name),
+		hasRequestID: h.hasRequestID,
+		hasTraceID:   h.hasTraceID,
+		inGroup:      true,
+	}
 }
 
 func redactAttr(a slog.Attr) slog.Attr {

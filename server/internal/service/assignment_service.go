@@ -1291,7 +1291,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	trimmedContent := strings.TrimSpace(in.Content)
 	hasAttachment := in.AttachmentKey != nil && strings.TrimSpace(*in.AttachmentKey) != ""
 	if objectiveQuestionCount > 0 && trimmedContent == "" && !hasAttachment && len(ansByQID) == 0 {
-		slog.Warn(
+		slog.WarnContext(
+			ctx,
 			"student submitted objective assignment with empty payload",
 			"assignmentId", assignmentID,
 			"studentUserId", student.ID,

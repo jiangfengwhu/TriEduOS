@@ -57,6 +57,8 @@ func New(deps Dependencies) *gin.Engine {
 	obsSvc := service.NewObservabilityService(obsStore, service.ObservabilityOptions{
 		EventRetentionDays: deps.Config.ObsEventRetentionDays,
 		GroupRetentionDays: deps.Config.ObsGroupRetentionDays,
+		CleanupBatchSize:   deps.Config.ObsCleanupBatchSize,
+		CleanupBudget:      deps.Config.ObsCleanupBudget,
 	})
 	if deps.OnObservabilityReady != nil {
 		deps.OnObservabilityReady(obsSvc)
@@ -64,8 +66,10 @@ func New(deps Dependencies) *gin.Engine {
 
 	apierror.SetServerErrorObserver(func(c *gin.Context, ev apierror.ServerErrorEvent) {
 		role := "anonymous"
+		schoolID := ""
 		if user, ok := auth.CurrentUser(c); ok && user != nil {
 			role = user.Role
+			schoolID = strings.TrimSpace(user.SchoolID)
 		}
 		errMsg := ev.Message
 		if ev.Err != nil {
@@ -73,12 +77,14 @@ func New(deps Dependencies) *gin.Engine {
 		}
 		ctx := c.Request.Context()
 		obsSvc.RecordBackendError(ctx, observability.ServerErrorRecord{
-			RequestID:  ev.RequestID,
-			ErrorType:  ev.Code,
-			Message:    errMsg,
-			Route:      ev.Route,
-			Role:       role,
-			HTTPStatus: ev.Status,
+			SchoolID:       schoolID,
+			RequestID:      ev.RequestID,
+			ErrorType:      ev.Code,
+			Message:        errMsg,
+			Route:          ev.Route,
+			Role:           role,
+			HTTPStatus:     ev.Status,
+			ReleaseVersion: observability.CurrentReleaseVersion(),
 			Metadata: map[string]any{
 				"method": ev.Method,
 			},
@@ -86,9 +92,15 @@ func New(deps Dependencies) *gin.Engine {
 	})
 
 	engine := gin.New()
-	if err := engine.SetTrustedProxies(deps.Config.TrustedProxies); err != nil {
-		// Fall back to trusting no proxies if TRUSTED_PROXIES contains an invalid CIDR.
-		_ = engine.SetTrustedProxies(nil)
+	trustedProxies, explicitProxies := deps.Config.EffectiveTrustedProxies()
+	if !explicitProxies && isProd {
+		slog.Warn("TRUSTED_PROXIES is not configured in production; falling back to loopback proxies (127.0.0.1, ::1)")
+	}
+	if err := engine.SetTrustedProxies(trustedProxies); err != nil {
+		slog.Warn("TRUSTED_PROXIES contains invalid CIDR; falling back to loopback proxies (127.0.0.1, ::1)",
+			slog.String("error", err.Error()),
+		)
+		_ = engine.SetTrustedProxies([]string{"127.0.0.1", "::1"})
 	}
 	engine.Use(
 		observability.RequestIDMiddleware(),
@@ -232,6 +244,7 @@ func New(deps Dependencies) *gin.Engine {
 		}
 		agentRuntime = agent.NewRuntimeService(aiRegistry, deps.AgentToolRegistry, bundle)
 	}
+	agentRuntime.SetErrorRecorder(obsSvc)
 	if deps.OnAgentRuntimeReady != nil {
 		deps.OnAgentRuntimeReady(agentRuntime)
 	}
@@ -318,7 +331,7 @@ func documentDeleteAuditMiddleware(auditSvc *service.AuditService) gin.HandlerFu
 					BeforeSnapshot: beforeSnap,
 					AfterSnapshot:  map[string]any{"deleted": true},
 				}); err != nil {
-					slog.Error("document_delete_audit_write_failed",
+					slog.ErrorContext(ctx, "document_delete_audit_write_failed",
 						slog.String("document_id", docID),
 						slog.String("actor_id", user.ID),
 						slog.String("error", err.Error()),

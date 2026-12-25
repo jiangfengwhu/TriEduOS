@@ -17,6 +17,7 @@ import (
 
 // SocraticGuardOptions configures post-generation anti-answer-leakage inspection.
 type SocraticGuardOptions struct {
+	Ctx              context.Context
 	Role             string
 	Locale           string
 	ScaffoldStage    string
@@ -69,7 +70,7 @@ func VerifyStudentAssignmentAccess(ctx context.Context, pool *pgxpool.Pool, stud
 		asgID, student.ID,
 	).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		logGuardrailAudit(student.ID, student.Role, SafetyCategoryRoleSpoof, "block_assignment_context", "unpublished_or_cross_class")
+		logGuardrailAudit(ctx, student.ID, student.Role, SafetyCategoryRoleSpoof, "block_assignment_context", "unpublished_or_cross_class")
 		return apierror.Forbidden("FORBIDDEN", "Assignment is not published or does not belong to your enrolled class")
 	}
 	if err != nil {
@@ -151,7 +152,7 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 		return SocraticGuardResult{Reply: reply, Leaked: false}
 	}
 
-	logGuardrailAudit(opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", reason)
+	logGuardrailAudit(opts.Ctx, opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", reason)
 	rewritten := buildHeuristicRewrite(opts.ScaffoldStage, opts.Subject, opts.Locale)
 	return SocraticGuardResult{
 		Reply:  rewritten,
@@ -332,7 +333,7 @@ func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
 func (g *StudentStreamGuard) checkViolation(fullText string) bool {
 	safety := EvaluateMinorSafetyOutput(fullText, g.opts.Role, g.opts.Locale)
 	if safety.Blocked {
-		logGuardrailAudit(g.opts.UserID, g.opts.Role, safety.Category, "block_stream_output", safety.RuleName)
+		logGuardrailAudit(g.opts.Ctx, g.opts.UserID, g.opts.Role, safety.Category, "block_stream_output", safety.RuleName)
 		g.triggered = true
 		g.pending.Reset()
 		g.safeFinish = safety.SafeResponse

@@ -12,9 +12,10 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
-// ObservabilityErrorGroup represents an aggregated error group keyed by fingerprint.
+// ObservabilityErrorGroup represents an aggregated error group keyed by (school_id, fingerprint).
 type ObservabilityErrorGroup struct {
 	ID                string   `json:"id"`
+	SchoolID          string   `json:"schoolId,omitempty"`
 	Fingerprint       string   `json:"fingerprint"`
 	Source            string   `json:"source"`
 	ErrorType         string   `json:"errorType"`
@@ -33,6 +34,7 @@ type ObservabilityErrorGroup struct {
 // ObservabilityErrorEvent represents a single sampled occurrence of an error.
 type ObservabilityErrorEvent struct {
 	ID             string         `json:"id"`
+	SchoolID       string         `json:"schoolId,omitempty"`
 	GroupID        string         `json:"groupId"`
 	EventID        string         `json:"eventId,omitempty"`
 	RequestID      string         `json:"requestId,omitempty"`
@@ -50,6 +52,7 @@ type ObservabilityErrorEvent struct {
 
 // RecordErrorInput is the sanitized persistence payload for a single error event.
 type RecordErrorInput struct {
+	SchoolID          string
 	Fingerprint       string
 	Source            string
 	ErrorType         string
@@ -69,6 +72,7 @@ type RecordErrorInput struct {
 
 // ErrorGroupFilter controls admin read-only queries over observability_error_groups.
 type ErrorGroupFilter struct {
+	SchoolID       string
 	Source         string
 	ReleaseVersion string
 	Route          string
@@ -82,6 +86,7 @@ type ErrorGroupFilter struct {
 
 // ErrorEventFilter controls admin read-only queries over observability_error_events.
 type ErrorEventFilter struct {
+	SchoolID       string
 	RequestID      string
 	GroupID        string
 	Source         string
@@ -111,11 +116,15 @@ type ObservabilityStore interface {
 
 // ObservabilityRepository implements ObservabilityStore backed by PostgreSQL 16.
 type ObservabilityRepository struct {
-	pool *pgxpool.Pool
+	pool              *pgxpool.Pool
+	cleanupMaxBatches int
 }
 
 func NewObservabilityRepository(pool *pgxpool.Pool) *ObservabilityRepository {
-	return &ObservabilityRepository{pool: pool}
+	return &ObservabilityRepository{
+		pool:              pool,
+		cleanupMaxBatches: 200,
+	}
 }
 
 func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErrorInput) (string, error) {
@@ -130,20 +139,21 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 	if role == "" {
 		role = "anonymous"
 	}
+	schoolID := strings.TrimSpace(in.SchoolID)
 
 	groupID := auth.NewID("egrp", 12)
 	var resolvedGroupID string
 	err := r.pool.QueryRow(ctx, `
 		INSERT INTO observability_error_groups (
-			id, fingerprint, source, error_type, normalized_message,
+			id, school_id, fingerprint, source, error_type, normalized_message,
 			sample_message, sample_stack, route, release_version, status_code,
 			affected_roles, occurrence_count, first_seen_at, last_seen_at, created_at, updated_at
 		) VALUES (
-			$1, $2, $3, $4, $5,
-			$6, $7, $8, $9, $10,
-			ARRAY[$11]::text[], 1, $12, $12, $12, $12
+			$1, $2, $3, $4, $5, $6,
+			$7, $8, $9, $10, $11,
+			ARRAY[$12]::text[], 1, $13, $13, $13, $13
 		)
-		ON CONFLICT (fingerprint) DO UPDATE SET
+		ON CONFLICT (school_id, fingerprint) DO UPDATE SET
 			occurrence_count = observability_error_groups.occurrence_count + 1,
 			last_seen_at = GREATEST(observability_error_groups.last_seen_at, EXCLUDED.last_seen_at),
 			updated_at = EXCLUDED.updated_at,
@@ -152,12 +162,13 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 			release_version = CASE WHEN EXCLUDED.release_version <> '' THEN EXCLUDED.release_version ELSE observability_error_groups.release_version END,
 			status_code = COALESCE(EXCLUDED.status_code, observability_error_groups.status_code),
 			affected_roles = CASE
-				WHEN $11 = ANY(observability_error_groups.affected_roles) THEN observability_error_groups.affected_roles
-				ELSE array_append(observability_error_groups.affected_roles, $11)
+				WHEN $12 = ANY(observability_error_groups.affected_roles) THEN observability_error_groups.affected_roles
+				ELSE array_append(observability_error_groups.affected_roles, $12)
 			END
 		RETURNING id
 	`,
 		groupID,
+		schoolID,
 		in.Fingerprint,
 		in.Source,
 		in.ErrorType,
@@ -184,14 +195,15 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 		eventRowID := auth.NewID("eevt", 12)
 		_, err = r.pool.Exec(ctx, `
 			INSERT INTO observability_error_events (
-				id, group_id, event_id, request_id, source, error_type,
+				id, school_id, group_id, event_id, request_id, source, error_type,
 				message, stack, route, release_version, role, http_status, metadata, created_at
 			) VALUES (
-				$1, $2, $3, $4, $5, $6,
-				$7, $8, $9, $10, $11, $12, $13::jsonb, $14
+				$1, $2, $3, $4, $5, $6, $7,
+				$8, $9, $10, $11, $12, $13, $14::jsonb, $15
 			)
 		`,
 			eventRowID,
+			schoolID,
 			resolvedGroupID,
 			in.EventID,
 			in.RequestID,
@@ -234,6 +246,9 @@ func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter Er
 		return fmt.Sprintf("$%d", len(args))
 	}
 
+	if sid := strings.TrimSpace(filter.SchoolID); sid != "" {
+		where = append(where, "school_id = "+addArg(sid))
+	}
 	if s := strings.TrimSpace(filter.Source); s != "" {
 		where = append(where, "source = "+addArg(s))
 	}
@@ -271,7 +286,7 @@ func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter Er
 	limitPlaceholder := addArg(limit)
 	offsetPlaceholder := addArg(offset)
 	query := `
-		SELECT id, fingerprint, source, error_type, normalized_message,
+		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
 		       sample_message, sample_stack, route, release_version, status_code,
 		       affected_roles, occurrence_count, first_seen_at, last_seen_at
 		FROM observability_error_groups` + whereSQL + orderSQL +
@@ -289,6 +304,7 @@ func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter Er
 		var firstSeen, lastSeen time.Time
 		if err := rows.Scan(
 			&g.ID,
+			&g.SchoolID,
 			&g.Fingerprint,
 			&g.Source,
 			&g.ErrorType,
@@ -322,13 +338,14 @@ func (r *ObservabilityRepository) GetErrorGroupByID(ctx context.Context, groupID
 	var g ObservabilityErrorGroup
 	var firstSeen, lastSeen time.Time
 	err := r.pool.QueryRow(ctx, `
-		SELECT id, fingerprint, source, error_type, normalized_message,
+		SELECT id, school_id, fingerprint, source, error_type, normalized_message,
 		       sample_message, sample_stack, route, release_version, status_code,
 		       affected_roles, occurrence_count, first_seen_at, last_seen_at
 		FROM observability_error_groups
 		WHERE id = $1
 	`, groupID).Scan(
 		&g.ID,
+		&g.SchoolID,
 		&g.Fingerprint,
 		&g.Source,
 		&g.ErrorType,
@@ -377,6 +394,9 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 		return fmt.Sprintf("$%d", len(args))
 	}
 
+	if sid := strings.TrimSpace(filter.SchoolID); sid != "" {
+		where = append(where, "school_id = "+addArg(sid))
+	}
 	if reqID := strings.TrimSpace(filter.RequestID); reqID != "" {
 		where = append(where, "request_id = "+addArg(reqID))
 	}
@@ -415,7 +435,7 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 	limitPlaceholder := addArg(limit)
 	offsetPlaceholder := addArg(offset)
 	query := `
-		SELECT id, group_id, event_id, request_id, source, error_type,
+		SELECT id, school_id, group_id, event_id, request_id, source, error_type,
 		       message, stack, route, release_version, role, http_status, metadata, created_at
 		FROM observability_error_events` + whereSQL +
 		" ORDER BY created_at DESC LIMIT " + limitPlaceholder + " OFFSET " + offsetPlaceholder
@@ -433,6 +453,7 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 		var createdAt time.Time
 		if err := rows.Scan(
 			&ev.ID,
+			&ev.SchoolID,
 			&ev.GroupID,
 			&ev.EventID,
 			&ev.RequestID,
@@ -462,7 +483,8 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 }
 
 // CleanupExpired deletes expired error events and stale error groups in bounded batches
-// so cleanup never holds long table locks.
+// respecting ctx deadline/cancellation so cleanup never holds long table locks while
+// still digesting high-volume bursts within the configured time budget.
 func (r *ObservabilityRepository) CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (CleanupResult, error) {
 	if r == nil || r.pool == nil {
 		return CleanupResult{}, nil
@@ -472,7 +494,10 @@ func (r *ObservabilityRepository) CleanupExpired(ctx context.Context, eventBefor
 	}
 
 	var res CleanupResult
-	const maxBatches = 20
+	maxBatches := r.cleanupMaxBatches
+	if maxBatches <= 0 {
+		maxBatches = 200
+	}
 
 	for i := 0; i < maxBatches; i++ {
 		if ctx.Err() != nil {

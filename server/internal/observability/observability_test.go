@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -133,11 +134,46 @@ func TestRateLimiter(t *testing.T) {
 }
 
 type captureRecorder struct {
+	mu      sync.Mutex
 	records []ServerErrorRecord
+	notify  chan struct{}
 }
 
 func (c *captureRecorder) RecordBackendError(_ context.Context, rec ServerErrorRecord) {
+	c.mu.Lock()
 	c.records = append(c.records, rec)
+	c.mu.Unlock()
+	if c.notify != nil {
+		select {
+		case c.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (c *captureRecorder) snapshot() []ServerErrorRecord {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]ServerErrorRecord, len(c.records))
+	copy(out, c.records)
+	return out
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func TestMiddlewaresRequestIDAndPanicRecovery(t *testing.T) {
@@ -201,7 +237,169 @@ func TestMiddlewaresRequestIDAndPanicRecovery(t *testing.T) {
 	if len(rec.records) != 1 || rec.records[0].RequestID != "panic-trace-1234" {
 		t.Fatalf("expected ErrorRecorder called with panic-trace-1234, got %+v", rec.records)
 	}
+	if rec.records[0].ReleaseVersion == "" {
+		t.Fatalf("expected non-empty ReleaseVersion on recovered panic record, got %+v", rec.records[0])
+	}
 	if strings.Contains(logBuf.String(), "sk-1234567890abcdef") || strings.Contains(logBuf.String(), "alice@demo.com") {
 		t.Fatalf("panic log leaked sensitive values: %s", logBuf.String())
+	}
+}
+
+func TestRateLimiterLRUHardCap(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	rl := NewRateLimiter(60, 5)
+	rl.now = func() time.Time { return now }
+
+	// Inject 20,500 non-expired unique keys within the same second
+	for i := 0; i < 20500; i++ {
+		key := "fp:10.0.0.1:" + strings.Repeat("a", 4) + string(rune('0'+i%10)) + "_" + time.Duration(i).String()
+		_ = rl.Allow(key)
+	}
+	if got := rl.Len(); got > rl.maxEntries {
+		t.Fatalf("expected buckets length <= %d, got %d", rl.maxEntries, got)
+	}
+	if got := rl.Len(); got != rl.maxEntries {
+		t.Fatalf("expected buckets length capped at %d, got %d", rl.maxEntries, got)
+	}
+}
+
+func TestRedactJSONSecretsAndK12PII(t *testing.T) {
+	raw := `payload={"password":"MyJsonPass!","api_key":"raw_key_999","student_name":"张小明","parent_name":"张大明","student_no":"20260108"} 学号：20260109 考号：EX20260088 Student ID: S-20260110 学生姓名：李小红 家长姓名：李建国`
+	redacted := RedactString(raw, 0)
+
+	for _, forbidden := range []string{
+		"MyJsonPass!",
+		"raw_key_999",
+		"张小明",
+		"张大明",
+		"20260108",
+		"20260109",
+		"EX20260088",
+		"S-20260110",
+		"李小红",
+		"李建国",
+	} {
+		if strings.Contains(redacted, forbidden) {
+			t.Fatalf("expected %q to be redacted, got: %s", forbidden, redacted)
+		}
+	}
+
+	m := RedactMap(map[string]any{
+		"student_name":  "王小虎",
+		"parentName":    "王大力",
+		"guardian_name": "王奶奶",
+		"real_name":     "陈同学",
+		"full_name":     "Chen Xiaoming",
+		"student_no":    "20260999",
+		"exam_no":       "EX998877",
+		"route":         "/api/v1/classes",
+	}, 4)
+	for _, k := range []string{"student_name", "parentName", "guardian_name", "real_name", "full_name", "student_no", "exam_no"} {
+		if m[k] != RedactedPlaceholder {
+			t.Fatalf("expected key %q masked as %s, got %v", k, RedactedPlaceholder, m[k])
+		}
+	}
+	if m["route"] != "/api/v1/classes" {
+		t.Fatalf("expected safe route preserved, got %v", m["route"])
+	}
+}
+
+func TestRedactingHandlerContextTracePropagationNoDuplicates(t *testing.T) {
+	var buf bytes.Buffer
+	logger := InitLogger("production", "info", &buf)
+
+	ctx := WithRequestID(context.Background(), "req-ctx-98765")
+
+	// 1. Plain InfoContext automatically injects request_id and trace_id
+	logger.InfoContext(ctx, "service_event", slog.String("action", "submit"))
+	line1 := strings.TrimSpace(buf.String())
+	if strings.Count(line1, `"request_id"`) != 1 || strings.Count(line1, `"trace_id"`) != 1 {
+		t.Fatalf("expected exactly one request_id and trace_id, got: %s", line1)
+	}
+	var parsed1 map[string]any
+	if err := json.Unmarshal([]byte(line1), &parsed1); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if parsed1["request_id"] != "req-ctx-98765" || parsed1["trace_id"] != "req-ctx-98765" {
+		t.Fatalf("expected req-ctx-98765 propagated, got %+v", parsed1)
+	}
+
+	// 2. Explicit request_id / trace_id in record attrs must not produce duplicate keys
+	buf.Reset()
+	logger.LogAttrs(ctx, slog.LevelInfo, "explicit_event",
+		slog.String("request_id", "req-ctx-98765"),
+		slog.String("trace_id", "req-ctx-98765"),
+	)
+	line2 := strings.TrimSpace(buf.String())
+	if strings.Count(line2, `"request_id"`) != 1 || strings.Count(line2, `"trace_id"`) != 1 {
+		t.Fatalf("expected no duplicate request_id/trace_id keys, got: %s", line2)
+	}
+
+	// 3. Pre-bound WithAttrs must not produce duplicate keys
+	buf.Reset()
+	child := logger.With(slog.String("request_id", "req-bound-1"), slog.String("trace_id", "req-bound-1"))
+	child.InfoContext(ctx, "bound_event")
+	line3 := strings.TrimSpace(buf.String())
+	if strings.Count(line3, `"request_id"`) != 1 || strings.Count(line3, `"trace_id"`) != 1 {
+		t.Fatalf("expected no duplicate keys with WithAttrs, got: %s", line3)
+	}
+}
+
+func TestBuildVersionAndCurrentReleaseVersion(t *testing.T) {
+	orig := BuildVersion
+	t.Cleanup(func() { BuildVersion = orig })
+
+	BuildVersion = "dev"
+	t.Setenv("RELEASE_VERSION", "")
+	if got := CurrentReleaseVersion(); got != "dev" {
+		t.Fatalf("expected dev fallback, got %q", got)
+	}
+
+	t.Setenv("RELEASE_VERSION", "v2026.12.25")
+	if got := CurrentReleaseVersion(); got != "v2026.12.25" {
+		t.Fatalf("expected RELEASE_VERSION env fallback, got %q", got)
+	}
+
+	BuildVersion = "abc123def456"
+	if got := CurrentReleaseVersion(); got != "abc123def456" {
+		t.Fatalf("expected compile-time BuildVersion to take precedence, got %q", got)
+	}
+}
+
+func TestSafeGoRecoversPanicAndRunsInnerDefers(t *testing.T) {
+	buf := &syncBuffer{}
+	InitLogger("production", "info", buf)
+
+	rec := &captureRecorder{notify: make(chan struct{}, 1)}
+	done := make(chan struct{})
+	ctx := WithRequestID(context.Background(), "req-safego-001")
+
+	SafeGo(ctx, "test_worker", rec, func() {
+		defer close(done)
+		panic("boom with secret sk-1234567890abcdef and student_name=张小明")
+	})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected inner defer close(done) to execute on panic")
+	}
+
+	select {
+	case <-rec.notify:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected SafeGo to record panic via ErrorRecorder")
+	}
+
+	records := rec.snapshot()
+	if len(records) != 1 {
+		t.Fatalf("expected 1 recorded backend error, got %d", len(records))
+	}
+	if records[0].RequestID != "req-safego-001" || records[0].ReleaseVersion == "" {
+		t.Fatalf("unexpected recorded error: %+v", records[0])
+	}
+	logged := buf.String()
+	if strings.Contains(logged, "sk-1234567890abcdef") || strings.Contains(logged, "张小明") {
+		t.Fatalf("SafeGo log leaked secret/PII: %s", logged)
 	}
 }

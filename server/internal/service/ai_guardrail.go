@@ -1,11 +1,11 @@
 package service
 
 import (
+	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"regexp"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
@@ -56,8 +56,11 @@ var (
 	reDelimiterTag    = regexp.MustCompile(`(?i)<\s*/?\s*untrusted_[a-z0-9_]+\s*>`)
 )
 
-// logGuardrailAudit emits a structured, PII-free audit log entry for guardrail events.
-func logGuardrailAudit(userID, role string, category SafetyCategory, action, detail string) {
+// logGuardrailAudit emits a structured, PII-redacted slog audit event for guardrail triggers.
+func logGuardrailAudit(ctx context.Context, userID, role string, category SafetyCategory, action, detail string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	uid := strings.TrimSpace(userID)
 	if uid == "" {
 		uid = "anonymous"
@@ -66,8 +69,13 @@ func logGuardrailAudit(userID, role string, category SafetyCategory, action, det
 	if r == "" {
 		r = "student"
 	}
-	log.Printf("[AI-GUARDRAIL] ts=%s user_id=%s role=%s category=%s action=%s detail=%s",
-		time.Now().UTC().Format(time.RFC3339), uid, r, category, action, detail)
+	slog.Default().LogAttrs(ctx, slog.LevelWarn, "ai_guardrail_audit",
+		slog.String("user_id", uid),
+		slog.String("role", r),
+		slog.String("category", string(category)),
+		slog.String("action", action),
+		slog.String("detail", detail),
+	)
 }
 
 // ResolveAuthoritativeChatRole derives the authoritative AI chat role strictly from

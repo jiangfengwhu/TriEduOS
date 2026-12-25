@@ -23,6 +23,43 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate Live Smoke Credentials
+        env:
+          SMOKE_ACCOUNT: ${{ secrets.SMOKE_ACCOUNT }}
+          SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
+          SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
+          SMOKE_STUDENT_EMAIL: ${{ secrets.SMOKE_STUDENT_EMAIL }}
+          SMOKE_STUDENT_PASSWORD: ${{ secrets.SMOKE_STUDENT_PASSWORD }}
+          SMOKE_PARENT_EMAIL: ${{ secrets.SMOKE_PARENT_EMAIL }}
+          SMOKE_PARENT_PASSWORD: ${{ secrets.SMOKE_PARENT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          HAS_SMOKE_ACCOUNT=false
+          if [ -n "$(printf '%s' "${SMOKE_ACCOUNT:-}" | tr -d '[:space:]')" ]; then
+            HAS_SMOKE_ACCOUNT=true
+          fi
+
+          MISSING_SECRETS=()
+          for key in \
+            SMOKE_TEACHER_EMAIL SMOKE_TEACHER_PASSWORD \
+            SMOKE_STUDENT_EMAIL SMOKE_STUDENT_PASSWORD \
+            SMOKE_PARENT_EMAIL SMOKE_PARENT_PASSWORD; do
+            if [ -z "${!key:-}" ]; then
+              MISSING_SECRETS+=("${key}")
+            fi
+          done
+
+          if [ "${HAS_SMOKE_ACCOUNT}" != "true" ] && [ "${#MISSING_SECRETS[@]}" -gt 0 ]; then
+            echo "::error::Live Production Tri-Role Smoke Monitor 缺少必需的 GitHub Secrets：未配置 SMOKE_ACCOUNT，且缺少 ${MISSING_SECRETS[*]}"
+            echo "::error::生产环境已关闭免密演示登录，请在仓库 Settings -> Secrets and variables -> Actions 中配置以下任一方式："
+            echo "  方式一（推荐）：配置单个 SMOKE_ACCOUNT（3 行：每行邮箱+密码，或 6 行：邮箱与密码逐行交替，依次为教师、学生、家长）"
+            echo "  方式二（兼容）：配置以下 6 个独立 Secrets："
+            echo "    - SMOKE_TEACHER_EMAIL / SMOKE_TEACHER_PASSWORD（线上教师端测试账号）"
+            echo "    - SMOKE_STUDENT_EMAIL / SMOKE_STUDENT_PASSWORD（线上学生端测试账号）"
+            echo "    - SMOKE_PARENT_EMAIL / SMOKE_PARENT_PASSWORD（线上家长端测试账号）"
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -39,6 +76,13 @@ jobs:
         env:
           SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
           SMOKE_OUTPUT_DIR: e2e/artifacts
+          SMOKE_ACCOUNT: ${{ secrets.SMOKE_ACCOUNT }}
+          SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
+          SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
+          SMOKE_STUDENT_EMAIL: ${{ secrets.SMOKE_STUDENT_EMAIL }}
+          SMOKE_STUDENT_PASSWORD: ${{ secrets.SMOKE_STUDENT_PASSWORD }}
+          SMOKE_PARENT_EMAIL: ${{ secrets.SMOKE_PARENT_EMAIL }}
+          SMOKE_PARENT_PASSWORD: ${{ secrets.SMOKE_PARENT_PASSWORD }}
         run: npm run test:smoke:live
 
       - name: Upload Live Smoke Report & Failure Screenshots

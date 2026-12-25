@@ -15,13 +15,16 @@ const (
 )
 
 var (
-	reBearerToken = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
-	reJWT         = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
-	reAPIKeyValue = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b`)
-	reKVSecret    = regexp.MustCompile(`(?i)\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
-	reEmail       = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	reCNPhone     = regexp.MustCompile(`(^|[^0-9])(1[3-9]\d{9})($|[^0-9])`)
-	reCNIDCard    = regexp.MustCompile(`(^|[^0-9])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx])($|[^0-9])`)
+	reBearerToken       = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	reJWT               = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\b`)
+	reAPIKeyValue       = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{12,}|re_[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z\-_]{20,})\b`)
+	reJSONKVSecret      = regexp.MustCompile(`(?i)("(?:api[_-]?key|access[_-]?token|refresh[_-]?token|reset[_-]?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie|private[_-]?key|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name|student[_-]?no|student[_-]?id|student[_-]?number|exam[_-]?id|exam[_-]?no|exam[_-]?number)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
+	reKVSecret          = regexp.MustCompile(`(?i)\b(api_?key|access_?token|refresh_?token|reset_?token|jwt|token|password|passwd|pwd|secret|authorization|cookie|set-cookie)\s*([:=])\s*([^\s&,;"'\]\)]+)`)
+	reLabeledStudentID  = regexp.MustCompile(`(?i)((?:学号|学生编号|考号|准考证号|student[\s_-]*(?:id|no|number)|stu[\s_-]*id|exam[\s_-]*(?:id|no|number))\s*[:：=#]?\s*)([A-Za-z0-9][A-Za-z0-9\-_]{3,23})`)
+	reLabeledPersonName = regexp.MustCompile(`(?i)((?:学生姓名|家长姓名|监护人姓名|真实姓名|student[_-]?name|parent[_-]?name|guardian[_-]?name|real[_-]?name|full[_-]?name)\s*[:：=]\s*)([^\s,;，；"'\]\)\}]{2,24})`)
+	reEmail             = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	reCNPhone           = regexp.MustCompile(`(^|[^0-9])(1[3-9]\d{9})($|[^0-9])`)
+	reCNIDCard          = regexp.MustCompile(`(^|[^0-9])([1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[0-9Xx])($|[^0-9])`)
 )
 
 var sensitiveKeyTokens = []string{
@@ -45,6 +48,34 @@ var sensitiveKeyTokens = []string{
 	"credential",
 	"private_key",
 	"privatekey",
+	"student_name",
+	"studentname",
+	"student-name",
+	"parent_name",
+	"parentname",
+	"parent-name",
+	"guardian_name",
+	"guardianname",
+	"guardian-name",
+	"real_name",
+	"realname",
+	"real-name",
+	"full_name",
+	"fullname",
+	"full-name",
+	"student_no",
+	"studentno",
+	"student-no",
+	"student_number",
+	"studentnumber",
+	"exam_id",
+	"examid",
+	"exam-id",
+	"exam_no",
+	"examno",
+	"exam-no",
+	"exam_number",
+	"examnumber",
 }
 
 // IsSensitiveKey reports whether a field/header/query key name is considered sensitive.
@@ -77,7 +108,8 @@ func TruncateUTF8(s string, maxBytes int) string {
 	return s[:limit] + suffix
 }
 
-// RedactString masks credentials, tokens, emails, Chinese mobile numbers, and ID card numbers,
+// RedactString masks credentials, JSON secrets, tokens, emails, Chinese mobile numbers,
+// ID card numbers, and K12 student/parent names & student/exam IDs,
 // then truncates the result to maxBytes (when maxBytes > 0).
 func RedactString(s string, maxBytes int) string {
 	if s == "" {
@@ -86,7 +118,10 @@ func RedactString(s string, maxBytes int) string {
 	out := reBearerToken.ReplaceAllString(s, "Bearer "+RedactedPlaceholder)
 	out = reJWT.ReplaceAllString(out, "[REDACTED_JWT]")
 	out = reAPIKeyValue.ReplaceAllString(out, "[REDACTED_KEY]")
+	out = reJSONKVSecret.ReplaceAllString(out, "${1}"+RedactedPlaceholder+"${3}")
 	out = reKVSecret.ReplaceAllString(out, "${1}${2}"+RedactedPlaceholder)
+	out = reLabeledPersonName.ReplaceAllString(out, "${1}[REDACTED_NAME]")
+	out = reLabeledStudentID.ReplaceAllString(out, "${1}[REDACTED_STUDENT_ID]")
 	out = reEmail.ReplaceAllString(out, "[REDACTED_EMAIL]")
 	out = reCNPhone.ReplaceAllString(out, "${1}[REDACTED_PHONE]${3}")
 	out = reCNIDCard.ReplaceAllString(out, "${1}[REDACTED_IDCARD]${3}")
