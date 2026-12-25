@@ -51,6 +51,7 @@ export interface JsxGraphElementSpec {
 export interface JsxGraphCanvasConfig {
   title?: string;
   preset?: "triangle-circumcircle" | "circle-tangent" | "parabola-focus";
+  presetPoints?: Record<string, [number, number]>;
   boundingbox?: [number, number, number, number];
   axis?: boolean;
   grid?: boolean;
@@ -412,4 +413,40 @@ export function resolveGradedReadOnlyDisplay(
     content: normalized,
     emptyLabel: locale === "en" ? "No response submitted" : "未作答",
   };
+}
+
+const INLINE_MATH_DELIM_PATTERN = /\$\$[\s\S]+?\$\$|\$[^$\n]+\$/;
+
+/**
+ * Wraps raw LaTeX emitted by MathLive short-answer inputs into `$...$` inline math
+ * so `RichContentRenderer` (remark-math + rehype-katex) renders formulas consistently
+ * across student and teacher views without double-wrapping already delimited input.
+ */
+export function wrapInlineLatexFormula(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (
+    (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) ||
+    (trimmed.startsWith("$") && trimmed.endsWith("$") && trimmed.length > 2) ||
+    INLINE_MATH_DELIM_PATTERN.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return `$${trimmed}$`;
+}
+
+/**
+ * Strips a single outer `$...$` or `$$...$$` delimiter pair when hydrating a stored
+ * short-answer formula back into the visual MathLive editor or symbolic grader.
+ */
+export function unwrapInlineLatexFormula(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
+    return trimmed.slice(2, -2).trim();
+  }
+  if (trimmed.startsWith("$") && trimmed.endsWith("$") && trimmed.length > 2) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
 }

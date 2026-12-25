@@ -2143,10 +2143,12 @@ type StudentAssignmentRowParams struct {
 	RevisionCount    *int
 	StartedAt        *time.Time
 	FlaggedJSON      *string
-	AISuggestedScore *float64
-	AIFeedbackJSON   *string
-	RubricScoresJSON *string
-	Now              time.Time
+	AISuggestedScore     *float64
+	AIFeedbackJSON       *string
+	RubricScoresJSON     *string
+	QuestionScoresJSON   *string
+	ImportedMistakeCount int
+	Now                  time.Time
 }
 
 // BuildStudentAssignmentItem serializes an assignment + student submission row into the student API payload,
@@ -2178,6 +2180,7 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 	item["startedAt"] = repository.FormatISOPtr(p.StartedAt)
 	item["aiSuggestedScore"] = p.AISuggestedScore
 	item["isOverdue"] = st == "pending" && p.Assignment.DueAt.Before(now)
+	item["importedMistakeCount"] = p.ImportedMistakeCount
 
 	subContentStr := ""
 	if p.SubContent != nil {
@@ -2226,7 +2229,11 @@ func (s *AssignmentService) BuildStudentAssignmentItem(p StudentAssignmentRowPar
 
 	if st == "graded" {
 		rawQuestions, _ := item["questions"].([]AssignmentQuestion)
-		item["questionGrades"] = BuildQuestionGradeSummaries(rawQuestions, answers)
+		var qScores []QuestionScoreItem
+		if !isTrivialJSONArrayPtr(p.QuestionScoresJSON) {
+			_ = json.Unmarshal([]byte(*p.QuestionScoresJSON), &qScores)
+		}
+		item["questionGrades"] = BuildQuestionGradeSummaries(rawQuestions, answers, qScores)
 	}
 
 	if p.SubmissionID != nil {
@@ -2250,12 +2257,19 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		        COALESCE(sc.name_zh, ''), COALESCE(sc.name_en, ''),
 		        s.id, s.status, s.score, s.feedback, s.content, s.attachment_key,
 		        s.answers_json, s.submitted_at, s.graded_at, s.returned_at, s.return_reason, s.revision_count, s.started_at,
-		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json
+		        s.flagged_question_ids_json, s.ai_suggested_score, s.ai_feedback_json, s.rubric_scores_json,
+		        s.question_scores_json, COALESCE(sm.mistake_count, 0)
 		 FROM class_enrollments ce
 		 JOIN grades_classes gc ON gc.id = ce.class_id
 		 JOIN assignments a ON a.class_id = ce.class_id
 		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
+		 LEFT JOIN (
+		   SELECT submission_id, COUNT(*)::int AS mistake_count
+		   FROM student_mistakes
+		   WHERE student_user_id = $1 AND submission_id IS NOT NULL
+		   GROUP BY submission_id
+		 ) sm ON sm.submission_id = s.id
 		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		 ORDER BY a.due_at ASC LIMIT 100`,
@@ -2273,10 +2287,11 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			a                                                               repository.AssignmentRecord
 			cname, cnameEn, courseNameZh, courseNameEn                      string
 			subID, subStatus, fb, subContent, subAttKey, ansJSON, retReason *string
-			flaggedJSON, aiFBJSON, rubScoresJSON                            *string
+			flaggedJSON, aiFBJSON, rubScoresJSON, qScoresJSON               *string
 			score, aiScore                                                  *float64
 			subAt, gradAt, retAt, startAt                                   *time.Time
 			revCount                                                        *int
+			importedMistakeCount                                            int
 		)
 		if rows.Scan(
 			&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
@@ -2287,34 +2302,37 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 			&subID, &subStatus, &score, &fb, &subContent, &subAttKey,
 			&ansJSON, &subAt, &gradAt, &retAt, &retReason, &revCount, &startAt,
 			&flaggedJSON, &aiScore, &aiFBJSON, &rubScoresJSON,
+			&qScoresJSON, &importedMistakeCount,
 		) != nil {
 			continue
 		}
 		item := s.BuildStudentAssignmentItem(StudentAssignmentRowParams{
-			Assignment:       a,
-			Student:          student,
-			ClassName:        cname,
-			ClassNameEn:      cnameEn,
-			CourseNameZh:     courseNameZh,
-			CourseNameEn:     courseNameEn,
-			SubmissionID:     subID,
-			SubmissionStatus: subStatus,
-			Score:            score,
-			Feedback:         fb,
-			SubContent:       subContent,
-			SubAttachmentKey: subAttKey,
-			AnswersJSON:      ansJSON,
-			SubmittedAt:      subAt,
-			GradedAt:         gradAt,
-			ReturnedAt:       retAt,
-			ReturnReason:     retReason,
-			RevisionCount:    revCount,
-			StartedAt:        startAt,
-			FlaggedJSON:      flaggedJSON,
-			AISuggestedScore: aiScore,
-			AIFeedbackJSON:   aiFBJSON,
-			RubricScoresJSON: rubScoresJSON,
-			Now:              now,
+			Assignment:           a,
+			Student:              student,
+			ClassName:            cname,
+			ClassNameEn:          cnameEn,
+			CourseNameZh:         courseNameZh,
+			CourseNameEn:         courseNameEn,
+			SubmissionID:         subID,
+			SubmissionStatus:     subStatus,
+			Score:                score,
+			Feedback:             fb,
+			SubContent:           subContent,
+			SubAttachmentKey:     subAttKey,
+			AnswersJSON:          ansJSON,
+			SubmittedAt:          subAt,
+			GradedAt:             gradAt,
+			ReturnedAt:           retAt,
+			ReturnReason:         retReason,
+			RevisionCount:        revCount,
+			StartedAt:            startAt,
+			FlaggedJSON:          flaggedJSON,
+			AISuggestedScore:     aiScore,
+			AIFeedbackJSON:       aiFBJSON,
+			RubricScoresJSON:     rubScoresJSON,
+			QuestionScoresJSON:   qScoresJSON,
+			ImportedMistakeCount: importedMistakeCount,
+			Now:                  now,
 		})
 		out = append(out, item)
 	}

@@ -276,6 +276,39 @@ export function validateAndSanitizeJsxGraphConfig(raw: unknown): JsxGraphValidat
     cleanConfig.preset = raw.preset as NonNullable<JsxGraphCanvasConfig["preset"]>;
   }
 
+  if (raw.presetPoints !== undefined) {
+    if (!isPlainObject(raw.presetPoints)) {
+      return { ok: false, error: "presetPoints 必须为普通对象" };
+    }
+    const keys = Object.keys(raw.presetPoints);
+    if (keys.length > 16) {
+      return { ok: false, error: "presetPoints 顶点数量超过安全上限（最多 16 个）" };
+    }
+    const cleanPresetPoints: Record<string, [number, number]> = {};
+    for (const key of keys) {
+      if (FORBIDDEN_PROTOTYPE_KEYS.has(key)) {
+        return { ok: false, error: `presetPoints 包含非法原型键：${key}` };
+      }
+      const labelRes = sanitizeSafeLabel(key);
+      if (!labelRes.ok || !labelRes.value) {
+        return { ok: false, error: `presetPoints 顶点名称非法：${key}` };
+      }
+      const coords = raw.presetPoints[key];
+      if (
+        !Array.isArray(coords) ||
+        coords.length !== 2 ||
+        !isFiniteInRange(coords[0], -10000, 10000) ||
+        !isFiniteInRange(coords[1], -10000, 10000)
+      ) {
+        return { ok: false, error: `presetPoints["${key}"] 必须为 2 个有效有限数值坐标` };
+      }
+      cleanPresetPoints[labelRes.value] = [coords[0], coords[1]];
+    }
+    if (Object.keys(cleanPresetPoints).length > 0) {
+      cleanConfig.presetPoints = cleanPresetPoints;
+    }
+  }
+
   if (raw.boundingbox !== undefined) {
     if (
       !Array.isArray(raw.boundingbox) ||

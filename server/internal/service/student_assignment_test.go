@@ -242,6 +242,156 @@ func TestSelectMistakeImportCandidates_FiltersCorrectObjectiveQuestions(t *testi
 	}
 }
 
+func TestBuildStudentAssignmentItem_SubjectiveGradesCommentsAndImportedMistakeCount(t *testing.T) {
+	svc := &AssignmentService{}
+	student := &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_1"}
+	now := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+
+	questions := []AssignmentQuestion{
+		{
+			ID:        "q1",
+			Prompt:    "1 + 1 = ?",
+			Points:    10,
+			Type:      "multiple-choice",
+			Options:   []string{"A. 1", "B. 2"},
+			AnswerKey: "B",
+		},
+		{
+			ID:        "q2",
+			Prompt:    "推导二次函数顶点公式",
+			Points:    20,
+			Type:      "short-answer",
+			AnswerKey: "配方法推导",
+		},
+		{
+			ID:        "q3",
+			Prompt:    "简述牛顿第二定律",
+			Points:    15,
+			Type:      "short-answer",
+			AnswerKey: "F = ma",
+		},
+	}
+	qsJSON, _ := json.Marshal(questions)
+	answersJSON := `[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"部分推导"},{"questionId":"q3","answer":"F=ma"}]`
+	qScoresJSON := `[{"questionId":"q2","score":14.5,"maxPoints":20,"comment":"思路正确，配方法最后一步符号有误"},{"questionId":"q3","score":15,"maxPoints":15,"comment":"完整准确"}]`
+
+	rec := repository.AssignmentRecord{
+		ID:             "asg_subj",
+		CourseID:       "crs_1",
+		ClassID:        "cls_1",
+		TeacherUserID:  "tch_1",
+		TitleZh:        "综合测验",
+		TitleEn:        "Mixed Quiz",
+		QuestionsJSON:  string(qsJSON),
+		RubricJSON:     "[]",
+		DueAt:          now.Add(24 * time.Hour),
+		MaxScore:       45,
+		Status:         "published",
+		AssignmentType: "quiz",
+		CreatedAt:      now.Add(-2 * time.Hour),
+	}
+
+	// Ungraded submission MUST still omit questionGrades and strip answerKey even if question_scores_json exists
+	ungradedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment:           rec,
+		Student:              student,
+		ClassName:            "八年级1班",
+		ClassNameEn:          "Grade 8 Class 1",
+		SubmissionID:         strPtr("sub_subj"),
+		SubmissionStatus:     strPtr("submitted"),
+		AnswersJSON:          strPtr(answersJSON),
+		QuestionScoresJSON:   strPtr(qScoresJSON),
+		ImportedMistakeCount: 0,
+		Now:                  now,
+	})
+	if _, hasGrades := ungradedItem["questionGrades"]; hasGrades {
+		t.Fatalf("ungraded submission must not leak questionGrades")
+	}
+	if ungradedItem["importedMistakeCount"] != 0 {
+		t.Fatalf("expected importedMistakeCount=0, got %v", ungradedItem["importedMistakeCount"])
+	}
+
+	// Graded submission MUST merge subjective scores & comments and expose importedMistakeCount
+	gradedItem := svc.BuildStudentAssignmentItem(StudentAssignmentRowParams{
+		Assignment:           rec,
+		Student:              student,
+		ClassName:            "八年级1班",
+		ClassNameEn:          "Grade 8 Class 1",
+		SubmissionID:         strPtr("sub_subj"),
+		SubmissionStatus:     strPtr("graded"),
+		AnswersJSON:          strPtr(answersJSON),
+		QuestionScoresJSON:   strPtr(qScoresJSON),
+		ImportedMistakeCount: 2,
+		Now:                  now,
+	})
+	if gradedItem["importedMistakeCount"] != 2 {
+		t.Fatalf("expected importedMistakeCount=2, got %v", gradedItem["importedMistakeCount"])
+	}
+	grades, ok := gradedItem["questionGrades"].([]QuestionGradeSummary)
+	if !ok || len(grades) != 3 {
+		t.Fatalf("expected 3 questionGrades, got %#v", gradedItem["questionGrades"])
+	}
+	if grades[1].EarnedPoints == nil || *grades[1].EarnedPoints != 14.5 {
+		t.Fatalf("expected q2 earnedPoints=14.5, got %+v", grades[1])
+	}
+	if grades[1].Comment != "思路正确，配方法最后一步符号有误" {
+		t.Fatalf("expected q2 comment preserved, got %q", grades[1].Comment)
+	}
+	if grades[2].EarnedPoints == nil || *grades[2].EarnedPoints != 15 || grades[2].Comment != "完整准确" {
+		t.Fatalf("expected q3 full score 15 and comment, got %+v", grades[2])
+	}
+}
+
+func TestSelectMistakeImportCandidates_SkipsFullScoreSubjectiveQuestions(t *testing.T) {
+	questions := []AssignmentQuestion{
+		{
+			ID:        "q1",
+			Prompt:    "Objective correct",
+			Points:    10,
+			Type:      "multiple-choice",
+			Options:   []string{"A. 1", "B. 2"},
+			AnswerKey: "A",
+		},
+		{
+			ID:        "q2",
+			Prompt:    "Subjective full score",
+			Points:    20,
+			Type:      "short-answer",
+			AnswerKey: "Full answer",
+		},
+		{
+			ID:        "q3",
+			Prompt:    "Subjective partial score",
+			Points:    20,
+			Type:      "short-answer",
+			AnswerKey: "Partial answer",
+		},
+	}
+	ansByQ := map[string]string{
+		"q1": "A",
+		"q2": "Perfect essay",
+		"q3": "Incomplete essay",
+	}
+	qScores := []QuestionScoreItem{
+		{QuestionID: "q2", Score: 20, MaxPoints: 20, Comment: "满分"},
+		{QuestionID: "q3", Score: 12.5, MaxPoints: 20, Comment: "缺少第二问"},
+	}
+
+	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, "", "期中测验", "", qScores)
+	if skippedCorrect != 2 {
+		t.Fatalf("expected skippedCorrect=2 (1 objective + 1 full-score subjective), got %d", skippedCorrect)
+	}
+	if len(cands) != 1 || cands[0].QuestionText != "Subjective partial score" {
+		t.Fatalf("expected only partial-score subjective question imported, got %+v", cands)
+	}
+
+	// Manual single-question import of full-score subjective question still succeeds
+	manualCands, manualSkipped := SelectMistakeImportCandidates(questions, ansByQ, "q2", "期中测验", "", qScores)
+	if manualSkipped != 0 || len(manualCands) != 1 || manualCands[0].QuestionText != "Subjective full score" {
+		t.Fatalf("expected manual single-question import to include q2, got %+v (skipped=%d)", manualCands, manualSkipped)
+	}
+}
+
 func TestResolveSubmissionAnswers_QuizAnswersPrecedenceAndValidation(t *testing.T) {
 	quiz := []map[string]any{
 		{"questionId": "q1", "answer": "B"},
