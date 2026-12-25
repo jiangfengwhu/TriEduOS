@@ -23,35 +23,40 @@ func main() {
 		log.Println("[WARN] JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
 	}
 
-	database, err := db.OpenSQLite(cfg.SQLitePath)
+	initCtx, initCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	pool, err := db.OpenPostgres(initCtx, db.PoolConfig{
+		URL:               cfg.DatabaseURL,
+		MaxConns:          cfg.DBMaxConns,
+		MinConns:          cfg.DBMinConns,
+		MaxConnLifetime:   cfg.DBMaxConnLifetime,
+		MaxConnIdleTime:   cfg.DBMaxConnIdleTime,
+		HealthCheckPeriod: cfg.DBHealthCheckPeriod,
+	})
+	initCancel()
 	if err != nil {
-		log.Fatalf("failed to open sqlite database (%s): %v", cfg.SQLitePath, err)
+		log.Fatalf("failed to connect to PostgreSQL: %v", err)
 	}
-	defer func() {
-		if closeErr := database.Close(); closeErr != nil {
-			log.Printf("error closing sqlite database: %v", closeErr)
-		}
-	}()
+	defer pool.Close()
 
 	migCtx, migCancel := context.WithTimeout(context.Background(), 60*time.Second)
-	migRes, err := db.RunMigrations(migCtx, database, cfg.MigrationsDir)
+	migRes, migSource, err := db.RunMigrationsWithEmbeddedFallback(migCtx, pool, cfg.MigrationsDir)
 	migCancel()
 	if err != nil {
-		log.Fatalf("failed to run database migrations from %s: %v", cfg.MigrationsDir, err)
+		log.Fatalf("failed to run PostgreSQL migrations from %s: %v", migSource, err)
 	}
-	log.Printf("sqlite migrations ready: total=%d applied=%d skipped=%d", migRes.Total, len(migRes.Applied), len(migRes.Skipped))
+	log.Printf("postgresql migrations ready (source=%s): total=%d applied=%d skipped=%d", migSource, migRes.Total, len(migRes.Applied), len(migRes.Skipped))
 
 	localStore, err := storage.NewLocalStorage(cfg.StorageDir)
 	if err != nil {
 		log.Fatalf("failed to initialize local storage (%s): %v", cfg.StorageDir, err)
 	}
 
-	sessionStore := auth.NewSQLiteSessionStore(database)
+	sessionStore := auth.NewPostgresSessionStore(pool)
 	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
 
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
-		DB:            database,
+		DB:            pool,
 		Storage:       localStore,
 		Authenticator: authenticator,
 	})

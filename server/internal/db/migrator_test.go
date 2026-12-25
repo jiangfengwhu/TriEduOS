@@ -2,68 +2,163 @@ package db
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	embeddedmigrations "github.com/jiangfengwhu/TriEduOS/server/migrations"
 )
 
-func TestRunAllRepoMigrationsAndIdempotency(t *testing.T) {
-	tmpDir := t.TempDir()
-	dbPath := filepath.Join(tmpDir, "trieduos.db")
+var forbiddenSQLitePatterns = []struct {
+	name    string
+	pattern *regexp.Regexp
+}{
+	{name: "AUTOINCREMENT", pattern: regexp.MustCompile(`(?i)\bAUTOINCREMENT\b`)},
+	{name: "INSERT OR IGNORE", pattern: regexp.MustCompile(`(?i)\bINSERT\s+OR\s+IGNORE\b`)},
+	{name: "PRAGMA", pattern: regexp.MustCompile(`(?i)\bPRAGMA\b`)},
+	{name: "datetime('now')", pattern: regexp.MustCompile(`(?i)datetime\s*\(\s*'now'\s*\)`)},
+	{name: "strftime(", pattern: regexp.MustCompile(`(?i)\bstrftime\s*\(`)},
+}
 
-	database, err := OpenSQLite(dbPath)
+// TestMigrationsStaticValidation runs without PostgreSQL and verifies:
+// 1. All 26 migrations (0001..0026) exist in both server/migrations/ and embed.FS in exact sequential order.
+// 2. No SQLite-specific dialect syntax remains in any PostgreSQL 16 migration file.
+func TestMigrationsStaticValidation(t *testing.T) {
+	diskDir := filepath.Join("..", "..", "migrations")
+
+	diskFiles, err := ListMigrationFiles(os.DirFS(diskDir))
 	if err != nil {
-		t.Fatalf("OpenSQLite failed: %v", err)
+		t.Fatalf("ListMigrationFiles(disk) failed: %v", err)
 	}
-	defer database.Close()
-
-	ctx := context.Background()
-
-	// Verify WAL mode and foreign_keys pragma are enabled.
-	var journalMode string
-	if err := database.QueryRowContext(ctx, "PRAGMA journal_mode;").Scan(&journalMode); err != nil {
-		t.Fatalf("query journal_mode: %v", err)
-	}
-	if !strings.EqualFold(journalMode, "wal") {
-		t.Fatalf("expected journal_mode=wal, got %q", journalMode)
+	embedFiles, err := ListMigrationFiles(embeddedmigrations.FS)
+	if err != nil {
+		t.Fatalf("ListMigrationFiles(embed) failed: %v", err)
 	}
 
-	var fkEnabled int
-	if err := database.QueryRowContext(ctx, "PRAGMA foreign_keys;").Scan(&fkEnabled); err != nil {
-		t.Fatalf("query foreign_keys: %v", err)
+	if len(diskFiles) != 26 {
+		t.Fatalf("expected exactly 26 PostgreSQL migration files on disk, got %d: %v", len(diskFiles), diskFiles)
 	}
-	if fkEnabled != 1 {
-		t.Fatalf("expected foreign_keys=1, got %d", fkEnabled)
+	if len(embedFiles) != len(diskFiles) {
+		t.Fatalf("embedded migrations count (%d) does not match disk count (%d)", len(embedFiles), len(diskFiles))
 	}
 
-	migrationsDir := filepath.Join("..", "..", "..", "migrations")
+	for i, name := range diskFiles {
+		if embedFiles[i] != name {
+			t.Fatalf("mismatch at index %d: disk=%q embed=%q", i, name, embedFiles[i])
+		}
+		expectedPrefix := fmt.Sprintf("%04d_", i+1)
+		if !strings.HasPrefix(name, expectedPrefix) {
+			t.Fatalf("migration %q does not have expected sequential prefix %q", name, expectedPrefix)
+		}
 
-	// First run: all 26+ migrations should be applied in exact filename order.
-	firstRes, err := RunMigrations(ctx, database, migrationsDir)
+		raw, err := fs.ReadFile(embeddedmigrations.FS, name)
+		if err != nil {
+			t.Fatalf("read embedded migration %s: %v", name, err)
+		}
+		content := string(raw)
+		if strings.TrimSpace(content) == "" {
+			t.Fatalf("migration %s must not be empty", name)
+		}
+
+		for _, rule := range forbiddenSQLitePatterns {
+			if rule.pattern.MatchString(content) {
+				t.Errorf("migration %s contains forbidden SQLite dialect %q", name, rule.name)
+			}
+		}
+	}
+}
+
+func TestOpenPostgresRejectsEmptyURL(t *testing.T) {
+	_, err := OpenPostgres(context.Background(), PoolConfig{URL: "   "})
+	if err == nil {
+		t.Fatalf("expected error for empty DATABASE_URL")
+	}
+}
+
+func TestCheckHealthRejectsNilPool(t *testing.T) {
+	if err := CheckHealth(context.Background(), nil); err == nil {
+		t.Fatalf("expected error for nil pool")
+	}
+}
+
+// TestRunAllPostgresMigrationsAndIdempotency executes all 26 PostgreSQL 16 migrations
+// against a real PostgreSQL instance when TEST_DATABASE_URL is set.
+func TestRunAllPostgresMigrationsAndIdempotency(t *testing.T) {
+	testDSN := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if testDSN == "" {
+		t.Skip("TEST_DATABASE_URL is not set; skipping real PostgreSQL 16 migration integration test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	// Create an isolated temporary schema so parallel test packages never collide.
+	adminPool, err := OpenPostgres(ctx, PoolConfig{URL: testDSN, MaxConns: 2, MinConns: 1})
+	if err != nil {
+		t.Fatalf("OpenPostgres(admin) failed: %v", err)
+	}
+	defer adminPool.Close()
+
+	schemaName := fmt.Sprintf("test_mig_%d", time.Now().UTC().UnixNano())
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schemaName)); err != nil {
+		t.Fatalf("create isolated test schema %s: %v", schemaName, err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cleanupCancel()
+		_, _ = adminPool.Exec(cleanupCtx, fmt.Sprintf(`DROP SCHEMA IF EXISTS "%s" CASCADE`, schemaName))
+	})
+
+	pool, err := OpenPostgres(ctx, PoolConfig{
+		URL:        testDSN,
+		MaxConns:   4,
+		MinConns:   1,
+		SearchPath: schemaName,
+	})
+	if err != nil {
+		t.Fatalf("OpenPostgres(schema=%s) failed: %v", schemaName, err)
+	}
+	defer pool.Close()
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+
+	// First run: all 26 migrations should apply cleanly in exact order.
+	firstRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("first RunMigrations failed: %v", err)
 	}
-	if firstRes.Total < 26 {
-		t.Fatalf("expected at least 26 migration files, got %d", firstRes.Total)
+	if firstRes.Total != 26 {
+		t.Fatalf("expected 26 migration files, got %d", firstRes.Total)
 	}
-	if len(firstRes.Applied) != firstRes.Total {
-		t.Fatalf("expected all %d migrations to be applied on first run, got %d", firstRes.Total, len(firstRes.Applied))
+	if len(firstRes.Applied) != 26 {
+		t.Fatalf("expected 26 applied migrations on first run, got %d", len(firstRes.Applied))
 	}
 	if len(firstRes.Skipped) != 0 {
 		t.Fatalf("expected 0 skipped migrations on first run, got %d", len(firstRes.Skipped))
 	}
-	if firstRes.Applied[0] != "0001_initial_schema.sql" {
-		t.Fatalf("expected first migration to be 0001_initial_schema.sql, got %q", firstRes.Applied[0])
+	if firstRes.Applied[0] != "0001_initial_schema.sql" || firstRes.Applied[25] != "0026_agent_runtime.sql" {
+		t.Fatalf("unexpected migration boundaries: first=%q last=%q", firstRes.Applied[0], firstRes.Applied[25])
 	}
 
-	// Verify key tables from early, mid, and latest (0026) migrations exist and seeded rows are intact.
+	// Verify key tables from early, mid, and latest (0026) migrations exist in the isolated schema.
 	requiredTables := []string{
 		"schools",
 		"users",
 		"user_sessions",
 		"submissions",
+		"textbooks",
+		"textbook_chapters",
+		"knowledge_nodes",
+		"oer_questions",
+		"leave_requests",
 		"notifications",
 		"notification_preferences",
+		"textbook_documents",
 		"agent_sessions",
 		"agent_runs",
 		"agent_pending_actions",
@@ -71,48 +166,72 @@ func TestRunAllRepoMigrationsAndIdempotency(t *testing.T) {
 		"schema_migrations",
 	}
 	for _, table := range requiredTables {
-		var name string
-		err := database.QueryRowContext(
+		var exists bool
+		err := pool.QueryRow(
 			ctx,
-			"SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+			`SELECT EXISTS (
+				SELECT 1 FROM information_schema.tables
+				WHERE table_schema = $1 AND table_name = $2
+			)`,
+			schemaName,
 			table,
-		).Scan(&name)
-		if err != nil {
-			t.Fatalf("expected table %q to exist after migrations: %v", table, err)
+		).Scan(&exists)
+		if err != nil || !exists {
+			t.Fatalf("expected table %q to exist in schema %s (exists=%v, err=%v)", table, schemaName, exists, err)
 		}
 	}
 
-	// Verify foreign keys remain ON and there are zero FK violations across all migrated tables.
-	if err := database.QueryRowContext(ctx, "PRAGMA foreign_keys;").Scan(&fkEnabled); err != nil {
-		t.Fatalf("re-check foreign_keys: %v", err)
+	// Verify demo seed rows & updated constraints from 0002, 0007, 0013, 0019, 0026.
+	var schoolCount, userCount, textbookCount, kgNodeCount int
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM schools").Scan(&schoolCount); err != nil || schoolCount < 1 {
+		t.Fatalf("expected seeded schools >= 1, got %d (err=%v)", schoolCount, err)
 	}
-	if fkEnabled != 1 {
-		t.Fatalf("expected foreign_keys=1 after migrations, got %d", fkEnabled)
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM users").Scan(&userCount); err != nil || userCount < 6 {
+		t.Fatalf("expected seeded users >= 6, got %d (err=%v)", userCount, err)
 	}
-
-	rows, err := database.QueryContext(ctx, "PRAGMA foreign_key_check;")
-	if err != nil {
-		t.Fatalf("PRAGMA foreign_key_check failed: %v", err)
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM textbooks").Scan(&textbookCount); err != nil || textbookCount < 20 {
+		t.Fatalf("expected seeded textbooks >= 20, got %d (err=%v)", textbookCount, err)
 	}
-	defer rows.Close()
-	if rows.Next() {
-		t.Fatalf("expected zero foreign key violations after all 26 migrations")
+	if err := pool.QueryRow(ctx, "SELECT COUNT(*) FROM knowledge_nodes").Scan(&kgNodeCount); err != nil || kgNodeCount < 10 {
+		t.Fatalf("expected seeded knowledge_nodes >= 10, got %d (err=%v)", kgNodeCount, err)
 	}
 
-	// Second run: must be completely idempotent (0 applied, all skipped).
-	secondRes, err := RunMigrations(ctx, database, migrationsDir)
+	// Verify 0013 expanded submissions status CHECK constraint to allow 'returned'.
+	if _, err := pool.Exec(ctx, `UPDATE submissions SET status = 'returned', revision_count = 1 WHERE id = 'sub_03'`); err != nil {
+		t.Fatalf("expected submissions.status='returned' to be allowed after migration 0013: %v", err)
+	}
+
+	// Verify 0026 expanded notifications category CHECK constraint to allow 'agent'.
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO notifications (id, school_id, user_id, role, category, title)
+		VALUES ('ntf_agent_test', 'sch_triedu_01', 'usr_teacher_01', 'teacher', 'agent', 'Agent Run Completed')
+	`); err != nil {
+		t.Fatalf("expected notifications.category='agent' to be allowed after migration 0026: %v", err)
+	}
+
+	// Second run: must be completely idempotent (0 applied, 26 skipped).
+	secondRes, err := RunMigrations(ctx, pool, migrationsDir)
 	if err != nil {
 		t.Fatalf("second RunMigrations failed: %v", err)
 	}
 	if len(secondRes.Applied) != 0 {
 		t.Fatalf("expected 0 migrations applied on idempotent re-run, got %d: %v", len(secondRes.Applied), secondRes.Applied)
 	}
-	if len(secondRes.Skipped) != firstRes.Total {
-		t.Fatalf("expected %d skipped migrations on re-run, got %d", firstRes.Total, len(secondRes.Skipped))
+	if len(secondRes.Skipped) != 26 {
+		t.Fatalf("expected 26 skipped migrations on re-run, got %d", len(secondRes.Skipped))
 	}
 
-	// Verify CheckHealth works on the migrated DB.
-	if err := CheckHealth(ctx, database); err != nil {
+	// Also verify embedded FS re-run is idempotent.
+	embedRes, err := RunMigrationsFS(ctx, pool, embeddedmigrations.FS)
+	if err != nil {
+		t.Fatalf("RunMigrationsFS re-run failed: %v", err)
+	}
+	if len(embedRes.Applied) != 0 || len(embedRes.Skipped) != 26 {
+		t.Fatalf("expected 0 applied and 26 skipped via embed.FS, got applied=%d skipped=%d", len(embedRes.Applied), len(embedRes.Skipped))
+	}
+
+	// Verify CheckHealth works against the live PostgreSQL 16 pool.
+	if err := CheckHealth(ctx, pool); err != nil {
 		t.Fatalf("CheckHealth failed: %v", err)
 	}
 }
