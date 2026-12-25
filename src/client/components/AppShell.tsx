@@ -600,6 +600,7 @@ export function AppShell({
 
         <button
           type="button"
+          data-testid="mobile-drawer-signout-button"
           onClick={() => {
             setMobileMenuOpen(false);
             onSignOut();
@@ -614,7 +615,7 @@ export function AppShell({
   );
 
   return (
-    <div className="min-h-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+    <div data-role={role} className="min-h-screen bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       {/* Skip to Main Content Link */}
       <a
         href="#main-content"
@@ -626,7 +627,7 @@ export function AppShell({
       {/* Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-[var(--surface-border)] bg-[var(--surface-card)]/95 backdrop-blur-sm">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-2.5 sm:gap-3 sm:px-6 sm:py-3">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3 lg:shrink-0">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
             <button
               ref={menuButtonRef}
               type="button"
@@ -639,7 +640,7 @@ export function AppShell({
               {mobileMenuOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
             </button>
 
-            <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
+            <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
               <div
                 className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-black/10 ${roleBrandSurface[role]} text-white shadow-2xs sm:h-9 sm:w-9`}
               >
@@ -649,14 +650,17 @@ export function AppShell({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base">
+                  <span
+                    data-testid="topbar-brand-name"
+                    className="shrink-0 whitespace-nowrap text-sm font-bold tracking-tight text-[var(--ink-primary)] sm:text-base"
+                  >
                     {t.brand.name}
                   </span>
-                  <span className="hidden shrink-0 rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] sm:inline-block">
+                  <span className="hidden shrink-0 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-[var(--role-soft-ink)] 2xl:inline-block">
                     {t.brand.k12Badge}
                   </span>
                 </div>
-                <p className="hidden truncate text-xs text-[var(--ink-muted)] xl:block">
+                <p className="hidden truncate text-xs text-[var(--ink-muted)] 2xl:block">
                   {t.brand.subtitle}
                 </p>
               </div>
@@ -679,7 +683,7 @@ export function AppShell({
                     role="tab"
                     aria-selected={active}
                     onClick={() => onSwitchDemoRole(item)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition lg:text-sm ${
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-medium whitespace-nowrap transition xl:px-3 xl:text-sm ${
                       active
                         ? `${roleAccent[item]} shadow-xs`
                         : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
@@ -719,7 +723,7 @@ export function AppShell({
               className="inline-flex h-8 shrink-0 items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-muted)] transition hover:border-[var(--role-border)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-2.5"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden xl:inline">{t.commandCenter.triggerPlaceholder}</span>
+              <span className="hidden 2xl:inline">{t.commandCenter.triggerPlaceholder}</span>
               <kbd className="hidden rounded border border-[var(--surface-border)] bg-[var(--surface-card)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--ink-secondary)] sm:inline-block">
                 ⌘K
               </kbd>
@@ -743,8 +747,8 @@ export function AppShell({
               {providerIsReady && (
                 <span className="h-2 w-2 rounded-full bg-[var(--tone-success-ink)]" />
               )}
-              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-              <span className="hidden md:inline">{t.ai.friendlyEngineName}</span>
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
+              <span className="hidden xl:inline">{t.ai.friendlyEngineName}</span>
             </button>
 
             {/* Tablet Top-Bar Compact Theme Cycle Button (Mobile < sm uses drawer) */}
@@ -764,7 +768,7 @@ export function AppShell({
               aria-label={t.common.languageGroup}
               className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap sm:inline-flex lg:hidden"
             >
-              <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
+              <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-[var(--ink-muted)] 2xl:block" />
               <button
                 type="button"
                 aria-pressed={locale === "zh-CN"}
@@ -953,10 +957,11 @@ export function AppShell({
             {/* Sign Out Button (Tablet only; Mobile < sm uses drawer footer, Desktop lg+ uses account menu) */}
             <button
               type="button"
+              data-testid="topbar-signout-button"
               onClick={onSignOut}
               title={t.auth.signOut}
               aria-label={t.auth.signOut}
-              className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:inline-flex lg:hidden"
+              className={`hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:inline-flex lg:hidden`}
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>{t.auth.signOut}</span>

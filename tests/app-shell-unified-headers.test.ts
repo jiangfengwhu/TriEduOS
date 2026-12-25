@@ -72,7 +72,8 @@ describe("Unified Three-Role AppShell & Lightweight Workspace Headers", () => {
     expect(shellSrc).not.toContain("isTeacherDesktopConsolidated");
     expect(shellSrc).toContain('const THEME_CYCLE: readonly AppearanceTheme[] = ["light", "dark"];');
     expect(shellSrc).not.toContain('"eyecare"');
-    expect(shellSrc).toContain("lg:shrink-0");
+    expect(shellSrc).toContain('data-testid="topbar-brand-name"');
+    expect(shellSrc).toContain("shrink-0 whitespace-nowrap");
   });
 
   it("uses hairline soft-pill active nav items and WCAG AA high-contrast role/unread badges across all roles", () => {
@@ -102,9 +103,11 @@ describe("Unified Three-Role AppShell & Lightweight Workspace Headers", () => {
   it("hides duplicate inline sign-out button on < sm mobile topbar while keeping drawer footer sign-out", () => {
     const shellSrc = readSource("src/client/components/AppShell.tsx");
 
-    // Topbar sign-out uses hidden sm:inline-flex lg:hidden
-    expect(shellSrc).toContain(
-      'className="hidden shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] transition hover:border-[var(--tone-danger-border)] hover:bg-[var(--tone-danger-bg)] hover:text-[var(--tone-danger-ink)] sm:inline-flex lg:hidden"',
+    // Topbar sign-out uses hidden ... sm:inline-flex lg:hidden and preserves PR #97 testids
+    expect(shellSrc).toContain('data-testid="topbar-signout-button"');
+    expect(shellSrc).toContain('data-testid="mobile-drawer-signout-button"');
+    expect(shellSrc).toMatch(
+      /data-testid="topbar-signout-button"[\s\S]*?hidden\s+[^`"']*sm:inline-flex lg:hidden/,
     );
     // Mobile drawer footer retains sign-out button
     expect(shellSrc).toContain("Mobile Drawer Footer Utilities");

@@ -276,7 +276,7 @@ export function NotificationCenterPopover({
         {unreadCount > 0 && (
           <span
             data-testid="notification-unread-badge"
-            className="absolute -top-1 -right-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-rose-500 px-1 py-0.5 text-[10px] font-bold leading-none text-white shadow-xs tabular-nums"
+            className="absolute -top-1 -right-1 inline-flex min-w-[18px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.5 text-[10px] font-bold leading-none text-[var(--badge-unread-ink)] shadow-xs ring-1 ring-[var(--surface-card)] tabular-nums"
           >
             {unreadCount > 99 ? "99+" : unreadCount}
           </span>
@@ -319,7 +319,7 @@ export function NotificationCenterPopover({
                   disabled={markingAll}
                   onClick={() => void handleMarkAllRead()}
                   title={l9.notifMarkAllRead}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--role-primary)] transition hover:bg-[var(--role-soft)] disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-50"
                 >
                   <CheckCheck className="h-3.5 w-3.5" />
                   <span>{l9.notifMarkAllRead}</span>
@@ -456,7 +456,7 @@ export function NotificationCenterPopover({
                         </p>
                       </div>
                       {!item.isRead && !item.isSilent && (
-                        <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-rose-500" />
+                        <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-[var(--badge-unread-bg)]" />
                       )}
                     </button>
                     );
