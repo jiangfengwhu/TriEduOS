@@ -1,7 +1,11 @@
 import {
+  AlertCircle,
+  CheckCircle2,
+  Eye,
   Loader2,
   MessageSquareHeart,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   UserRound,
@@ -23,11 +27,27 @@ import {
   fetchTeacherThreadMessages,
   sendTeacherThreadMessageApi,
 } from "../../lib/api";
+import {
+  type BatchRecipientResultState,
+  type BatchSummaryState,
+  createBatchIdempotencyKey,
+  executeBatchRetryFailedFlow,
+  extractFailedBatchRecipients,
+  getBatchRecipientKey,
+  MAX_BATCH_MESSAGE_RECIPIENTS,
+  mergeBatchResultsWithResponse,
+  resolveBatchPreviewContact,
+  sendTeacherBatchMessagesApi,
+} from "../../lib/batch-messaging-api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { runInFlightDedup } from "../../lib/polling";
 import {
+  BATCH_MESSAGE_VARIABLES,
+  type BatchMessageVariableToken,
+  buildBatchTeacherReplyTemplate,
   buildTeacherReplyTemplate,
   filterTeacherContacts,
+  renderBatchMessageTemplate,
   TEACHER_REPLY_TEMPLATES,
   type TeacherReplyTemplateId,
 } from "../../lib/ui-semantics";
@@ -72,9 +92,12 @@ export function TeacherMessagesPanel({
   const [batchBody, setBatchBody] = useState("");
   const [batchConfirmStep, setBatchConfirmStep] = useState(false);
   const [batchSending, setBatchSending] = useState(false);
-  const [batchResults, setBatchResults] = useState<
-    Record<string, { status: "pending" | "sent" | "failed"; error?: string }>
-  >({});
+  const [batchIdempotencyKey, setBatchIdempotencyKey] = useState(() => createBatchIdempotencyKey());
+  const [batchPreviewKey, setBatchPreviewKey] = useState<string | null>(null);
+  const [batchRequestError, setBatchRequestError] = useState<string | null>(null);
+  const [batchSummary, setBatchSummary] = useState<BatchSummaryState | null>(null);
+  const [batchResults, setBatchResults] = useState<Record<string, BatchRecipientResultState>>({});
+  const batchBodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const batchModalTitleId = useId();
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [loadingContacts, setLoadingContacts] = useState(false);
@@ -84,7 +107,7 @@ export function TeacherMessagesPanel({
   const contactsSeqRef = useRef(0);
   const setMessagingErrorRef = useRef<(value: string | null) => void>(() => {});
 
-  const contactKey = (c: HomeSchoolContactParent) => `${c.studentId}::${c.parentId}`;
+  const contactKey = (c: HomeSchoolContactParent) => getBatchRecipientKey(c.studentId, c.parentId);
 
   // Privacy-safe context bridge: expose only class/student/parent IDs & display names, never private message bodies.
   const messagesAgentContext = useMemo(() => {
@@ -239,46 +262,165 @@ export function TeacherMessagesPanel({
     setBody(tpl.body);
   }
 
+  const batchSelectedContacts = useMemo(
+    () => contacts.filter((c) => batchSelectedKeys.includes(getBatchRecipientKey(c.studentId, c.parentId))),
+    [contacts, batchSelectedKeys],
+  );
+
+  const batchPreviewContact = useMemo(
+    () => resolveBatchPreviewContact(batchSelectedContacts, batchPreviewKey),
+    [batchSelectedContacts, batchPreviewKey],
+  );
+
+  const batchPreviewRendered = useMemo(() => {
+    if (!batchPreviewContact) return { subject: "", body: "" };
+    const ctx = {
+      parentName: pick(batchPreviewContact.parentName, batchPreviewContact.parentNameEn),
+      studentName: pick(batchPreviewContact.studentName, batchPreviewContact.studentNameEn),
+      className: pick(batchPreviewContact.className, batchPreviewContact.classNameEn),
+    };
+    return {
+      subject: renderBatchMessageTemplate(batchSubject, locale, ctx),
+      body: renderBatchMessageTemplate(batchBody, locale, ctx),
+    };
+  }, [batchPreviewContact, batchSubject, batchBody, locale, pick]);
+
+  const batchFailedContacts = useMemo(
+    () => extractFailedBatchRecipients(contacts, batchResults),
+    [contacts, batchResults],
+  );
+
+  function resetBatchDraftIdempotency() {
+    setBatchConfirmStep(false);
+    setBatchRequestError(null);
+    setBatchIdempotencyKey(createBatchIdempotencyKey());
+  }
+
+  function handleInsertBatchVariable(token: BatchMessageVariableToken) {
+    const textarea = batchBodyTextareaRef.current;
+    if (textarea && typeof textarea.selectionStart === "number") {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd ?? start;
+      const next = `${batchBody.slice(0, start)}${token}${batchBody.slice(end)}`;
+      setBatchBody(next);
+      resetBatchDraftIdempotency();
+      requestAnimationFrame(() => {
+        textarea.focus();
+        const cursor = start + token.length;
+        textarea.setSelectionRange(cursor, cursor);
+      });
+      return;
+    }
+    setBatchBody((prev) => `${prev}${token}`);
+    resetBatchDraftIdempotency();
+  }
+
   function openBatchNotifyModal() {
-    setBatchSelectedKeys(filteredContacts.map((c) => contactKey(c)));
+    const initialKeys = filteredContacts.map((c) => contactKey(c));
+    setBatchSelectedKeys(initialKeys);
+    setBatchPreviewKey(initialKeys[0] ?? null);
     setBatchSubject("");
     setBatchBody("");
     setBatchConfirmStep(false);
+    setBatchRequestError(null);
+    setBatchSummary(null);
     setBatchResults({});
+    setBatchIdempotencyKey(createBatchIdempotencyKey());
     setBatchModalOpen(true);
   }
 
   async function handleExecuteBatchSend() {
-    const targets = contacts.filter((c) => batchSelectedKeys.includes(contactKey(c)));
+    const targets = batchSelectedContacts;
     if (targets.length === 0 || !batchBody.trim()) return;
+    if (targets.length > MAX_BATCH_MESSAGE_RECIPIENTS) {
+      setBatchRequestError(
+        locale === "en"
+          ? `A single batch cannot exceed ${MAX_BATCH_MESSAGE_RECIPIENTS} recipients.`
+          : `单次批量发送最多支持 ${MAX_BATCH_MESSAGE_RECIPIENTS} 位收件人，请分批发送。`,
+      );
+      return;
+    }
+
     setBatchSending(true);
-    const initialStatus: Record<string, { status: "pending" | "sent" | "failed"; error?: string }> =
-      {};
+    setBatchRequestError(null);
+    const initialStatus: Record<string, BatchRecipientResultState> = {};
     for (const c of targets) {
       initialStatus[contactKey(c)] = { status: "pending" };
     }
     setBatchResults(initialStatus);
 
-    for (const c of targets) {
-      const k = contactKey(c);
-      try {
-        await sendTeacherThreadMessageApi(c.studentId, c.parentId, {
-          subject: batchSubject.trim() || undefined,
-          body: batchBody.trim(),
+    try {
+      const res = await sendTeacherBatchMessagesApi({
+        idempotencyKey: batchIdempotencyKey,
+        recipients: targets.map((c) => ({
+          studentId: c.studentId,
+          parentId: c.parentId,
           classId: c.classId,
-        });
-        setBatchResults((prev) => ({ ...prev, [k]: { status: "sent" } }));
-      } catch (err) {
-        setBatchResults((prev) => ({
-          ...prev,
-          [k]: { status: "failed", error: getLocalizedErrorMessage(err, t) },
-        }));
+        })),
+        subjectTemplate: batchSubject.trim(),
+        bodyTemplate: batchBody.trim(),
+        locale,
+      });
+      const merged = mergeBatchResultsWithResponse({}, res);
+      setBatchResults(merged.nextResults);
+      setBatchSummary(merged.summary);
+      setBatchConfirmStep(false);
+      await loadContacts(selectedClassId, { silent: true });
+      if (activeStudentId && activeParentId) {
+        await loadMessages({ silent: true });
       }
+    } catch (err) {
+      // Keep the same batchIdempotencyKey on network/timeout failure so retrying is safe and idempotent.
+      setBatchRequestError(getLocalizedErrorMessage(err, t));
+      setBatchResults({});
+    } finally {
+      setBatchSending(false);
     }
-    setBatchSending(false);
-    await loadContacts(selectedClassId, { silent: true });
-    if (activeStudentId && activeParentId) {
-      await loadMessages({ silent: true });
+  }
+
+  async function handleRetryFailedBatchSend() {
+    if (batchFailedContacts.length === 0 || !batchBody.trim()) return;
+    setBatchSending(true);
+    setBatchRequestError(null);
+    setBatchResults((prev) => {
+      const next = { ...prev };
+      for (const c of batchFailedContacts) {
+        next[contactKey(c)] = { status: "pending" };
+      }
+      return next;
+    });
+
+    try {
+      const retryOut = await executeBatchRetryFailedFlow({
+        contacts,
+        prevResults: batchResults,
+        subjectTemplate: batchSubject,
+        bodyTemplate: batchBody,
+        locale,
+      });
+      if (retryOut) {
+        setBatchIdempotencyKey(retryOut.idempotencyKey);
+        setBatchResults(retryOut.nextResults);
+        setBatchSummary(retryOut.summary);
+      }
+      await loadContacts(selectedClassId, { silent: true });
+      if (activeStudentId && activeParentId) {
+        await loadMessages({ silent: true });
+      }
+    } catch (err) {
+      setBatchRequestError(getLocalizedErrorMessage(err, t));
+      setBatchResults((prev) => {
+        const next = { ...prev };
+        for (const c of batchFailedContacts) {
+          const k = contactKey(c);
+          if (next[k]?.status === "pending") {
+            next[k] = { status: "failed", error: getLocalizedErrorMessage(err, t) };
+          }
+        }
+        return next;
+      });
+    } finally {
+      setBatchSending(false);
     }
   }
 
@@ -503,14 +645,14 @@ export function TeacherMessagesPanel({
         </section>
       </div>
 
-      {/* Batch Notification Dialog (Uses existing sendTeacherThreadMessageApi) */}
+      {/* Batch Notification Dialog (Idempotent Server Batch Endpoint + Personalized Preview + Retry Failed) */}
       <Dialog
         open={batchModalOpen}
         onClose={() => {
           if (!batchSending) setBatchModalOpen(false);
         }}
         labelledBy={batchModalTitleId}
-        maxWidthClassName="max-w-lg"
+        maxWidthClassName="max-w-2xl"
       >
         <div className="flex items-center justify-between border-b border-[var(--surface-border)] px-5 py-4">
           <div className="flex items-center gap-2">
@@ -530,20 +672,25 @@ export function TeacherMessagesPanel({
           </button>
         </div>
 
-        <div className="space-y-4 px-5 py-4">
+        <div className="max-h-[78vh] space-y-4 overflow-y-auto px-5 py-4">
           {/* Recipient Selection */}
           <div>
             <div className="mb-1.5 flex items-center justify-between text-xs">
               <span className="font-semibold text-[var(--ink-secondary)]">
                 {locale === "en"
-                  ? `Recipients (${batchSelectedKeys.length}/${filteredContacts.length})`
-                  : `接收家长（已选 ${batchSelectedKeys.length}/${filteredContacts.length} 人）`}
+                  ? `Recipients (${batchSelectedKeys.length}/${filteredContacts.length}, max ${MAX_BATCH_MESSAGE_RECIPIENTS})`
+                  : `接收家长（已选 ${batchSelectedKeys.length}/${filteredContacts.length} 人，单次上限 ${MAX_BATCH_MESSAGE_RECIPIENTS} 人）`}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   disabled={batchSending}
-                  onClick={() => setBatchSelectedKeys(filteredContacts.map((c) => contactKey(c)))}
+                  onClick={() => {
+                    const allKeys = filteredContacts.map((c) => contactKey(c));
+                    setBatchSelectedKeys(allKeys);
+                    setBatchPreviewKey((prev) => prev ?? allKeys[0] ?? null);
+                    resetBatchDraftIdempotency();
+                  }}
                   className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
                 >
                   {locale === "en" ? "Select all" : "全选"}
@@ -551,93 +698,129 @@ export function TeacherMessagesPanel({
                 <button
                   type="button"
                   disabled={batchSending}
-                  onClick={() => setBatchSelectedKeys([])}
+                  onClick={() => {
+                    setBatchSelectedKeys([]);
+                    setBatchPreviewKey(null);
+                    resetBatchDraftIdempotency();
+                  }}
                   className="text-[11px] font-medium text-[var(--ink-muted)] hover:underline"
                 >
                   {locale === "en" ? "Clear" : "清空"}
                 </button>
               </div>
             </div>
-            <div className="max-h-36 space-y-1 overflow-y-auto rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2">
+            <div className="max-h-40 space-y-1 overflow-y-auto rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2">
               {filteredContacts.map((c) => {
                 const k = contactKey(c);
                 const checked = batchSelectedKeys.includes(k);
                 const res = batchResults[k];
                 return (
-                  <label
+                  <div
                     key={k}
-                    className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-[var(--surface-card)] px-2.5 py-1.5 text-xs"
+                    className="rounded-lg bg-[var(--surface-card)] px-2.5 py-1.5 text-xs"
                   >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <input
-                        type="checkbox"
-                        disabled={batchSending}
-                        checked={checked}
-                        onChange={(e) => {
-                          setBatchConfirmStep(false);
-                          setBatchSelectedKeys((prev) =>
-                            e.target.checked ? [...prev, k] : prev.filter((item) => item !== k),
-                          );
-                        }}
-                        className="h-3.5 w-3.5 rounded accent-indigo-600"
-                      />
-                      <span className="truncate font-medium text-[var(--ink-primary)]">
-                        {pick(c.parentName, c.parentNameEn)}
+                    <label className="flex cursor-pointer items-center justify-between gap-2">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          disabled={batchSending}
+                          checked={checked}
+                          onChange={(e) => {
+                            resetBatchDraftIdempotency();
+                            setBatchSelectedKeys((prev) =>
+                              e.target.checked ? [...prev, k] : prev.filter((item) => item !== k),
+                            );
+                          }}
+                          className="h-3.5 w-3.5 rounded accent-indigo-600"
+                        />
+                        <span className="truncate font-medium text-[var(--ink-primary)]">
+                          {pick(c.parentName, c.parentNameEn)}
+                        </span>
+                        <span className="truncate text-[11px] text-[var(--ink-muted)]">
+                          ({pick(c.studentName, c.studentNameEn)} · {pick(c.className, c.classNameEn)})
+                        </span>
                       </span>
-                      <span className="truncate text-[11px] text-[var(--ink-muted)]">
-                        ({pick(c.studentName, c.studentNameEn)})
-                      </span>
-                    </span>
-                    {res && (
-                      <span
-                        className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          res.status === "sent"
-                            ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
-                            : res.status === "failed"
-                              ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                              : "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
-                        }`}
-                      >
-                        {res.status === "sent"
-                          ? locale === "en"
-                            ? "Sent"
-                            : "已发送"
-                          : res.status === "failed"
+                      {res && (
+                        <span
+                          className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            res.status === "sent"
+                              ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                              : res.status === "failed"
+                                ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
+                                : "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                          }`}
+                        >
+                          {res.status === "sent"
                             ? locale === "en"
-                              ? "Failed"
-                              : "失败"
-                            : locale === "en"
-                              ? "Sending..."
-                              : "发送中"}
-                      </span>
+                              ? "Sent"
+                              : "已发送"
+                            : res.status === "failed"
+                              ? locale === "en"
+                                ? "Failed"
+                                : "失败"
+                              : locale === "en"
+                                ? "Sending..."
+                                : "发送中"}
+                        </span>
+                      )}
+                    </label>
+                    {res?.status === "failed" && res.error && (
+                      <p
+                        data-testid={`batch-item-error-${k}`}
+                        className="mt-1 pl-5 text-[11px] text-[var(--tone-danger-ink)]"
+                      >
+                        {locale === "en" ? "Reason: " : "失败原因："}
+                        {res.error}
+                      </p>
                     )}
-                  </label>
+                  </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Quick Templates for Batch */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-medium text-[var(--ink-muted)]">
-              {locale === "en" ? "Quick Template:" : "快捷模板:"}
-            </span>
-            {TEACHER_REPLY_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                disabled={batchSending}
-                onClick={() => {
-                  const built = buildTeacherReplyTemplate(tpl.id, locale);
-                  setBatchSubject(built.subject);
-                  setBatchBody(built.body);
-                  setBatchConfirmStep(false);
-                }}
-                className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)]"
-              >
-                {locale === "en" ? tpl.labelEn : tpl.labelZh}
-              </button>
-            ))}
+          {/* Quick Templates & Variable Insertion Tags */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                {locale === "en" ? "Quick Template:" : "快捷模板:"}
+              </span>
+              {TEACHER_REPLY_TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  data-testid={`batch-template-${tpl.id}`}
+                  disabled={batchSending}
+                  onClick={() => {
+                    const built = buildBatchTeacherReplyTemplate(tpl.id, locale);
+                    setBatchSubject(built.subject);
+                    setBatchBody(built.body);
+                    resetBatchDraftIdempotency();
+                  }}
+                  className="rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:opacity-90"
+                >
+                  {locale === "en" ? tpl.labelEn : tpl.labelZh}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[var(--ink-muted)]">
+                {locale === "en" ? "Insert Variable:" : "插入个性化变量:"}
+              </span>
+              {BATCH_MESSAGE_VARIABLES.map((v) => (
+                <button
+                  key={v.token}
+                  type="button"
+                  data-testid={`batch-var-${v.token.replace(/[{}]/g, "")}`}
+                  disabled={batchSending}
+                  onClick={() => handleInsertBatchVariable(v.token)}
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
+                >
+                  {v.token} · {locale === "en" ? v.labelEn : v.labelZh}
+                </button>
+              ))}
+            </div>
           </div>
 
           <input
@@ -646,33 +829,137 @@ export function TeacherMessagesPanel({
             value={batchSubject}
             onChange={(e) => {
               setBatchSubject(e.target.value);
-              setBatchConfirmStep(false);
+              resetBatchDraftIdempotency();
             }}
-            placeholder={t.teacher.messagesSubjectPlaceholder}
-            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)]"
+            placeholder={
+              locale === "en"
+                ? "Subject (supports {{studentName}}, {{parentName}}, {{className}})"
+                : "主题（可选，支持 {{studentName}}、{{parentName}}、{{className}}）"
+            }
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           />
 
           <textarea
-            rows={3}
+            ref={batchBodyTextareaRef}
+            rows={4}
             disabled={batchSending}
             value={batchBody}
             onChange={(e) => {
               setBatchBody(e.target.value);
-              setBatchConfirmStep(false);
+              resetBatchDraftIdempotency();
             }}
-            placeholder={t.teacher.messagesBodyPlaceholder}
-            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)]"
+            placeholder={
+              locale === "en"
+                ? "Message body (supports {{parentName}}, {{studentName}}, {{className}})"
+                : "私信正文（支持插入 {{parentName}}、{{studentName}}、{{className}}，发送时自动按收件人渲染）"
+            }
+            className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
           />
+
+          {/* Live Per-Recipient Personalized Preview */}
+          {batchPreviewContact && (batchSubject.trim() || batchBody.trim()) && (
+            <div
+              data-testid="batch-preview-box"
+              className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs"
+            >
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--ink-secondary)]">
+                  <Eye className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                  <span>{locale === "en" ? "Personalized Preview" : "逐人实时预览"}</span>
+                </span>
+                <select
+                  data-testid="batch-preview-select"
+                  value={contactKey(batchPreviewContact)}
+                  onChange={(e) => setBatchPreviewKey(e.target.value)}
+                  className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)]"
+                >
+                  {batchSelectedContacts.map((c) => {
+                    const k = contactKey(c);
+                    return (
+                      <option key={k} value={k}>
+                        {pick(c.parentName, c.parentNameEn)}（{pick(c.studentName, c.studentNameEn)} ·{" "}
+                        {pick(c.className, c.classNameEn)}）
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+              {batchPreviewRendered.subject && (
+                <p className="mb-1 font-semibold text-[var(--ink-primary)]">
+                  {batchPreviewRendered.subject}
+                </p>
+              )}
+              <p className="whitespace-pre-wrap text-[var(--ink-secondary)]">
+                {batchPreviewRendered.body}
+              </p>
+            </div>
+          )}
+
+          {/* Top-level Request Error (e.g. 429 rate limit, >200 limit, network error) */}
+          {batchRequestError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
+            >
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span>{batchRequestError}</span>
+            </div>
+          )}
+
+          {/* Batch Execution Summary */}
+          {batchSummary && (
+            <div
+              data-testid="batch-result-summary"
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                batchSummary.failedCount === 0
+                  ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+                  : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-medium">
+                {batchSummary.failedCount === 0 ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {locale === "en"
+                    ? `Batch ${batchSummary.batchId}: ${batchSummary.sentCount}/${batchSummary.totalCount} sent, ${batchSummary.failedCount} failed`
+                    : `批次 ${batchSummary.batchId}：共 ${batchSummary.totalCount} 人，成功 ${batchSummary.sentCount} 人，失败 ${batchSummary.failedCount} 人`}
+                </span>
+              </div>
+              {batchSummary.idempotentReplay && (
+                <span className="rounded-full border border-current/30 px-2 py-0.5 text-[10px] font-semibold">
+                  {locale === "en" ? "Idempotent Replay" : "幂等回放（未重复发送）"}
+                </span>
+              )}
+            </div>
+          )}
 
           {batchConfirmStep && (
             <div className="rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs text-[var(--tone-warning-ink)]">
               {locale === "en"
-                ? `Please confirm: send this message to ${batchSelectedKeys.length} selected parent(s)?`
-                : `发送前确认：即将向已选的 ${batchSelectedKeys.length} 位家长逐条发送以上通知，请确认无误后点击确认发送。`}
+                ? `Please confirm: send personalized messages to ${batchSelectedKeys.length} selected parent(s)?`
+                : `发送前确认：即将向已选的 ${batchSelectedKeys.length} 位家长发送个性化私信（服务端按幂等键去重，不会重复推送），请确认无误后点击确认发送。`}
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {batchFailedContacts.length > 0 && !batchSending && (
+              <button
+                type="button"
+                data-testid="batch-retry-failed-button"
+                onClick={() => void handleRetryFailedBatchSend()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>
+                  {locale === "en"
+                    ? `Retry Failed Only (${batchFailedContacts.length})`
+                    : `仅重试失败项 (${batchFailedContacts.length})`}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               disabled={batchSending}
@@ -684,6 +971,7 @@ export function TeacherMessagesPanel({
             {!batchConfirmStep ? (
               <button
                 type="button"
+                data-testid="batch-review-confirm-button"
                 disabled={batchSending || batchSelectedKeys.length === 0 || !batchBody.trim()}
                 onClick={() => setBatchConfirmStep(true)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
@@ -694,6 +982,7 @@ export function TeacherMessagesPanel({
             ) : (
               <button
                 type="button"
+                data-testid="batch-confirm-send-button"
                 disabled={batchSending || batchSelectedKeys.length === 0 || !batchBody.trim()}
                 onClick={() => void handleExecuteBatchSend()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
@@ -707,7 +996,7 @@ export function TeacherMessagesPanel({
                   {batchSending
                     ? locale === "en"
                       ? "Sending..."
-                      : "正在逐条发送..."
+                      : "正在批量发送..."
                     : locale === "en"
                       ? `Confirm Send (${batchSelectedKeys.length})`
                       : `确认发送 (${batchSelectedKeys.length})`}

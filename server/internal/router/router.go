@@ -39,6 +39,7 @@ type Dependencies struct {
 	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
+	BatchSendRateLimiter  *middleware.BoundedRateLimiter    // Optional override for teacher batch messaging rate limiter.
 }
 
 // New constructs and configures the Gin HTTP engine with core middleware,
@@ -210,6 +211,9 @@ func New(deps Dependencies) *gin.Engine {
 	// Phase 2B handlers
 	commHandler := handler.NewCommunicationHandler(commSvc, deps.Authenticator, isProd)
 	commHandler.SetAuditService(auditSvc)
+	if deps.BatchSendRateLimiter != nil {
+		commHandler.SetBatchSendRateLimiter(deps.BatchSendRateLimiter)
+	}
 	textbookHandler := handler.NewTextbookHandler(textbookSvc, deps.Authenticator, isProd)
 	asgHandler := handler.NewAssignmentHandler(asgSvc, deps.Authenticator, isProd)
 	mistakeHandler := handler.NewMistakeHandler(mistakeSvc, deps.Authenticator, isProd)

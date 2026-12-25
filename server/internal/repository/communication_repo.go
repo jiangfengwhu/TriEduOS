@@ -1817,3 +1817,380 @@ func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID,
 	}
 	return rep, nil
 }
+
+// ==================== Teacher Batch Messaging ====================
+
+type MessageBatchRecord struct {
+	ID              string
+	SchoolID        string
+	TeacherID       string
+	IdempotencyKey  string
+	SubjectTemplate string
+	BodyTemplate    string
+	Locale          string
+	AttachmentKey   *string
+	AttachmentName  *string
+	AttachmentMime  *string
+	AttachmentSize  *int64
+	TotalCount      int
+	SentCount       int
+	FailedCount     int
+	Status          string
+	CreatedAt       string
+	CompletedAt     *string
+}
+
+type MessageBatchItemRecord struct {
+	ID            string
+	BatchID       string
+	Seq           int
+	StudentUserID string
+	ParentUserID  string
+	ClassID       *string
+	Status        string
+	MessageID     *string
+	ErrorCode     string
+	ErrorMessage  string
+	CreatedAt     string
+}
+
+type BatchUserMeta struct {
+	ID            string
+	SchoolID      string
+	Role          string
+	Status        string
+	DisplayName   string
+	DisplayNameEn string
+}
+
+type BatchClassMeta struct {
+	ID          string
+	ClassName   string
+	ClassNameEn string
+}
+
+type TeacherBatchRecipientContext struct {
+	LinkedPairs    map[string]bool             // key: studentID + "::" + parentID
+	StudentClasses map[string][]BatchClassMeta // key: studentID -> classes taught by teacher (or school classes for admin)
+	Users          map[string]BatchUserMeta    // key: userID
+}
+
+// ReserveMessageBatch atomically inserts a new batch row with status='processing'.
+// Returns (record, true, nil) if newly reserved, or (existing, false, nil) if (teacher_id, idempotency_key) already exists.
+func (r *CommunicationRepository) ReserveMessageBatch(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	idempotencyKey string,
+	subjectTemplate, bodyTemplate, locale string,
+	attachKey, attachName, attachMime *string,
+	attachSize *int64,
+	totalCount int,
+) (MessageBatchRecord, bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return MessageBatchRecord{}, false, err
+	}
+	id := auth.NewID("mbat", 12)
+	now := time.Now().UTC()
+
+	var insertedID string
+	err := r.pool.QueryRow(
+		ctx,
+		`INSERT INTO teacher_message_batches (
+		   id, school_id, teacher_id, idempotency_key,
+		   subject_template, body_template, locale,
+		   attachment_key, attachment_name, attachment_mime, attachment_size,
+		   total_count, sent_count, failed_count, status, created_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, 0, 'processing', $13)
+		 ON CONFLICT (teacher_id, idempotency_key) DO NOTHING
+		 RETURNING id`,
+		id, teacher.SchoolID, teacher.ID, idempotencyKey,
+		subjectTemplate, bodyTemplate, locale,
+		attachKey, attachName, attachMime, attachSize,
+		totalCount, now,
+	).Scan(&insertedID)
+	if err == nil {
+		return MessageBatchRecord{
+			ID:              insertedID,
+			SchoolID:        teacher.SchoolID,
+			TeacherID:       teacher.ID,
+			IdempotencyKey:  idempotencyKey,
+			SubjectTemplate: subjectTemplate,
+			BodyTemplate:    bodyTemplate,
+			Locale:          locale,
+			AttachmentKey:   attachKey,
+			AttachmentName:  attachName,
+			AttachmentMime:  attachMime,
+			AttachmentSize:  attachSize,
+			TotalCount:      totalCount,
+			Status:          "processing",
+			CreatedAt:       FormatISO(now),
+		}, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return MessageBatchRecord{}, false, apierror.Internal("Failed to reserve message batch")
+	}
+
+	existing, err := r.GetMessageBatchByIdempotencyKey(ctx, teacher.ID, idempotencyKey)
+	if err != nil {
+		return MessageBatchRecord{}, false, err
+	}
+	return existing, false, nil
+}
+
+func (r *CommunicationRepository) GetMessageBatchByIdempotencyKey(
+	ctx context.Context,
+	teacherID, idempotencyKey string,
+) (MessageBatchRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return MessageBatchRecord{}, err
+	}
+	var (
+		rec         MessageBatchRecord
+		createdAt   time.Time
+		completedAt *time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, teacher_id, idempotency_key,
+		        subject_template, body_template, locale,
+		        attachment_key, attachment_name, attachment_mime, attachment_size,
+		        total_count, sent_count, failed_count, status, created_at, completed_at
+		 FROM teacher_message_batches
+		 WHERE teacher_id = $1 AND idempotency_key = $2
+		 LIMIT 1`,
+		teacherID, idempotencyKey,
+	).Scan(
+		&rec.ID, &rec.SchoolID, &rec.TeacherID, &rec.IdempotencyKey,
+		&rec.SubjectTemplate, &rec.BodyTemplate, &rec.Locale,
+		&rec.AttachmentKey, &rec.AttachmentName, &rec.AttachmentMime, &rec.AttachmentSize,
+		&rec.TotalCount, &rec.SentCount, &rec.FailedCount, &rec.Status, &createdAt, &completedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return MessageBatchRecord{}, apierror.NotFound("NOT_FOUND", "Message batch not found")
+		}
+		return MessageBatchRecord{}, apierror.Internal("Failed to load message batch")
+	}
+	rec.CreatedAt = FormatISO(createdAt)
+	rec.CompletedAt = FormatISOPtr(completedAt)
+	return rec, nil
+}
+
+func (r *CommunicationRepository) ListMessageBatchItems(ctx context.Context, batchID string) ([]MessageBatchItemRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, batch_id, seq, student_user_id, parent_user_id, class_id,
+		        status, message_id, COALESCE(error_code, ''), COALESCE(error_message, ''), created_at
+		 FROM teacher_message_batch_items
+		 WHERE batch_id = $1
+		 ORDER BY seq ASC`,
+		batchID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load message batch items")
+	}
+	defer rows.Close()
+
+	items := make([]MessageBatchItemRecord, 0)
+	for rows.Next() {
+		var (
+			it        MessageBatchItemRecord
+			createdAt time.Time
+		)
+		if err := rows.Scan(
+			&it.ID, &it.BatchID, &it.Seq, &it.StudentUserID, &it.ParentUserID, &it.ClassID,
+			&it.Status, &it.MessageID, &it.ErrorCode, &it.ErrorMessage, &createdAt,
+		); err != nil {
+			return nil, apierror.Internal("Failed to scan message batch item")
+		}
+		it.CreatedAt = FormatISO(createdAt)
+		items = append(items, it)
+	}
+	return items, nil
+}
+
+func (r *CommunicationRepository) FinalizeMessageBatch(
+	ctx context.Context,
+	batchID string,
+	status string,
+	sentCount, failedCount int,
+	items []MessageBatchItemRecord,
+) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", apierror.Internal("Failed to begin batch finalization transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	now := time.Now().UTC()
+	for _, it := range items {
+		itemID := it.ID
+		if itemID == "" {
+			itemID = auth.NewID("mbi", 12)
+		}
+		var errCodePtr, errMsgPtr *string
+		if strings.TrimSpace(it.ErrorCode) != "" {
+			v := strings.TrimSpace(it.ErrorCode)
+			errCodePtr = &v
+		}
+		if strings.TrimSpace(it.ErrorMessage) != "" {
+			v := strings.TrimSpace(it.ErrorMessage)
+			errMsgPtr = &v
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO teacher_message_batch_items (
+			   id, batch_id, seq, student_user_id, parent_user_id, class_id,
+			   status, message_id, error_code, error_message, created_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			 ON CONFLICT (batch_id, seq) DO NOTHING`,
+			itemID, batchID, it.Seq, it.StudentUserID, it.ParentUserID, it.ClassID,
+			it.Status, it.MessageID, errCodePtr, errMsgPtr, now,
+		); err != nil {
+			return "", apierror.Internal("Failed to persist batch delivery item")
+		}
+	}
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE teacher_message_batches
+		 SET status = $1, sent_count = $2, failed_count = $3, completed_at = $4
+		 WHERE id = $5`,
+		status, sentCount, failedCount, now, batchID,
+	); err != nil {
+		return "", apierror.Internal("Failed to update message batch status")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return "", apierror.Internal("Failed to commit message batch finalization")
+	}
+	return FormatISO(now), nil
+}
+
+// LoadTeacherBatchRecipientContext bulk-loads parent-student bindings, teaching eligibility & class metadata,
+// and user display names for all target student/parent IDs in a single batch without per-recipient N+1 queries.
+func (r *CommunicationRepository) LoadTeacherBatchRecipientContext(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	studentIDs, parentIDs []string,
+) (TeacherBatchRecipientContext, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return TeacherBatchRecipientContext{}, err
+	}
+	res := TeacherBatchRecipientContext{
+		LinkedPairs:    make(map[string]bool),
+		StudentClasses: make(map[string][]BatchClassMeta),
+		Users:          make(map[string]BatchUserMeta),
+	}
+
+	// 1. Bulk-load parent-student links
+	if len(studentIDs) > 0 && len(parentIDs) > 0 {
+		lRows, err := r.pool.Query(
+			ctx,
+			`SELECT student_user_id, parent_user_id
+			 FROM parent_student_links
+			 WHERE student_user_id = ANY($1) AND parent_user_id = ANY($2)`,
+			studentIDs, parentIDs,
+		)
+		if err != nil {
+			return TeacherBatchRecipientContext{}, apierror.Internal("Failed to verify parent-student links")
+		}
+		for lRows.Next() {
+			var sid, pid string
+			if lRows.Scan(&sid, &pid) == nil {
+				res.LinkedPairs[sid+"::"+pid] = true
+			}
+		}
+		lRows.Close()
+	}
+
+	// 2. Bulk-load teaching eligibility and enrolled class names
+	if len(studentIDs) > 0 {
+		var (
+			cRows pgx.Rows
+			err   error
+		)
+		if teacher.Role == "admin" {
+			cRows, err = r.pool.Query(
+				ctx,
+				`SELECT ce.student_user_id, gc.id, gc.class_name, gc.class_name_en
+				 FROM class_enrollments ce
+				 JOIN grades_classes gc ON gc.id = ce.class_id
+				 WHERE ce.student_user_id = ANY($1)
+				   AND gc.school_id = $2
+				 ORDER BY ce.enrolled_at ASC, gc.id ASC`,
+				studentIDs, teacher.SchoolID,
+			)
+		} else {
+			cRows, err = r.pool.Query(
+				ctx,
+				`SELECT DISTINCT ce.student_user_id, gc.id, gc.class_name, gc.class_name_en
+				 FROM class_enrollments ce
+				 JOIN grades_classes gc ON gc.id = ce.class_id
+				 LEFT JOIN subjects_courses sc ON sc.class_id = gc.id AND sc.teacher_user_id = $2
+				 WHERE ce.student_user_id = ANY($1)
+				   AND gc.school_id = $3
+				   AND (gc.homeroom_teacher_id = $2 OR sc.teacher_user_id = $2)
+				 ORDER BY ce.student_user_id ASC, gc.id ASC`,
+				studentIDs, teacher.ID, teacher.SchoolID,
+			)
+		}
+		if err != nil {
+			return TeacherBatchRecipientContext{}, apierror.Internal("Failed to verify teaching relationships")
+		}
+		for cRows.Next() {
+			var (
+				sid string
+				cm  BatchClassMeta
+			)
+			if cRows.Scan(&sid, &cm.ID, &cm.ClassName, &cm.ClassNameEn) == nil {
+				res.StudentClasses[sid] = append(res.StudentClasses[sid], cm)
+			}
+		}
+		cRows.Close()
+	}
+
+	// 3. Bulk-load user metadata (students + parents)
+	userIDSet := make(map[string]struct{}, len(studentIDs)+len(parentIDs))
+	allUserIDs := make([]string, 0, len(studentIDs)+len(parentIDs))
+	for _, id := range studentIDs {
+		if _, ok := userIDSet[id]; !ok {
+			userIDSet[id] = struct{}{}
+			allUserIDs = append(allUserIDs, id)
+		}
+	}
+	for _, id := range parentIDs {
+		if _, ok := userIDSet[id]; !ok {
+			userIDSet[id] = struct{}{}
+			allUserIDs = append(allUserIDs, id)
+		}
+	}
+	if len(allUserIDs) > 0 {
+		uRows, err := r.pool.Query(
+			ctx,
+			`SELECT id, school_id, role, status, display_name, display_name_en
+			 FROM users
+			 WHERE id = ANY($1)`,
+			allUserIDs,
+		)
+		if err != nil {
+			return TeacherBatchRecipientContext{}, apierror.Internal("Failed to load recipient profiles")
+		}
+		for uRows.Next() {
+			var um BatchUserMeta
+			if uRows.Scan(&um.ID, &um.SchoolID, &um.Role, &um.Status, &um.DisplayName, &um.DisplayNameEn) == nil {
+				res.Users[um.ID] = um
+			}
+		}
+		uRows.Close()
+	}
+
+	return res, nil
+}
+

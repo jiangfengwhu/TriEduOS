@@ -199,3 +199,88 @@ export function buildTeacherReplyTemplate(
       };
   }
 }
+
+export type BatchMessageVariableToken = "{{parentName}}" | "{{studentName}}" | "{{className}}";
+
+export interface BatchMessageVariableSpec {
+  token: BatchMessageVariableToken;
+  labelZh: string;
+  labelEn: string;
+}
+
+export const BATCH_MESSAGE_VARIABLES: readonly BatchMessageVariableSpec[] = [
+  { token: "{{parentName}}", labelZh: "家长称呼", labelEn: "Parent Name" },
+  { token: "{{studentName}}", labelZh: "学生姓名", labelEn: "Student Name" },
+  { token: "{{className}}", labelZh: "班级名称", labelEn: "Class Name" },
+];
+
+export interface BatchMessageTemplateContext {
+  parentName?: string;
+  studentName?: string;
+  className?: string;
+}
+
+export function buildBatchTeacherReplyTemplate(
+  templateId: TeacherReplyTemplateId,
+  locale: "zh-CN" | "en",
+): { subject: string; body: string } {
+  if (locale === "en") {
+    switch (templateId) {
+      case "homework_reminder":
+        return {
+          subject: "Homework Reminder — {{studentName}} ({{className}})",
+          body: "Hi {{parentName}}, this is a gentle reminder that {{studentName}} in {{className}} still has an upcoming homework assignment to submit. Please help check and remind them to complete it on time. Thank you!",
+        };
+      case "classroom_praise":
+        return {
+          subject: "Great Progress in Class — {{studentName}} ({{className}})",
+          body: "Hi {{parentName}}, I wanted to share that {{studentName}} in {{className}} showed great focus and active participation in class today. Keep up the wonderful effort!",
+        };
+      case "leave_confirm":
+        return {
+          subject: "Leave Request Confirmed — {{studentName}} ({{className}})",
+          body: "Hi {{parentName}}, we have received and noted the leave arrangement for {{studentName}} ({{className}}). We will share today's class notes and homework once they return.",
+        };
+    }
+  }
+
+  switch (templateId) {
+    case "homework_reminder":
+      return {
+        subject: "作业提交提醒 — {{studentName}}（{{className}}）",
+        body: "{{parentName}}您好，温馨提醒您关注{{className}}的{{studentName}}近期有一项作业尚未提交，烦请督促孩子按时完成并提交，如有困难欢迎随时与我沟通。",
+      };
+    case "classroom_praise":
+      return {
+        subject: "课堂表现表扬 — {{studentName}}（{{className}}）",
+        body: "{{parentName}}您好，今天{{className}}的{{studentName}}在课堂上听讲非常专注，积极参与互动思考，进步很明显！特此向您反馈，一起鼓励孩子继续保持。",
+      };
+    case "leave_confirm":
+      return {
+        subject: "请假事宜确认 — {{studentName}}（{{className}}）",
+        body: "{{parentName}}您好，{{className}}的{{studentName}}请假申请已收到并做好登记。请让孩子安心休息，返校后我会同步当天课堂重点与作业安排。",
+      };
+  }
+}
+
+/**
+ * Pure plain-text renderer for whitelisted batch messaging placeholders.
+ * Uses single-pass replacement matching backend RenderBatchMessageTemplate semantics
+ * (no expression evaluation, no HTML interpretation, no recursive substitution).
+ */
+export function renderBatchMessageTemplate(
+  template: string,
+  locale: "zh-CN" | "en",
+  context?: BatchMessageTemplateContext,
+): string {
+  const isEn = locale === "en";
+  const values: Record<BatchMessageVariableToken, string> = {
+    "{{studentName}}": context?.studentName?.trim() || (isEn ? "your child" : "孩子"),
+    "{{parentName}}": context?.parentName?.trim() || (isEn ? "Parent" : "家长"),
+    "{{className}}": context?.className?.trim() || (isEn ? "Class" : "班级"),
+  };
+  return template.replace(
+    /\{\{(?:studentName|parentName|className)\}\}/g,
+    (match) => values[match as BatchMessageVariableToken] ?? match,
+  );
+}

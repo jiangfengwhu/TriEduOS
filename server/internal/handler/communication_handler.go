@@ -2,27 +2,37 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 type CommunicationHandler struct {
 	baseHandler
-	svc      *service.CommunicationService
-	auditSvc *service.AuditService
+	svc              *service.CommunicationService
+	auditSvc         *service.AuditService
+	batchSendLimiter *middleware.BoundedRateLimiter
 }
 
 func NewCommunicationHandler(svc *service.CommunicationService, authenticator *auth.Authenticator, isProd bool) *CommunicationHandler {
 	return &CommunicationHandler{
-		baseHandler: newBaseHandler(authenticator, isProd),
-		svc:         svc,
+		baseHandler:      newBaseHandler(authenticator, isProd),
+		svc:              svc,
+		batchSendLimiter: middleware.NewBoundedRateLimiter(10, time.Minute, middleware.DefaultMaxRateLimitEntries),
 	}
 }
 
 func (h *CommunicationHandler) SetAuditService(auditSvc *service.AuditService) {
 	h.auditSvc = auditSvc
+}
+
+func (h *CommunicationHandler) SetBatchSendRateLimiter(limiter *middleware.BoundedRateLimiter) {
+	if limiter != nil {
+		h.batchSendLimiter = limiter
+	}
 }
 
 func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
@@ -59,6 +69,7 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/teacher/messages/threads", teacherOrAdmin, h.listTeacherThreads)
 	api.GET("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.getTeacherThreadMessages)
 	api.POST("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.sendTeacherThreadMessage)
+	api.POST("/teacher/messages/batch", teacherOrAdmin, h.batchSendRateLimitMiddleware(), h.sendTeacherBatchMessages)
 
 	// Parent Child Overview, Hub & Weekly Reports
 	api.GET("/parent/children/:studentId/overview", parentOnly, h.getChildOverview)
@@ -300,6 +311,57 @@ func (h *CommunicationHandler) sendTeacherThreadMessage(c *gin.Context) {
 	}
 	msg, err := h.svc.SendTeacherThreadMessage(c.Request.Context(), user, c.Param("studentId"), c.Param("parentId"), in)
 	h.writeJSON(c, http.StatusCreated, gin.H{"message": msg}, err)
+}
+
+func (h *CommunicationHandler) batchSendRateLimitMiddleware() gin.HandlerFunc {
+	return middleware.RateLimitMiddleware(middleware.RateLimitConfig{
+		Scope:         "teacher-message-batch",
+		IPLimiter:     nil, // Per-teacher user dimension only, avoiding false positives on shared school NAT IPs.
+		TargetLimiter: h.batchSendLimiter,
+		TargetKey:     middleware.AuthenticatedUserKey,
+		Message:       "批量发送请求过于频繁，请稍后重试。 / Too many batch message requests. Please try again later.",
+	})
+}
+
+func (h *CommunicationHandler) sendTeacherBatchMessages(c *gin.Context) {
+	user := h.currentUser(c)
+	ctx := c.Request.Context()
+	var in service.BatchTeacherMessageInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	res, err := h.svc.SendTeacherBatchMessages(ctx, user, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+
+	if !res.IdempotentReplay && h.auditSvc != nil && user != nil {
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:     user.SchoolID,
+			ActorID:      user.ID,
+			ActorRole:    user.Role,
+			Action:       "message.batch_send",
+			ResourceType: "teacher_message_batch",
+			ResourceID:   res.BatchID,
+			AfterSnapshot: map[string]any{
+				"batchId":     res.BatchID,
+				"status":      res.Status,
+				"totalCount":  res.TotalCount,
+				"sentCount":   res.SentCount,
+				"failedCount": res.FailedCount,
+			},
+		}); err != nil {
+			h.writeError(c, err)
+			return
+		}
+	}
+
+	statusCode := http.StatusCreated
+	if res.IdempotentReplay {
+		statusCode = http.StatusOK
+	}
+	c.JSON(statusCode, res)
 }
 
 func (h *CommunicationHandler) getChildOverview(c *gin.Context) {

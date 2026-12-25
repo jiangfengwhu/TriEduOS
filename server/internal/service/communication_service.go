@@ -815,6 +815,424 @@ func (s *CommunicationService) SendTeacherThreadMessage(
 	return msg, nil
 }
 
+const (
+	MaxBatchMessageRecipients = 200
+	maxBatchIdempotencyKeyLen = 128
+)
+
+type BatchTeacherMessageRecipient struct {
+	StudentID string  `json:"studentId"`
+	ParentID  string  `json:"parentId"`
+	ClassID   *string `json:"classId,omitempty"`
+}
+
+type BatchTeacherMessageInput struct {
+	IdempotencyKey  string                         `json:"idempotencyKey"`
+	Recipients      []BatchTeacherMessageRecipient `json:"recipients"`
+	SubjectTemplate string                         `json:"subjectTemplate"`
+	BodyTemplate    string                         `json:"bodyTemplate"`
+	Locale          string                         `json:"locale,omitempty"`
+	AttachmentKey   *string                        `json:"attachmentKey,omitempty"`
+	AttachmentName  *string                        `json:"attachmentName,omitempty"`
+	AttachmentMime  *string                        `json:"attachmentMime,omitempty"`
+	AttachmentSize  *int64                         `json:"attachmentSize,omitempty"`
+}
+
+type BatchTeacherMessageItemResult struct {
+	StudentID    string  `json:"studentId"`
+	ParentID     string  `json:"parentId"`
+	ClassID      *string `json:"classId,omitempty"`
+	Status       string  `json:"status"`
+	MessageID    *string `json:"messageId,omitempty"`
+	ErrorCode    string  `json:"errorCode,omitempty"`
+	ErrorMessage string  `json:"errorMessage,omitempty"`
+}
+
+type BatchTeacherMessageResponse struct {
+	BatchID          string                          `json:"batchId"`
+	IdempotencyKey   string                          `json:"idempotencyKey"`
+	Status           string                          `json:"status"`
+	TotalCount       int                             `json:"totalCount"`
+	SentCount        int                             `json:"sentCount"`
+	FailedCount      int                             `json:"failedCount"`
+	IdempotentReplay bool                            `json:"idempotentReplay"`
+	CreatedAt        string                          `json:"createdAt"`
+	CompletedAt      *string                         `json:"completedAt,omitempty"`
+	Results          []BatchTeacherMessageItemResult `json:"results"`
+}
+
+type BatchTemplateValues struct {
+	StudentName string
+	ParentName  string
+	ClassName   string
+}
+
+// RenderBatchMessageTemplate safely replaces only the whitelisted placeholders
+// ({{studentName}}, {{parentName}}, {{className}}) using single-pass literal substitution.
+// No expression evaluation, template execution, or HTML interpretation is ever performed.
+func RenderBatchMessageTemplate(template string, locale string, values BatchTemplateValues) string {
+	isEn := strings.EqualFold(strings.TrimSpace(locale), "en")
+	student := strings.TrimSpace(values.StudentName)
+	if student == "" {
+		if isEn {
+			student = "your child"
+		} else {
+			student = "孩子"
+		}
+	}
+	parent := strings.TrimSpace(values.ParentName)
+	if parent == "" {
+		if isEn {
+			parent = "Parent"
+		} else {
+			parent = "家长"
+		}
+	}
+	className := strings.TrimSpace(values.ClassName)
+	if className == "" {
+		if isEn {
+			className = "Class"
+		} else {
+			className = "班级"
+		}
+	}
+	replacer := strings.NewReplacer(
+		"{{studentName}}", student,
+		"{{parentName}}", parent,
+		"{{className}}", className,
+	)
+	return replacer.Replace(template)
+}
+
+func pickLocalizedName(locale, zhName, enName string) string {
+	if locale == "en" {
+		if v := strings.TrimSpace(enName); v != "" {
+			return v
+		}
+		return strings.TrimSpace(zhName)
+	}
+	if v := strings.TrimSpace(zhName); v != "" {
+		return v
+	}
+	return strings.TrimSpace(enName)
+}
+
+func localizedBatchError(locale, zhMsg, enMsg string) string {
+	if locale == "en" {
+		return enMsg
+	}
+	return zhMsg
+}
+
+func (s *CommunicationService) SendTeacherBatchMessages(
+	ctx context.Context,
+	teacher *auth.AuthUser,
+	in BatchTeacherMessageInput,
+) (BatchTeacherMessageResponse, error) {
+	if teacher == nil {
+		return BatchTeacherMessageResponse{}, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	idempotencyKey := strings.TrimSpace(in.IdempotencyKey)
+	if idempotencyKey == "" {
+		return BatchTeacherMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "idempotencyKey is required")
+	}
+	if len(idempotencyKey) > maxBatchIdempotencyKeyLen {
+		return BatchTeacherMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "idempotencyKey must not exceed 128 characters")
+	}
+	if len(in.Recipients) == 0 {
+		return BatchTeacherMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "At least one recipient is required")
+	}
+	if len(in.Recipients) > MaxBatchMessageRecipients {
+		return BatchTeacherMessageResponse{}, apierror.BadRequest(
+			"BATCH_RECIPIENT_LIMIT_EXCEEDED",
+			fmt.Sprintf("A single batch cannot exceed %d recipients", MaxBatchMessageRecipients),
+		)
+	}
+
+	attachKey, err := validateMessageAttachment(in.AttachmentKey)
+	if err != nil {
+		return BatchTeacherMessageResponse{}, err
+	}
+	bodyTemplate := strings.TrimSpace(in.BodyTemplate)
+	if bodyTemplate == "" && attachKey == nil {
+		return BatchTeacherMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "Message bodyTemplate or attachment is required")
+	}
+	subjectTemplate := strings.TrimSpace(in.SubjectTemplate)
+	locale := "zh-CN"
+	if strings.EqualFold(strings.TrimSpace(in.Locale), "en") {
+		locale = "en"
+	}
+
+	batchRec, created, err := s.repo.ReserveMessageBatch(
+		ctx,
+		teacher,
+		idempotencyKey,
+		subjectTemplate,
+		bodyTemplate,
+		locale,
+		attachKey,
+		in.AttachmentName,
+		in.AttachmentMime,
+		in.AttachmentSize,
+		len(in.Recipients),
+	)
+	if err != nil {
+		return BatchTeacherMessageResponse{}, err
+	}
+
+	// Idempotent replay: return existing batch receipt without writing duplicate messages or notifications.
+	if !created {
+		if batchRec.Status == "processing" {
+			return BatchTeacherMessageResponse{}, apierror.Conflict("BATCH_IN_PROGRESS", "A batch with this idempotencyKey is currently being processed")
+		}
+		existingItems, err := s.repo.ListMessageBatchItems(ctx, batchRec.ID)
+		if err != nil {
+			return BatchTeacherMessageResponse{}, err
+		}
+		results := make([]BatchTeacherMessageItemResult, 0, len(existingItems))
+		for _, it := range existingItems {
+			results = append(results, BatchTeacherMessageItemResult{
+				StudentID:    it.StudentUserID,
+				ParentID:     it.ParentUserID,
+				ClassID:      it.ClassID,
+				Status:       it.Status,
+				MessageID:    it.MessageID,
+				ErrorCode:    it.ErrorCode,
+				ErrorMessage: it.ErrorMessage,
+			})
+		}
+		return BatchTeacherMessageResponse{
+			BatchID:          batchRec.ID,
+			IdempotencyKey:   batchRec.IdempotencyKey,
+			Status:           batchRec.Status,
+			TotalCount:       batchRec.TotalCount,
+			SentCount:        batchRec.SentCount,
+			FailedCount:      batchRec.FailedCount,
+			IdempotentReplay: true,
+			CreatedAt:        batchRec.CreatedAt,
+			CompletedAt:      batchRec.CompletedAt,
+			Results:          results,
+		}, nil
+	}
+
+	// Collect unique student/parent IDs for bulk authorization and metadata lookup.
+	studentSet := make(map[string]struct{}, len(in.Recipients))
+	parentSet := make(map[string]struct{}, len(in.Recipients))
+	studentIDs := make([]string, 0, len(in.Recipients))
+	parentIDs := make([]string, 0, len(in.Recipients))
+	for _, r := range in.Recipients {
+		sid := strings.TrimSpace(r.StudentID)
+		pid := strings.TrimSpace(r.ParentID)
+		if sid != "" {
+			if _, ok := studentSet[sid]; !ok {
+				studentSet[sid] = struct{}{}
+				studentIDs = append(studentIDs, sid)
+			}
+		}
+		if pid != "" {
+			if _, ok := parentSet[pid]; !ok {
+				parentSet[pid] = struct{}{}
+				parentIDs = append(parentIDs, pid)
+			}
+		}
+	}
+
+	recCtx, err := s.repo.LoadTeacherBatchRecipientContext(ctx, teacher, studentIDs, parentIDs)
+	if err != nil {
+		return BatchTeacherMessageResponse{}, err
+	}
+
+	teacherNameEn := teacher.DisplayNameEn
+	if strings.TrimSpace(teacherNameEn) == "" {
+		teacherNameEn = teacher.DisplayName
+	}
+
+	seenPairs := make(map[string]bool, len(in.Recipients))
+	itemRecords := make([]repository.MessageBatchItemRecord, 0, len(in.Recipients))
+	results := make([]BatchTeacherMessageItemResult, 0, len(in.Recipients))
+	notifications := make([]repository.NotificationInput, 0, len(in.Recipients))
+	sentCount := 0
+	failedCount := 0
+
+	recordFailure := func(seq int, sid, pid string, cid *string, code, msg string) {
+		failedCount++
+		itemRecords = append(itemRecords, repository.MessageBatchItemRecord{
+			Seq:           seq,
+			StudentUserID: sid,
+			ParentUserID:  pid,
+			ClassID:       cid,
+			Status:        "failed",
+			ErrorCode:     code,
+			ErrorMessage:  msg,
+		})
+		results = append(results, BatchTeacherMessageItemResult{
+			StudentID:    sid,
+			ParentID:     pid,
+			ClassID:      cid,
+			Status:       "failed",
+			ErrorCode:    code,
+			ErrorMessage: msg,
+		})
+	}
+
+	for seq, target := range in.Recipients {
+		sid := strings.TrimSpace(target.StudentID)
+		pid := strings.TrimSpace(target.ParentID)
+		var reqCID *string
+		if target.ClassID != nil && strings.TrimSpace(*target.ClassID) != "" {
+			v := strings.TrimSpace(*target.ClassID)
+			reqCID = &v
+		}
+
+		if sid == "" || pid == "" {
+			recordFailure(seq, sid, pid, reqCID, "INVALID_RECIPIENT", localizedBatchError(locale, "缺少学生或家长标识", "Missing studentId or parentId"))
+			continue
+		}
+
+		pairKey := sid + "::" + pid
+		if seenPairs[pairKey] {
+			recordFailure(seq, sid, pid, reqCID, "DUPLICATE_RECIPIENT", localizedBatchError(locale, "同一批次中存在重复收件人", "Duplicate recipient in batch"))
+			continue
+		}
+		seenPairs[pairKey] = true
+
+		if !recCtx.LinkedPairs[pairKey] {
+			recordFailure(seq, sid, pid, reqCID, "PARENT_NOT_LINKED", localizedBatchError(locale, "家长未与该学生绑定", "Parent is not linked to this student"))
+			continue
+		}
+
+		studentClasses := recCtx.StudentClasses[sid]
+		studentMeta, studentFound := recCtx.Users[sid]
+		if len(studentClasses) == 0 {
+			// For admin, allow students in the same school even if not enrolled in a class yet.
+			if !(teacher.Role == "admin" && studentFound && studentMeta.SchoolID == teacher.SchoolID && studentMeta.Role == "student") {
+				recordFailure(seq, sid, pid, reqCID, "FORBIDDEN_RECIPIENT", localizedBatchError(locale, "无权向该学生家长发送私信", "You do not teach any class containing this student"))
+				continue
+			}
+		}
+
+		parentMeta, parentFound := recCtx.Users[pid]
+		if !parentFound || parentMeta.Status != "active" || parentMeta.SchoolID != teacher.SchoolID {
+			recordFailure(seq, sid, pid, reqCID, "RECIPIENT_NOT_FOUND", localizedBatchError(locale, "家长账号不存在或已停用", "Parent account not found or inactive"))
+			continue
+		}
+
+		// Resolve matched class metadata from DB (never trust arbitrary client class names).
+		var (
+			resolvedClassID   *string
+			resolvedClassMeta repository.BatchClassMeta
+		)
+		if len(studentClasses) > 0 {
+			resolvedClassMeta = studentClasses[0]
+			if reqCID != nil {
+				for _, cm := range studentClasses {
+					if cm.ID == *reqCID {
+						resolvedClassMeta = cm
+						break
+					}
+				}
+			}
+			cidCopy := resolvedClassMeta.ID
+			resolvedClassID = &cidCopy
+		}
+
+		tplValues := BatchTemplateValues{
+			StudentName: pickLocalizedName(locale, studentMeta.DisplayName, studentMeta.DisplayNameEn),
+			ParentName:  pickLocalizedName(locale, parentMeta.DisplayName, parentMeta.DisplayNameEn),
+			ClassName:   pickLocalizedName(locale, resolvedClassMeta.ClassName, resolvedClassMeta.ClassNameEn),
+		}
+		renderedSubject := RenderBatchMessageTemplate(subjectTemplate, locale, tplValues)
+		renderedBody := RenderBatchMessageTemplate(bodyTemplate, locale, tplValues)
+
+		sidCopy := sid
+		msg, insertErr := s.repo.InsertMessage(
+			ctx,
+			teacher,
+			resolvedClassID,
+			&sidCopy,
+			pid,
+			renderedSubject,
+			renderedBody,
+			attachKey,
+			in.AttachmentName,
+			in.AttachmentMime,
+			in.AttachmentSize,
+		)
+		if insertErr != nil {
+			recordFailure(seq, sid, pid, resolvedClassID, "DELIVERY_FAILED", localizedBatchError(locale, "私信发送失败，请稍后重试", "Failed to deliver message"))
+			continue
+		}
+
+		sentCount++
+		msgID := msg.ID
+		itemRecords = append(itemRecords, repository.MessageBatchItemRecord{
+			Seq:           seq,
+			StudentUserID: sid,
+			ParentUserID:  pid,
+			ClassID:       resolvedClassID,
+			Status:        "sent",
+			MessageID:     &msgID,
+		})
+		results = append(results, BatchTeacherMessageItemResult{
+			StudentID: sid,
+			ParentID:  pid,
+			ClassID:   resolvedClassID,
+			Status:    "sent",
+			MessageID: &msgID,
+		})
+
+		notifBody := renderedBody
+		notifBodyEn := renderedBody
+		if notifBody == "" && in.AttachmentName != nil {
+			notifBody = "[附件] " + *in.AttachmentName
+			notifBodyEn = "[Attachment] " + *in.AttachmentName
+		}
+		notifications = append(notifications, repository.NotificationInput{
+			SchoolID:       teacher.SchoolID,
+			UserID:         pid,
+			Role:           "parent",
+			Category:       "message",
+			Severity:       "info",
+			Title:          "教师私信：" + teacher.DisplayName,
+			TitleEn:        "Teacher Message: " + teacherNameEn,
+			Body:           notifBody,
+			BodyEn:         notifBodyEn,
+			TargetView:     "communication",
+			TargetEntityID: &msgID,
+			ChildStudentID: &sidCopy,
+		})
+	}
+
+	if len(notifications) > 0 {
+		repository.DispatchNotifications(ctx, s.repo.Pool(), notifications)
+	}
+
+	batchStatus := "completed"
+	if sentCount == 0 && failedCount > 0 {
+		batchStatus = "failed"
+	} else if failedCount > 0 {
+		batchStatus = "partial_failed"
+	}
+
+	completedAtISO, err := s.repo.FinalizeMessageBatch(ctx, batchRec.ID, batchStatus, sentCount, failedCount, itemRecords)
+	if err != nil {
+		return BatchTeacherMessageResponse{}, err
+	}
+
+	return BatchTeacherMessageResponse{
+		BatchID:          batchRec.ID,
+		IdempotencyKey:   batchRec.IdempotencyKey,
+		Status:           batchStatus,
+		TotalCount:       len(in.Recipients),
+		SentCount:        sentCount,
+		FailedCount:      failedCount,
+		IdempotentReplay: false,
+		CreatedAt:        batchRec.CreatedAt,
+		CompletedAt:      &completedAtISO,
+		Results:          results,
+	}, nil
+}
+
 type DirectMessageInput struct {
 	RecipientID string  `json:"recipientId"`
 	StudentID   *string `json:"studentId"`
