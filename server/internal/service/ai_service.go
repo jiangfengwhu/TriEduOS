@@ -1,0 +1,1029 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+type AIService struct {
+	registry    *ai.Registry
+	aiRepo      *repository.AIRepository
+	classRepo   *repository.ClassRepository
+	mistakeRepo *repository.MistakeRepository
+	textbookSvc *TextbookService
+}
+
+func NewAIService(
+	registry *ai.Registry,
+	aiRepo *repository.AIRepository,
+	classRepo *repository.ClassRepository,
+	mistakeRepo *repository.MistakeRepository,
+	textbookSvc *TextbookService,
+) *AIService {
+	return &AIService{
+		registry:    registry,
+		aiRepo:      aiRepo,
+		classRepo:   classRepo,
+		mistakeRepo: mistakeRepo,
+		textbookSvc: textbookSvc,
+	}
+}
+
+func validateOptionalProvider(raw string) (ai.ProviderID, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	id, ok := ai.NormalizeProviderID(trimmed)
+	if !ok {
+		return "", apierror.BadRequest("INVALID_PROVIDER", fmt.Sprintf("Unsupported AI provider: %s", trimmed))
+	}
+	return id, nil
+}
+
+// ==================== Core AI Endpoints ====================
+
+func (s *AIService) ListProviders() ai.ProvidersResponse {
+	return s.registry.ListProviders()
+}
+
+func (s *AIService) TestConnection(ctx context.Context, req ai.TestConnectionRequest) (ai.TestConnectionResponse, error) {
+	if strings.TrimSpace(req.Provider) == "" {
+		return ai.TestConnectionResponse{}, apierror.BadRequest("INVALID_PROVIDER", "provider is required")
+	}
+	if _, err := validateOptionalProvider(req.Provider); err != nil {
+		return ai.TestConnectionResponse{}, err
+	}
+	return s.registry.TestConnection(ctx, req), nil
+}
+
+type PreparedChat struct {
+	Request      ai.ChatRequest
+	Role         string
+	Locale       string
+	FirstUserMsg string
+	UserID       *string
+}
+
+func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, req ai.ChatRequest) (*PreparedChat, error) {
+	if len(req.Messages) == 0 {
+		return nil, apierror.BadRequest("INVALID_MESSAGES", "messages must be a non-empty array")
+	}
+	if req.Provider != "" {
+		norm, err := validateOptionalProvider(string(req.Provider))
+		if err != nil {
+			return nil, err
+		}
+		req.Provider = norm
+	}
+
+	role := req.Role
+	if role != "teacher" && role != "student" && role != "parent" {
+		if authUser != nil && (authUser.Role == "teacher" || authUser.Role == "student" || authUser.Role == "parent") {
+			role = authUser.Role
+		} else {
+			role = "student"
+		}
+	}
+	locale := "zh-CN"
+	if req.Locale == "en" {
+		locale = "en"
+	}
+
+	messages := make([]ai.Message, len(req.Messages))
+	copy(messages, req.Messages)
+
+	effectiveStudentID := strings.TrimSpace(req.StudentID)
+	if effectiveStudentID == "" && req.AgentContext != nil {
+		effectiveStudentID = strings.TrimSpace(req.AgentContext.StudentID)
+	}
+	effectiveParentCtx := req.ParentContext
+	if effectiveParentCtx == nil && req.AgentContext != nil {
+		effectiveParentCtx = req.AgentContext.ParentContext
+	}
+
+	if role == "parent" && effectiveStudentID != "" {
+		if authUser == nil || (authUser.Role != "parent" && authUser.Role != "admin") {
+			return nil, apierror.Forbidden("FORBIDDEN", "Parent authentication required to access child learning context")
+		}
+		childSummary, err := s.aiRepo.GetChildAIContextSummary(ctx, authUser, effectiveStudentID)
+		if err != nil {
+			return nil, err
+		}
+		parentPrompt := ai.BuildParentAdvisorSystemPrompt(locale, childSummary, effectiveParentCtx)
+		nonSys := make([]ai.Message, 0, len(messages)+1)
+		nonSys = append(nonSys, ai.Message{Role: "system", Content: parentPrompt})
+		for _, m := range messages {
+			if m.Role != "system" {
+				nonSys = append(nonSys, m)
+			}
+		}
+		messages = nonSys
+	} else if req.AgentContext != nil {
+		var parts []string
+		if req.AgentContext.Role != "" {
+			parts = append(parts, "Role: "+req.AgentContext.Role)
+		}
+		tab := req.AgentContext.TabLabel
+		if tab == "" {
+			tab = req.AgentContext.ActiveTab
+		}
+		if tab != "" {
+			parts = append(parts, "Tab: "+tab)
+		}
+		if req.AgentContext.ClassName != "" || req.AgentContext.ClassID != "" {
+			parts = append(parts, fmt.Sprintf("Class: %s (%s)", req.AgentContext.ClassName, req.AgentContext.ClassID))
+		}
+		if len(req.AgentContext.Entities) > 0 {
+			limit := len(req.AgentContext.Entities)
+			if limit > 5 {
+				limit = 5
+			}
+			var focused []string
+			for _, e := range req.AgentContext.Entities[:limit] {
+				focused = append(focused, e.Type+":"+e.Label)
+			}
+			parts = append(parts, "Focused: "+strings.Join(focused, ", "))
+		}
+		if req.AgentContext.Summary != "" {
+			r := []rune(req.AgentContext.Summary)
+			if len(r) > 300 {
+				r = r[:300]
+			}
+			parts = append(parts, "Summary: "+string(r))
+		}
+		if len(parts) > 0 {
+			messages = append([]ai.Message{{Role: "system", Content: "[Workspace Context] " + strings.Join(parts, " | ")}}, messages...)
+		}
+	}
+
+	firstUser := "AI Session"
+	for _, m := range req.Messages {
+		if m.Role == "user" && strings.TrimSpace(m.Content) != "" {
+			firstUser = strings.TrimSpace(m.Content)
+			break
+		}
+	}
+
+	var uid *string
+	if authUser != nil && authUser.ID != "" {
+		v := authUser.ID
+		uid = &v
+	}
+
+	req.Role = role
+	req.Locale = locale
+	req.Messages = messages
+	return &PreparedChat{
+		Request:      req,
+		Role:         role,
+		Locale:       locale,
+		FirstUserMsg: firstUser,
+		UserID:       uid,
+	}, nil
+}
+
+func (s *AIService) Chat(ctx context.Context, prep *PreparedChat) (ai.ChatResponse, error) {
+	resp, err := s.registry.Chat(ctx, prep.Request)
+	if err != nil {
+		return ai.ChatResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), prep.Request.APIKey))
+	}
+	_ = s.aiRepo.RecordAIUsage(ctx, repository.RecordAIUsageInput{
+		SessionID:        resp.SessionID,
+		UserID:           prep.UserID,
+		Role:             prep.Role,
+		ProviderID:       string(resp.Provider),
+		Model:            resp.Model,
+		Locale:           prep.Locale,
+		Title:            prep.FirstUserMsg,
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		TotalTokens:      resp.Usage.TotalTokens,
+		LatencyMs:        resp.Usage.LatencyMs,
+		UsedFallback:     resp.UsedFallback,
+	})
+	return resp, nil
+}
+
+func (s *AIService) ChatStream(ctx context.Context, prep *PreparedChat, onDelta func(delta string)) (ai.ChatResponse, error) {
+	resp, err := s.registry.ChatStream(ctx, prep.Request, func(delta string, _ ai.StreamDeltaMeta) {
+		if onDelta != nil {
+			onDelta(delta)
+		}
+	})
+	if err != nil {
+		return ai.ChatResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), prep.Request.APIKey))
+	}
+	_ = s.aiRepo.RecordAIUsage(ctx, repository.RecordAIUsageInput{
+		SessionID:        resp.SessionID,
+		UserID:           prep.UserID,
+		Role:             prep.Role,
+		ProviderID:       string(resp.Provider),
+		Model:            resp.Model,
+		Locale:           prep.Locale,
+		Title:            prep.FirstUserMsg,
+		PromptTokens:     resp.Usage.PromptTokens,
+		CompletionTokens: resp.Usage.CompletionTokens,
+		TotalTokens:      resp.Usage.TotalTokens,
+		LatencyMs:        resp.Usage.LatencyMs,
+		UsedFallback:     resp.UsedFallback,
+	})
+	return resp, nil
+}
+
+// ==================== Teacher AI Endpoints ====================
+
+func (s *AIService) GenerateLessonPlan(ctx context.Context, user *auth.AuthUser, in ai.GenerateLessonPlanInput) (ai.GenerateLessonPlanResponse, error) {
+	if strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Topic) == "" {
+		return ai.GenerateLessonPlanResponse{}, apierror.BadRequest("VALIDATION_ERROR", "subject and topic are required")
+	}
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return ai.GenerateLessonPlanResponse{}, err
+	}
+	if strings.TrimSpace(in.ClassID) != "" && user.Role != "admin" {
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, strings.TrimSpace(in.ClassID))
+		if err != nil {
+			return ai.GenerateLessonPlanResponse{}, err
+		}
+		if !owns {
+			return ai.GenerateLessonPlanResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized for this class")
+		}
+	}
+
+	tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
+	cwCtx, _ := s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 6000)
+
+	in.Subject = strings.TrimSpace(in.Subject)
+	in.Topic = strings.TrimSpace(in.Topic)
+	if in.Stage == "" && tbCtx != nil {
+		in.Stage = tbCtx.Stage
+	}
+	if in.GradeLevel <= 0 && tbCtx != nil {
+		in.GradeLevel = tbCtx.GradeLevel
+	}
+	in.TextbookContext = tbCtx
+	in.CoursewareContext = cwCtx
+
+	res, err := ai.GenerateStructuredLessonPlan(ctx, s.registry, in)
+	if err != nil {
+		return ai.GenerateLessonPlanResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+	return res, nil
+}
+
+func (s *AIService) GenerateAssignment(ctx context.Context, user *auth.AuthUser, in ai.GenerateAssignmentInput) (ai.GenerateAssignmentResponse, error) {
+	if strings.TrimSpace(in.Subject) == "" || strings.TrimSpace(in.Topic) == "" {
+		return ai.GenerateAssignmentResponse{}, apierror.BadRequest("VALIDATION_ERROR", "subject and topic are required")
+	}
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return ai.GenerateAssignmentResponse{}, err
+	}
+
+	tbID, chID := derefStr(in.TextbookID), derefStr(in.ChapterID)
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, tbID, chID)
+	cwCtx, _ := s.aiRepo.BuildCoursewareContext(ctx, user.SchoolID, in.AttachmentKeys, tbID, chID, 5000)
+
+	in.Subject = strings.TrimSpace(in.Subject)
+	in.Topic = strings.TrimSpace(in.Topic)
+	if in.GradeLevel <= 0 && tbCtx != nil {
+		in.GradeLevel = tbCtx.GradeLevel
+	}
+	in.TextbookContext = tbCtx
+	in.CoursewareContext = cwCtx
+
+	res, err := ai.GenerateStructuredAssignmentContent(ctx, s.registry, in)
+	if err != nil {
+		return ai.GenerateAssignmentResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+	return res, nil
+}
+
+func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.AuthUser, submissionID string, cfg ai.RequestProviderConfig) (ai.AIGradeSuggestion, error) {
+	if _, err := validateOptionalProvider(cfg.Provider); err != nil {
+		return ai.AIGradeSuggestion{}, err
+	}
+
+	subCtx, err := s.aiRepo.GetSubmissionGradeContext(ctx, submissionID)
+	if err != nil {
+		return ai.AIGradeSuggestion{}, err
+	}
+	if user.Role != "admin" {
+		owns, err := s.classRepo.IsTeacherOfClass(ctx, user, subCtx.ClassID)
+		if err != nil {
+			return ai.AIGradeSuggestion{}, err
+		}
+		if !owns {
+			return ai.AIGradeSuggestion{}, apierror.Forbidden("FORBIDDEN", "Not authorized to grade this submission")
+		}
+	}
+
+	locale := "zh-CN"
+	title := subCtx.AssignmentTitleZh
+	desc := subCtx.AssignmentDescriptionZh
+	stuName := subCtx.StudentName
+	if cfg.Locale == "en" {
+		locale = "en"
+		if subCtx.AssignmentTitleEn != "" {
+			title = subCtx.AssignmentTitleEn
+		}
+		if subCtx.AssignmentDescriptionEn != "" {
+			desc = subCtx.AssignmentDescriptionEn
+		}
+		if subCtx.StudentNameEn != "" {
+			stuName = subCtx.StudentNameEn
+		}
+	}
+	cfg.Locale = locale
+
+	suggestion, err := ai.GenerateSubmissionAIGrade(ctx, s.registry, ai.SubmissionGradeInput{
+		RequestProviderConfig: cfg,
+		AssignmentTitle:       title,
+		AssignmentDescription: desc,
+		MaxScore:              subCtx.MaxScore,
+		Rubric:                subCtx.Rubric,
+		StudentName:           stuName,
+		SubmissionContent:     subCtx.Content,
+	})
+	if err != nil {
+		return ai.AIGradeSuggestion{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), cfg.APIKey))
+	}
+
+	if err := s.aiRepo.SaveSubmissionAIGrade(ctx, submissionID, suggestion); err != nil {
+		return ai.AIGradeSuggestion{}, apierror.Internal("Failed to save AI grade suggestion")
+	}
+	return suggestion, nil
+}
+
+// ==================== Student Mistake & Practice AI Endpoints ====================
+
+func (s *AIService) RecognizeMistakePhoto(ctx context.Context, in ai.RecognizeMistakePhotoInput) ai.RecognizeMistakePhotoResult {
+	return ai.RecognizeMistakePhoto(ctx, s.registry, in)
+}
+
+type GeneratePracticeRequest struct {
+	ai.RequestProviderConfig
+	KnowledgePoint string `json:"knowledgePoint,omitempty"`
+	QuestionCount  int    `json:"questionCount,omitempty"`
+}
+
+type GeneratePracticeResponse struct {
+	Session      map[string]any `json:"session"`
+	Provider     ai.ProviderID  `json:"provider"`
+	Model        string         `json:"model"`
+	UsedFallback bool           `json:"usedFallback"`
+}
+
+func (s *AIService) GenerateMistakePractice(ctx context.Context, student *auth.AuthUser, mistakeID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return GeneratePracticeResponse{}, err
+	}
+
+	mst, err := s.mistakeRepo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return GeneratePracticeResponse{}, err
+	}
+	if mst.StudentUserID != student.ID {
+		return GeneratePracticeResponse{}, apierror.Forbidden("FORBIDDEN", "You do not own this mistake entry")
+	}
+
+	tbCtx, _ := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(mst.TextbookID), derefStr(mst.ChapterID))
+	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
+		RequestProviderConfig: in.RequestProviderConfig,
+		Subject:               mst.Subject,
+		KnowledgePoint:        mst.KnowledgePoint,
+		QuestionText:          mst.QuestionText,
+		StudentAnswer:         mst.StudentAnswer,
+		CorrectAnswer:         mst.CorrectAnswer,
+		ErrorReason:           mst.ErrorReason,
+		QuestionCount:         in.QuestionCount,
+		TextbookContext:       tbCtx,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+
+	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+		SchoolID:       student.SchoolID,
+		StudentUserID:  student.ID,
+		MistakeID:      &mst.ID,
+		TextbookID:     mst.TextbookID,
+		ChapterID:      mst.ChapterID,
+		Subject:        mst.Subject,
+		KnowledgePoint: mst.KnowledgePoint,
+		Title:          gen.Title,
+		Questions:      gen.Questions,
+		AIProvider:     string(gen.Provider),
+		AIModel:        gen.Model,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.Internal("Failed to save practice session")
+	}
+
+	return GeneratePracticeResponse{
+		Session:      repository.FormatPracticeSessionJSON(*saved),
+		Provider:     gen.Provider,
+		Model:        gen.Model,
+		UsedFallback: gen.UsedFallback,
+	}, nil
+}
+
+func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.AuthUser, textbookID, chapterID string, in GeneratePracticeRequest) (GeneratePracticeResponse, error) {
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return GeneratePracticeResponse{}, err
+	}
+
+	tbCtx, err := s.aiRepo.GetTextbookChapterContext(ctx, textbookID, chapterID)
+	if err != nil {
+		return GeneratePracticeResponse{}, err
+	}
+	if tbCtx == nil {
+		return GeneratePracticeResponse{}, apierror.NotFound("NOT_FOUND", "Textbook or chapter not found")
+	}
+
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	if kp == "" && len(tbCtx.KeyPoints) > 0 {
+		kp = tbCtx.KeyPoints[0]
+	}
+	if kp == "" {
+		kp = tbCtx.ChapterTitleZh
+	}
+	if kp == "" {
+		kp = tbCtx.TitleZh
+	}
+	subject := tbCtx.SubjectZh
+	if subject == "" {
+		subject = tbCtx.SubjectCode
+	}
+	if subject == "" {
+		subject = "数学"
+	}
+
+	qCount := in.QuestionCount
+	if qCount < 3 {
+		qCount = 3
+	}
+	if qCount > 5 {
+		qCount = 5
+	}
+
+	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
+		RequestProviderConfig: in.RequestProviderConfig,
+		Subject:               subject,
+		KnowledgePoint:        kp,
+		QuestionText:          fmt.Sprintf("%s · %s 同步巩固：%s", tbCtx.TitleZh, tbCtx.ChapterTitleZh, kp),
+		CorrectAnswer:         strings.Join(tbCtx.KeyPoints, "；"),
+		ErrorReason:           "章节知识点同步练习",
+		QuestionCount:         qCount,
+		TextbookContext:       tbCtx,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+
+	title := gen.Title
+	if title == "" {
+		title = kp + " 同步专项练习"
+	}
+	saved, err := s.aiRepo.SavePracticeSession(ctx, repository.SavePracticeSessionInput{
+		SchoolID:       student.SchoolID,
+		StudentUserID:  student.ID,
+		TextbookID:     &textbookID,
+		ChapterID:      &chapterID,
+		Subject:        subject,
+		KnowledgePoint: kp,
+		Title:          title,
+		Questions:      gen.Questions,
+		AIProvider:     string(gen.Provider),
+		AIModel:        gen.Model,
+	})
+	if err != nil {
+		return GeneratePracticeResponse{}, apierror.Internal("Failed to save chapter practice session")
+	}
+
+	return GeneratePracticeResponse{
+		Session:      repository.FormatPracticeSessionJSON(*saved),
+		Provider:     gen.Provider,
+		Model:        gen.Model,
+		UsedFallback: gen.UsedFallback,
+	}, nil
+}
+
+// ==================== Student Socratic AI Tutor ====================
+
+type CreateTutorSessionInput struct {
+	Title          string  `json:"title"`
+	Subject        string  `json:"subject"`
+	ClassID        *string `json:"classId"`
+	AssignmentID   *string `json:"assignmentId"`
+	MistakeID      *string `json:"mistakeId"`
+	TextbookID     *string `json:"textbookId"`
+	ChapterID      *string `json:"chapterId"`
+	KnowledgePoint string  `json:"knowledgePoint"`
+	Locale         string  `json:"locale"`
+}
+
+func (s *AIService) ListTutorSessions(ctx context.Context, student *auth.AuthUser) ([]repository.TutorSessionItem, error) {
+	return s.aiRepo.ListTutorSessions(ctx, student.ID)
+}
+
+func (s *AIService) CreateTutorSession(ctx context.Context, student *auth.AuthUser, in CreateTutorSessionInput) (*repository.TutorSessionDetail, error) {
+	title := strings.TrimSpace(in.Title)
+	subject := strings.TrimSpace(in.Subject)
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	tbID := in.TextbookID
+	chID := in.ChapterID
+
+	if (tbID != nil && *tbID != "") || (chID != nil && *chID != "") {
+		if tbCtx, err := s.aiRepo.GetTextbookChapterContext(ctx, derefStr(tbID), derefStr(chID)); err == nil && tbCtx != nil {
+			vTb := tbCtx.TextbookID
+			tbID = &vTb
+			if tbCtx.ChapterID != "" {
+				vCh := tbCtx.ChapterID
+				chID = &vCh
+			}
+			if subject == "" {
+				subject = tbCtx.SubjectZh
+			}
+			if title == "" {
+				if tbCtx.ChapterTitleZh != "" {
+					title = fmt.Sprintf("%s（%s）· 苏格拉底学伴", tbCtx.ChapterTitleZh, tbCtx.EditionName)
+				} else {
+					title = tbCtx.TitleZh + " · 苏格拉底学伴"
+				}
+			}
+		}
+	}
+
+	locale := "zh-CN"
+	if in.Locale == "en" {
+		locale = "en"
+	}
+	if title == "" {
+		if locale == "en" {
+			subj := subject
+			if subj == "" {
+				subj = "K12 Study"
+			}
+			title = subj + " Socratic Session"
+		} else {
+			subj := subject
+			if subj == "" {
+				subj = "学科探究"
+			}
+			title = subj + "苏格拉底学伴会话"
+		}
+	}
+
+	return s.aiRepo.CreateTutorSession(ctx, repository.CreateTutorSessionRowInput{
+		SchoolID:       student.SchoolID,
+		StudentUserID:  student.ID,
+		Title:          title,
+		Subject:        subject,
+		ClassID:        in.ClassID,
+		AssignmentID:   in.AssignmentID,
+		MistakeID:      in.MistakeID,
+		TextbookID:     tbID,
+		ChapterID:      chID,
+		KnowledgePoint: kp,
+		Locale:         locale,
+	})
+}
+
+func (s *AIService) GetTutorSessionDetail(ctx context.Context, student *auth.AuthUser, sessionID string) (*repository.TutorSessionDetail, error) {
+	return s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+}
+
+func (s *AIService) DeleteTutorSession(ctx context.Context, student *auth.AuthUser, sessionID string) error {
+	return s.aiRepo.DeleteTutorSession(ctx, student.ID, sessionID)
+}
+
+type SendTutorMessageInput struct {
+	ai.RequestProviderConfig
+	Content     string `json:"content"`
+	RequestHint bool   `json:"requestHint"`
+	Stream      bool   `json:"stream"`
+}
+
+type SendTutorMessageResponse struct {
+	Session          repository.TutorSessionItem `json:"session"`
+	UserMessage      repository.TutorMessageItem `json:"userMessage"`
+	AssistantMessage repository.TutorMessageItem `json:"assistantMessage"`
+	Provider         ai.ProviderID               `json:"provider"`
+	Model            string                      `json:"model"`
+	UsedFallback     bool                        `json:"usedFallback"`
+}
+
+type PreparedTutorTurn struct {
+	SessionID string
+	Content   string
+	HintLevel int
+	Input     ai.SocraticTutorInput
+}
+
+func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
+	content := strings.TrimSpace(in.Content)
+	if content == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Message content is required")
+	}
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return nil, err
+	}
+
+	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	ctxSummary := s.aiRepo.BuildTutorContextSummary(ctx, student.ID, detail.Session)
+	prevAssistant := 0
+	history := make([]ai.Message, 0, len(detail.Messages))
+	for _, m := range detail.Messages {
+		if m.Role == "assistant" {
+			prevAssistant++
+		}
+		history = append(history, ai.Message{Role: m.Role, Content: m.Content})
+	}
+	hintLevel := 0
+	if in.RequestHint {
+		hintLevel = prevAssistant + 1
+	}
+
+	locale := detail.Session.Locale
+	if in.Locale == "en" {
+		locale = "en"
+	} else if in.Locale == "zh-CN" {
+		locale = "zh-CN"
+	}
+	in.Locale = locale
+
+	displayHint := hintLevel
+	if displayHint < 1 {
+		displayHint = 1
+	}
+
+	return &PreparedTutorTurn{
+		SessionID: sessionID,
+		Content:   content,
+		HintLevel: hintLevel,
+		Input: ai.SocraticTutorInput{
+			RequestProviderConfig: in.RequestProviderConfig,
+			Subject:               detail.Session.Subject,
+			ContextSummary:        ctxSummary,
+			History:               history,
+			StudentMessage:        content,
+			HintLevel:             displayHint,
+			RequestHint:           in.RequestHint,
+		},
+	}, nil
+}
+
+func (s *AIService) SendTutorMessage(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn) (SendTutorMessageResponse, error) {
+	aiRes, err := ai.GenerateSocraticTutorReply(ctx, s.registry, turn.Input)
+	if err != nil {
+		return SendTutorMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), turn.Input.APIKey))
+	}
+	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	if err != nil {
+		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+	}
+	return SendTutorMessageResponse{
+		Session:          sess,
+		UserMessage:      uMsg,
+		AssistantMessage: aMsg,
+		Provider:         aiRes.Provider,
+		Model:            aiRes.Model,
+		UsedFallback:     aiRes.UsedFallback,
+	}, nil
+}
+
+func (s *AIService) SendTutorMessageStream(ctx context.Context, student *auth.AuthUser, turn *PreparedTutorTurn, onDelta ai.DeltaCallback) (SendTutorMessageResponse, error) {
+	aiRes, err := ai.GenerateSocraticTutorReplyStream(ctx, s.registry, turn.Input, onDelta)
+	if err != nil {
+		return SendTutorMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), turn.Input.APIKey))
+	}
+	sess, uMsg, aMsg, err := s.aiRepo.AppendTutorMessages(ctx, student.ID, turn.SessionID, turn.Content, aiRes.Reply, turn.HintLevel, string(aiRes.Provider), aiRes.Model)
+	if err != nil {
+		return SendTutorMessageResponse{}, apierror.Internal("Failed to persist tutor messages")
+	}
+	return SendTutorMessageResponse{
+		Session:          sess,
+		UserMessage:      uMsg,
+		AssistantMessage: aMsg,
+		Provider:         aiRes.Provider,
+		Model:            aiRes.Model,
+		UsedFallback:     aiRes.UsedFallback,
+	}, nil
+}
+
+// ==================== Parent Weekly Report Generation ====================
+
+type GenerateWeeklyReportInput struct {
+	ai.RequestProviderConfig
+	WeekStart string `json:"weekStart,omitempty"`
+	WeekEnd   string `json:"weekEnd,omitempty"`
+}
+
+func (s *AIService) GenerateParentWeeklyReport(ctx context.Context, parent *auth.AuthUser, studentID string, in GenerateWeeklyReportInput) (repository.ParentWeeklyReportItem, error) {
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return repository.ParentWeeklyReportItem{}, err
+	}
+
+	schoolID, name, nameEn, err := s.aiRepo.EnsureParentLinkedToChild(ctx, parent, studentID)
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, err
+	}
+
+	now := time.Now().UTC()
+	endDate := now.Format("2006-01-02")
+	startDate := now.AddDate(0, 0, -6).Format("2006-01-02")
+
+	if strings.TrimSpace(in.WeekStart) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(in.WeekStart)); err != nil {
+			return repository.ParentWeeklyReportItem{}, apierror.BadRequest("INVALID_DATE_RANGE", "Invalid weekStart format; expected YYYY-MM-DD")
+		}
+		startDate = strings.TrimSpace(in.WeekStart)
+	}
+	if strings.TrimSpace(in.WeekEnd) != "" {
+		if _, err := time.Parse("2006-01-02", strings.TrimSpace(in.WeekEnd)); err != nil {
+			return repository.ParentWeeklyReportItem{}, apierror.BadRequest("INVALID_DATE_RANGE", "Invalid weekEnd format; expected YYYY-MM-DD")
+		}
+		endDate = strings.TrimSpace(in.WeekEnd)
+	}
+	if startDate > endDate {
+		return repository.ParentWeeklyReportItem{}, apierror.BadRequest("INVALID_DATE_RANGE", "weekStart must be on or before weekEnd")
+	}
+
+	tStart, _ := time.Parse("2006-01-02", startDate)
+	tEnd, _ := time.Parse("2006-01-02", endDate)
+	days := int(tEnd.Sub(tStart).Hours()/24) + 1
+	prevEnd := tStart.AddDate(0, 0, -1).Format("2006-01-02")
+	prevStart := tStart.AddDate(0, 0, -days).Format("2006-01-02")
+
+	classIDs, classNames, err := s.aiRepo.GetStudentEnrolledClasses(ctx, studentID)
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, err
+	}
+	curAgg, err := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, startDate, endDate)
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, err
+	}
+	prevAgg, _ := s.aiRepo.AggregateWeeklyPeriodData(ctx, studentID, classIDs, prevStart, prevEnd)
+	cumTotal, cumMastered, _ := s.aiRepo.GetCumulativeMistakeCounts(ctx, studentID)
+
+	var prevAttRate *float64
+	if prevAgg.AttendanceRecordsCount > 0 {
+		r := prevAgg.AttendanceRate
+		prevAttRate = &r
+	}
+	metrics := ai.ParentWeeklyReportMetrics{
+		AttendanceRate:             curAgg.AttendanceRate,
+		AttendanceRecordsCount:     curAgg.AttendanceRecordsCount,
+		PresentCount:               curAgg.PresentCount,
+		LateCount:                  curAgg.LateCount,
+		AbsentCount:                curAgg.AbsentCount,
+		ExcusedCount:               curAgg.ExcusedCount,
+		AverageScore:               curAgg.AverageScore,
+		CompletedAssignments:       curAgg.CompletedAssignments,
+		TotalAssignments:           curAgg.TotalAssignments,
+		GradedAssignments:          curAgg.GradedAssignments,
+		TotalMistakes:              curAgg.TotalMistakes,
+		MasteredMistakes:           curAgg.MasteredMistakes,
+		ReviewingMistakes:          curAgg.ReviewingMistakes,
+		UnmasteredMistakes:         curAgg.UnmasteredMistakes,
+		CumulativeTotalMistakes:    cumTotal,
+		CumulativeMasteredMistakes: cumMastered,
+		PreviousPeriod: &ai.ParentWeeklyReportPreviousMetrics{
+			WeekStart:              prevStart,
+			WeekEnd:                prevEnd,
+			AttendanceRate:         prevAttRate,
+			AttendanceRecordsCount: prevAgg.AttendanceRecordsCount,
+			AverageScore:           prevAgg.AverageScore,
+			CompletedAssignments:   prevAgg.CompletedAssignments,
+			TotalAssignments:       prevAgg.TotalAssignments,
+			TotalMistakes:          prevAgg.TotalMistakes,
+			MasteredMistakes:       prevAgg.MasteredMistakes,
+		},
+	}
+
+	locale := "zh-CN"
+	if in.Locale == "en" {
+		locale = "en"
+	}
+	in.Locale = locale
+
+	aiRes, err := ai.GenerateParentWeeklyReport(ctx, s.registry, ai.ParentWeeklyReportInput{
+		RequestProviderConfig: in.RequestProviderConfig,
+		StudentName:           name,
+		StudentNameEn:         nameEn,
+		ClassNames:            classNames,
+		WeekStart:             startDate,
+		WeekEnd:               endDate,
+		Metrics:               metrics,
+		RecentGradedNotes:     curAgg.RecentGradedNotes,
+		WeakKnowledgePoints:   curAgg.WeakKnowledgePoints,
+		AttendanceNotes:       curAgg.AttendanceNotes,
+	})
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+
+	report, err := s.aiRepo.SaveParentWeeklyReport(ctx, schoolID, studentID, parent.ID, locale, startDate, endDate, metrics, aiRes)
+	if err != nil {
+		return repository.ParentWeeklyReportItem{}, apierror.Internal("Failed to save parent weekly report")
+	}
+	return report, nil
+}
+
+// ==================== Home-School Message AI Translation ====================
+
+type TranslateMessageInput struct {
+	ai.RequestProviderConfig
+	TargetLocale string `json:"targetLocale"`
+}
+
+type TranslateMessageResponse struct {
+	MessageID      string        `json:"messageId"`
+	TargetLocale   string        `json:"targetLocale"`
+	TranslatedText string        `json:"translatedText"`
+	Cached         bool          `json:"cached"`
+	Provider       ai.ProviderID `json:"provider,omitempty"`
+}
+
+func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, messageID string, in TranslateMessageInput) (TranslateMessageResponse, error) {
+	if in.TargetLocale != "zh-CN" && in.TargetLocale != "en" {
+		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "targetLocale must be 'zh-CN' or 'en'")
+	}
+
+	rec, err := s.aiRepo.GetMessageForTranslation(ctx, messageID)
+	if err != nil {
+		return TranslateMessageResponse{}, err
+	}
+	if rec.SenderUserID != user.ID && rec.RecipientUserID != user.ID && user.Role != "admin" {
+		return TranslateMessageResponse{}, apierror.Forbidden("FORBIDDEN", "Not authorized to translate this message")
+	}
+	if rec.RecalledAt != nil {
+		return TranslateMessageResponse{}, apierror.Gone("MESSAGE_RECALLED", "Cannot translate a recalled message")
+	}
+
+	body := strings.TrimSpace(rec.Body)
+	if body == "" {
+		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "Message has no text content to translate")
+	}
+	if len([]rune(body)) > 2000 {
+		return TranslateMessageResponse{}, apierror.BadRequest("VALIDATION_ERROR", "Message exceeds maximum translation length of 2000 characters")
+	}
+
+	cached := make(map[string]string)
+	if rec.TranslationsJSON != nil && strings.TrimSpace(*rec.TranslationsJSON) != "" {
+		_ = json.Unmarshal([]byte(*rec.TranslationsJSON), &cached)
+	}
+	if existing, ok := cached[in.TargetLocale]; ok && strings.TrimSpace(existing) != "" {
+		return TranslateMessageResponse{
+			MessageID:      rec.ID,
+			TargetLocale:   in.TargetLocale,
+			TranslatedText: existing,
+			Cached:         true,
+		}, nil
+	}
+
+	reqProvider, err := validateOptionalProvider(in.Provider)
+	if err != nil {
+		return TranslateMessageResponse{}, err
+	}
+	activeProvider := s.registry.GetActiveProviderID()
+	hasCustomKey := strings.TrimSpace(in.APIKey) != ""
+	explicitMock := s.registry.ExplicitMockMode() || reqProvider == ai.ProviderMock
+
+	if activeProvider == ai.ProviderMock && !explicitMock && !hasCustomKey {
+		return TranslateMessageResponse{}, apierror.New(503, "AI_NOT_CONFIGURED", "AI translation service is not configured in this environment")
+	}
+
+	providerToUse := activeProvider
+	if reqProvider != "" {
+		providerToUse = reqProvider
+	}
+
+	targetLangLabel := "Simplified Chinese (简体中文)"
+	if in.TargetLocale == "en" {
+		targetLangLabel = "English"
+	}
+	role := "parent"
+	if user.Role == "teacher" {
+		role = "teacher"
+	}
+
+	aiResp, err := s.registry.Chat(ctx, ai.ChatRequest{
+		Provider:      providerToUse,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          role,
+		Locale:        in.TargetLocale,
+		AllowFallback: ai.BoolPtr(false),
+		Messages: []ai.Message{
+			{
+				Role:    "system",
+				Content: fmt.Sprintf("You are a precise K-12 home-school translator. Translate the user's message faithfully into %s. Output ONLY the translated text without explanations or markdown quotes.", targetLangLabel),
+			},
+			{Role: "user", Content: body},
+		},
+	})
+	if err != nil {
+		return TranslateMessageResponse{}, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+	}
+
+	translated := strings.TrimSpace(aiResp.Reply)
+	cached[in.TargetLocale] = translated
+	_ = s.aiRepo.UpdateMessageTranslations(ctx, rec.ID, cached)
+
+	return TranslateMessageResponse{
+		MessageID:      rec.ID,
+		TargetLocale:   in.TargetLocale,
+		TranslatedText: translated,
+		Cached:         false,
+		Provider:       aiResp.Provider,
+	}, nil
+}
+
+// ==================== Document OCR Page ====================
+
+type SubmitOCRPageInput struct {
+	ai.RequestProviderConfig
+	PageNumber    int    `json:"pageNumber"`
+	ImageDataURL  string `json:"imageDataUrl,omitempty"`
+	ExtractedText string `json:"extractedText,omitempty"`
+}
+
+func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUser, docID string, in SubmitOCRPageInput) (map[string]any, error) {
+	if _, err := validateOptionalProvider(in.Provider); err != nil {
+		return nil, err
+	}
+
+	// Verify document exists and user has access via TextbookService
+	detail, err := s.textbookSvc.GetDocumentDetail(ctx, user, docID)
+	if err != nil {
+		return nil, err
+	}
+	var chapterID *string
+	if docItem, ok := detail["document"].(repository.TextbookDocumentItem); ok {
+		chapterID = docItem.ChapterID
+	}
+
+	pageNumber := in.PageNumber
+	if pageNumber < 1 {
+		pageNumber = 1
+	}
+
+	ocrText := strings.TrimSpace(in.ExtractedText)
+	if ocrText == "" && strings.TrimSpace(in.ImageDataURL) != "" {
+		locale := "zh-CN"
+		sysPrompt := "你是 K12 教材讲义视觉识别助手。请将扫描页中的标题、正文、公式（用 LaTeX 表示）和例题整理为清晰的结构化 Markdown 文本。"
+		if in.Locale == "en" {
+			locale = "en"
+			sysPrompt = "You are a K12 document OCR assistant. Transcribe the scanned textbook/courseware page into clean structured Markdown text with LaTeX formulas where applicable."
+		}
+		provID, _ := ai.NormalizeProviderID(in.Provider)
+		aiResp, err := s.registry.Chat(ctx, ai.ChatRequest{
+			Provider:      provID,
+			Model:         in.Model,
+			APIKey:        in.APIKey,
+			BaseURL:       in.BaseURL,
+			Role:          "teacher",
+			Locale:        locale,
+			AllowFallback: ai.BoolPtr(true),
+			Messages: []ai.Message{
+				{Role: "system", Content: sysPrompt},
+				{Role: "user", Content: fmt.Sprintf("请识别扫描课件第 %d 页内容（已上传压缩图像 %d KB）。", pageNumber, len(in.ImageDataURL)/1024)},
+			},
+		})
+		if err != nil {
+			return nil, apierror.New(502, "AI_ERROR", ai.SanitizeSecret(err.Error(), in.APIKey))
+		}
+		ocrText = strings.TrimSpace(aiResp.Reply)
+	}
+
+	if ocrText == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "imageDataUrl or extractedText is required")
+	}
+
+	if err := s.aiRepo.SaveOCRPageText(ctx, docID, chapterID, pageNumber, ocrText); err != nil {
+		return nil, apierror.Internal("Failed to save OCR page text")
+	}
+	return s.textbookSvc.GetDocumentDetail(ctx, user, docID)
+}
+
+func derefStr(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p)
+}

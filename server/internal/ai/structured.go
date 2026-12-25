@@ -1,0 +1,1741 @@
+package ai
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strings"
+)
+
+// ==================== Shared Context Types ====================
+
+type TextbookContextSummary struct {
+	TextbookID         string
+	RegionNameZh       string
+	TitleZh            string
+	TitleEn            string
+	EditionName        string
+	Publisher          string
+	SchoolSystem       string
+	Stage              string
+	GradeLevel         int
+	SubjectCode        string
+	SubjectZh          string
+	SubjectEn          string
+	ChapterID          string
+	ChapterCode        string
+	ChapterTitleZh     string
+	ChapterTitleEn     string
+	LearningObjectives string
+	KeyPoints          []string
+}
+
+// ==================== 1. Structured Lesson Plan ====================
+
+type LessonPlanFlowStep struct {
+	Phase           string `json:"phase"`
+	DurationMinutes int    `json:"durationMinutes"`
+	Activity        string `json:"activity"`
+	TeacherAction   string `json:"teacherAction"`
+	StudentAction   string `json:"studentAction"`
+}
+
+type LessonPlanExercise struct {
+	Level  string `json:"level"` // "basic" | "standard" | "challenge"
+	Prompt string `json:"prompt"`
+	Hint   string `json:"hint,omitempty"`
+}
+
+type LessonPlanDraft struct {
+	ClassID                 *string              `json:"classId"`
+	Stage                   string               `json:"stage"`
+	GradeLevel              int                  `json:"gradeLevel"`
+	Subject                 string               `json:"subject"`
+	Topic                   string               `json:"topic"`
+	DurationMinutes         int                  `json:"durationMinutes"`
+	Objectives              []string             `json:"objectives"`
+	KeyPoints               []string             `json:"keyPoints"`
+	DifficultPoints         []string             `json:"difficultPoints"`
+	TeachingFlow            []LessonPlanFlowStep `json:"teachingFlow"`
+	DifferentiatedExercises []LessonPlanExercise `json:"differentiatedExercises"`
+	AttachmentKeys          []string             `json:"attachmentKeys,omitempty"`
+	Notes                   string               `json:"notes"`
+	AIProvider              *string              `json:"aiProvider,omitempty"`
+	AIModel                 *string              `json:"aiModel,omitempty"`
+	TextbookID              *string              `json:"textbookId,omitempty"`
+	ChapterID               *string              `json:"chapterId,omitempty"`
+}
+
+type GenerateLessonPlanInput struct {
+	RequestProviderConfig
+	ClassID           string                  `json:"classId,omitempty"`
+	Stage             string                  `json:"stage,omitempty"`
+	GradeLevel        int                     `json:"gradeLevel,omitempty"`
+	Subject           string                  `json:"subject"`
+	Topic             string                  `json:"topic"`
+	DurationMinutes   int                     `json:"durationMinutes,omitempty"`
+	AdditionalContext string                  `json:"additionalContext,omitempty"`
+	TextbookID        *string                 `json:"textbookId,omitempty"`
+	ChapterID         *string                 `json:"chapterId,omitempty"`
+	AttachmentKeys    []string                `json:"attachmentKeys,omitempty"`
+	TextbookContext   *TextbookContextSummary `json:"-"`
+	CoursewareContext string                  `json:"-"`
+}
+
+type GenerateLessonPlanResponse struct {
+	Draft        LessonPlanDraft `json:"draft"`
+	Provider     ProviderID      `json:"provider"`
+	Model        string          `json:"model"`
+	UsedFallback bool            `json:"usedFallback"`
+}
+
+func buildFallbackLessonPlan(in GenerateLessonPlanInput, locale string) LessonPlanDraft {
+	duration := in.DurationMinutes
+	if duration <= 0 {
+		duration = 45
+	}
+	stage := in.Stage
+	if stage == "" {
+		stage = "middle"
+	}
+	grade := in.GradeLevel
+	if grade <= 0 {
+		grade = 8
+	}
+	var classID *string
+	if strings.TrimSpace(in.ClassID) != "" {
+		v := strings.TrimSpace(in.ClassID)
+		classID = &v
+	}
+
+	if locale == "en" {
+		return LessonPlanDraft{
+			ClassID:         classID,
+			Stage:           stage,
+			GradeLevel:      grade,
+			Subject:         in.Subject,
+			Topic:           in.Topic,
+			DurationMinutes: duration,
+			Objectives: []string{
+				fmt.Sprintf("Understand the core definitions and properties of %s.", in.Topic),
+				fmt.Sprintf("Apply %s to solve standard and real-world Grade %d %s problems.", in.Topic, grade, in.Subject),
+				"Develop structured reasoning and error-checking habits.",
+			},
+			KeyPoints: []string{
+				fmt.Sprintf("Core concept and representation of %s", in.Topic),
+				"Step-by-step modeling from problem statement to solution",
+			},
+			DifficultPoints: []string{
+				fmt.Sprintf("Translating word problems into %s models accurately", in.Topic),
+				"Avoiding common sign, boundary, or unit errors",
+			},
+			TeachingFlow: []LessonPlanFlowStep{
+				{Phase: "Warm-up & Context", DurationMinutes: 5, Activity: "Real-world hook", TeacherAction: "Present an everyday scenario introducing " + in.Topic, StudentAction: "Observe and share initial hypotheses"},
+				{Phase: "Guided Discovery", DurationMinutes: 15, Activity: "Concept derivation", TeacherAction: "Walk through worked examples and highlight key rules", StudentAction: "Take structured notes and derive patterns"},
+				{Phase: "Interactive Practice", DurationMinutes: 15, Activity: "Tiered problem solving", TeacherAction: "Circulate and scaffold struggling groups", StudentAction: "Solve basic and standard exercises in pairs"},
+				{Phase: "Exit Ticket & Reflection", DurationMinutes: maxInt(5, duration-35), Activity: "Summary & quick check", TeacherAction: "Review common mistakes and assign homework", StudentAction: "Complete 1 exit question and summarize takeaways"},
+			},
+			DifferentiatedExercises: []LessonPlanExercise{
+				{Level: "basic", Prompt: fmt.Sprintf("Recall the definition of %s and complete 2 direct computation items.", in.Topic), Hint: "Check the formula first."},
+				{Level: "standard", Prompt: fmt.Sprintf("Solve a multi-step Grade %d %s problem applying %s.", grade, in.Subject, in.Topic), Hint: "Identify knowns before substituting."},
+				{Level: "challenge", Prompt: fmt.Sprintf("Design a real-world scenario modeled by %s and explain your solution.", in.Topic), Hint: "Consider boundary conditions."},
+			},
+			AttachmentKeys: in.AttachmentKeys,
+			TextbookID:     in.TextbookID,
+			ChapterID:      in.ChapterID,
+		}
+	}
+
+	return LessonPlanDraft{
+		ClassID:         classID,
+		Stage:           stage,
+		GradeLevel:      grade,
+		Subject:         in.Subject,
+		Topic:           in.Topic,
+		DurationMinutes: duration,
+		Objectives: []string{
+			fmt.Sprintf("理解并掌握「%s」的核心概念与基本性质。", in.Topic),
+			fmt.Sprintf("能够运用「%s」解决%d年级%s典型问题及生活情境应用题。", in.Topic, grade, in.Subject),
+			"养成规范书写步骤与结果检验的学科思维习惯。",
+		},
+		KeyPoints: []string{
+			fmt.Sprintf("「%s」的核心概念建构与关键性质", in.Topic),
+			"从已知条件出发建立解题模型的规范流程",
+		},
+		DifficultPoints: []string{
+			fmt.Sprintf("复杂情境下准确识别并抽象出「%s」模型", in.Topic),
+			"推理计算过程中的易错符号与边界条件检验",
+		},
+		TeachingFlow: []LessonPlanFlowStep{
+			{Phase: "情境导入", DurationMinutes: 5, Activity: "生活问题驱动", TeacherAction: fmt.Sprintf("展示与「%s」相关的生活实例并提出探究问题", in.Topic), StudentAction: "观察现象并尝试用已有知识猜想"},
+			{Phase: "新知探究", DurationMinutes: 15, Activity: "概念推导与例题精讲", TeacherAction: "引导学生推导核心规律，板书规范解题步骤", StudentAction: "合作探究并总结关键结论"},
+			{Phase: "分层演练", DurationMinutes: 15, Activity: "课堂梯度训练", TeacherAction: "巡视指导，针对共性错因即时点拨", StudentAction: "独立完成基础题与提升题并同桌互评"},
+			{Phase: "总结检测", DurationMinutes: maxInt(5, duration-35), Activity: "知识复盘与随堂小测", TeacherAction: "梳理思维导图并布置分层课后作业", StudentAction: "复述本节要点并完成随堂检测"},
+		},
+		DifferentiatedExercises: []LessonPlanExercise{
+			{Level: "basic", Prompt: fmt.Sprintf("【基础巩固】结合「%s」定义，完成 2 道直接应用计算/辨析题。", in.Topic), Hint: "先对照核心公式与定义逐项检查。"},
+			{Level: "standard", Prompt: fmt.Sprintf("【能力提升】完成 1 道「%s」综合应用题，写出完整推导过程。", in.Topic), Hint: "先画出已知条件关系图再列式。"},
+			{Level: "challenge", Prompt: fmt.Sprintf("【拓展探究】结合生活实际编拟 1 道「%s」变式题并给出解答与检验。", in.Topic), Hint: "注意检验结果是否符合实际意义。"},
+		},
+		AttachmentKeys: in.AttachmentKeys,
+		TextbookID:     in.TextbookID,
+		ChapterID:      in.ChapterID,
+	}
+}
+
+func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in GenerateLessonPlanInput) (GenerateLessonPlanResponse, error) {
+	locale := normalizeLocale(in.Locale)
+	fallback := buildFallbackLessonPlan(in, locale)
+
+	systemPrompt := "你是 K12 资深教研专家。请严格只输出一个合法 JSON 对象，不要包含额外文字。"
+	if locale == "en" {
+		systemPrompt = "You are a senior K12 curriculum designer. Respond ONLY with a valid JSON object matching the schema."
+	}
+
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Generate a structured K12 lesson plan as JSON for Grade %d %s (%s), Topic: %s, Duration: %d minutes.",
+		fallback.GradeLevel, in.Subject, fallback.Stage, in.Topic, fallback.DurationMinutes))
+	if in.TextbookContext != nil {
+		tb := in.TextbookContext
+		lines = append(lines, fmt.Sprintf("- Regional Textbook: %s %s (%s, %s)", tb.RegionNameZh, tb.TitleZh, tb.EditionName, tb.Publisher))
+		if tb.ChapterTitleZh != "" {
+			lines = append(lines, fmt.Sprintf("- Chapter: %s %s", tb.ChapterCode, tb.ChapterTitleZh))
+		}
+		if len(tb.KeyPoints) > 0 {
+			lines = append(lines, "- Key Knowledge Points: "+strings.Join(tb.KeyPoints, " / "))
+		}
+	}
+	if strings.TrimSpace(in.AdditionalContext) != "" {
+		lines = append(lines, "- Teacher Notes: "+strings.TrimSpace(in.AdditionalContext))
+	}
+	if strings.TrimSpace(in.CoursewareContext) != "" {
+		lines = append(lines, "- Reference Courseware Excerpts:\n"+in.CoursewareContext)
+	}
+	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string"}],"notes":"string"}`)
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "teacher",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: strings.Join(lines, "\n")},
+		},
+	})
+	if err != nil {
+		return GenerateLessonPlanResponse{}, err
+	}
+
+	draft := fallback
+	provStr := string(aiResp.Provider)
+	modelStr := aiResp.Model
+	draft.AIProvider = &provStr
+	draft.AIModel = &modelStr
+
+	if aiResp.Provider != ProviderMock {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			draft.Objectives = toStringSlice(parsed["objectives"], draft.Objectives)
+			draft.KeyPoints = toStringSlice(parsed["keyPoints"], draft.KeyPoints)
+			draft.DifficultPoints = toStringSlice(parsed["difficultPoints"], draft.DifficultPoints)
+			if notes := strVal(parsed["notes"]); notes != "" {
+				draft.Notes = notes
+			}
+			if rawFlow, ok := parsed["teachingFlow"].([]any); ok && len(rawFlow) > 0 {
+				var steps []LessonPlanFlowStep
+				for _, item := range rawFlow {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					phase := strVal(m["phase"])
+					if phase == "" {
+						continue
+					}
+					dur := intVal(m["durationMinutes"], 10)
+					if dur <= 0 {
+						dur = 10
+					}
+					steps = append(steps, LessonPlanFlowStep{
+						Phase:           phase,
+						DurationMinutes: dur,
+						Activity:        strVal(m["activity"]),
+						TeacherAction:   strVal(m["teacherAction"]),
+						StudentAction:   strVal(m["studentAction"]),
+					})
+				}
+				if len(steps) > 0 {
+					draft.TeachingFlow = steps
+				}
+			}
+			if rawEx, ok := parsed["differentiatedExercises"].([]any); ok && len(rawEx) > 0 {
+				var exs []LessonPlanExercise
+				for _, item := range rawEx {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					prompt := strVal(m["prompt"])
+					if prompt == "" {
+						continue
+					}
+					lvl := strVal(m["level"])
+					if lvl != "basic" && lvl != "challenge" {
+						lvl = "standard"
+					}
+					exs = append(exs, LessonPlanExercise{
+						Level:  lvl,
+						Prompt: prompt,
+						Hint:   strVal(m["hint"]),
+					})
+				}
+				if len(exs) > 0 {
+					draft.DifferentiatedExercises = exs
+				}
+			}
+		}
+	}
+
+	return GenerateLessonPlanResponse{
+		Draft:        draft,
+		Provider:     aiResp.Provider,
+		Model:        aiResp.Model,
+		UsedFallback: aiResp.UsedFallback,
+	}, nil
+}
+
+// ==================== 2. Structured Assignment / Quiz Generation ====================
+
+type GeneratedAssignmentQuestion struct {
+	ID        string   `json:"id"`
+	Prompt    string   `json:"prompt"`
+	Points    int      `json:"points"`
+	Type      string   `json:"type"` // "short-answer" | "multiple-choice" | "problem-solving"
+	Options   []string `json:"options,omitempty"`
+	AnswerKey string   `json:"answerKey,omitempty"`
+}
+
+type GeneratedAssignmentRubricItem struct {
+	Criterion   string `json:"criterion"`
+	MaxPoints   int    `json:"maxPoints"`
+	Description string `json:"description"`
+}
+
+type GenerateAssignmentInput struct {
+	RequestProviderConfig
+	Subject           string                  `json:"subject"`
+	Topic             string                  `json:"topic"`
+	GradeLevel        int                     `json:"gradeLevel,omitempty"`
+	Stage             string                  `json:"stage,omitempty"`
+	AssignmentType    string                  `json:"assignmentType,omitempty"` // "homework" | "quiz"
+	QuestionCount     int                     `json:"questionCount,omitempty"`
+	MaxScore          int                     `json:"maxScore,omitempty"`
+	TextbookID        *string                 `json:"textbookId,omitempty"`
+	ChapterID         *string                 `json:"chapterId,omitempty"`
+	KnowledgePoints   []string                `json:"knowledgePoints,omitempty"`
+	AttachmentKeys    []string                `json:"attachmentKeys,omitempty"`
+	TextbookContext   *TextbookContextSummary `json:"-"`
+	CoursewareContext string                  `json:"-"`
+}
+
+type GenerateAssignmentResponse struct {
+	TitleZh       string                          `json:"titleZh"`
+	TitleEn       string                          `json:"titleEn"`
+	DescriptionZh string                          `json:"descriptionZh"`
+	DescriptionEn string                          `json:"descriptionEn"`
+	Questions     []GeneratedAssignmentQuestion   `json:"questions"`
+	Rubric        []GeneratedAssignmentRubricItem `json:"rubric"`
+	Provider      ProviderID                      `json:"provider"`
+	Model         string                          `json:"model"`
+	UsedFallback  bool                            `json:"usedFallback"`
+}
+
+func buildFallbackAssignment(in GenerateAssignmentInput) GenerateAssignmentResponse {
+	isQuiz := in.AssignmentType == "quiz"
+	count := in.QuestionCount
+	if count < 1 {
+		count = 3
+	}
+	if count > 10 {
+		count = 10
+	}
+	maxScore := in.MaxScore
+	if maxScore <= 0 {
+		maxScore = 100
+	}
+	grade := in.GradeLevel
+	if grade <= 0 {
+		grade = 8
+	}
+	perQ := maxInt(10, maxScore/count)
+
+	questions := make([]GeneratedAssignmentQuestion, 0, count)
+	for i := 0; i < count; i++ {
+		qType := "short-answer"
+		var opts []string
+		ansKey := fmt.Sprintf("围绕「%s」核心概念分步作答并检验", in.Topic)
+		prompt := fmt.Sprintf("【第%d题】结合「%s」的核心性质，解答以下%s综合问题并写出关键步骤。", i+1, in.Topic, in.Subject)
+		if i == 0 {
+			qType = "multiple-choice"
+			opts = []string{"A. 符合核心定义与性质", "B. 忽略关键条件", "C. 概念混淆", "D. 结论与条件矛盾"}
+			ansKey = "A"
+			prompt = fmt.Sprintf("【第1题】下列关于「%s」的说法中，最准确的一项是？", in.Topic)
+		} else if i == count-1 {
+			qType = "problem-solving"
+		}
+		pts := perQ
+		if i == count-1 {
+			pts = maxScore - perQ*(count-1)
+			if pts < 1 {
+				pts = perQ
+			}
+		}
+		questions = append(questions, GeneratedAssignmentQuestion{
+			ID:        fmt.Sprintf("q_%d", i+1),
+			Prompt:    prompt,
+			Points:    pts,
+			Type:      qType,
+			Options:   opts,
+			AnswerKey: ansKey,
+		})
+	}
+
+	c1 := int(math.Round(float64(maxScore) * 0.4))
+	c2 := int(math.Round(float64(maxScore) * 0.4))
+	c3 := maxScore - c1 - c2
+	rubric := []GeneratedAssignmentRubricItem{
+		{Criterion: "概念与方法准确性", MaxPoints: c1, Description: fmt.Sprintf("准确识别并运用「%s」相关定义与公式", in.Topic)},
+		{Criterion: "推导与计算完整性", MaxPoints: c2, Description: "解题步骤清晰连贯，无关键跳跃或计算失误"},
+		{Criterion: "规范表达与检验", MaxPoints: maxInt(1, c3), Description: "书写规范，结论明确并进行合理性检验"},
+	}
+
+	zhSuffix := "课后巩固作业"
+	enSuffix := "Practice Assignment"
+	zhKind := "分层作业"
+	enKind := "assignment"
+	if isQuiz {
+		zhSuffix = "随堂测验"
+		enSuffix = "Unit Quiz"
+		zhKind = "阶段测验"
+		enKind = "quiz"
+	}
+
+	return GenerateAssignmentResponse{
+		TitleZh:       fmt.Sprintf("%s — %s", in.Topic, zhSuffix),
+		TitleEn:       fmt.Sprintf("%s — %s", in.Topic, enSuffix),
+		DescriptionZh: fmt.Sprintf("围绕%d年级%s「%s」设计的%s，共 %d 题，满分 %d 分。", grade, in.Subject, in.Topic, zhKind, count, maxScore),
+		DescriptionEn: fmt.Sprintf(`Grade %d %s %s on "%s" with %d structured questions (%d pts total).`, grade, in.Subject, enKind, in.Topic, count, maxScore),
+		Questions:     questions,
+		Rubric:        rubric,
+	}
+}
+
+func GenerateStructuredAssignmentContent(ctx context.Context, registry *Registry, in GenerateAssignmentInput) (GenerateAssignmentResponse, error) {
+	locale := normalizeLocale(in.Locale)
+	fallback := buildFallbackAssignment(in)
+
+	systemPrompt := "你是 K12 命题与评价专家。请严格只输出合法 JSON 对象，不要包含额外文字。"
+	if locale == "en" {
+		systemPrompt = "You are a K12 assessment specialist. Respond ONLY with a valid JSON object matching the schema."
+	}
+
+	kind := "homework assignment"
+	if in.AssignmentType == "quiz" {
+		kind = "quiz"
+	}
+	count := in.QuestionCount
+	if count <= 0 {
+		count = 3
+	}
+	maxScore := in.MaxScore
+	if maxScore <= 0 {
+		maxScore = 100
+	}
+	grade := in.GradeLevel
+	if grade <= 0 {
+		grade = 8
+	}
+
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Generate a K12 %s as JSON:", kind))
+	lines = append(lines, fmt.Sprintf("- Grade: %d, Subject: %s, Topic: %s, Questions: %d, Max Score: %d.", grade, in.Subject, in.Topic, count, maxScore))
+	if in.TextbookContext != nil {
+		tb := in.TextbookContext
+		lines = append(lines, fmt.Sprintf("- Regional Textbook Alignment: %s %s (%s, %s) %s %s", tb.RegionNameZh, tb.TitleZh, tb.EditionName, tb.Publisher, tb.ChapterCode, tb.ChapterTitleZh))
+		if len(tb.KeyPoints) > 0 {
+			lines = append(lines, "- Target Knowledge Points: "+strings.Join(tb.KeyPoints, " / "))
+		}
+	} else if len(in.KnowledgePoints) > 0 {
+		lines = append(lines, "- Target Knowledge Points: "+strings.Join(in.KnowledgePoints, " / "))
+	}
+	if strings.TrimSpace(in.CoursewareContext) != "" {
+		lines = append(lines, "- Reference Courseware / Textbook Excerpts:\n"+in.CoursewareContext)
+	}
+	lines = append(lines, `Schema: {"titleZh":"string","titleEn":"string","descriptionZh":"string","descriptionEn":"string","questions":[{"id":"q_1","prompt":"string","points":number,"type":"short-answer"|"multiple-choice"|"problem-solving","options":["A. ..."],"answerKey":"string"}],"rubric":[{"criterion":"string","maxPoints":number,"description":"string"}]}`)
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "teacher",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: strings.Join(lines, "\n")},
+		},
+	})
+	if err != nil {
+		return GenerateAssignmentResponse{}, err
+	}
+
+	out := fallback
+	out.Provider = aiResp.Provider
+	out.Model = aiResp.Model
+	out.UsedFallback = aiResp.UsedFallback
+
+	if aiResp.Provider != ProviderMock {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			if v := strVal(parsed["titleZh"]); v != "" {
+				out.TitleZh = v
+			}
+			if v := strVal(parsed["titleEn"]); v != "" {
+				out.TitleEn = v
+			}
+			if v := strVal(parsed["descriptionZh"]); v != "" {
+				out.DescriptionZh = v
+			}
+			if v := strVal(parsed["descriptionEn"]); v != "" {
+				out.DescriptionEn = v
+			}
+			if rawQs, ok := parsed["questions"].([]any); ok && len(rawQs) > 0 {
+				var qs []GeneratedAssignmentQuestion
+				for idx, item := range rawQs {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					prompt := strVal(m["prompt"])
+					if prompt == "" {
+						continue
+					}
+					qType := strVal(m["type"])
+					if qType != "multiple-choice" && qType != "problem-solving" {
+						qType = "short-answer"
+					}
+					qid := strVal(m["id"])
+					if qid == "" {
+						qid = fmt.Sprintf("q_%d", idx+1)
+					}
+					qs = append(qs, GeneratedAssignmentQuestion{
+						ID:        qid,
+						Prompt:    prompt,
+						Points:    maxInt(1, intVal(m["points"], 20)),
+						Type:      qType,
+						Options:   toStringSlice(m["options"], nil),
+						AnswerKey: strVal(m["answerKey"]),
+					})
+				}
+				if len(qs) > 0 {
+					out.Questions = qs
+				}
+			}
+			if rawR, ok := parsed["rubric"].([]any); ok && len(rawR) > 0 {
+				var rub []GeneratedAssignmentRubricItem
+				for _, item := range rawR {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					crit := strVal(m["criterion"])
+					if crit == "" {
+						continue
+					}
+					rub = append(rub, GeneratedAssignmentRubricItem{
+						Criterion:   crit,
+						MaxPoints:   maxInt(1, intVal(m["maxPoints"], 20)),
+						Description: strVal(m["description"]),
+					})
+				}
+				if len(rub) > 0 {
+					out.Rubric = rub
+				}
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// ==================== 3. Submission AI Grading Suggestion ====================
+
+type SubmissionGradeInput struct {
+	RequestProviderConfig
+	AssignmentTitle       string
+	AssignmentDescription string
+	MaxScore              int
+	Rubric                []GeneratedAssignmentRubricItem
+	StudentName           string
+	SubmissionContent     string
+}
+
+type AIGradeSuggestion struct {
+	SuggestedScore int        `json:"suggestedScore"`
+	MaxScore       int        `json:"maxScore"`
+	Strengths      []string   `json:"strengths"`
+	Weaknesses     []string   `json:"weaknesses"`
+	KnowledgeGaps  []string   `json:"knowledgeGaps"`
+	Feedback       string     `json:"feedback"`
+	Provider       ProviderID `json:"provider"`
+	Model          string     `json:"model"`
+	UsedFallback   bool       `json:"usedFallback"`
+}
+
+func buildFallbackGradeSuggestion(in SubmissionGradeInput, locale string) AIGradeSuggestion {
+	maxScore := in.MaxScore
+	if maxScore <= 0 {
+		maxScore = 100
+	}
+	contentLen := len([]rune(strings.TrimSpace(in.SubmissionContent)))
+	ratio := 0.88
+	if contentLen == 0 {
+		ratio = 0.6
+	} else if contentLen < 40 {
+		ratio = 0.78
+	}
+	suggested := int(math.Round(float64(maxScore) * ratio))
+
+	if locale == "en" {
+		weak := "Add a brief verification step at the end to make your argument more rigorous."
+		if contentLen < 40 {
+			weak = "The written steps are brief; add key intermediate derivations or calculations."
+		}
+		return AIGradeSuggestion{
+			SuggestedScore: suggested,
+			MaxScore:       maxScore,
+			Strengths:      []string{fmt.Sprintf("Clear attempt on %s with relevant core ideas.", in.AssignmentTitle)},
+			Weaknesses:     []string{weak},
+			KnowledgeGaps:  []string{fmt.Sprintf("Step-by-step verification for %s", in.AssignmentTitle)},
+			Feedback:       fmt.Sprintf("Nice work, %s! You grasped the main direction for %s. Adding complete intermediate steps and a quick sanity check will help you reach full marks.", in.StudentName, in.AssignmentTitle),
+		}
+	}
+
+	weak := "建议在结尾增加一步结果检验或误差反思，使论证更加严密。"
+	if contentLen < 40 {
+		weak = "过程书写略简略，建议补充关键的中间推导或计算步骤。"
+	}
+	return AIGradeSuggestion{
+		SuggestedScore: suggested,
+		MaxScore:       maxScore,
+		Strengths:      []string{fmt.Sprintf("能够围绕「%s」核心思路展开作答，方向正确。", in.AssignmentTitle)},
+		Weaknesses:     []string{weak},
+		KnowledgeGaps:  []string{fmt.Sprintf("「%s」的规范推导与检验环节", in.AssignmentTitle)},
+		Feedback:       fmt.Sprintf("%s同学完成得不错！对「%s」的核心思路把握准确。建议后续补充更完整的中间推导过程与结果验算，向满分迈进！", in.StudentName, in.AssignmentTitle),
+	}
+}
+
+func GenerateSubmissionAIGrade(ctx context.Context, registry *Registry, in SubmissionGradeInput) (AIGradeSuggestion, error) {
+	locale := normalizeLocale(in.Locale)
+	fallback := buildFallbackGradeSuggestion(in, locale)
+
+	systemPrompt := "你是专业且富有鼓励性的 K12 教师智能批改助手。请严格只输出合法 JSON 对象，不要包含额外说明文字。"
+	if locale == "en" {
+		systemPrompt = "You are a supportive K12 teacher grading assistant. Respond ONLY with a valid JSON object matching the grading schema."
+	}
+
+	var rubricLines []string
+	for _, r := range in.Rubric {
+		rubricLines = append(rubricLines, fmt.Sprintf("- %s (%d pts): %s", r.Criterion, r.MaxPoints, r.Description))
+	}
+	rubricText := strings.Join(rubricLines, "\n")
+	if rubricText == "" {
+		rubricText = fmt.Sprintf("Max Score: %d", fallback.MaxScore)
+	}
+	content := strings.TrimSpace(in.SubmissionContent)
+	if content == "" {
+		content = "(No text content provided)"
+	}
+
+	userPrompt := strings.Join([]string{
+		"Evaluate the student submission and return JSON:",
+		"Assignment: " + in.AssignmentTitle,
+		"Instructions: " + in.AssignmentDescription,
+		"Rubric:\n" + rubricText,
+		fmt.Sprintf("Max Score: %d", fallback.MaxScore),
+		"Student: " + in.StudentName,
+		"Submission Content: " + content,
+		`Schema: {"suggestedScore":number,"strengths":["string"],"weaknesses":["string"],"knowledgeGaps":["string"],"feedback":"string"}`,
+	}, "\n")
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "teacher",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+	})
+	if err != nil {
+		return AIGradeSuggestion{}, err
+	}
+
+	out := fallback
+	out.Provider = aiResp.Provider
+	out.Model = aiResp.Model
+	out.UsedFallback = aiResp.UsedFallback
+
+	if aiResp.Provider != ProviderMock {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			if rawScore, ok := floatVal(parsed["suggestedScore"]); ok {
+				s := int(math.Round(rawScore))
+				if s < 0 {
+					s = 0
+				}
+				if s > out.MaxScore {
+					s = out.MaxScore
+				}
+				out.SuggestedScore = s
+			}
+			out.Strengths = toStringSlice(parsed["strengths"], out.Strengths)
+			out.Weaknesses = toStringSlice(parsed["weaknesses"], out.Weaknesses)
+			out.KnowledgeGaps = toStringSlice(parsed["knowledgeGaps"], out.KnowledgeGaps)
+			if fb := strVal(parsed["feedback"]); fb != "" {
+				out.Feedback = fb
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// ==================== 4. Targeted Practice ("举一反三") ====================
+
+type PracticeQuestionItem struct {
+	ID              string   `json:"id"`
+	Prompt          string   `json:"prompt"`
+	Type            string   `json:"type"` // "short-answer" | "multiple-choice" | "problem-solving"
+	Options         []string `json:"options,omitempty"`
+	Hint            string   `json:"hint"`
+	ReferenceAnswer string   `json:"referenceAnswer"`
+	Explanation     string   `json:"explanation"`
+	Points          int      `json:"points"`
+}
+
+type TargetedPracticeInput struct {
+	RequestProviderConfig
+	Subject         string
+	KnowledgePoint  string
+	QuestionText    string
+	StudentAnswer   string
+	CorrectAnswer   string
+	ErrorReason     string
+	QuestionCount   int
+	TextbookContext *TextbookContextSummary
+}
+
+type TargetedPracticeResult struct {
+	Title        string                 `json:"title"`
+	Questions    []PracticeQuestionItem `json:"questions"`
+	Provider     ProviderID             `json:"provider"`
+	Model        string                 `json:"model"`
+	UsedFallback bool                   `json:"usedFallback"`
+}
+
+func buildFallbackPractice(in TargetedPracticeInput, locale string) TargetedPracticeResult {
+	count := in.QuestionCount
+	if count < 1 {
+		count = 3
+	}
+	if count > 5 {
+		count = 5
+	}
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	if kp == "" {
+		kp = in.Subject
+	}
+	perPts := maxInt(10, 100/count)
+
+	questions := make([]PracticeQuestionItem, 0, count)
+	for i := 0; i < count; i++ {
+		pts := perPts
+		if i == count-1 {
+			pts = 100 - perPts*(count-1)
+		}
+		if locale == "en" {
+			qType := "short-answer"
+			var opts []string
+			ref := in.CorrectAnswer
+			if ref == "" {
+				ref = "A"
+			}
+			prompt := fmt.Sprintf(`[Practice %d] Apply "%s" in %s to solve a variant problem and explain your key step.`, i+1, kp, in.Subject)
+			if i == 0 {
+				qType = "multiple-choice"
+				opts = []string{"A. Apply the core definition directly", "B. Ignore boundary conditions", "C. Reverse the sign", "D. Skip verification"}
+				ref = "A"
+				prompt = fmt.Sprintf(`[Practice 1] Which statement best reflects the core rule of "%s"?`, kp)
+			}
+			questions = append(questions, PracticeQuestionItem{
+				ID:              fmt.Sprintf("pq_%d", i+1),
+				Type:            qType,
+				Prompt:          prompt,
+				Options:         opts,
+				Hint:            "Identify the known conditions first, then apply the core rule step by step.",
+				ReferenceAnswer: ref,
+				Explanation:     fmt.Sprintf("Focus on the core rule of %s and verify the final result.", kp),
+				Points:          pts,
+			})
+		} else {
+			qType := "short-answer"
+			var opts []string
+			ref := in.CorrectAnswer
+			if ref == "" {
+				ref = "结合核心定义与性质分步求解并验算"
+			}
+			prompt := fmt.Sprintf("【变式巩固 %d】围绕「%s」（%s），请写出关键推导思路并给出最终结果。", i+1, kp, in.Subject)
+			if i == 0 {
+				qType = "multiple-choice"
+				opts = []string{"A. 紧扣核心概念与条件逐项推导", "B. 忽略前提条件直接套用", "C. 颠倒符号关系", "D. 仅凭直觉判断不验算"}
+				ref = "A"
+				prompt = fmt.Sprintf("【变式巩固 1】关于「%s」的解题策略，下列最准确的是？", kp)
+			} else if i == count-1 {
+				qType = "problem-solving"
+			}
+			questions = append(questions, PracticeQuestionItem{
+				ID:              fmt.Sprintf("pq_%d", i+1),
+				Type:            qType,
+				Prompt:          prompt,
+				Options:         opts,
+				Hint:            "先找出已知条件，再对照核心知识点逐步推导。",
+				ReferenceAnswer: ref,
+				Explanation:     fmt.Sprintf("对照「%s」的核心概念与易错点进行检验。", kp),
+				Points:          pts,
+			})
+		}
+	}
+
+	title := fmt.Sprintf("「%s」举一反三专项练习", kp)
+	if locale == "en" {
+		title = fmt.Sprintf("Targeted Practice: %s", kp)
+	}
+	return TargetedPracticeResult{Title: title, Questions: questions}
+}
+
+func GenerateTargetedPracticeQuestions(ctx context.Context, registry *Registry, in TargetedPracticeInput) (TargetedPracticeResult, error) {
+	locale := normalizeLocale(in.Locale)
+	fallback := buildFallbackPractice(in, locale)
+	count := len(fallback.Questions)
+
+	systemPrompt := "你是 K12 学科命题与错题诊断专家。请根据学生错题或章节知识点生成举一反三变式练习题，严格只输出合法 JSON 对象。"
+	if locale == "en" {
+		systemPrompt = "You are a K12 adaptive practice generator. Respond ONLY with a valid JSON object matching the practice schema."
+	}
+
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Generate %d targeted practice variant questions as JSON:", count))
+	lines = append(lines, fmt.Sprintf("- Subject: %s | Knowledge Point: %s", in.Subject, in.KnowledgePoint))
+	if in.QuestionText != "" {
+		lines = append(lines, "- Original Question: "+in.QuestionText)
+	}
+	if in.StudentAnswer != "" {
+		lines = append(lines, "- Student Wrong Answer: "+in.StudentAnswer)
+	}
+	if in.CorrectAnswer != "" {
+		lines = append(lines, "- Reference Answer: "+in.CorrectAnswer)
+	}
+	if in.ErrorReason != "" {
+		lines = append(lines, "- Error Reason: "+in.ErrorReason)
+	}
+	if in.TextbookContext != nil {
+		tb := in.TextbookContext
+		lines = append(lines, fmt.Sprintf("- Textbook: %s %s (%s) %s", tb.RegionNameZh, tb.TitleZh, tb.EditionName, tb.ChapterTitleZh))
+	}
+	lines = append(lines, `Schema: {"title":"string","questions":[{"id":"pq_1","type":"multiple-choice"|"short-answer"|"problem-solving","prompt":"string","options":["A. ..."],"hint":"string","referenceAnswer":"string","explanation":"string","points":number}]}`)
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "student",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: strings.Join(lines, "\n")},
+		},
+	})
+	if err != nil {
+		return TargetedPracticeResult{}, err
+	}
+
+	out := fallback
+	out.Provider = aiResp.Provider
+	out.Model = aiResp.Model
+	out.UsedFallback = aiResp.UsedFallback
+
+	if aiResp.Provider != ProviderMock {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			if t := strVal(parsed["title"]); t != "" {
+				out.Title = t
+			}
+			if rawQs, ok := parsed["questions"].([]any); ok && len(rawQs) > 0 {
+				var qs []PracticeQuestionItem
+				for idx, item := range rawQs {
+					m, ok := item.(map[string]any)
+					if !ok {
+						continue
+					}
+					prompt := strVal(m["prompt"])
+					if prompt == "" {
+						continue
+					}
+					qType := strVal(m["type"])
+					if qType != "multiple-choice" && qType != "problem-solving" {
+						qType = "short-answer"
+					}
+					qid := strVal(m["id"])
+					if qid == "" {
+						qid = fmt.Sprintf("pq_%d", idx+1)
+					}
+					hint := strVal(m["hint"])
+					if hint == "" {
+						if locale == "en" {
+							hint = "Break the problem down step by step."
+						} else {
+							hint = "先找出已知条件，再逐步推导。"
+						}
+					}
+					ref := strVal(m["referenceAnswer"])
+					if ref == "" {
+						ref = in.CorrectAnswer
+						if ref == "" {
+							ref = "A"
+						}
+					}
+					expl := strVal(m["explanation"])
+					if expl == "" {
+						if locale == "en" {
+							expl = "Review the core rule and verify your final step."
+						} else {
+							expl = "对照核心概念与易错点进行检验。"
+						}
+					}
+					qs = append(qs, PracticeQuestionItem{
+						ID:              qid,
+						Type:            qType,
+						Prompt:          prompt,
+						Options:         toStringSlice(m["options"], nil),
+						Hint:            hint,
+						ReferenceAnswer: ref,
+						Explanation:     expl,
+						Points:          maxInt(10, intVal(m["points"], 100/count)),
+					})
+				}
+				if len(qs) > 0 {
+					out.Questions = qs
+				}
+			}
+		}
+	}
+
+	return out, nil
+}
+
+// ==================== 5. Socratic AI Tutor ====================
+
+type SocraticTutorInput struct {
+	RequestProviderConfig
+	Subject        string
+	ContextSummary string
+	History        []Message
+	StudentMessage string
+	HintLevel      int
+	RequestHint    bool
+}
+
+type SocraticTutorResult struct {
+	Reply        string
+	Provider     ProviderID
+	Model        string
+	UsedFallback bool
+}
+
+func buildFallbackSocraticReply(in SocraticTutorInput, locale string) string {
+	topic := strings.TrimSpace(in.Subject)
+	if topic == "" {
+		if locale == "en" {
+			topic = "this topic"
+		} else {
+			topic = "当前知识点"
+		}
+	}
+	curriculumLine := ""
+	for _, line := range strings.Split(in.ContextSummary, "\n") {
+		if strings.HasPrefix(line, "Regional Textbook:") || strings.HasPrefix(line, "Textbook Chapter:") {
+			curriculumLine = line
+			break
+		}
+	}
+
+	if locale == "en" {
+		stepText := fmt.Sprintf("Great question! Let's work through %s together step by step instead of jumping straight to the final answer:", topic)
+		if in.RequestHint {
+			stepText = fmt.Sprintf("Here is a Level-%d Socratic hint to nudge you forward without giving away the final answer:", maxInt(1, in.HintLevel))
+		}
+		lines := []string{stepText}
+		if curriculumLine != "" {
+			lines = append(lines, "> "+curriculumLine)
+		}
+		lines = append(lines,
+			"",
+			fmt.Sprintf(`1. **Spot the Knowns**: From your message ("%s"), what key condition or quantity is already given?`, truncateRunes(in.StudentMessage, 70)),
+			fmt.Sprintf("2. **Connect the Rule**: Which core definition or formula in %s links the knowns to what you need to find?", topic),
+			"3. **Your Turn**: Try writing just the first intermediate step, and I'll check your reasoning with you!",
+		)
+		return strings.Join(lines, "\n")
+	}
+
+	stepText := fmt.Sprintf("很棒的思考！我们不急着直接看最终答案，一起用苏格拉底式提问把「%s」拆成小步骤：", topic)
+	if in.RequestHint {
+		stepText = fmt.Sprintf("我先给你一个 **第 %d 级启发提示**（不直接剧透最终答案，帮你自己推出来）：", maxInt(1, in.HintLevel))
+	}
+	lines := []string{stepText}
+	if curriculumLine != "" {
+		lines = append(lines, "> 已对齐教材上下文："+curriculumLine)
+	}
+	lines = append(lines,
+		"",
+		fmt.Sprintf("1. **圈出已知条件**：结合你刚才提到的「%s」，题目里最关键的已知条件或限制是什么？", truncateRunes(in.StudentMessage, 48)),
+		fmt.Sprintf("2. **联想核心规律**：在「%s」中，哪一条定义、性质或公式正好把已知条件和目标联系起来？", topic),
+		"3. **试着迈出第一步**：你可以先告诉我第一步你想怎么列式或判断，我们一起往下推进！",
+	)
+	return strings.Join(lines, "\n")
+}
+
+func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message {
+	var sysParts []string
+	if locale == "en" {
+		sysParts = append(sysParts,
+			"You are TriEduOS Socratic AI Tutor for K12 students.",
+			"STRICT PEDAGOGICAL RULE: Never give away the direct final answer immediately. Instead, guide the student step-by-step using Socratic questions, scaffolding, and small hints.",
+			"Acknowledge what the student got right, gently probe any misconception, and end with 1 clear guiding question for the student's next step.",
+		)
+		if in.ContextSummary != "" {
+			sysParts = append(sysParts, "Learning Context:\n"+in.ContextSummary)
+		}
+		if in.RequestHint {
+			sysParts = append(sysParts, fmt.Sprintf("The student explicitly asked for Hint Level %d. Give a slightly more concrete scaffolded hint while still letting the student complete the final step.", maxInt(1, in.HintLevel)))
+		}
+	} else {
+		sysParts = append(sysParts,
+			"你是 TriEduOS 的 K12 AI 苏格拉底启发式学伴。",
+			"核心教学原则：绝不直接抛出最终标准答案，而是通过苏格拉底式提问、分步脚手架和启发提示，引导学生自己一步步思考并得出结论。",
+			"先肯定学生已有的合理思路，再针对卡点给出 1-2 个循序渐进的引导问题，最后请学生尝试回答下一步。",
+		)
+		if in.ContextSummary != "" {
+			sysParts = append(sysParts, "学习上下文：\n"+in.ContextSummary)
+		}
+		if in.RequestHint {
+			sysParts = append(sysParts, fmt.Sprintf("学生主动请求了第 %d 级启发提示：请给出更聚焦一点的思路支架，但仍保留最后一步留给学生独立完成。", maxInt(1, in.HintLevel)))
+		}
+	}
+
+	history := in.History
+	if len(history) > 10 {
+		history = history[len(history)-10:]
+	}
+	msgs := make([]Message, 0, len(history)+2)
+	msgs = append(msgs, Message{Role: "system", Content: strings.Join(sysParts, "\n")})
+	msgs = append(msgs, history...)
+	msgs = append(msgs, Message{Role: "user", Content: in.StudentMessage})
+	return msgs
+}
+
+func GenerateSocraticTutorReply(ctx context.Context, registry *Registry, in SocraticTutorInput) (SocraticTutorResult, error) {
+	locale := normalizeLocale(in.Locale)
+	msgs := buildSocraticTutorMessages(in, locale)
+	providerID, _ := NormalizeProviderID(in.Provider)
+
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "student",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages:      msgs,
+	})
+	if err != nil {
+		return SocraticTutorResult{}, err
+	}
+
+	reply := aiResp.Reply
+	if aiResp.Provider == ProviderMock {
+		reply = buildFallbackSocraticReply(in, locale)
+	}
+	return SocraticTutorResult{
+		Reply:        reply,
+		Provider:     aiResp.Provider,
+		Model:        aiResp.Model,
+		UsedFallback: aiResp.UsedFallback,
+	}, nil
+}
+
+func GenerateSocraticTutorReplyStream(
+	ctx context.Context,
+	registry *Registry,
+	in SocraticTutorInput,
+	onDelta DeltaCallback,
+) (SocraticTutorResult, error) {
+	locale := normalizeLocale(in.Locale)
+	msgs := buildSocraticTutorMessages(in, locale)
+	providerID, _ := NormalizeProviderID(in.Provider)
+
+	streamedAny := false
+	aiResp, err := registry.ChatStream(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "student",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages:      msgs,
+	}, func(chunk string, meta StreamDeltaMeta) {
+		if meta.Provider == ProviderMock {
+			return
+		}
+		streamedAny = true
+		if onDelta != nil {
+			onDelta(chunk)
+		}
+	})
+	if err != nil {
+		return SocraticTutorResult{}, err
+	}
+
+	if aiResp.Provider == ProviderMock {
+		rich := buildFallbackSocraticReply(in, locale)
+		if !streamedAny && onDelta != nil {
+			EmitTextInChunks(ctx, rich, 18, onDelta)
+		}
+		return SocraticTutorResult{
+			Reply:        rich,
+			Provider:     aiResp.Provider,
+			Model:        aiResp.Model,
+			UsedFallback: aiResp.UsedFallback,
+		}, nil
+	}
+
+	return SocraticTutorResult{
+		Reply:        aiResp.Reply,
+		Provider:     aiResp.Provider,
+		Model:        aiResp.Model,
+		UsedFallback: aiResp.UsedFallback,
+	}, nil
+}
+
+// ==================== 6. Parent Weekly Report ====================
+
+type ParentWeeklyReportPreviousMetrics struct {
+	WeekStart              string   `json:"weekStart"`
+	WeekEnd                string   `json:"weekEnd"`
+	AttendanceRate         *float64 `json:"attendanceRate"`
+	AttendanceRecordsCount int      `json:"attendanceRecordsCount"`
+	AverageScore           *float64 `json:"averageScore"`
+	CompletedAssignments   int      `json:"completedAssignments"`
+	TotalAssignments       int      `json:"totalAssignments"`
+	TotalMistakes          int      `json:"totalMistakes"`
+	MasteredMistakes       int      `json:"masteredMistakes"`
+}
+
+type ParentWeeklyReportMetrics struct {
+	AttendanceRate             float64                            `json:"attendanceRate"`
+	AttendanceRecordsCount     int                                `json:"attendanceRecordsCount"`
+	PresentCount               int                                `json:"presentCount"`
+	LateCount                  int                                `json:"lateCount"`
+	AbsentCount                int                                `json:"absentCount"`
+	ExcusedCount               int                                `json:"excusedCount"`
+	AverageScore               *float64                           `json:"averageScore"`
+	CompletedAssignments       int                                `json:"completedAssignments"`
+	TotalAssignments           int                                `json:"totalAssignments"`
+	GradedAssignments          int                                `json:"gradedAssignments"`
+	TotalMistakes              int                                `json:"totalMistakes"`
+	MasteredMistakes           int                                `json:"masteredMistakes"`
+	ReviewingMistakes          int                                `json:"reviewingMistakes"`
+	UnmasteredMistakes         int                                `json:"unmasteredMistakes"`
+	CumulativeTotalMistakes    int                                `json:"cumulativeTotalMistakes"`
+	CumulativeMasteredMistakes int                                `json:"cumulativeMasteredMistakes"`
+	PreviousPeriod             *ParentWeeklyReportPreviousMetrics `json:"previousPeriod,omitempty"`
+}
+
+type ParentWeeklyReportInput struct {
+	RequestProviderConfig
+	StudentName         string
+	StudentNameEn       string
+	ClassNames          []string
+	WeekStart           string
+	WeekEnd             string
+	Metrics             ParentWeeklyReportMetrics
+	RecentGradedNotes   []string
+	WeakKnowledgePoints []string
+	AttendanceNotes     []string
+}
+
+type ParentWeeklyReportAIResult struct {
+	Title        string     `json:"title"`
+	Summary      string     `json:"summary"`
+	Highlights   []string   `json:"highlights"`
+	WeakPoints   []string   `json:"weakPoints"`
+	StudyHabits  []string   `json:"studyHabits"`
+	ParentTips   []string   `json:"parentTips"`
+	Provider     ProviderID `json:"provider"`
+	Model        string     `json:"model"`
+	UsedFallback bool       `json:"usedFallback"`
+}
+
+func buildFallbackWeeklyReport(in ParentWeeklyReportInput, locale string) ParentWeeklyReportAIResult {
+	m := in.Metrics
+	periodShort := fmt.Sprintf("%s ~ %s", in.WeekStart, in.WeekEnd)
+
+	if locale == "en" {
+		name := in.StudentNameEn
+		if name == "" {
+			name = in.StudentName
+		}
+		scoreText := "no graded assignments recorded in this period"
+		if m.AverageScore != nil {
+			scoreText = fmt.Sprintf("achieved an average score of %.1f across %d graded assignment(s)", *m.AverageScore, m.GradedAssignments)
+		}
+		attText := "no attendance records logged in this period"
+		if m.AttendanceRecordsCount > 0 {
+			attText = fmt.Sprintf("maintained %.0f%% attendance (%d present, %d late, %d absent)", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
+		}
+		weakPoints := in.WeakKnowledgePoints
+		if len(weakPoints) == 0 {
+			weakPoints = []string{"No major weak points recorded in this period; keep up steady review."}
+		}
+		return ParentWeeklyReportAIResult{
+			Title:       fmt.Sprintf("%s Weekly Learning Report (%s)", name, periodShort),
+			Summary:     fmt.Sprintf("During %s to %s, %s %s, completed %d/%d assignments, and %s. Mistake notebook updates this period: %d (%d mastered); cumulative mastered: %d/%d.", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+			Highlights:  []string{fmt.Sprintf("Completed %d/%d assigned tasks in this period.", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("Cumulative mistake notebook mastery reached %d/%d.", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
+			WeakPoints:  weakPoints,
+			StudyHabits: []string{"Consistent engagement with class assignments and mistake review."},
+			ParentTips:  []string{"Spend 15 minutes reviewing one worked example together and encourage explaining the steps out loud.", "Praise consistent daily study routines to build positive confidence."},
+		}
+	}
+
+	name := in.StudentName
+	scoreText := "本周期暂无已批改作业成绩记录"
+	if m.AverageScore != nil {
+		scoreText = fmt.Sprintf("本周期已批改 %d 项作业，平均分 %.1f 分", m.GradedAssignments, *m.AverageScore)
+	}
+	attText := "本周期暂无考勤记录"
+	if m.AttendanceRecordsCount > 0 {
+		attText = fmt.Sprintf("出勤率 %.0f%%（出勤 %d 次、迟到 %d 次、缺勤 %d 次）", m.AttendanceRate, m.PresentCount, m.LateCount, m.AbsentCount)
+	}
+	weakPoints := in.WeakKnowledgePoints
+	if len(weakPoints) == 0 {
+		weakPoints = []string{"本周期暂无新增薄弱知识点，建议保持日常节奏与定时复习。"}
+	}
+	tip2 := "及时表扬孩子保持稳定的学习与作息习惯，帮助强化积极的校园归属感。"
+	if m.LateCount > 0 || m.AbsentCount > 0 {
+		tip2 = "本周期有迟到或缺勤记录，建议提前一晚共同整理书包并预留充足出门时间。"
+	}
+	return ParentWeeklyReportAIResult{
+		Title:       fmt.Sprintf("%s 学情周报（%s）", name, periodShort),
+		Summary:     fmt.Sprintf("本周期（%s 至 %s），%s%s，共完成 %d/%d 项作业任务，%s。本周期错题本更新 %d 道（已掌握 %d 道），累计错题基线已掌握 %d/%d 道。", in.WeekStart, in.WeekEnd, name, scoreText, m.CompletedAssignments, m.TotalAssignments, attText, m.TotalMistakes, m.MasteredMistakes, m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+		Highlights:  []string{fmt.Sprintf("本周期按计划完成 %d/%d 项作业任务。", m.CompletedAssignments, m.TotalAssignments), fmt.Sprintf("累计错题本已掌握 %d/%d 道，复习习惯持续巩固。", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes)},
+		WeakPoints:  weakPoints,
+		StudyHabits: []string{"学习节奏总体平稳，建议继续坚持错题复盘与课堂笔记整理。"},
+		ParentTips:  []string{"每天安排 15 分钟陪伴复盘 1-2 道典型错题，鼓励孩子用“小老师”的方式复述解题思路。", tip2},
+	}
+}
+
+func GenerateParentWeeklyReport(ctx context.Context, registry *Registry, in ParentWeeklyReportInput) (ParentWeeklyReportAIResult, error) {
+	locale := normalizeLocale(in.Locale)
+	fallback := buildFallbackWeeklyReport(in, locale)
+
+	systemPrompt := "你是 TriEduOS 家庭教育与学情分析专家。请严格基于提供的所选周期真实在校数据，用温暖、通俗易懂、不焦虑、可落地的简体中文为 K12 家长撰写学情周报。请明确区分「所选周期内数据」与「累计错题基线」，若所选周期无记录请客观说明切勿虚构。请严格只输出一个合法 JSON 对象，不要包含额外说明文字。"
+	if locale == "en" {
+		systemPrompt = "You are TriEduOS AI Family Education Advisor. Write warm, plain-language, encouraging, and concrete weekly learning reports for K12 parents grounded strictly in the provided selected-period school data. Respond ONLY with a valid JSON object matching the exact schema."
+	}
+
+	m := in.Metrics
+	avgStr := "N/A"
+	if m.AverageScore != nil {
+		avgStr = fmt.Sprintf("%.1f", *m.AverageScore)
+	}
+	var lines []string
+	lines = append(lines,
+		"Generate a structured parent-facing weekly learning report as JSON:",
+		fmt.Sprintf("- Student: %s", in.StudentName),
+		fmt.Sprintf("- Classes: %s", strings.Join(in.ClassNames, ", ")),
+		fmt.Sprintf("- Selected Period: %s to %s", in.WeekStart, in.WeekEnd),
+		fmt.Sprintf("- Period Attendance (%d record(s)): %d present, %d late, %d absent, %d excused (%.0f%%)", m.AttendanceRecordsCount, m.PresentCount, m.LateCount, m.AbsentCount, m.ExcusedCount, m.AttendanceRate),
+		fmt.Sprintf("- Period Assignments: %d/%d completed, %d graded, average score: %s", m.CompletedAssignments, m.TotalAssignments, m.GradedAssignments, avgStr),
+		fmt.Sprintf("- Period Mistake Activity: total=%d, mastered=%d, reviewing=%d, unmastered=%d", m.TotalMistakes, m.MasteredMistakes, m.ReviewingMistakes, m.UnmasteredMistakes),
+		fmt.Sprintf("- Cumulative Mistake Baseline: mastered=%d/%d", m.CumulativeMasteredMistakes, m.CumulativeTotalMistakes),
+	)
+	if len(in.WeakKnowledgePoints) > 0 {
+		lines = append(lines, "- Weak Knowledge Points: "+strings.Join(in.WeakKnowledgePoints, " | "))
+	}
+	if len(in.RecentGradedNotes) > 0 {
+		lines = append(lines, "- Grading Feedback: "+strings.Join(in.RecentGradedNotes, " | "))
+	}
+	lines = append(lines, `JSON schema: {"title":"string","summary":"string","highlights":["string"],"weakPoints":["string"],"studyHabits":["string"],"parentTips":["string"]}`)
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "parent",
+		Locale:        locale,
+		AllowFallback: BoolPtr(true),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: strings.Join(lines, "\n")},
+		},
+	})
+	if err != nil {
+		return ParentWeeklyReportAIResult{}, err
+	}
+
+	out := fallback
+	out.Provider = aiResp.Provider
+	out.Model = aiResp.Model
+	out.UsedFallback = aiResp.UsedFallback
+
+	if aiResp.Provider != ProviderMock {
+		if parsed := ExtractJSONObject(aiResp.Reply); parsed != nil {
+			if v := strVal(parsed["title"]); v != "" {
+				out.Title = v
+			}
+			if v := strVal(parsed["summary"]); v != "" {
+				out.Summary = v
+			}
+			out.Highlights = toStringSlice(parsed["highlights"], out.Highlights)
+			out.WeakPoints = toStringSlice(parsed["weakPoints"], out.WeakPoints)
+			out.StudyHabits = toStringSlice(parsed["studyHabits"], out.StudyHabits)
+			out.ParentTips = toStringSlice(parsed["parentTips"], out.ParentTips)
+		}
+	}
+
+	return out, nil
+}
+
+// ==================== 7. Subjective Practice Answer AI Grading ====================
+
+type PracticeSubjectiveGradeInput struct {
+	RequestProviderConfig
+	Subject         string
+	QuestionPrompt  string
+	ReferenceAnswer string
+	Explanation     string
+	StudentAnswer   string
+	MaxPoints       int
+}
+
+type PracticeSubjectiveGradeResult struct {
+	IsCorrect    bool
+	EarnedPoints int
+	Feedback     string
+}
+
+func GradePracticeSubjectiveAnswer(ctx context.Context, registry *Registry, in PracticeSubjectiveGradeInput) (*PracticeSubjectiveGradeResult, error) {
+	if registry == nil {
+		return nil, nil
+	}
+	locale := normalizeLocale(in.Locale)
+	systemPrompt := `你是一名严谨、公正的中小学学科教师，负责对学生的举一反三主观题作答进行语义判分。仅返回合法 JSON：{"isCorrect": boolean, "scoreRatio": number (0到1之间), "feedback": string}。若学生答非所问、核心概念错误或结论错误，无论字数多少一律给 0 分。`
+	if locale == "en" {
+		systemPrompt = `You are a strict, fair K12 teacher grading a student's short-answer or problem-solving practice response. Return ONLY valid JSON with fields {"isCorrect": boolean, "scoreRatio": number (0 to 1), "feedback": string}. Give 0 if the answer is wrong or irrelevant regardless of length.`
+	}
+
+	userPrompt := strings.Join([]string{
+		"Subject: " + in.Subject,
+		"Question: " + in.QuestionPrompt,
+		"Reference Answer: " + in.ReferenceAnswer,
+		"Explanation: " + in.Explanation,
+		"Student Answer: " + in.StudentAnswer,
+		fmt.Sprintf("Max Points: %d", in.MaxPoints),
+	}, "\n")
+
+	providerID, _ := NormalizeProviderID(in.Provider)
+	aiResp, err := registry.Chat(ctx, ChatRequest{
+		Provider:      providerID,
+		Model:         in.Model,
+		APIKey:        in.APIKey,
+		BaseURL:       in.BaseURL,
+		Role:          "teacher",
+		Locale:        locale,
+		AllowFallback: BoolPtr(false),
+		Messages: []Message{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+	})
+	if err != nil || aiResp.Provider == ProviderMock {
+		return nil, nil
+	}
+
+	parsed := ExtractJSONObject(aiResp.Reply)
+	if parsed == nil {
+		return nil, nil
+	}
+	ratio := 0.0
+	if v, ok := floatVal(parsed["scoreRatio"]); ok {
+		if v < 0 {
+			v = 0
+		}
+		if v > 1 {
+			v = 1
+		}
+		ratio = v
+	}
+	isCorrect := false
+	if b, ok := parsed["isCorrect"].(bool); ok {
+		isCorrect = b
+	}
+	if ratio >= 0.85 {
+		isCorrect = true
+	}
+	earned := int(math.Round(float64(in.MaxPoints) * ratio))
+	if isCorrect {
+		earned = in.MaxPoints
+	}
+	feedback := strVal(parsed["feedback"])
+	if feedback == "" {
+		if isCorrect {
+			if locale == "en" {
+				feedback = "Great job! Your reasoning matches the key concepts."
+			} else {
+				feedback = "回答准确，解题思路清晰！"
+			}
+		} else {
+			if locale == "en" {
+				feedback = "Review the key steps: " + in.Explanation
+			} else {
+				feedback = "建议对照解析复盘关键步骤：" + in.Explanation
+			}
+		}
+	}
+	return &PracticeSubjectiveGradeResult{
+		IsCorrect:    isCorrect,
+		EarnedPoints: earned,
+		Feedback:     feedback,
+	}, nil
+}
+
+// ==================== 8. Parent Advisor System Prompt ====================
+
+type ChildAIContextSummary struct {
+	DisplayName          string
+	DisplayNameEn        string
+	ClassName            string
+	ClassNameEn          string
+	AttendanceRate       float64
+	AverageScore         *float64
+	CompletedAssignments int
+	TotalAssignments     int
+	WeakPoints           []string
+}
+
+func BuildParentAdvisorSystemPrompt(locale string, child ChildAIContextSummary, parentCtx *ParentChatContext) string {
+	name := child.DisplayName
+	className := child.ClassName
+	if locale == "en" {
+		if child.DisplayNameEn != "" {
+			name = child.DisplayNameEn
+		}
+		if child.ClassNameEn != "" {
+			className = child.ClassNameEn
+		}
+	}
+
+	weakSet := make(map[string]struct{})
+	var uniqueWeak []string
+	if parentCtx != nil {
+		for _, w := range parentCtx.WeakPoints {
+			w = strings.TrimSpace(w)
+			if w != "" {
+				if _, ok := weakSet[w]; !ok {
+					weakSet[w] = struct{}{}
+					uniqueWeak = append(uniqueWeak, w)
+				}
+			}
+		}
+	}
+	for _, w := range child.WeakPoints {
+		w = strings.TrimSpace(w)
+		if w != "" {
+			if _, ok := weakSet[w]; !ok {
+				weakSet[w] = struct{}{}
+				uniqueWeak = append(uniqueWeak, w)
+			}
+		}
+	}
+	if len(uniqueWeak) > 6 {
+		uniqueWeak = uniqueWeak[:6]
+	}
+
+	if locale == "en" {
+		lines := []string{
+			"You are TriEduOS Parent Advisor, helping parents understand their child's learning progress and providing warm, constructive, actionable home-support plans.",
+			fmt.Sprintf("Child: %s (%s).", name, className),
+			fmt.Sprintf("Attendance Rate: %.0f%%.", child.AttendanceRate),
+			fmt.Sprintf("Assignments Completed: %d/%d.", child.CompletedAssignments, child.TotalAssignments),
+		}
+		if child.AverageScore != nil {
+			lines = append(lines, fmt.Sprintf("Average Score: %.1f.", *child.AverageScore))
+		}
+		if parentCtx != nil && parentCtx.Summary != "" {
+			lines = append(lines, "Weekly Report Summary: "+parentCtx.Summary)
+		}
+		if len(uniqueWeak) > 0 {
+			lines = append(lines, "Key Weak Points / Unmastered Topics: "+strings.Join(uniqueWeak, "; "))
+		}
+		lines = append(lines, "Reference the child's actual metrics and weak topics directly when answering. Respond in clear, encouraging English.")
+		return strings.Join(lines, "\n")
+	}
+
+	lines := []string{
+		"你是 TriEduOS 家校成长与家庭教育顾问，负责结合孩子在校真实数据，用温暖、清晰、不焦虑、可落地的简体中文为家长提供伴学建议。",
+		fmt.Sprintf("孩子：%s（%s）。", name, className),
+		fmt.Sprintf("近期出勤率：%.0f%%。", child.AttendanceRate),
+		fmt.Sprintf("作业完成情况：%d/%d。", child.CompletedAssignments, child.TotalAssignments),
+	}
+	if child.AverageScore != nil {
+		lines = append(lines, fmt.Sprintf("作业平均分：%.1f。", *child.AverageScore))
+	}
+	if parentCtx != nil && parentCtx.Summary != "" {
+		lines = append(lines, "近期学情周报摘要："+parentCtx.Summary)
+	}
+	if len(uniqueWeak) > 0 {
+		lines = append(lines, "近期薄弱知识点："+strings.Join(uniqueWeak, "；"))
+	}
+	lines = append(lines, "回答时请直接结合孩子的真实指标与薄弱知识点给出具体可执行的家庭陪伴建议。")
+	return strings.Join(lines, "\n")
+}
+
+// ==================== 9. Mistake Photo Vision Recognition ====================
+
+type RecognizeMistakePhotoInput struct {
+	RequestProviderConfig
+	ImageDataURL string `json:"imageDataUrl"`
+	ImageKey     string `json:"imageKey,omitempty"`
+	Subject      string `json:"subject,omitempty"`
+}
+
+type RecognizedMistakeDraft struct {
+	Subject        string `json:"subject"`
+	KnowledgePoint string `json:"knowledgePoint"`
+	QuestionText   string `json:"questionText"`
+	StudentAnswer  string `json:"studentAnswer"`
+	CorrectAnswer  string `json:"correctAnswer"`
+	ErrorReason    string `json:"errorReason"`
+}
+
+type RecognizeMistakePhotoResult struct {
+	Recognized bool                    `json:"recognized"`
+	Reason     string                  `json:"reason,omitempty"`
+	Draft      *RecognizedMistakeDraft `json:"draft"`
+}
+
+func RecognizeMistakePhoto(ctx context.Context, registry *Registry, in RecognizeMistakePhotoInput) RecognizeMistakePhotoResult {
+	defKey, defBase, defModel := registry.OpenAIDefaults()
+	apiKey := strings.TrimSpace(in.APIKey)
+	if apiKey == "" {
+		apiKey = defKey
+	}
+	baseURL := NormalizeBaseURL(in.BaseURL)
+	if baseURL == "" {
+		baseURL = defBase
+	}
+	model := strings.TrimSpace(in.Model)
+	if model == "" {
+		model = defModel
+	}
+
+	if apiKey == "" || strings.EqualFold(strings.TrimSpace(in.Provider), "mock") {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_NOT_CONFIGURED", Draft: nil}
+	}
+	if !strings.HasPrefix(in.ImageDataURL, "data:image/") {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "NO_IMAGE_DATA", Draft: nil}
+	}
+
+	prompt := `请识别这张K12错题照片，严格输出 JSON，包含字段：subject（学科）、knowledgePoint（知识点）、questionText（题干）、studentAnswer（学生作答，无则空串）、correctAnswer（参考正解）、errorReason（错因分析）。仅返回合法 JSON。`
+	if in.Locale == "en" {
+		prompt = `Extract the K12 homework question from this image as strict JSON with keys: "subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason". Return ONLY valid JSON.`
+	}
+
+	endpoint := baseURL
+	if !strings.HasSuffix(endpoint, "/chat/completions") {
+		endpoint = endpoint + "/chat/completions"
+	}
+
+	body := map[string]any{
+		"model":       model,
+		"temperature": 0.2,
+		"messages": []map[string]any{
+			{
+				"role": "user",
+				"content": []map[string]any{
+					{"type": "text", "text": prompt},
+					{"type": "image_url", "image_url": map[string]string{"url": in.ImageDataURL}},
+				},
+			},
+		},
+	}
+	payload, _ := json.Marshal(body)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+
+	resp, err := registry.HTTPClient().Do(httpReq)
+	if err != nil {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return RecognizeMistakePhotoResult{
+			Recognized: false,
+			Reason:     fmt.Sprintf("VISION_HTTP_%d", resp.StatusCode),
+			Draft:      nil,
+		}
+	}
+
+	rawBody, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_REQUEST_FAILED", Draft: nil}
+	}
+
+	var data struct {
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(rawBody, &data); err != nil || len(data.Choices) == 0 {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_PARSE_FAILED", Draft: nil}
+	}
+
+	parsed := ExtractJSONObject(data.Choices[0].Message.Content)
+	if parsed == nil {
+		return RecognizeMistakePhotoResult{Recognized: false, Reason: "VISION_PARSE_FAILED", Draft: nil}
+	}
+
+	subj := strVal(parsed["subject"])
+	if subj == "" {
+		subj = strings.TrimSpace(in.Subject)
+	}
+	if subj == "" {
+		subj = "数学"
+	}
+
+	return RecognizeMistakePhotoResult{
+		Recognized: true,
+		Draft: &RecognizedMistakeDraft{
+			Subject:        subj,
+			KnowledgePoint: strVal(parsed["knowledgePoint"]),
+			QuestionText:   strVal(parsed["questionText"]),
+			StudentAnswer:  strVal(parsed["studentAnswer"]),
+			CorrectAnswer:  strVal(parsed["correctAnswer"]),
+			ErrorReason:    strVal(parsed["errorReason"]),
+		},
+	}
+}
+
+// ==================== Helpers ====================
+
+func normalizeLocale(locale string) string {
+	if locale == "en" {
+		return "en"
+	}
+	return "zh-CN"
+}
+
+func strVal(v any) string {
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func floatVal(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, !math.IsNaN(n) && !math.IsInf(n, 0)
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}
+
+func intVal(v any, fallback int) int {
+	if f, ok := floatVal(v); ok {
+		return int(math.Round(f))
+	}
+	return fallback
+}
+
+func toStringSlice(v any, fallback []string) []string {
+	raw, ok := v.([]any)
+	if !ok || len(raw) == 0 {
+		return fallback
+	}
+	var out []string
+	for _, item := range raw {
+		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	if len(out) == 0 {
+		return fallback
+	}
+	return out
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func truncateRunes(s string, maxLen int) string {
+	r := []rune(s)
+	if len(r) <= maxLen {
+		return s
+	}
+	return string(r[:maxLen])
+}
