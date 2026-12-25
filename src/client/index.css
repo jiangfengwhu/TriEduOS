@@ -730,6 +730,207 @@
   animation: k12-float-gentle 4.2s ease-in-out infinite;
 }
 
+/* ============================================================================
+ * Pro UI Foundation: Obsidian Auth Stage, Indigo CTA, BorderBeam & Sonner
+ * ============================================================================ */
+@property --magic-beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes magic-border-beam-spin {
+  from {
+    --magic-beam-angle: 0deg;
+  }
+  to {
+    --magic-beam-angle: 360deg;
+  }
+}
+
+.magic-border-beam {
+  --beam-color-from: #818cf8;
+  --beam-color-mid: #38bdf8;
+  --beam-color-to: rgba(129, 140, 248, 0);
+  padding: 1px;
+  background: conic-gradient(
+    from var(--magic-beam-angle),
+    transparent 0deg,
+    transparent 265deg,
+    var(--beam-color-from) 305deg,
+    var(--beam-color-mid) 335deg,
+    var(--beam-color-to) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#ffffff 0 0) content-box,
+    linear-gradient(#ffffff 0 0);
+  mask-composite: exclude;
+  animation: magic-border-beam-spin var(--beam-duration, 8s) linear var(--beam-delay, 0s) infinite;
+}
+
+.magic-border-beam[data-beam-tone="emerald"] {
+  --beam-color-from: #34d399;
+  --beam-color-mid: #2dd4bf;
+  --beam-color-to: rgba(52, 211, 153, 0);
+}
+
+.magic-border-beam[data-beam-tone="amber"] {
+  --beam-color-from: #fbbf24;
+  --beam-color-mid: #fb923c;
+  --beam-color-to: rgba(251, 191, 36, 0);
+}
+
+.auth-obsidian-stage {
+  background-color: #07090f;
+  color: #f8fafc;
+  position: relative;
+  overflow: hidden;
+  --auth-obsidian-ink: #f8fafc;
+  --auth-obsidian-secondary: #94a3b8;
+  --auth-obsidian-muted: #64748b;
+  --auth-obsidian-grid: rgba(148, 163, 184, 0.14);
+  --auth-obsidian-dots: rgba(148, 163, 184, 0.22);
+}
+
+.auth-obsidian-aurora {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 400ms var(--ease-out-expo);
+  background:
+    radial-gradient(640px circle at 18% 18%, rgba(99, 102, 241, 0.24) 0%, transparent 58%),
+    radial-gradient(520px circle at 82% 78%, rgba(56, 189, 248, 0.14) 0%, transparent 56%),
+    radial-gradient(420px circle at 50% 48%, rgba(129, 140, 248, 0.08) 0%, transparent 62%);
+}
+
+.auth-obsidian-stage[data-active-role="student"] .auth-obsidian-aurora {
+  background:
+    radial-gradient(640px circle at 20% 22%, rgba(16, 185, 129, 0.22) 0%, transparent 58%),
+    radial-gradient(520px circle at 80% 76%, rgba(56, 189, 248, 0.15) 0%, transparent 56%),
+    radial-gradient(420px circle at 50% 48%, rgba(99, 102, 241, 0.1) 0%, transparent 62%);
+}
+
+.auth-obsidian-stage[data-active-role="parent"] .auth-obsidian-aurora {
+  background:
+    radial-gradient(640px circle at 20% 22%, rgba(245, 158, 11, 0.19) 0%, transparent 58%),
+    radial-gradient(520px circle at 80% 78%, rgba(99, 102, 241, 0.16) 0%, transparent 56%),
+    radial-gradient(420px circle at 50% 48%, rgba(251, 146, 60, 0.08) 0%, transparent 62%);
+}
+
+.auth-obsidian-card {
+  position: relative;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.075) 0%, rgba(255, 255, 255, 0.025) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 18px 40px -16px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  transition:
+    transform 240ms var(--ease-out-expo),
+    border-color 220ms ease,
+    box-shadow 240ms var(--ease-out-expo),
+    background 220ms ease;
+}
+
+.auth-obsidian-card:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: translateY(-2px);
+}
+
+.auth-obsidian-card-active {
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.11) 0%, rgba(255, 255, 255, 0.04) 100%);
+  border-color: rgba(165, 180, 252, 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 22px 48px -14px rgba(0, 0, 0, 0.78),
+    0 0 0 1px rgba(129, 140, 248, 0.18);
+}
+
+.auth-obsidian-badge {
+  border-color: rgba(255, 255, 255, 0.14);
+  background-color: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+}
+
+.auth-obsidian-pill-indigo {
+  border-color: rgba(129, 140, 248, 0.32);
+  background-color: rgba(99, 102, 241, 0.18);
+  color: #c7d2fe;
+}
+
+.auth-obsidian-pill-emerald {
+  border-color: rgba(52, 211, 153, 0.32);
+  background-color: rgba(16, 185, 129, 0.18);
+  color: #a7f3d0;
+}
+
+.auth-obsidian-pill-amber {
+  border-color: rgba(251, 191, 36, 0.32);
+  background-color: rgba(245, 158, 11, 0.18);
+  color: #fde68a;
+}
+
+.auth-obsidian-demo-btn {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background-color: rgba(255, 255, 255, 0.045);
+  color: #f8fafc;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    transform 140ms var(--ease-out-expo);
+}
+
+.auth-obsidian-demo-btn:hover:not(:disabled) {
+  background-color: rgba(255, 255, 255, 0.1);
+  border-color: rgba(165, 180, 252, 0.38);
+}
+
+.auth-obsidian-progress-track {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* Pro Indigo Primary CTA (WCAG AA >= 4.5:1 against #ffffff) */
+.auth-indigo-btn {
+  background: linear-gradient(180deg, #4f46e5 0%, #4338ca 100%);
+  border: 1px solid rgba(99, 102, 241, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 1px 2px rgba(15, 23, 42, 0.16),
+    0 8px 20px -6px rgba(79, 70, 229, 0.48);
+}
+
+.auth-indigo-btn:hover:not(:disabled) {
+  background: linear-gradient(180deg, #4338ca 0%, #3730a3 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 2px 4px rgba(15, 23, 42, 0.18),
+    0 10px 24px -6px rgba(67, 56, 202, 0.54);
+}
+
+.auth-indigo-btn:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.auth-floating-card {
+  background-color: var(--surface-card);
+  border: 1px solid var(--surface-border);
+  box-shadow: var(--shadow-elevated);
+}
+
+/* Sonner Toast Theme Integration */
+.k12-sonner-toast {
+  background-color: var(--surface-elevated) !important;
+  border-color: var(--surface-border) !important;
+  color: var(--ink-primary) !important;
+  box-shadow: var(--shadow-elevated) !important;
+  border-radius: 0.875rem !important;
+}
+
 /* Compact Safe Markdown & KaTeX Rich Content Styling */
 .rich-content {
   line-height: 1.65;
@@ -1211,6 +1412,11 @@
 
   .k12-empty-float {
     animation: none !important;
+  }
+
+  .magic-border-beam {
+    animation: none !important;
+    background: linear-gradient(135deg, rgba(129, 140, 248, 0.35), rgba(56, 189, 248, 0.18)) !important;
   }
 
   button:not(:disabled):not(.btn-3d-emerald):active,
