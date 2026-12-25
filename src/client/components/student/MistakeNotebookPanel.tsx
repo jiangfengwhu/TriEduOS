@@ -52,6 +52,7 @@ import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { localizeSubjectName } from "../../lib/subject";
+import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
@@ -342,12 +343,15 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
                     : "今日到期"
                   : `${locale === "en" ? "Next" : "下次"}: ${mst.fsrs.dueAt ? formatLocalDate(mst.fsrs.dueAt, locale) : ""}`}
               </span>
-              <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 tabular-nums">
+              <span
+                data-testid="mistake-retention-badge"
+                className={`rounded-full px-2 py-0.5 font-semibold tabular-nums ${getRetentionBadgeClasses(mst.fsrs.retrievability)}`}
+              >
                 {locale === "en" ? "Retention" : "记忆保持率"}:{" "}
                 {Math.round(mst.fsrs.retrievability * 100)}%
               </span>
               {mst.fsrs.reps > 0 && (
-                <span className="text-slate-400 tabular-nums">
+                <span className="text-[var(--ink-muted)] tabular-nums">
                   {locale === "en"
                     ? `${mst.fsrs.reps} reviews`
                     : `已复习 ${mst.fsrs.reps} 次`}
@@ -361,12 +365,15 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
         {hasRecallContent && (
           <div className="mt-3">
             {!isRevealed ? (
-              <div className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-amber-200 bg-amber-50/40 px-4 py-3.5 text-center sm:flex-row sm:text-left">
-                <p className="text-xs font-medium text-amber-900/90">{labels.flipPromptHint}</p>
+              <div
+                data-testid="mistake-active-recall-box"
+                className="flex flex-col items-center justify-between gap-2.5 rounded-xl border border-dashed border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3.5 text-center sm:flex-row sm:text-left"
+              >
+                <p className="text-xs font-medium text-[var(--tone-warning-ink)]">{labels.flipPromptHint}</p>
                 <button
                   type="button"
                   onClick={() => onSetRevealed(mst.id, true)}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 shadow-2xs transition hover:bg-emerald-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--tone-success-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-[var(--tone-success-ink)] shadow-2xs transition hover:bg-[var(--tone-success-bg)]"
                 >
                   <Eye className="h-3.5 w-3.5" />
                   {labels.flipRevealBtn}
@@ -1081,22 +1088,24 @@ export function MistakeNotebookPanel({
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
+              aria-pressed={viewMode === "all"}
               onClick={() => setViewMode("all")}
               className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 viewMode === "all"
-                  ? "bg-slate-900 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                  : "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               {locale === "en" ? "All Mistakes" : "全部错题"}
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === "due"}
               onClick={() => setViewMode("due")}
               className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                 viewMode === "due"
-                  ? "bg-indigo-600 text-white"
-                  : "bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                  ? "bg-indigo-600 text-white shadow-2xs"
+                  : "border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)] hover:opacity-90"
               }`}
             >
               <Clock className="h-3.5 w-3.5" />

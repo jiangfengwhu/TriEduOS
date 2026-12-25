@@ -1049,9 +1049,9 @@ export function AssignmentsGradingPanel({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Compact Command Bar: Class Selector + Batch AI + New Assignment */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-1.5">
             <ClipboardCheck className="h-4 w-4 text-indigo-600" />

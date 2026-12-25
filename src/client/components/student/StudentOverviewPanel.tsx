@@ -207,18 +207,21 @@ export function StudentOverviewPanel({
 
       {/* Loop 8: FSRS Spaced Repetition Due Review Reminder */}
       {dueMistakeCount > 0 && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 via-white to-emerald-50 px-5 py-3.5 shadow-2xs">
+        <section
+          data-testid="student-fsrs-due-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-5 py-3.5 shadow-2xs"
+        >
           <div className="flex items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
               <Sparkles className="h-4 w-4" />
             </div>
             <div>
-              <p className="text-sm font-bold text-slate-900">
+              <p className="text-sm font-bold text-[var(--ink-primary)]">
                 {locale === "en"
                   ? `${dueMistakeCount} mistake(s) due for FSRS spaced review today`
                   : `今日有 ${dueMistakeCount} 道到期错题待 FSRS 间隔复习`}
               </p>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-[var(--ink-secondary)]">
                 {locale === "en"
                   ? "Reviewing right before forgetting maximizes long-term retention."
                   : "在遗忘临界点完成 4 级自评复习，可显著提升长期记忆保持率。"}
@@ -228,7 +231,7 @@ export function StudentOverviewPanel({
           <button
             type="button"
             onClick={() => onOpenTab("mistakes")}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
           >
             {locale === "en" ? "Start Review" : "立即去复习"}
             <ArrowRight className="h-3.5 w-3.5" />
@@ -239,16 +242,16 @@ export function StudentOverviewPanel({
       {/* Row 1: Balanced 7:3 Two-Column Layout (Left 70%: Priority Assignments; Right 30%: Notices + Today Schedule & AI Prompts) */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-10">
         {/* Left Column (70%) */}
-        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs lg:col-span-7">
+        <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs lg:col-span-7">
           <div className="mb-4 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <ClipboardCheck className="h-5 w-5 text-emerald-600" />
-              <h2 className="text-base font-bold text-slate-900">{t.student.todayTasksTitle}</h2>
+              <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
+              <h2 className="text-base font-bold text-[var(--ink-primary)]">{t.student.todayTasksTitle}</h2>
             </div>
             <button
               type="button"
               onClick={() => onOpenTab("homework")}
-              className="text-xs font-semibold text-emerald-700 transition hover:text-emerald-800"
+              className="text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-80"
             >
               {t.student.viewAllTasks} →
             </button>
@@ -299,28 +302,28 @@ export function StudentOverviewPanel({
                     }}
                     className={`cursor-pointer rounded-xl border p-4 transition ${
                       isPending
-                        ? "border-amber-300/90 bg-amber-50/35 hover:border-amber-400"
-                        : "border-[var(--student-soft-border)] bg-white hover:border-emerald-300"
+                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] hover:border-[var(--role-border)]"
+                        : "border-[var(--student-soft-border)] bg-[var(--surface-card)] hover:border-[var(--role-border)]"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 shadow-2xs ring-1 ring-slate-200/70">
+                          <span className="rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] shadow-2xs">
                             {asg.assignmentType === "quiz"
                               ? t.student.quizBadge
                               : t.student.homeworkBadge}
                           </span>
-                          <span className="text-xs font-medium text-emerald-700">
+                          <span className="text-xs font-medium text-[var(--role-soft-ink)]">
                             {pick(asg.courseNameZh, asg.courseNameEn)}
                           </span>
                           {asg.isOverdue && (
-                            <span className="rounded-md bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-700">
+                            <span className="rounded-md border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-danger-ink)]">
                               {t.student.overdueBadge}
                             </span>
                           )}
                         </div>
-                        <h3 className="text-sm font-bold text-slate-900 sm:text-base">
+                        <h3 className="text-sm font-bold text-[var(--ink-primary)] sm:text-base">
                           {pick(asg.titleZh, asg.titleEn)}
                         </h3>
                       </div>
@@ -419,7 +422,7 @@ export function StudentOverviewPanel({
                     key={ann.id}
                     className={`rounded-xl border p-3.5 ${
                       ann.isPinned
-                        ? "border-amber-200 bg-amber-50/40"
+                        ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
                         : "border-[var(--student-soft-border)] bg-[var(--student-soft-card)]"
                     }`}
                   >

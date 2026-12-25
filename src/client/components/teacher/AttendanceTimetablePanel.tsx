@@ -798,31 +798,29 @@ export function AttendanceTimetablePanel({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Class Selector Bar */}
-      <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-        <div className="flex items-center gap-3">
+    <div className="space-y-3.5">
+      {/* Compact Class & Date Selector Bar */}
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+        <div className="flex items-center gap-2">
           {mode === "attendance" ? (
-            <Calendar className="h-5 w-5 text-indigo-600" />
+            <Calendar className="h-4 w-4 text-indigo-600" />
           ) : (
-            <CalendarClock className="h-5 w-5 text-indigo-600" />
+            <CalendarClock className="h-4 w-4 text-indigo-600" />
           )}
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
-              {mode === "attendance" ? t.teacher.attendanceTitle : t.teacher.ttTitle}
-            </h2>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            {mode === "attendance" ? t.teacher.attendanceTitle : t.teacher.ttTitle}
+          </h2>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5">
             <label className="text-xs font-medium text-slate-600">
               {t.teacher.selectClassLabel}
             </label>
             <select
               value={selectedClassId}
               onChange={(e) => void handleSelectClassWithGuard(e.target.value)}
-              className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm font-medium text-slate-800"
+              className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800"
             >
               {classes.map((cls) => (
                 <option key={cls.id} value={cls.id}>
@@ -833,13 +831,13 @@ export function AttendanceTimetablePanel({
           </div>
 
           {mode === "attendance" && (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <label className="text-xs font-medium text-slate-600">{t.teacher.attDateLabel}</label>
               <input
                 type="date"
                 value={recordDate}
                 onChange={(e) => void handleChangeDateWithGuard(e.target.value)}
-                className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-sm text-slate-800"
+                className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-800"
               />
             </div>
           )}
@@ -848,16 +846,20 @@ export function AttendanceTimetablePanel({
 
       {/* Attendance Mode */}
       {mode === "attendance" && (
-        <div className="space-y-6">
-          {/* Teacher Pending Leave Requests Queue */}
+        <div className="space-y-3.5">
+          {/* Teacher Pending Leave Requests Queue (Compact single-line when empty) */}
           <section
             data-testid="teacher-leave-queue"
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs"
+            className={`rounded-2xl border border-slate-200 bg-white shadow-2xs ${
+              leaveRequests.length === 0 && !leaveFeedback && !leaveError
+                ? "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
+                : "p-4"
+            }`}
           >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className={`flex flex-wrap items-center justify-between gap-2 ${leaveRequests.length > 0 || leaveFeedback || leaveError ? "mb-3" : ""}`}>
               <div className="flex items-center gap-2">
-                <FileCheck2 className="h-5 w-5 text-indigo-600" />
-                <h3 className="text-sm font-semibold text-slate-900">
+                <FileCheck2 className="h-4 w-4 text-indigo-600" />
+                <h3 className="text-xs font-semibold text-slate-900 sm:text-sm">
                   {t.loop9.leaveReviewQueueTitle}
                 </h3>
                 {leaveRequests.filter((r) => r.status === "pending").length > 0 && (
