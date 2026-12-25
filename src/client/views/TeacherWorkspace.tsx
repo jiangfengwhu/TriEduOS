@@ -7,30 +7,37 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Clock,
   Copy,
   Download,
+  FileSpreadsheet,
   KeyRound,
   Link2,
   Loader2,
   Plus,
   PlusCircle,
+  Printer,
   QrCode,
   RefreshCw,
   Search,
   Settings2,
   ShieldAlert,
   Sparkles,
+  Trash2,
   Upload,
   User,
   UserMinus,
   Users,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type SubmitEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   AuthUser,
   BatchImportClassStudentsResponse,
+  BatchImportRowError,
+  BatchParentLinksResponse,
+  ClassStudentPreInvite,
   ClassStudentSummary,
   ClientAISettings,
   LessonPlanToAssignmentDraft,
@@ -46,8 +53,10 @@ import {
 import { StudentProfile360Drawer } from "../components/teacher/StudentProfile360Drawer";
 import type { TextbookPrepLaunchPayload } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
+import { Dialog } from "../components/ui/Dialog";
+import { EmptyState } from "../components/ui/EmptyState";
 import { ErrorBoundary } from "../components/ui/ErrorBoundary";
-import { CardListSkeleton, Skeleton } from "../components/ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn, Skeleton } from "../components/ui/Skeleton";
 
 const loadAnnouncementsPanel = () =>
   import("../components/teacher/AnnouncementsPanel").then((m) => ({
@@ -92,12 +101,16 @@ const TextbookLibraryPanel = lazy(loadTextbookLibraryPanel);
 const AdminErrorDiagnosticsPanel = lazy(loadAdminErrorDiagnosticsPanel);
 import { useI18n } from "../i18n/context";
 import {
+  batchGenerateClassParentLinks,
   createClass,
   createParentLinkCode,
+  fetchClassInviteCode,
   importClassStudents,
+  listClassPreInvites,
   listClassStudents,
   listParentLinkCodes,
   removeClassStudent,
+  revokeClassPreInvite,
   rotateClassInviteCode,
   updateClassInviteCode,
 } from "../lib/api";
@@ -105,6 +118,13 @@ import { formatGradeLevel, formatLocalDateTime } from "../lib/datetime";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { generateQrSvgData } from "../lib/qrcode";
+import {
+  localDatetimeInputToUtcIso,
+  parseCsvRosterText,
+  parseXlsxRosterBuffer,
+  type ParsedRosterResult,
+  utcIsoToLocalDatetimeInput,
+} from "../lib/roster-import";
 import { getSubmissionProgressClasses } from "../lib/ui-semantics";
 
 interface TeacherWorkspaceProps {
@@ -369,20 +389,72 @@ export function TeacherWorkspace({
     code: string;
   } | null>(null);
   const [inviteSettingsClassId, setInviteSettingsClassId] = useState<string | null>(null);
+  const [loadingInviteSettings, setLoadingInviteSettings] = useState(false);
   const [inviteActiveInput, setInviteActiveInput] = useState<boolean>(true);
   const [inviteMaxUsesInput, setInviteMaxUsesInput] = useState<string>("");
   const [inviteExpiresAtInput, setInviteExpiresAtInput] = useState<string>("");
+  const [inviteUseCount, setInviteUseCount] = useState<number | null>(null);
   const [savingInviteSettings, setSavingInviteSettings] = useState(false);
   const [removingStudentKey, setRemovingStudentKey] = useState<string | null>(null);
   const [csvModalClassId, setCsvModalClassId] = useState<string | null>(null);
   const [csvText, setCsvText] = useState<string>("");
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvParsedPreview, setCsvParsedPreview] = useState<ParsedRosterResult | null>(null);
+  const [csvDragActive, setCsvDragActive] = useState(false);
+  const [csvErrorExpanded, setCsvErrorExpanded] = useState(false);
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
   const [csvImporting, setCsvImporting] = useState(false);
   const [csvResult, setCsvResult] = useState<BatchImportClassStudentsResponse | null>(null);
   const [csvError, setCsvError] = useState<string | null>(null);
 
+  // Pre-invites (unregistered students) & Batch Printable Parent Link Sheet
+  const [preInvitesByClass, setPreInvitesByClass] = useState<
+    Record<string, ClassStudentPreInvite[]>
+  >({});
+  const [revokingPreInviteId, setRevokingPreInviteId] = useState<string | null>(null);
+  const [batchParentModalClass, setBatchParentModalClass] = useState<{
+    classId: string;
+    className: string;
+  } | null>(null);
+  const [batchParentMaxUses, setBatchParentMaxUses] = useState<number>(2);
+  const [batchParentLoading, setBatchParentLoading] = useState(false);
+  const [batchParentData, setBatchParentData] = useState<BatchParentLinksResponse | null>(null);
+  const [batchParentError, setBatchParentError] = useState<string | null>(null);
+
   function buildJoinLink(code: string): string {
     const origin = typeof window !== "undefined" ? window.location.origin : "";
     return `${origin}/?joinCode=${encodeURIComponent(code)}`;
+  }
+
+  function buildParentLinkUrl(code: string): string {
+    const origin = typeof window !== "undefined" ? window.location.origin : "";
+    return `${origin}/?linkCode=${encodeURIComponent(code)}`;
+  }
+
+  async function handleToggleInviteSettings(classId: string) {
+    if (inviteSettingsClassId === classId) {
+      setInviteSettingsClassId(null);
+      return;
+    }
+    setInviteSettingsClassId(classId);
+    setLoadingInviteSettings(true);
+    setInviteUseCount(null);
+    setClassError(null);
+    try {
+      const { inviteCode: info } = await fetchClassInviteCode(classId);
+      setInviteActiveInput(info.isActive ?? true);
+      setInviteMaxUsesInput(info.maxUses != null ? String(info.maxUses) : "");
+      setInviteExpiresAtInput(utcIsoToLocalDatetimeInput(info.expiresAt));
+      setInviteUseCount(info.useCount ?? 0);
+    } catch (err) {
+      setInviteActiveInput(true);
+      setInviteMaxUsesInput("");
+      setInviteExpiresAtInput("");
+      setInviteUseCount(0);
+      setClassError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setLoadingInviteSettings(false);
+    }
   }
 
   async function handleSaveInviteSettings(classId: string) {
@@ -393,9 +465,7 @@ export function TeacherWorkspace({
       const maxUsesParsed = inviteMaxUsesInput.trim()
         ? Number(inviteMaxUsesInput.trim())
         : null;
-      const expiresAtParsed = inviteExpiresAtInput.trim()
-        ? new Date(inviteExpiresAtInput.trim()).toISOString()
-        : null;
+      const expiresAtParsed = localDatetimeInputToUtcIso(inviteExpiresAtInput);
       await updateClassInviteCode(classId, {
         isActive: inviteActiveInput,
         maxUses: maxUsesParsed,
@@ -438,7 +508,7 @@ export function TeacherWorkspace({
   }
 
   function handleDownloadCsvTemplate() {
-    const sample = "email\nstudent@trieduos.demo\nstudent2@trieduos.demo\n";
+    const sample = "name,email\n张小明,student@trieduos.demo\n李小红,student2@trieduos.demo\n";
     const blob = new Blob([sample], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -448,29 +518,124 @@ export function TeacherWorkspace({
     URL.revokeObjectURL(url);
   }
 
+  async function handleRosterFileSelected(file: File) {
+    setCsvError(null);
+    setCsvResult(null);
+    setCsvErrorExpanded(false);
+    const lowerName = file.name.toLowerCase();
+    try {
+      let parsed: ParsedRosterResult;
+      if (lowerName.endsWith(".xlsx")) {
+        const buffer = await file.arrayBuffer();
+        parsed = parseXlsxRosterBuffer(new Uint8Array(buffer));
+      } else {
+        const text = await file.text();
+        parsed = parseCsvRosterText(text);
+      }
+      setCsvFileName(file.name);
+      setCsvParsedPreview(parsed);
+    } catch {
+      setCsvError(t.loop7.csvEmptyError);
+    }
+  }
+
   async function handleRunCsvImport() {
     if (!csvModalClassId) return;
-    const emails = csvText
-      .split(/[\r\n,;]+/)
-      .map((s) => s.trim())
-      .filter((s) => s.includes("@"));
-    if (emails.length === 0) {
-      setCsvError(t.loop7.csvEmptyError);
+    const parsed = csvParsedPreview ?? parseCsvRosterText(csvText);
+    const clientErrors: BatchImportRowError[] = parsed.invalidRows.map((inv) => ({
+      row: inv.row,
+      email: inv.email,
+      reason:
+        inv.reason === "DUPLICATE_EMAIL"
+          ? t.loop7.csvErrorDuplicateEmail
+          : t.loop7.csvErrorInvalidEmail,
+    }));
+
+    if (parsed.items.length === 0) {
+      if (clientErrors.length > 0) {
+        setCsvResult({
+          added: [],
+          alreadyEnrolled: [],
+          notFound: [],
+          preInvited: [],
+          errors: clientErrors,
+          totalProcessed: clientErrors.length,
+        });
+        setCsvErrorExpanded(true);
+      } else {
+        setCsvError(t.loop7.csvEmptyError);
+      }
       return;
     }
+
     setCsvImporting(true);
     setCsvError(null);
     setCsvResult(null);
+    setCsvErrorExpanded(false);
     try {
-      const res = await importClassStudents(csvModalClassId, { emails });
-      setCsvResult(res);
-      const rosterRes = await listClassStudents(csvModalClassId);
+      const res = await importClassStudents(csvModalClassId, { items: parsed.items });
+      const mergedErrors = [...clientErrors, ...(res.errors ?? [])];
+      setCsvResult({
+        ...res,
+        preInvited: res.preInvited ?? [],
+        errors: mergedErrors,
+      });
+      if (mergedErrors.length > 0) {
+        setCsvErrorExpanded(true);
+      }
+      const [rosterRes, preRes] = await Promise.all([
+        listClassStudents(csvModalClassId),
+        listClassPreInvites(csvModalClassId).catch(() => ({ preInvites: [] })),
+      ]);
       setRosterByClass((prev) => ({ ...prev, [csvModalClassId]: rosterRes.students }));
+      setPreInvitesByClass((prev) => ({ ...prev, [csvModalClassId]: preRes.preInvites }));
       await onRefresh();
     } catch (err) {
       setCsvError(getLocalizedErrorMessage(err, t));
     } finally {
       setCsvImporting(false);
+    }
+  }
+
+  async function handleRevokePreInvite(classId: string, preInvite: ClassStudentPreInvite) {
+    const ok = await confirm({
+      title: t.loop7.preInviteRevokeTitle,
+      description: `${preInvite.displayName ? `${preInvite.displayName} (${preInvite.email})` : preInvite.email} — ${t.loop7.preInviteRevokeDesc}`,
+      variant: "danger",
+    });
+    if (!ok) return;
+    setRevokingPreInviteId(preInvite.id);
+    setClassError(null);
+    try {
+      await revokeClassPreInvite(classId, preInvite.id);
+      setPreInvitesByClass((prev) => ({
+        ...prev,
+        [classId]: (prev[classId] ?? []).filter((item) => item.id !== preInvite.id),
+      }));
+      setClassNotice(t.loop7.preInviteRevokeBtn);
+    } catch (err) {
+      setClassError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setRevokingPreInviteId(null);
+    }
+  }
+
+  async function handleOpenBatchParentLinks(
+    classId: string,
+    className: string,
+    maxUsesOverride?: number,
+  ) {
+    const targetMaxUses = maxUsesOverride ?? batchParentMaxUses;
+    setBatchParentModalClass({ classId, className });
+    setBatchParentLoading(true);
+    setBatchParentError(null);
+    try {
+      const res = await batchGenerateClassParentLinks(classId, targetMaxUses);
+      setBatchParentData(res);
+    } catch (err) {
+      setBatchParentError(getLocalizedErrorMessage(err, t));
+    } finally {
+      setBatchParentLoading(false);
     }
   }
 
@@ -533,8 +698,12 @@ export function TeacherWorkspace({
     if (nextOpen && !rosterByClass[classId] && !rosterLoadingByClass[classId]) {
       setRosterLoadingByClass((prev) => ({ ...prev, [classId]: true }));
       try {
-        const res = await listClassStudents(classId);
+        const [res, preRes] = await Promise.all([
+          listClassStudents(classId),
+          listClassPreInvites(classId).catch(() => ({ preInvites: [] })),
+        ]);
         setRosterByClass((prev) => ({ ...prev, [classId]: res.students }));
+        setPreInvitesByClass((prev) => ({ ...prev, [classId]: preRes.preInvites }));
       } catch (err) {
         setClassError(getLocalizedErrorMessage(err, t));
       } finally {
@@ -681,7 +850,7 @@ export function TeacherWorkspace({
               <button
                 type="button"
                 onClick={handleQuickNewAssignment}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-white px-3.5 py-1.5 text-xs font-semibold text-[var(--role-primary)] shadow-2xs transition hover:bg-[var(--role-soft)]"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/25 bg-[var(--surface-card)] px-3.5 py-1.5 text-xs font-semibold text-[var(--ink-primary)] shadow-2xs transition hover:bg-[var(--surface-hover)]"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t.teacher.quickNewAssignmentBtn}</span>
@@ -781,16 +950,16 @@ export function TeacherWorkspace({
       {activeTab === "overview" && (
         <div className="space-y-6">
           {dashboard.classes.length === 0 && (
-            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-5 shadow-2xs">
+            <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)]/70 p-5 shadow-2xs">
               <div className="flex items-start gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-600 text-white">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
                   <Sparkles className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900">
+                  <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                     {t.teacher.onboardingTitle}
                   </h2>
-                  <p className="mt-1 text-sm text-slate-600">{t.teacher.onboardingSubtitle}</p>
+                  <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t.teacher.onboardingSubtitle}</p>
                 </div>
               </div>
               <button
@@ -799,7 +968,7 @@ export function TeacherWorkspace({
                   setClassesSubtab("roster");
                   onChangeTab?.("classes");
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
               >
                 <span>{t.teacher.onboardingCreateClassCta}</span>
                 <ArrowRight className="h-4 w-4" />
@@ -808,45 +977,49 @@ export function TeacherWorkspace({
           )}
 
           <div className="grid gap-6 xl:grid-cols-2">
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
-                <Users className="h-5 w-5 text-indigo-600" />
-                <h2 className="text-base font-semibold text-slate-900">{t.teacher.classesTitle}</h2>
+                <Users className="h-5 w-5 text-[var(--role-primary)]" />
+                <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.teacher.classesTitle}</h2>
               </div>
               {dashboard.classes.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center">
-                  <p className="text-sm text-slate-500">{t.teacher.noClassesYet}</p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setClassesSubtab("roster");
-                      onChangeTab?.("classes");
-                    }}
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
-                  >
-                    <PlusCircle className="h-3.5 w-3.5" />
-                    <span>{t.teacher.onboardingCreateClassCta}</span>
-                  </button>
-                </div>
+                <EmptyState
+                  illustration="schedule"
+                  compact
+                  title={t.teacher.noClassesYet}
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClassesSubtab("roster");
+                        onChangeTab?.("classes");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)]"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" />
+                      <span>{t.teacher.onboardingCreateClassCta}</span>
+                    </button>
+                  }
+                />
               ) : (
                 <div className="space-y-3">
                   {dashboard.classes.map((cls) => (
                     <div
                       key={cls.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+                      className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5"
                     >
                       <div>
                         <div className="flex items-center gap-2">
-                          <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                          <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
                             {stageLabel(cls.stage)}
                           </span>
-                          <span className="text-sm font-semibold text-slate-900">
+                          <span className="text-sm font-semibold text-[var(--ink-primary)]">
                             {pick(cls.className, cls.classNameEn)}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs text-slate-500">{cls.academicYear}</p>
+                        <p className="mt-1 text-xs text-[var(--ink-muted)]">{cls.academicYear}</p>
                       </div>
-                      <span className="text-xs font-medium text-slate-600 tabular-nums">
+                      <span className="text-xs font-medium text-[var(--ink-secondary)] tabular-nums">
                         {cls.studentCount} {t.common.studentsUnit}
                       </span>
                     </div>
@@ -855,23 +1028,27 @@ export function TeacherWorkspace({
               )}
             </section>
 
-            <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
-                <ClipboardCheck className="h-5 w-5 text-indigo-600" />
-                <h2 className="text-base font-semibold text-slate-900">{t.teacher.gradingTitle}</h2>
+                <ClipboardCheck className="h-5 w-5 text-[var(--role-primary)]" />
+                <h2 className="text-base font-semibold text-[var(--ink-primary)]">{t.teacher.gradingTitle}</h2>
               </div>
               {dashboard.assignments.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center">
-                  <p className="text-sm text-slate-500">{t.teacher.noAssignmentsYet}</p>
-                  <button
-                    type="button"
-                    onClick={handleQuickNewAssignment}
-                    className="mt-3 inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
-                  >
-                    <span>{t.teacher.onboardingCreateAssignmentCta}</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <EmptyState
+                  illustration="assignments"
+                  compact
+                  title={t.teacher.noAssignmentsYet}
+                  action={
+                    <button
+                      type="button"
+                      onClick={handleQuickNewAssignment}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90"
+                    >
+                      <span>{t.teacher.onboardingCreateAssignmentCta}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  }
+                />
               ) : (
                 <div className="space-y-3">
                   {dashboard.assignments.map((asg) => (
@@ -879,7 +1056,7 @@ export function TeacherWorkspace({
                       key={asg.id}
                       type="button"
                       onClick={() => handleOpenAssignmentGrading(asg.id)}
-                      className="w-full rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-left transition hover:border-indigo-200 hover:bg-indigo-50/40"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-left transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/40"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
@@ -928,6 +1105,7 @@ export function TeacherWorkspace({
           <TextbookLibraryPanel
             role="teacher"
             currentUserId={dashboard.currentUser.id}
+            aiSettings={aiSettings}
             classes={dashboard.classes}
             onPrepLesson={(payload) => {
               setLessonPrepLaunchContext(payload);
@@ -1021,10 +1199,10 @@ export function TeacherWorkspace({
           {classesSubtab === "roster" && (
             <div className="space-y-6">
               {/* Create Class Form */}
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
                 <div className="mb-4 flex items-center gap-2">
-                  <PlusCircle className="h-5 w-5 text-indigo-600" />
-                  <h2 className="text-base font-semibold text-slate-900">
+                  <PlusCircle className="h-5 w-5 text-[var(--role-primary)]" />
+                  <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                     {t.teacher.createClassTitle}
                   </h2>
                 </div>
@@ -1042,7 +1220,7 @@ export function TeacherWorkspace({
                       value={newClassName}
                       onChange={(e) => setNewClassName(e.target.value)}
                       placeholder={t.teacher.classNamePlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div>
@@ -1070,7 +1248,7 @@ export function TeacherWorkspace({
                       value={newSubject}
                       onChange={(e) => setNewSubject(e.target.value)}
                       placeholder={t.teacher.subjectPlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div>
@@ -1081,7 +1259,7 @@ export function TeacherWorkspace({
                       type="text"
                       value={newAcademicYear}
                       onChange={(e) => setNewAcademicYear(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2 lg:col-span-5">
@@ -1099,7 +1277,7 @@ export function TeacherWorkspace({
                     <button
                       type="submit"
                       disabled={creatingClass || !newClassName.trim()}
-                      className="rounded-xl bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                      className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                     >
                       {creatingClass ? t.teacher.creatingClass : t.teacher.createClassButton}
                     </button>
@@ -1140,7 +1318,7 @@ export function TeacherWorkspace({
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
+                                <span className="rounded-full bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)]">
                                   {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
                                 </span>
                                 {cls.subject && (
@@ -1160,11 +1338,11 @@ export function TeacherWorkspace({
                           </div>
 
                           {cls.inviteCode && (
-                            <div className="space-y-2 rounded-lg border border-indigo-100 bg-white px-3 py-2 text-xs">
+                            <div className="space-y-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-2 text-xs">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
                                   <span className="text-slate-500">{t.teacher.inviteCodeLabel}:</span>
-                                  <code className="rounded bg-indigo-50 px-2 py-0.5 font-mono font-bold text-indigo-700">
+                                  <code className="rounded bg-[var(--role-soft)] px-2 py-0.5 font-mono font-bold text-[var(--role-soft-ink)]">
                                     {cls.inviteCode}
                                   </code>
                                 </div>
@@ -1209,23 +1387,14 @@ export function TeacherWorkspace({
                                         code: cls.inviteCode!,
                                       })
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/60 px-2 py-1 text-indigo-700 hover:bg-indigo-100"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[var(--role-soft-ink)] hover:opacity-90"
                                   >
                                     <QrCode className="h-3 w-3" />
                                     <span>{t.loop7.showQrBtn}</span>
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      if (inviteSettingsClassId === cls.id) {
-                                        setInviteSettingsClassId(null);
-                                      } else {
-                                        setInviteSettingsClassId(cls.id);
-                                        setInviteActiveInput(true);
-                                        setInviteMaxUsesInput("");
-                                        setInviteExpiresAtInput("");
-                                      }
-                                    }}
+                                    onClick={() => void handleToggleInviteSettings(cls.id)}
                                     className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
                                     title={t.loop7.inviteSettingsBtn}
                                   >
@@ -1236,7 +1405,7 @@ export function TeacherWorkspace({
                                     type="button"
                                     disabled={rotatingClassId === cls.id}
                                     onClick={() => void handleRotateInviteCode(cls.id)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/50 px-2 py-1 text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50"
                                   >
                                     <RefreshCw
                                       className={`h-3 w-3 ${rotatingClassId === cls.id ? "animate-spin" : ""}`}
@@ -1251,42 +1420,58 @@ export function TeacherWorkspace({
                               </div>
                               {inviteSettingsClassId === cls.id && (
                                 <div className="space-y-2 border-t border-slate-100 pt-2">
-                                  <label className="flex items-center gap-2 text-xs text-slate-700">
-                                    <input
-                                      type="checkbox"
-                                      checked={inviteActiveInput}
-                                      onChange={(e) => setInviteActiveInput(e.target.checked)}
-                                      className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
-                                    />
-                                    <span>{t.loop7.inviteActiveLabel}</span>
-                                  </label>
-                                  <div className="grid gap-2 sm:grid-cols-2">
-                                    <div>
-                                      <label className="mb-0.5 block text-[11px] text-slate-500">
-                                        {t.loop7.inviteMaxUsesLabel}
-                                      </label>
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        max={500}
-                                        value={inviteMaxUsesInput}
-                                        onChange={(e) => setInviteMaxUsesInput(e.target.value)}
-                                        placeholder={t.loop7.inviteMaxUsesPlaceholder}
-                                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                                      />
+                                  {loadingInviteSettings ? (
+                                    <div className="flex items-center gap-2 py-2 text-xs text-[var(--ink-muted)]">
+                                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />
+                                      <span>{t.loop7.inviteSettingsLoading}</span>
                                     </div>
-                                    <div>
-                                      <label className="mb-0.5 block text-[11px] text-slate-500">
-                                        {t.loop7.inviteExpiresAtLabel}
-                                      </label>
-                                      <input
-                                        type="datetime-local"
-                                        value={inviteExpiresAtInput}
-                                        onChange={(e) => setInviteExpiresAtInput(e.target.value)}
-                                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-                                      />
-                                    </div>
-                                  </div>
+                                  ) : (
+                                    <>
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <label className="flex items-center gap-2 text-xs text-slate-700">
+                                          <input
+                                            type="checkbox"
+                                            checked={inviteActiveInput}
+                                            onChange={(e) => setInviteActiveInput(e.target.checked)}
+                                            className="h-3.5 w-3.5 rounded border-slate-300 text-[var(--role-primary)]"
+                                          />
+                                          <span>{t.loop7.inviteActiveLabel}</span>
+                                        </label>
+                                        {inviteUseCount !== null && (
+                                          <span className="rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
+                                            {t.loop7.inviteUseCountLabel.replace("{count}", String(inviteUseCount))}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="grid gap-2 sm:grid-cols-2">
+                                        <div>
+                                          <label className="mb-0.5 block text-[11px] text-slate-500">
+                                            {t.loop7.inviteMaxUsesLabel}
+                                          </label>
+                                          <input
+                                            type="number"
+                                            min={1}
+                                            max={500}
+                                            value={inviteMaxUsesInput}
+                                            onChange={(e) => setInviteMaxUsesInput(e.target.value)}
+                                            placeholder={t.loop7.inviteMaxUsesPlaceholder}
+                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                                          />
+                                        </div>
+                                        <div>
+                                          <label className="mb-0.5 block text-[11px] text-slate-500">
+                                            {t.loop7.inviteExpiresAtLabel}
+                                          </label>
+                                          <input
+                                            type="datetime-local"
+                                            value={inviteExpiresAtInput}
+                                            onChange={(e) => setInviteExpiresAtInput(e.target.value)}
+                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                                          />
+                                        </div>
+                                      </div>
+                                    </>
+                                  )}
                                   <div className="flex justify-end gap-2">
                                     <button
                                       type="button"
@@ -1297,9 +1482,9 @@ export function TeacherWorkspace({
                                     </button>
                                     <button
                                       type="button"
-                                      disabled={savingInviteSettings}
+                                      disabled={savingInviteSettings || loadingInviteSettings}
                                       onClick={() => void handleSaveInviteSettings(cls.id)}
-                                      className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                                      className="rounded-lg bg-[var(--role-primary)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                                     >
                                       {t.loop7.inviteSaveSettings}
                                     </button>
@@ -1314,12 +1499,12 @@ export function TeacherWorkspace({
                             <button
                               type="button"
                               onClick={() => void handleToggleClassRoster(cls.id)}
-                              className="inline-flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-50/70"
+                              className="inline-flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)]/70"
                             >
                               <span className="inline-flex items-center gap-1.5">
                                 <Users className="h-3.5 w-3.5" />
                                 <span>{t.teacher.rosterToggleBtn}</span>
-                                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 tabular-nums">
+                                <span className="rounded-full bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--role-soft-ink)] tabular-nums">
                                   {cls.studentCount}
                                 </span>
                               </span>
@@ -1345,7 +1530,7 @@ export function TeacherWorkspace({
                                         }))
                                       }
                                       placeholder={t.teacher.rosterSearchPlaceholder}
-                                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                                     />
                                   </div>
                                   <button
@@ -1353,19 +1538,37 @@ export function TeacherWorkspace({
                                     onClick={() => {
                                       setCsvModalClassId(cls.id);
                                       setCsvText("");
+                                      setCsvFileName(null);
+                                      setCsvParsedPreview(null);
                                       setCsvResult(null);
                                       setCsvError(null);
+                                      setCsvErrorExpanded(false);
                                     }}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-medium text-[var(--role-soft-ink)] hover:opacity-90"
                                   >
                                     <Upload className="h-3.5 w-3.5" />
                                     <span>{t.loop7.csvImportBtn}</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleOpenBatchParentLinks(
+                                        cls.id,
+                                        pick(cls.className, cls.classNameEn),
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                    <span>{t.loop7.batchParentInvitesBtn}</span>
                                   </button>
                                 </div>
 
                                 {isRosterLoading ? (
                                   <CardListSkeleton count={3} className="py-2" />
-                                ) : filteredRoster.length === 0 ? (
+                                ) : (
+                                  <ContentFadeIn className="space-y-3">
+                                  {filteredRoster.length === 0 ? (
                                   <p className="py-3 text-center text-xs text-slate-500">
                                     {t.teacher.rosterEmpty}
                                   </p>
@@ -1395,14 +1598,14 @@ export function TeacherWorkspace({
                                                     studentId: stu.studentId,
                                                   })
                                                 }
-                                                className="inline-flex items-center gap-1 truncate text-left text-xs font-semibold text-slate-900 hover:text-indigo-700 hover:underline"
+                                                className="inline-flex items-center gap-1 truncate text-left text-xs font-semibold text-slate-900 hover:text-[var(--role-primary)] hover:underline"
                                                 title={
                                                   locale === "zh-CN"
                                                     ? "查看学生 360° 档案"
                                                     : "Open 360° student profile"
                                                 }
                                               >
-                                                <User className="h-3 w-3 shrink-0 text-indigo-500" />
+                                                <User className="h-3 w-3 shrink-0 text-[var(--role-primary)]" />
                                                 <span className="truncate">{studentName}</span>
                                               </button>
                                               <p className="truncate text-[11px] text-slate-500">
@@ -1417,8 +1620,8 @@ export function TeacherWorkspace({
                                                 }
                                                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                                                   isCodeOpen
-                                                    ? "border-indigo-300 bg-indigo-50 text-indigo-700"
-                                                    : "border-slate-200 bg-white text-slate-700 hover:border-indigo-200 hover:text-indigo-700"
+                                                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                                                    : "border-slate-200 bg-white text-slate-700 hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
                                                 }`}
                                               >
                                                 <KeyRound className="h-3 w-3" />
@@ -1461,7 +1664,7 @@ export function TeacherWorkspace({
                                           </div>
 
                                           {isCodeOpen && (
-                                            <div className="mt-2 rounded-lg border border-indigo-100 bg-white p-2.5 text-xs">
+                                            <div className="mt-2 rounded-lg border border-[var(--role-border)] bg-white p-2.5 text-xs">
                                               {isCodeLoading ? (
                                                 <div className="space-y-1.5 py-1" aria-busy="true">
                                                   <Skeleton className="h-4 w-28" />
@@ -1470,10 +1673,27 @@ export function TeacherWorkspace({
                                               ) : activeCode ? (
                                                 <div className="space-y-2">
                                                   <div className="flex flex-wrap items-center justify-between gap-2">
-                                                    <div className="flex items-center gap-2">
-                                                      <code className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-xs font-bold text-indigo-700">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                      <code className="rounded bg-[var(--role-soft)] px-2 py-0.5 font-mono text-xs font-bold text-[var(--role-soft-ink)]">
                                                         {activeCode.code}
                                                       </code>
+                                                      {typeof activeCode.maxUses === "number" &&
+                                                        activeCode.maxUses > 1 && (
+                                                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                                            {t.loop7.batchParentRemainingLabel
+                                                              .replace(
+                                                                "{remaining}",
+                                                                String(
+                                                                  activeCode.remainingUses ??
+                                                                    Math.max(0, activeCode.maxUses - (activeCode.useCount ?? 0)),
+                                                                ),
+                                                              )
+                                                              .replace(
+                                                                "{max}",
+                                                                String(activeCode.maxUses),
+                                                              )}
+                                                          </span>
+                                                        )}
                                                       <span className="text-[11px] text-slate-400">
                                                         {formatLocalDateTime(
                                                           activeCode.expiresAt,
@@ -1487,7 +1707,7 @@ export function TeacherWorkspace({
                                                       onClick={() =>
                                                         void handleGenerateParentCode(stu.studentId)
                                                       }
-                                                      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/50 px-2 py-0.5 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:opacity-90 disabled:opacity-50"
                                                     >
                                                       <RefreshCw
                                                         className={`h-3 w-3 ${isGenerating ? "animate-spin" : ""}`}
@@ -1525,7 +1745,7 @@ export function TeacherWorkspace({
                                                           `pinvite-${stu.studentId}`,
                                                         );
                                                       }}
-                                                      className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:opacity-90"
                                                     >
                                                       <Copy className="h-3 w-3" />
                                                       <span>
@@ -1547,7 +1767,7 @@ export function TeacherWorkspace({
                                                     onClick={() =>
                                                       void handleGenerateParentCode(stu.studentId)
                                                     }
-                                                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                                                    className="inline-flex items-center gap-1 rounded-md bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                                                   >
                                                     {isGenerating && (
                                                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1562,6 +1782,79 @@ export function TeacherWorkspace({
                                       );
                                     })}
                                   </div>
+                                )}
+
+                                {(preInvitesByClass[cls.id]?.length ?? 0) > 0 && (
+                                  <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+                                        <Clock className="h-3.5 w-3.5" />
+                                        <span>{t.loop7.preInvitesTitle}</span>
+                                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 tabular-nums">
+                                          {preInvitesByClass[cls.id].length}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <p className="text-[11px] text-slate-500">
+                                      {t.loop7.preInvitesEmpty}
+                                    </p>
+                                    <div className="space-y-1.5">
+                                      {preInvitesByClass[cls.id].map((item) => (
+                                        <div
+                                          key={item.id}
+                                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/70 bg-amber-50/40 px-2.5 py-2 text-xs"
+                                        >
+                                          <div className="min-w-0">
+                                            <p className="truncate font-semibold text-slate-900">
+                                              {item.displayName || item.email}
+                                            </p>
+                                            <p className="truncate text-[11px] text-slate-500">
+                                              {item.email}
+                                            </p>
+                                          </div>
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const link = cls.inviteCode
+                                                  ? buildJoinLink(cls.inviteCode)
+                                                  : typeof window !== "undefined"
+                                                    ? window.location.origin
+                                                    : "";
+                                                const reminder = t.loop7.preInviteReminderTemplate
+                                                  .replace(
+                                                    "{className}",
+                                                    pick(cls.className, cls.classNameEn),
+                                                  )
+                                                  .replace("{email}", item.email)
+                                                  .replace("{link}", link);
+                                                handleCopyText(reminder, `pre-${item.id}`);
+                                              }}
+                                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                            >
+                                              <Copy className="h-3 w-3" />
+                                              <span>
+                                                {copiedKey === `pre-${item.id}`
+                                                  ? t.teacher.copied
+                                                  : t.loop7.preInviteCopyReminder}
+                                              </span>
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={revokingPreInviteId === item.id}
+                                              onClick={() => void handleRevokePreInvite(cls.id, item)}
+                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                            >
+                                              <Trash2 className="h-3 w-3" />
+                                              <span>{t.loop7.preInviteRevokeBtn}</span>
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                </ContentFadeIn>
                                 )}
                               </div>
                             )}
@@ -1754,25 +2047,26 @@ export function TeacherWorkspace({
       </div>
       </ErrorBoundary>
 
-      {/* QR Code Classroom Projection Modal */}
-      {qrModalClass && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-2xl">
+      {/* QR Code Classroom Projection Modal (Shared Dialog) */}
+      <Dialog
+        open={Boolean(qrModalClass)}
+        onClose={() => setQrModalClass(null)}
+        ariaLabel={t.loop7.qrModalTitle}
+        maxWidthClassName="max-w-md"
+      >
+        {qrModalClass && (
+          <div className="p-6 text-center">
             <div className="flex items-start justify-between gap-2 text-left">
               <div>
-                <h3 className="text-base font-bold text-slate-900">{t.loop7.qrModalTitle}</h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <h3 className="text-base font-bold text-[var(--ink-primary)]">{t.loop7.qrModalTitle}</h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                   {qrModalClass.className} · {t.loop7.qrModalSubtitle}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setQrModalClass(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 aria-label={t.common.closeDialog}
               >
                 <X className="h-4 w-4" />
@@ -1783,7 +2077,7 @@ export function TeacherWorkspace({
               const qr = generateQrSvgData(joinUrl, 4);
               return (
                 <div className="mt-5 flex flex-col items-center">
-                  <div className="rounded-2xl border-2 border-indigo-100 bg-white p-4 shadow-sm">
+                  <div className="rounded-2xl border-2 border-[var(--role-border)] bg-white p-4 shadow-sm">
                     <svg
                       viewBox={qr.viewBox}
                       className="h-60 w-60"
@@ -1794,16 +2088,16 @@ export function TeacherWorkspace({
                       <path d={qr.pathD} fill="#0f172a" />
                     </svg>
                   </div>
-                  <p className="mt-3 text-xs text-slate-500">{t.loop7.qrFullscreenHint}</p>
-                  <code className="mt-2 rounded-xl bg-indigo-50 px-4 py-2 font-mono text-2xl font-extrabold tracking-widest text-indigo-700">
+                  <p className="mt-3 text-xs text-[var(--ink-muted)]">{t.loop7.qrFullscreenHint}</p>
+                  <code className="mt-2 rounded-xl bg-[var(--role-soft)] px-4 py-2 font-mono text-2xl font-extrabold tracking-widest text-[var(--role-soft-ink)]">
                     {qrModalClass.code}
                   </code>
-                  <p className="mt-2 max-w-full truncate text-[11px] text-slate-400">{joinUrl}</p>
+                  <p className="mt-2 max-w-full truncate text-[11px] text-[var(--ink-muted)]">{joinUrl}</p>
                   <div className="mt-4 flex flex-wrap justify-center gap-2">
                     <button
                       type="button"
                       onClick={() => handleCopyText(joinUrl, `modal-link-${qrModalClass.classId}`)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
                     >
                       <Link2 className="h-3.5 w-3.5" />
                       <span>
@@ -1815,7 +2109,7 @@ export function TeacherWorkspace({
                     <button
                       type="button"
                       onClick={() => setQrModalClass(null)}
-                      className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                      className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                     >
                       {t.common.closeDialog}
                     </button>
@@ -1824,91 +2118,376 @@ export function TeacherWorkspace({
               );
             })()}
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
 
-      {/* CSV Batch Import Students Modal */}
-      {csvModalClassId && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+      {/* CSV / Excel Batch Import Students Modal (Shared Dialog) */}
+      <Dialog
+        open={Boolean(csvModalClassId)}
+        onClose={() => setCsvModalClassId(null)}
+        ariaLabel={t.loop7.csvImportTitle}
+        maxWidthClassName="max-w-xl"
+      >
+        {csvModalClassId && (
+          <div className="max-h-[85vh] overflow-y-auto p-6">
             <div className="flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-base font-bold text-slate-900">{t.loop7.csvImportTitle}</h3>
-                <p className="mt-0.5 text-xs text-slate-500">{t.loop7.csvImportSubtitle}</p>
+                <h3 className="text-base font-bold text-[var(--ink-primary)]">{t.loop7.csvImportTitle}</h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{t.loop7.csvImportSubtitle}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setCsvModalClassId(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 aria-label={t.common.closeDialog}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="mt-3 flex justify-end">
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-[var(--ink-muted)]">{t.loop7.csvUploadHint}</span>
               <button
                 type="button"
                 onClick={handleDownloadCsvTemplate}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 <Download className="h-3.5 w-3.5" />
                 <span>{t.loop7.csvDownloadTemplate}</span>
               </button>
             </div>
+
+            {/* Drag & Drop / Click File Upload Zone (.csv / .xlsx) */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setCsvDragActive(true);
+              }}
+              onDragLeave={() => setCsvDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setCsvDragActive(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file) void handleRosterFileSelected(file);
+              }}
+              onClick={() => csvFileInputRef.current?.click()}
+              className={`mt-2.5 flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-4 text-center transition ${
+                csvDragActive
+                  ? "border-[var(--role-primary)] bg-[var(--role-soft)]/60"
+                  : "border-[var(--surface-border)] bg-[var(--surface-muted)] hover:border-[var(--role-border)]"
+              }`}
+            >
+              <FileSpreadsheet className="h-6 w-6 text-[var(--role-primary)]" />
+              <p className="text-xs font-semibold text-[var(--ink-primary)]">
+                {csvFileName ? csvFileName : t.loop7.csvUploadFileBtn}
+              </p>
+              {csvParsedPreview && (
+                <p className="text-[11px] text-[var(--ink-secondary)]">
+                  {t.loop7.csvUploadParsedSummary
+                    .replace("{valid}", String(csvParsedPreview.items.length))
+                    .replace("{invalid}", String(csvParsedPreview.invalidRows.length))}
+                </p>
+              )}
+              <input
+                ref={csvFileInputRef}
+                type="file"
+                accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void handleRosterFileSelected(file);
+                  e.target.value = "";
+                }}
+              />
+            </div>
+
+            {csvFileName && (
+              <div className="mt-1.5 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCsvFileName(null);
+                    setCsvParsedPreview(null);
+                  }}
+                  className="text-[11px] font-medium text-[var(--role-primary)] hover:underline"
+                >
+                  {t.common.dismiss}
+                </button>
+              </div>
+            )}
+
             <textarea
-              rows={6}
+              rows={5}
               value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
+              onChange={(e) => {
+                setCsvText(e.target.value);
+                if (csvFileName) {
+                  setCsvFileName(null);
+                  setCsvParsedPreview(null);
+                }
+              }}
               placeholder={t.loop7.csvPastePlaceholder}
-              className="mt-2 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-indigo-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="mt-2.5 w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             />
             {csvError && <p className="mt-2 text-xs font-medium text-rose-600">{csvError}</p>}
             {csvResult && (
-              <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
-                <div className="rounded-lg bg-emerald-50 p-2 text-center">
-                  <p className="font-bold text-emerald-700 tabular-nums">
-                    {csvResult.added.length}
-                  </p>
-                  <p className="text-[11px] text-emerald-600">{t.loop7.csvResultEnrolled}</p>
+              <div className="mt-3 space-y-2.5">
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3 text-xs sm:grid-cols-4">
+                  <div className="rounded-lg bg-emerald-50 p-2 text-center">
+                    <p className="font-bold text-emerald-700 tabular-nums">
+                      {csvResult.added.length}
+                    </p>
+                    <p className="text-[11px] text-emerald-600">{t.loop7.csvResultEnrolled}</p>
+                  </div>
+                  <div className="rounded-lg bg-sky-50 p-2 text-center">
+                    <p className="font-bold text-sky-700 tabular-nums">
+                      {csvResult.alreadyEnrolled.length}
+                    </p>
+                    <p className="text-[11px] text-sky-600">{t.loop7.csvResultAlready}</p>
+                  </div>
+                  <div className="rounded-lg bg-amber-50 p-2 text-center">
+                    <p className="font-bold text-amber-700 tabular-nums">
+                      {(csvResult.preInvited ?? []).length}
+                    </p>
+                    <p className="text-[11px] text-amber-700">{t.loop7.csvResultPreInvited}</p>
+                  </div>
+                  <div className="rounded-lg bg-rose-50 p-2 text-center">
+                    <p className="font-bold text-rose-700 tabular-nums">
+                      {(csvResult.errors ?? []).length}
+                    </p>
+                    <p className="text-[11px] text-rose-600">{t.loop7.csvResultErrors}</p>
+                  </div>
                 </div>
-                <div className="rounded-lg bg-sky-50 p-2 text-center">
-                  <p className="font-bold text-sky-700 tabular-nums">
-                    {csvResult.alreadyEnrolled.length}
-                  </p>
-                  <p className="text-[11px] text-sky-600">{t.loop7.csvResultAlready}</p>
-                </div>
-                <div className="rounded-lg bg-amber-50 p-2 text-center">
-                  <p className="font-bold text-amber-700 tabular-nums">
-                    {csvResult.notFound.length}
-                  </p>
-                  <p className="text-[11px] text-amber-600">{t.loop7.csvResultNotFound}</p>
-                </div>
+
+                {(csvResult.errors ?? []).length > 0 && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCsvErrorExpanded((v) => !v)}
+                        className="inline-flex items-center gap-1 font-semibold text-rose-800 hover:underline"
+                      >
+                        {csvErrorExpanded ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {t.loop7.csvErrorDetailsToggle} ({(csvResult.errors ?? []).length})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const text = (csvResult.errors ?? [])
+                            .map((err) => `Row ${err.row}: ${err.email || "(empty)"} - ${err.reason}`)
+                            .join("\n");
+                          handleCopyText(text, "csv-errors");
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>
+                          {copiedKey === "csv-errors"
+                            ? t.teacher.copied
+                            : t.loop7.csvCopyErrorDetails}
+                        </span>
+                      </button>
+                    </div>
+                    {csvErrorExpanded && (
+                      <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto font-mono text-[11px] text-rose-800">
+                        {(csvResult.errors ?? []).map((err, idx) => (
+                          <li key={`${err.row}-${err.email}-${idx}`}>
+                            #{err.row} · {err.email || "(empty)"} — {err.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
               </div>
             )}
             <div className="mt-4 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setCsvModalClassId(null)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 {t.confirm.cancel}
               </button>
               <button
                 type="button"
-                disabled={csvImporting || !csvText.trim()}
+                disabled={csvImporting || (!csvText.trim() && !csvParsedPreview)}
                 onClick={() => void handleRunCsvImport()}
-                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
               >
                 {csvImporting ? t.loop7.csvImporting : t.loop7.csvParseAndImport}
               </button>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </Dialog>
+
+      {/* Batch Parent Link Codes & Printable A4 QR Invite Sheet Modal */}
+      <Dialog
+        open={Boolean(batchParentModalClass)}
+        onClose={() => setBatchParentModalClass(null)}
+        ariaLabel={t.loop7.batchParentInvitesTitle}
+        maxWidthClassName="max-w-4xl"
+      >
+        {batchParentModalClass && (
+          <div className="flex max-h-[88vh] flex-col">
+            <style>{`
+              @media print {
+                body * { visibility: hidden !important; }
+                #triedu-parent-invite-print-sheet,
+                #triedu-parent-invite-print-sheet * { visibility: visible !important; }
+                #triedu-parent-invite-print-sheet {
+                  position: fixed !important;
+                  inset: 0 !important;
+                  width: 100% !important;
+                  max-height: none !important;
+                  overflow: visible !important;
+                  background: #ffffff !important;
+                  padding: 12mm !important;
+                  display: grid !important;
+                  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+                  gap: 10mm !important;
+                  align-content: start !important;
+                }
+                .triedu-print-invite-card {
+                  break-inside: avoid !important;
+                  page-break-inside: avoid !important;
+                  border: 1px solid #cbd5e1 !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                }
+              }
+            `}</style>
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--surface-border)] p-5">
+              <div>
+                <h3 className="text-base font-bold text-[var(--ink-primary)]">
+                  {t.loop7.batchParentInvitesTitle} · {batchParentModalClass.className}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                  {t.loop7.batchParentInvitesSubtitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
+                  <span>{t.loop7.batchParentMaxUsesLabel}</span>
+                  <select
+                    value={batchParentMaxUses}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      setBatchParentMaxUses(next);
+                      void handleOpenBatchParentLinks(
+                        batchParentModalClass.classId,
+                        batchParentModalClass.className,
+                        next,
+                      );
+                    }}
+                    className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)]"
+                  >
+                    {[1, 2, 3, 4].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={batchParentLoading || !batchParentData || batchParentData.items.length === 0}
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  <span>{t.loop7.batchParentPrintBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchParentModalClass(null)}
+                  className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  aria-label={t.common.closeDialog}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {batchParentLoading ? (
+                <CardListSkeleton count={4} />
+              ) : batchParentError ? (
+                <p className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-medium text-rose-700">
+                  {batchParentError}
+                </p>
+              ) : !batchParentData || batchParentData.items.length === 0 ? (
+                <EmptyState
+                  illustration="schedule"
+                  compact
+                  title={t.teacher.rosterEmpty}
+                />
+              ) : (
+                <ContentFadeIn>
+                  <div
+                    id="triedu-parent-invite-print-sheet"
+                    className="grid gap-4 sm:grid-cols-2"
+                  >
+                    {batchParentData.items.map((item) => {
+                      const linkUrl = buildParentLinkUrl(item.code);
+                      const qr = generateQrSvgData(linkUrl, 3);
+                      const studentDisplay = pick(item.displayName, item.displayNameEn);
+                      return (
+                        <div
+                          key={item.studentId}
+                          className="triedu-print-invite-card flex items-center gap-3.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4"
+                        >
+                          <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-1.5">
+                            <svg
+                              viewBox={qr.viewBox}
+                              className="h-24 w-24"
+                              shapeRendering="crispEdges"
+                              aria-label={item.code}
+                            >
+                              <rect width={qr.size} height={qr.size} fill="#ffffff" />
+                              <path d={qr.pathD} fill="#0f172a" />
+                            </svg>
+                          </div>
+                          <div className="min-w-0 flex-1 space-y-1 text-xs">
+                            <p className="text-[11px] font-medium text-[var(--ink-muted)]">
+                              {batchParentData.className}
+                            </p>
+                            <p className="truncate text-sm font-bold text-[var(--ink-primary)]">
+                              {studentDisplay}
+                            </p>
+                            <code className="inline-block rounded-md bg-[var(--role-soft)] px-2 py-0.5 font-mono text-sm font-extrabold tracking-wider text-[var(--role-soft-ink)]">
+                              {item.code}
+                            </code>
+                            <p className="text-[11px] text-[var(--ink-secondary)]">
+                              {t.loop7.batchParentRemainingLabel
+                                .replace("{remaining}", String(item.remainingUses))
+                                .replace("{max}", String(item.maxUses))}
+                            </p>
+                            <p className="text-[10px] text-[var(--ink-muted)]">
+                              {t.loop7.batchParentExpiresLabel}:{" "}
+                              {formatLocalDateTime(item.expiresAt, locale)}
+                            </p>
+                            <p className="text-[10px] text-[var(--ink-muted)]">
+                              {t.loop7.batchParentCardHint}
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ContentFadeIn>
+              )}
+            </div>
+          </div>
+        )}
+      </Dialog>
 
       {/* Student 360° Profile Drawer (opened from Class Roster) */}
       <StudentProfile360Drawer

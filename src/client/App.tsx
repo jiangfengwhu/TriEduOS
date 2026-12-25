@@ -1,4 +1,4 @@
-import { CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
 import { MotionConfig } from "motion/react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -14,7 +14,7 @@ import { AppShell } from "./components/AppShell";
 import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
-import { WorkspaceSkeleton } from "./components/ui/Skeleton";
+import { ContentFadeIn, WorkspaceSkeleton } from "./components/ui/Skeleton";
 import { SonnerToaster } from "./components/ui/SonnerToaster";
 import { useNetworkStatus } from "./hooks/useNetworkStatus";
 import { I18nProvider, useI18n } from "./i18n/context";
@@ -50,6 +50,12 @@ import {
   resolveNotificationNavigation,
   type NotificationNavigationTarget,
 } from "./lib/notification-router";
+import {
+  clearPendingCodeFromBrowser,
+  PENDING_JOIN_CODE_KEY,
+  PENDING_LINK_CODE_KEY,
+  readPendingLinkCodeFromStorage,
+} from "./lib/roster-import";
 import type { GlobalSearchItem } from "./lib/search-api";
 import {
   normalizeTabForRole,
@@ -94,6 +100,11 @@ const LazyChangePasswordModal = lazy(() =>
 );
 const LazyReAuthModal = lazy(() =>
   import("./components/ReAuthModal").then((m) => ({ default: m.ReAuthModal })),
+);
+const LazyParentLinkChildCard = lazy(() =>
+  import("./components/parent/ParentLinkChildCard").then((m) => ({
+    default: m.ParentLinkChildCard,
+  })),
 );
 
 function toWorkspaceRole(role: AuthUser["role"]): WorkspaceRole {
@@ -157,14 +168,27 @@ function TriEduOSAppInner() {
       const params = new URLSearchParams(window.location.search);
       const fromUrl = params.get("joinCode")?.trim();
       if (fromUrl) {
-        window.sessionStorage.setItem("triedu:pendingJoinCode", fromUrl);
+        window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, fromUrl);
         return fromUrl;
       }
-      return window.sessionStorage.getItem("triedu:pendingJoinCode");
+      return window.sessionStorage.getItem(PENDING_JOIN_CODE_KEY);
     } catch {
       return null;
     }
   });
+  const [pendingLinkCode, setPendingLinkCode] = useState<string | null>(() =>
+    readPendingLinkCodeFromStorage(),
+  );
+
+  const clearPendingJoinCode = useCallback(() => {
+    setPendingJoinCode(null);
+    clearPendingCodeFromBrowser("join");
+  }, []);
+
+  const clearPendingLinkCode = useCallback(() => {
+    setPendingLinkCode(null);
+    clearPendingCodeFromBrowser("link");
+  }, []);
 
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const unreadAbortRef = useRef<AbortController | null>(null);
@@ -638,7 +662,11 @@ function TriEduOSAppInner() {
     }
   }
 
-  async function handleSignOut() {
+  async function handleSignOut(options?: { preserveInviteCodes?: boolean }) {
+    const preserveInviteCodes = Boolean(options?.preserveInviteCodes);
+    const savedJoinCode = preserveInviteCodes ? pendingJoinCode : null;
+    const savedLinkCode = preserveInviteCodes ? pendingLinkCode : null;
+
     workspaceAbortRef.current?.abort();
     unreadAbortRef.current?.abort();
     clearInFlightRequests();
@@ -651,7 +679,23 @@ function TriEduOSAppInner() {
     } finally {
       clearSensitiveClientStorage();
       setAISettings(createDefaultAISettings());
-      setPendingJoinCode(null);
+      if (preserveInviteCodes) {
+        try {
+          if (savedJoinCode) {
+            window.sessionStorage.setItem(PENDING_JOIN_CODE_KEY, savedJoinCode);
+          }
+          if (savedLinkCode) {
+            window.sessionStorage.setItem(PENDING_LINK_CODE_KEY, savedLinkCode);
+          }
+        } catch {
+          // ignore storage errors
+        }
+        setPendingJoinCode(savedJoinCode);
+        setPendingLinkCode(savedLinkCode);
+      } else {
+        clearPendingJoinCode();
+        clearPendingLinkCode();
+      }
       setAuthUser(null);
       setDashboard(null);
       setProvidersData(null);
@@ -784,6 +828,12 @@ function TriEduOSAppInner() {
             onAuthenticated={handleAuthenticated}
             sessionExpired={sessionExpired}
             onDismissSessionExpired={() => setSessionExpired(false)}
+            pendingJoinCode={pendingJoinCode}
+            pendingLinkCode={pendingLinkCode}
+            onClearInviteCode={() => {
+              clearPendingJoinCode();
+              clearPendingLinkCode();
+            }}
           />
         </Suspense>
       </ErrorBoundary>
@@ -827,6 +877,50 @@ function TriEduOSAppInner() {
         }}
         onSelectSearchResult={handleSelectSearchResult}
       >
+      {((pendingJoinCode && role !== "student") || (pendingLinkCode && role !== "parent")) && (
+        <div
+          role="alert"
+          data-testid="invite-role-mismatch-banner"
+          className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3 text-xs text-[var(--tone-warning-ink)]"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div className="space-y-0.5">
+              <p className="font-semibold">
+                {pendingJoinCode && role !== "student"
+                  ? t.auth.roleMismatchJoinBanner
+                  : t.auth.roleMismatchLinkBanner}
+              </p>
+              <p className="font-mono text-[11px] opacity-85">
+                {pendingJoinCode && role !== "student" ? pendingJoinCode : pendingLinkCode}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleSignOut({ preserveInviteCodes: true })}
+              className="rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {t.auth.roleMismatchSwitchAccountBtn}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingJoinCode && role !== "student") {
+                  clearPendingJoinCode();
+                } else {
+                  clearPendingLinkCode();
+                }
+              }}
+              className="rounded-lg border border-[var(--tone-warning-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            >
+              {t.auth.roleMismatchDismissBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
       {sessionRestoredNotice && (
         <div
           role="status"
@@ -882,6 +976,7 @@ function TriEduOSAppInner() {
           onReset={() => void loadWorkspace(role, selectedChildId)}
         >
           <Suspense fallback={<WorkspaceSkeleton />}>
+            <ContentFadeIn>
             {role === "teacher" && (
               <LazyTeacherWorkspace
                 activeTab={activeTab}
@@ -906,42 +1001,47 @@ function TriEduOSAppInner() {
                 }}
                 onChangeTab={handleChangeTab}
                 pendingJoinCode={pendingJoinCode}
-                onConsumeJoinCode={() => {
-                  setPendingJoinCode(null);
-                  try {
-                    window.sessionStorage.removeItem("triedu:pendingJoinCode");
-                    const url = new URL(window.location.href);
-                    if (url.searchParams.has("joinCode")) {
-                      url.searchParams.delete("joinCode");
-                      window.history.replaceState({}, "", url.toString());
-                    }
-                  } catch {
-                    // ignore
-                  }
-                }}
+                onConsumeJoinCode={clearPendingJoinCode}
               />
             )}
             {role === "parent" && (
-              <LazyParentWorkspace
-                activeTab={activeTab}
-                dashboard={dashboard}
-                aiSettings={aiSettings}
-                selectedChildId={selectedChildId}
-                onSelectChild={(studentId) => setSelectedChildId(studentId)}
-                onRefresh={(studentId) => {
-                  const targetChildId = studentId ?? selectedChildId;
-                  invalidateParentChildHubPrefetch(authUser.id, targetChildId);
-                  return loadWorkspace("parent", targetChildId);
-                }}
-                onChangeTab={handleChangeTab}
-                onUnreadChange={setUnreadMessageCount}
-                onChildUnreadChange={handleParentChildUnreadChange}
-                unreadByChild={unreadByChild}
-                onRefreshUnread={() => void refreshUnreadCount("parent")}
-                notificationFocus={notificationFocus}
-                onConsumeNotificationFocus={() => setNotificationFocus(null)}
-              />
+              <div className="space-y-4">
+                {pendingLinkCode && (dashboard.linkedChildren?.length ?? 0) > 0 && (
+                  <Suspense fallback={null}>
+                    <LazyParentLinkChildCard
+                      initialLinkCode={pendingLinkCode}
+                      onConsumeLinkCode={clearPendingLinkCode}
+                      onChildLinked={() => {
+                        clearPendingLinkCode();
+                        invalidateParentChildHubPrefetch(authUser.id, selectedChildId);
+                        void loadWorkspace("parent", selectedChildId);
+                      }}
+                      compact
+                    />
+                  </Suspense>
+                )}
+                <LazyParentWorkspace
+                  activeTab={activeTab}
+                  dashboard={dashboard}
+                  aiSettings={aiSettings}
+                  selectedChildId={selectedChildId}
+                  onSelectChild={(studentId) => setSelectedChildId(studentId)}
+                  onRefresh={(studentId) => {
+                    const targetChildId = studentId ?? selectedChildId;
+                    invalidateParentChildHubPrefetch(authUser.id, targetChildId);
+                    return loadWorkspace("parent", targetChildId);
+                  }}
+                  onChangeTab={handleChangeTab}
+                  onUnreadChange={setUnreadMessageCount}
+                  onChildUnreadChange={handleParentChildUnreadChange}
+                  unreadByChild={unreadByChild}
+                  onRefreshUnread={() => void refreshUnreadCount("parent")}
+                  notificationFocus={notificationFocus}
+                  onConsumeNotificationFocus={() => setNotificationFocus(null)}
+                />
+              </div>
             )}
+            </ContentFadeIn>
           </Suspense>
         </ErrorBoundary>
       ) : null}

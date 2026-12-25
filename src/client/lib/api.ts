@@ -29,12 +29,14 @@ import type {
   AuthUser,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
+  BatchParentLinksResponse,
   BulkAttendanceRequest,
   CancelAgentActionRequest,
   CancelAgentActionResponse,
   ChapterProgressStatus,
   ClassAttendanceResponse,
   ClassInviteCodeInfo,
+  ClassStudentPreInvite,
   ClassStudentSummary,
   ClassTextbookBindingItem,
   CloneAssignmentRequest,
@@ -752,6 +754,14 @@ export function createClass(payload: {
   });
 }
 
+export function fetchClassInviteCode(
+  classId: string,
+): Promise<{ inviteCode: ClassInviteCodeInfo }> {
+  return requestJson<{ inviteCode: ClassInviteCodeInfo }>(
+    `/classes/${encodeURIComponent(classId)}/invite-code`,
+  );
+}
+
 export function rotateClassInviteCode(
   classId: string,
 ): Promise<{ inviteCode: ClassInviteCodeInfo }> {
@@ -797,6 +807,37 @@ export function importClassStudents(
   );
 }
 
+export function listClassPreInvites(
+  classId: string,
+): Promise<{ preInvites: ClassStudentPreInvite[] }> {
+  return requestJson<{ preInvites: ClassStudentPreInvite[] }>(
+    `/classes/${encodeURIComponent(classId)}/pre-invites`,
+  );
+}
+
+export function revokeClassPreInvite(
+  classId: string,
+  preInviteId: string,
+): Promise<{ revoked: boolean; classId: string; preInviteId: string }> {
+  return requestJson<{ revoked: boolean; classId: string; preInviteId: string }>(
+    `/classes/${encodeURIComponent(classId)}/pre-invites/${encodeURIComponent(preInviteId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function batchGenerateClassParentLinks(
+  classId: string,
+  maxUses = 2,
+): Promise<BatchParentLinksResponse> {
+  return requestJson<BatchParentLinksResponse>(
+    `/classes/${encodeURIComponent(classId)}/parent-links/batch`,
+    {
+      method: "POST",
+      body: JSON.stringify({ maxUses }),
+    },
+  );
+}
+
 export function joinClassByCode(
   code: string,
 ): Promise<{ class: SchoolClassSummary; enrolled: boolean; alreadyEnrolled: boolean }> {
@@ -820,10 +861,14 @@ export function listParentLinkCodes(
 
 export function createParentLinkCode(
   studentId?: string,
+  maxUses?: number,
 ): Promise<{ linkCode: ParentLinkCodeInfo }> {
+  const payload: { studentId?: string; maxUses?: number } = {};
+  if (studentId) payload.studentId = studentId;
+  if (maxUses && maxUses >= 1) payload.maxUses = maxUses;
   return requestJson<{ linkCode: ParentLinkCodeInfo }>("/parent-links/codes", {
     method: "POST",
-    body: JSON.stringify(studentId ? { studentId } : {}),
+    body: JSON.stringify(payload),
   });
 }
 

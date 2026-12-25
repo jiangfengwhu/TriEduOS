@@ -48,7 +48,8 @@ type AuthStore interface {
 	CompletePasswordReset(ctx context.Context, resetID, userID string, cred auth.PasswordHashResult, now time.Time) error
 	GetUserCredentials(ctx context.Context, userID string) (*auth.PasswordHashResult, error)
 	UpdatePasswordAndRevokeOthers(ctx context.Context, userID string, cred auth.PasswordHashResult, keepTokenHash string, now time.Time) error
-	CreateParentLinkCode(ctx context.Context, id, studentUserID, code, createdBy string, expiresAt time.Time) (*repository.ParentLinkCodeInfo, error)
+	CreateParentLinkCode(ctx context.Context, id, studentUserID, code, createdBy string, maxUses int, expiresAt time.Time) (*repository.ParentLinkCodeInfo, error)
+	FindReusableParentLinkCode(ctx context.Context, studentUserID string, maxUses int, now time.Time) (*repository.ParentLinkCodeInfo, error)
 	ListActiveParentLinkCodes(ctx context.Context, studentUserID string, now time.Time) ([]repository.ParentLinkCodeInfo, error)
 	FindParentLinkCodeByCode(ctx context.Context, upperCode string) (*repository.ParentLinkCodeRecord, error)
 	RedeemParentLinkCode(ctx context.Context, linkID, codeID, parentUserID, studentUserID, relationship string, now time.Time) error
@@ -60,6 +61,36 @@ type AuthStore interface {
 
 type ClassAuthzStore interface {
 	IsTeacherOfStudent(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error)
+}
+
+type preInviteRedeemer interface {
+	RedeemPreInvitesForStudent(ctx context.Context, studentUserID, lowerEmail string) ([]string, error)
+}
+
+type classRosterLookupStore interface {
+	IsTeacherOfClass(ctx context.Context, user *auth.AuthUser, classID string) (bool, error)
+	ListClassStudents(ctx context.Context, classID string) ([]repository.ClassStudentSummary, error)
+	GetClassSummaryByID(ctx context.Context, classID string) (*repository.SchoolClassSummary, error)
+}
+
+type BatchParentLinkItem struct {
+	StudentID     string `json:"studentId"`
+	DisplayName   string `json:"displayName"`
+	DisplayNameEn string `json:"displayNameEn"`
+	Code          string `json:"code"`
+	MaxUses       int    `json:"maxUses"`
+	UseCount      int    `json:"useCount"`
+	RemainingUses int    `json:"remainingUses"`
+	ExpiresAt     string `json:"expiresAt"`
+	Reused        bool   `json:"reused"`
+}
+
+type BatchParentLinksResult struct {
+	ClassID     string                `json:"classId"`
+	ClassName   string                `json:"className"`
+	ClassNameEn string                `json:"classNameEn"`
+	MaxUses     int                   `json:"maxUses"`
+	Items       []BatchParentLinkItem `json:"items"`
 }
 
 // StudentPasswordResetAuditEntry records non-sensitive audit metadata whenever a teacher or admin
@@ -230,6 +261,17 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*auth.
 
 	if err := s.authRepo.CreateUserWithCredentials(ctx, user, profileID, cred); err != nil {
 		return nil, "", err
+	}
+
+	if user.Role == "student" {
+		if redeemer, ok := s.classRepo.(preInviteRedeemer); ok {
+			if _, redeemErr := redeemer.RedeemPreInvitesForStudent(ctx, user.ID, user.Email); redeemErr != nil {
+				slog.Default().Warn("redeem_pre_invites_on_register_failed",
+					slog.String("student_id", user.ID),
+					slog.String("error", redeemErr.Error()),
+				)
+			}
+		}
 	}
 
 	token, err := s.createSession(ctx, user.ID)
@@ -733,7 +775,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, user *auth.AuthUser, c
 
 // -------------------- Parent-Student Link Codes & Children --------------------
 
-func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.AuthUser, requestedStudentID string) (*repository.ParentLinkCodeInfo, error) {
+func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.AuthUser, requestedStudentID string, maxUses ...int) (*repository.ParentLinkCodeInfo, error) {
 	var targetStudentID string
 	switch actor.Role {
 	case "student":
@@ -757,11 +799,113 @@ func (s *AuthService) CreateParentLinkCode(ctx context.Context, actor *auth.Auth
 		return nil, apierror.Forbidden("FORBIDDEN", "Parents cannot generate link codes")
 	}
 
+	limit := 1
+	if len(maxUses) > 0 && maxUses[0] > 0 {
+		limit = maxUses[0]
+		if limit > 4 {
+			limit = 4
+		}
+	}
+
 	code, err := auth.GenerateShareCode("LNK", 6)
 	if err != nil {
 		return nil, err
 	}
-	return s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), targetStudentID, code, actor.ID, s.now().Add(parentLinkTTL))
+	return s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), targetStudentID, code, actor.ID, limit, s.now().Add(parentLinkTTL))
+}
+
+func (s *AuthService) BatchGenerateClassParentLinks(
+	ctx context.Context,
+	actor *auth.AuthUser,
+	classID string,
+	maxUses int,
+) (*BatchParentLinksResult, error) {
+	if actor == nil || (actor.Role != "teacher" && actor.Role != "admin") {
+		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and school administrators can batch generate parent link codes")
+	}
+	rosterStore, ok := s.classRepo.(classRosterLookupStore)
+	if !ok {
+		return nil, apierror.Internal("Class roster lookup unavailable")
+	}
+	allowed, err := rosterStore.IsTeacherOfClass(ctx, actor, classID)
+	if err != nil {
+		return nil, err
+	}
+	if !allowed {
+		return nil, apierror.Forbidden("FORBIDDEN", "You do not manage this class")
+	}
+	if maxUses < 1 {
+		maxUses = 1
+	}
+	if maxUses > 4 {
+		maxUses = 4
+	}
+
+	cls, err := rosterStore.GetClassSummaryByID(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+	if cls == nil {
+		return nil, apierror.NotFound("CLASS_NOT_FOUND", "Class not found")
+	}
+
+	students, err := rosterStore.ListClassStudents(ctx, classID)
+	if err != nil {
+		return nil, err
+	}
+
+	now := s.now()
+	expiresAt := now.Add(parentLinkTTL)
+	items := make([]BatchParentLinkItem, 0, len(students))
+
+	for _, stu := range students {
+		existing, err := s.authRepo.FindReusableParentLinkCode(ctx, stu.StudentID, maxUses, now)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			items = append(items, BatchParentLinkItem{
+				StudentID:     stu.StudentID,
+				DisplayName:   stu.DisplayName,
+				DisplayNameEn: stu.DisplayNameEn,
+				Code:          existing.Code,
+				MaxUses:       existing.MaxUses,
+				UseCount:      existing.UseCount,
+				RemainingUses: existing.RemainingUses,
+				ExpiresAt:     existing.ExpiresAt,
+				Reused:        true,
+			})
+			continue
+		}
+
+		code, err := auth.GenerateShareCode("LNK", 6)
+		if err != nil {
+			return nil, err
+		}
+		created, err := s.authRepo.CreateParentLinkCode(ctx, auth.NewID("plc", 10), stu.StudentID, code, actor.ID, maxUses, expiresAt)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, BatchParentLinkItem{
+			StudentID:     stu.StudentID,
+			DisplayName:   stu.DisplayName,
+			DisplayNameEn: stu.DisplayNameEn,
+			Code:          created.Code,
+			MaxUses:       created.MaxUses,
+			UseCount:      created.UseCount,
+			RemainingUses: created.RemainingUses,
+			ExpiresAt:     created.ExpiresAt,
+			Reused:        false,
+		})
+	}
+
+	return &BatchParentLinksResult{
+		ClassID:     cls.ID,
+		ClassName:   cls.ClassName,
+		ClassNameEn: cls.ClassNameEn,
+		MaxUses:     maxUses,
+		Items:       items,
+	}, nil
 }
 
 func (s *AuthService) ListParentLinkCodes(ctx context.Context, actor *auth.AuthUser, requestedStudentID string) ([]repository.ParentLinkCodeInfo, error) {
@@ -806,11 +950,25 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 		return nil, err
 	}
 	now := s.now()
-	if rec == nil || rec.IsUsed || !rec.ExpiresAt.After(now) {
+	if rec == nil || !rec.ExpiresAt.After(now) {
+		return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+	}
+
+	alreadyLinked, err := s.authRepo.IsParentLinkedToStudent(ctx, parent.ID, rec.StudentUserID)
+	if err != nil {
+		return nil, err
+	}
+	if !alreadyLinked && (rec.IsUsed || rec.UseCount >= rec.MaxUses) {
+		if rec.MaxUses > 1 {
+			return nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
+		}
 		return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
 	}
 
 	if err := s.authRepo.RedeemParentLinkCode(ctx, auth.NewID("psl", 10), rec.ID, parent.ID, rec.StudentUserID, validRel, now); err != nil {
+		if errors.Is(err, repository.ErrParentLinkCodeLimitReached) {
+			return nil, apierror.BadRequest("LINK_CODE_LIMIT_REACHED", "Parent link code usage limit has been reached")
+		}
 		if errors.Is(err, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
 			return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
 		}

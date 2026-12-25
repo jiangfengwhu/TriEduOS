@@ -84,6 +84,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.CreateParentLinkCode)
 	api.GET("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.ListParentLinkCodes)
 	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), rl.RedeemParent, h.RedeemParentLinkCode)
+	api.POST("/classes/:classId/parent-links/batch", h.authenticator.RequireAuth("teacher", "admin"), h.BatchGenerateClassParentLinks)
 	api.GET("/parent/children", h.authenticator.RequireAuth("parent"), h.ListLinkedChildren)
 	api.PATCH("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UpdateChildRelationship)
 	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
@@ -316,12 +317,25 @@ func (h *AuthHandler) CreateParentLinkCode(c *gin.Context) {
 	user := h.currentUser(c)
 	var body struct {
 		StudentID string `json:"studentId"`
+		MaxUses   int    `json:"maxUses"`
 	}
 	if !h.bindJSON(c, &body, true) {
 		return
 	}
-	linkCode, err := h.authSvc.CreateParentLinkCode(c.Request.Context(), user, body.StudentID)
+	linkCode, err := h.authSvc.CreateParentLinkCode(c.Request.Context(), user, body.StudentID, body.MaxUses)
 	h.writeJSON(c, http.StatusCreated, gin.H{"linkCode": linkCode}, err)
+}
+
+func (h *AuthHandler) BatchGenerateClassParentLinks(c *gin.Context) {
+	user := h.currentUser(c)
+	var body struct {
+		MaxUses int `json:"maxUses"`
+	}
+	if !h.bindJSON(c, &body, true) {
+		return
+	}
+	res, err := h.authSvc.BatchGenerateClassParentLinks(c.Request.Context(), user, c.Param("classId"), body.MaxUses)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *AuthHandler) ListParentLinkCodes(c *gin.Context) {

@@ -48,6 +48,9 @@ type ParentLinkCodeInfo struct {
 	StudentUserID string `json:"studentUserId"`
 	Code          string `json:"code"`
 	IsUsed        bool   `json:"isUsed"`
+	MaxUses       int    `json:"maxUses"`
+	UseCount      int    `json:"useCount"`
+	RemainingUses int    `json:"remainingUses"`
 	ExpiresAt     string `json:"expiresAt"`
 	CreatedAt     string `json:"createdAt"`
 }
@@ -488,6 +491,9 @@ var ErrResetTokenAlreadyUsedOrExpired = errors.New("password reset token already
 // the code was already redeemed by a concurrent request or expired.
 var ErrParentLinkCodeAlreadyUsedOrExpired = errors.New("parent link code already used or expired")
 
+// ErrParentLinkCodeLimitReached indicates the parent link code has reached its max_uses limit.
+var ErrParentLinkCodeLimitReached = errors.New("parent link code usage limit reached")
+
 func (r *AuthRepository) CompletePasswordReset(
 	ctx context.Context,
 	resetID, userID string,
@@ -623,18 +629,25 @@ func (r *AuthRepository) UpdatePasswordAndRevokeOthers(
 func (r *AuthRepository) CreateParentLinkCode(
 	ctx context.Context,
 	id, studentUserID, code, createdBy string,
+	maxUses int,
 	expiresAt time.Time,
 ) (*ParentLinkCodeInfo, error) {
 	if err := RequirePool(r.pool); err != nil {
 		return nil, err
 	}
+	if maxUses < 1 {
+		maxUses = 1
+	}
+	if maxUses > 4 {
+		maxUses = 4
+	}
 	var createdAt time.Time
 	err := r.pool.QueryRow(
 		ctx,
-		`INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, expires_at)
-		 VALUES ($1, $2, $3, $4, 0, $5)
+		`INSERT INTO parent_link_codes (id, student_user_id, code, created_by, is_used, max_uses, use_count, expires_at)
+		 VALUES ($1, $2, $3, $4, 0, $5, 0, $6)
 		 RETURNING created_at`,
-		id, studentUserID, code, createdBy, expiresAt.UTC(),
+		id, studentUserID, code, createdBy, maxUses, expiresAt.UTC(),
 	).Scan(&createdAt)
 	if err != nil {
 		return nil, err
@@ -644,9 +657,57 @@ func (r *AuthRepository) CreateParentLinkCode(
 		StudentUserID: studentUserID,
 		Code:          code,
 		IsUsed:        false,
+		MaxUses:       maxUses,
+		UseCount:      0,
+		RemainingUses: maxUses,
 		ExpiresAt:     FormatISO(expiresAt),
 		CreatedAt:     FormatISO(createdAt),
 	}, nil
+}
+
+func (r *AuthRepository) FindReusableParentLinkCode(
+	ctx context.Context,
+	studentUserID string,
+	maxUses int,
+	now time.Time,
+) (*ParentLinkCodeInfo, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		item      ParentLinkCodeInfo
+		isUsedInt int
+		expiresAt time.Time
+		createdAt time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
+		 FROM parent_link_codes
+		 WHERE student_user_id = $1
+		   AND is_used = 0
+		   AND use_count < max_uses
+		   AND max_uses = $2
+		   AND expires_at > $3
+		 ORDER BY created_at DESC
+		 LIMIT 1`,
+		studentUserID, maxUses, now.UTC(),
+	).Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &item.MaxUses, &item.UseCount, &expiresAt, &createdAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
+	rem := item.MaxUses - item.UseCount
+	if rem < 0 {
+		rem = 0
+	}
+	item.RemainingUses = rem
+	item.ExpiresAt = FormatISO(expiresAt)
+	item.CreatedAt = FormatISO(createdAt)
+	return &item, nil
 }
 
 func (r *AuthRepository) ListActiveParentLinkCodes(
@@ -659,9 +720,9 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 	}
 	rows, err := r.pool.Query(
 		ctx,
-		`SELECT id, student_user_id, code, is_used, expires_at, created_at
+		`SELECT id, student_user_id, code, is_used, max_uses, use_count, expires_at, created_at
 		 FROM parent_link_codes
-		 WHERE student_user_id = $1 AND is_used = 0 AND expires_at > $2
+		 WHERE student_user_id = $1 AND is_used = 0 AND use_count < max_uses AND expires_at > $2
 		 ORDER BY created_at DESC
 		 LIMIT 5`,
 		studentUserID, now.UTC(),
@@ -679,10 +740,15 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 			expiresAt time.Time
 			createdAt time.Time
 		)
-		if err := rows.Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &expiresAt, &createdAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.StudentUserID, &item.Code, &isUsedInt, &item.MaxUses, &item.UseCount, &expiresAt, &createdAt); err != nil {
 			return nil, err
 		}
-		item.IsUsed = isUsedInt == 1
+		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
+		rem := item.MaxUses - item.UseCount
+		if rem < 0 {
+			rem = 0
+		}
+		item.RemainingUses = rem
 		item.ExpiresAt = FormatISO(expiresAt)
 		item.CreatedAt = FormatISO(createdAt)
 		result = append(result, item)
@@ -694,6 +760,8 @@ type ParentLinkCodeRecord struct {
 	ID            string
 	StudentUserID string
 	IsUsed        bool
+	MaxUses       int
+	UseCount      int
 	ExpiresAt     time.Time
 }
 
@@ -707,19 +775,22 @@ func (r *AuthRepository) FindParentLinkCodeByCode(ctx context.Context, upperCode
 	)
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT id, student_user_id, is_used, expires_at
+		`SELECT id, student_user_id, is_used, max_uses, use_count, expires_at
 		 FROM parent_link_codes
 		 WHERE UPPER(code) = $1
 		 LIMIT 1`,
 		upperCode,
-	).Scan(&rec.ID, &rec.StudentUserID, &isUsedInt, &rec.ExpiresAt)
+	).Scan(&rec.ID, &rec.StudentUserID, &isUsedInt, &rec.MaxUses, &rec.UseCount, &rec.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	rec.IsUsed = isUsedInt == 1
+	if rec.MaxUses < 1 {
+		rec.MaxUses = 1
+	}
+	rec.IsUsed = isUsedInt == 1 || rec.UseCount >= rec.MaxUses
 	return &rec, nil
 }
 
@@ -737,13 +808,40 @@ func (r *AuthRepository) RedeemParentLinkCode(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Idempotent check: if this parent is already linked to the student, do not burn another use.
+	var existingLinkID string
+	err = tx.QueryRow(
+		ctx,
+		`SELECT id FROM parent_student_links
+		 WHERE parent_user_id = $1 AND student_user_id = $2
+		 LIMIT 1`,
+		parentUserID, studentUserID,
+	).Scan(&existingLinkID)
+	if err == nil && existingLinkID != "" {
+		if _, updErr := tx.Exec(
+			ctx,
+			`UPDATE parent_student_links SET relationship = $1 WHERE id = $2`,
+			relationship, existingLinkID,
+		); updErr != nil {
+			return updErr
+		}
+		return tx.Commit(ctx)
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
 	nowUTC := now.UTC()
 	tag, err := tx.Exec(
 		ctx,
 		`UPDATE parent_link_codes
-		 SET is_used = 1, used_by_parent_id = $1, used_at = $2
+		 SET use_count = use_count + 1,
+		     is_used = CASE WHEN use_count + 1 >= max_uses THEN 1 ELSE 0 END,
+		     used_by_parent_id = $1,
+		     used_at = $2
 		 WHERE id = $3
 		   AND is_used = 0
+		   AND use_count < max_uses
 		   AND expires_at > $2`,
 		parentUserID, nowUTC, codeID,
 	)
@@ -751,6 +849,19 @@ func (r *AuthRepository) RedeemParentLinkCode(
 		return err
 	}
 	if tag.RowsAffected() != 1 {
+		var (
+			maxUses   int
+			useCount  int
+			expiresAt time.Time
+		)
+		checkErr := tx.QueryRow(
+			ctx,
+			`SELECT max_uses, use_count, expires_at FROM parent_link_codes WHERE id = $1`,
+			codeID,
+		).Scan(&maxUses, &useCount, &expiresAt)
+		if checkErr == nil && expiresAt.After(nowUTC) && useCount >= maxUses {
+			return ErrParentLinkCodeLimitReached
+		}
 		return ErrParentLinkCodeAlreadyUsedOrExpired
 	}
 

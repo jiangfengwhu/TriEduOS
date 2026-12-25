@@ -41,6 +41,10 @@ import {
   resetPasswordApi,
 } from "../lib/api";
 import { getLocalizedErrorMessage } from "../lib/errors";
+import {
+  clearPendingCodeFromBrowser,
+  resolveAuthDeepLinkLock,
+} from "../lib/roster-import";
 import { cn } from "../lib/utils";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { AnimatedGridPattern } from "./magicui/AnimatedGridPattern";
@@ -58,6 +62,9 @@ interface AuthScreenProps {
   sessionExpired?: boolean;
   onDismissSessionExpired?: () => void;
   initialMode?: AuthViewMode;
+  pendingJoinCode?: string | null;
+  pendingLinkCode?: string | null;
+  onClearInviteCode?: () => void;
 }
 
 export type AuthViewMode = "login" | "register" | "forgot" | "reset";
@@ -79,20 +86,34 @@ export function AuthScreen({
   sessionExpired = false,
   onDismissSessionExpired,
   initialMode,
+  pendingJoinCode = null,
+  pendingLinkCode = null,
+  onClearInviteCode,
 }: AuthScreenProps) {
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
   const shouldReduceMotion = useReducedMotion();
 
+  const [inviteDismissed, setInviteDismissed] = useState(false);
+  const deepLinkLock = resolveAuthDeepLinkLock(
+    inviteDismissed ? null : pendingJoinCode,
+    inviteDismissed ? null : pendingLinkCode,
+  );
+
   const initialResetToken = getInitialResetToken();
   const [mode, setMode] = useState<AuthViewMode>(
-    initialMode ?? (initialResetToken ? "reset" : "login"),
+    initialMode ??
+      (initialResetToken
+        ? "reset"
+        : deepLinkLock.kind
+          ? "register"
+          : "login"),
   );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("");
-  const [role, setRole] = useState<WorkspaceRole>("teacher");
+  const [role, setRole] = useState<WorkspaceRole>(deepLinkLock.lockedRole ?? "teacher");
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
   const [isCarouselPaused, setIsCarouselPaused] = useState(false);
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
@@ -123,7 +144,21 @@ export function AuthScreen({
   const confirmPasswordId = useId();
 
   const activeShowcaseRole: WorkspaceRole = AUTH_SHOWCASE_ORDER[activeSlideIndex];
-  const activeFormRole: WorkspaceRole = mode === "register" ? role : "teacher";
+  const effectiveRole: WorkspaceRole = deepLinkLock.lockedRole ?? role;
+  const activeFormRole: WorkspaceRole = mode === "register" ? effectiveRole : (deepLinkLock.lockedRole ?? "teacher");
+
+  useEffect(() => {
+    if (deepLinkLock.lockedRole) {
+      setRole(deepLinkLock.lockedRole);
+    }
+  }, [deepLinkLock.lockedRole]);
+
+  function handleClearInvite() {
+    setInviteDismissed(true);
+    clearPendingCodeFromBrowser("join");
+    clearPendingCodeFromBrowser("link");
+    onClearInviteCode?.();
+  }
 
   const remainingMsRef = useRef(AUTH_CAROUSEL_INTERVAL_MS);
   const slideStartedAtRef = useRef<number | null>(null);
@@ -235,7 +270,7 @@ export function AuthScreen({
               email,
               password,
               displayName,
-              role,
+              role: effectiveRole,
               preferredLocale: locale,
             });
       onAuthenticated(res.user);
@@ -977,6 +1012,38 @@ export function AuthScreen({
         <div className="mx-auto flex w-full max-w-[420px] flex-1 flex-col justify-center py-2 sm:py-4">
           <BlurFade delay={0.05} yOffset={8}>
             <div className="auth-floating-card rounded-2xl p-5 sm:p-7">
+              {deepLinkLock.kind && deepLinkLock.code && (
+                <div
+                  role="status"
+                  data-testid="auth-invite-banner"
+                  className="mb-4 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-3 text-xs text-[var(--ink-primary)]"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="space-y-1">
+                      <p className="font-semibold text-[var(--role-primary)]">
+                        {deepLinkLock.kind === "join"
+                          ? t.auth.joinInviteBannerTitle
+                          : t.auth.linkInviteBannerTitle}
+                      </p>
+                      <p className="leading-relaxed text-[var(--ink-secondary)]">
+                        {(deepLinkLock.kind === "join"
+                          ? t.auth.joinInviteBannerDesc
+                          : t.auth.linkInviteBannerDesc
+                        ).replace("{code}", deepLinkLock.code)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="auth-clear-invite-btn"
+                      onClick={handleClearInvite}
+                      className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      {t.auth.clearInviteCodeBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {sessionExpired && (
                 <div
                   role="alert"
@@ -1085,13 +1152,34 @@ export function AuthScreen({
                             <span className="mb-1.5 block text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
                               {t.auth.selectRoleLabel}
                             </span>
-                            <SegmentedControl
-                              value={role}
-                              onValueChange={setRole}
-                              options={roleSegmentOptions}
-                              ariaLabel={t.auth.selectRoleLabel}
-                              size="sm"
-                            />
+                            {deepLinkLock.lockedRole ? (
+                              <div
+                                data-testid="auth-role-locked-badge"
+                                className="flex items-center justify-between gap-2 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3 py-2 text-xs font-semibold text-[var(--role-primary)]"
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                                  <span>
+                                    {deepLinkLock.lockedRole === "student"
+                                      ? t.auth.roleLockedStudentHint
+                                      : t.auth.roleLockedParentHint}
+                                  </span>
+                                </span>
+                                <span className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-[var(--ink-primary)]">
+                                  {deepLinkLock.lockedRole === "student"
+                                    ? t.roles.student
+                                    : t.roles.parent}
+                                </span>
+                              </div>
+                            ) : (
+                              <SegmentedControl
+                                value={role}
+                                onValueChange={setRole}
+                                options={roleSegmentOptions}
+                                ariaLabel={t.auth.selectRoleLabel}
+                                size="sm"
+                              />
+                            )}
                           </div>
                         </motion.div>
                       )}

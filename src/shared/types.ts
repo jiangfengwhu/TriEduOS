@@ -277,14 +277,43 @@ export interface UpdateClassInviteCodeRequest {
   expiresAt?: string | null;
 }
 
+export interface ClassStudentPreInvite {
+  id: string;
+  schoolId: string;
+  classId: string;
+  email: string;
+  displayName: string;
+  createdBy: string;
+  status: "pending" | "redeemed" | "revoked";
+  redeemedByStudentId?: string | null;
+  redeemedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BatchImportStudentRowInput {
+  row?: number;
+  email: string;
+  displayName?: string;
+}
+
+export interface BatchImportRowError {
+  row: number;
+  email: string;
+  reason: string;
+}
+
 export interface BatchImportClassStudentsRequest {
-  emails: string[];
+  emails?: string[];
+  items?: BatchImportStudentRowInput[];
 }
 
 export interface BatchImportClassStudentsResponse {
   added: ClassStudentSummary[];
   alreadyEnrolled: string[];
   notFound: string[];
+  preInvited?: ClassStudentPreInvite[];
+  errors?: BatchImportRowError[];
   totalProcessed: number;
 }
 
@@ -293,8 +322,31 @@ export interface ParentLinkCodeInfo {
   studentUserId: string;
   code: string;
   isUsed: boolean;
+  maxUses?: number;
+  useCount?: number;
+  remainingUses?: number;
   expiresAt: string;
   createdAt: string;
+}
+
+export interface BatchParentLinkItem {
+  studentId: string;
+  displayName: string;
+  displayNameEn: string;
+  code: string;
+  maxUses: number;
+  useCount: number;
+  remainingUses: number;
+  expiresAt: string;
+  reused: boolean;
+}
+
+export interface BatchParentLinksResponse {
+  classId: string;
+  className: string;
+  classNameEn: string;
+  maxUses: number;
+  items: BatchParentLinkItem[];
 }
 
 export interface LinkedChildSummary {

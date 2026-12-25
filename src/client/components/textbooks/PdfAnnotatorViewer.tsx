@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } f
 import { Document, Page, pdfjs } from "react-pdf";
 import type {
   AnnotationColor,
+  ClientAISettings,
   DocumentAnnotationRect,
   DocumentAnnotationRectBox,
   TextbookAnnotationItem,
@@ -30,6 +31,7 @@ import type {
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
+import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
   buildStorageDownloadUrl,
   createDocumentAnnotationApi,
@@ -38,6 +40,9 @@ import {
   submitDocumentOcrPageApi,
 } from "../../lib/api";
 import { renderPdfPageToImageDataUrl } from "../../lib/client-doc-parser";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
+import { EmptyState } from "../ui/EmptyState";
 
 // Configure self-hosted PDF.js worker (bundled by Vite as a separate worker chunk)
 if (!pdfjs.GlobalWorkerOptions.workerSrc) {
@@ -136,6 +141,7 @@ export interface PdfAnnotatorViewerProps {
   documentId: string;
   currentUserId?: string;
   canRunOcr?: boolean;
+  aiSettings?: ClientAISettings;
   locale?: "zh-CN" | "en";
   onClose: () => void;
   onUpdated?: () => void;
@@ -145,14 +151,14 @@ export default function PdfAnnotatorViewer({
   documentId,
   currentUserId,
   canRunOcr = false,
+  aiSettings,
   locale = "zh-CN",
   onClose,
   onUpdated,
 }: PdfAnnotatorViewerProps) {
   const isEn = locale === "en";
   const agent = useOptionalGlobalAgentActions();
-  const viewerPanelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open: true, onClose, panelRef: viewerPanelRef });
+  const confirm = useConfirm();
 
   const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -187,6 +193,12 @@ export default function PdfAnnotatorViewer({
 
   // Mobile TOC drawer & PDF page filter mode (supports light / eye-care / dark reading)
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
+  const tocDrawerRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({
+    open: tocDrawerOpen,
+    onClose: () => setTocDrawerOpen(false),
+    panelRef: tocDrawerRef,
+  });
   const [pageFilterMode, setPageFilterMode] = useState<"auto" | "original" | "eyecare" | "night">(
     "auto",
   );
@@ -500,6 +512,15 @@ export default function PdfAnnotatorViewer({
 
   async function handleDeleteAnnotation(ann: TextbookAnnotationItem) {
     if (!detail) return;
+    const ok = await confirm({
+      title: isEn ? "Delete this annotation?" : "确认删除此条批注？",
+      description: isEn
+        ? "This highlight and note will be permanently removed."
+        : "删除后该条高亮与笔记将无法恢复。",
+      confirmLabel: isEn ? "Delete" : "确认删除",
+      variant: "danger",
+    });
+    if (!ok) return;
     try {
       await deleteDocumentAnnotationApi(detail.document.id, ann.id);
       setDetail((prev) =>
@@ -525,10 +546,15 @@ export default function PdfAnnotatorViewer({
     setError(null);
     try {
       const imageDataUrl = await renderPdfPageToImageDataUrl(pdfFileUrl, targetPage, 1.5);
+      const aiConfig = aiSettings ? getActiveProviderRequestConfig(aiSettings) : null;
       const updated = await submitDocumentOcrPageApi(detail.document.id, {
         pageNumber: targetPage,
         imageDataUrl,
         locale,
+        provider: aiConfig?.provider,
+        apiKey: aiConfig?.apiKey,
+        baseUrl: aiConfig?.baseUrl,
+        model: aiConfig?.model,
       });
       setDetail(updated);
       setOcrNotice(
@@ -544,23 +570,44 @@ export default function PdfAnnotatorViewer({
     }
   }
 
+  const handleRequestClose = useCallback(async () => {
+    if (runningOcr) {
+      const ok = await confirm({
+        title: isEn ? "Vision OCR is still running" : "视觉识别正在进行中",
+        description: isEn
+          ? "Closing the reader now may interrupt page recognition. Close anyway?"
+          : "当前正在识别扫描页，现在关闭可能会中断识别结果，确定要关闭吗？",
+        confirmLabel: isEn ? "Close Anyway" : "仍然关闭",
+        variant: "danger",
+      });
+      if (!ok) return;
+    } else if (noteContent.trim() || highlightText.trim()) {
+      const ok = await confirm({
+        title: isEn ? "Discard unsaved annotation?" : "放弃未保存的批注内容？",
+        description: isEn
+          ? "You have an unsaved highlight or note draft. Closing will discard it."
+          : "您有尚未保存的摘录或批注草稿，关闭后将丢失。",
+        confirmLabel: isEn ? "Discard & Close" : "放弃并关闭",
+        variant: "danger",
+      });
+      if (!ok) return;
+    }
+    onClose();
+  }, [runningOcr, noteContent, highlightText, isEn, confirm, onClose]);
+
   const totalAnnotationsCount = detail?.annotations.length ?? 0;
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={detail?.document.filename || (isEn ? "Document Reader" : "教材讲义在线阅读与批注")}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      onClose={() => void handleRequestClose()}
+      ariaLabel={detail?.document.filename || (isEn ? "Document Reader" : "教材讲义在线阅读与批注")}
+      closeOnBackdropClick={!runningOcr}
+      closeOnEscape={!runningOcr}
+      maxWidthClassName="max-w-6xl"
+      backdropClassName="k12-backdrop-enter flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
+      panelClassName="k12-modal-enter relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-      <div
-        ref={viewerPanelRef}
-        tabIndex={-1}
-        className="k12-modal-enter relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-      >
         {/* Top Toolbar */}
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2.5 sm:px-4 sm:py-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -697,7 +744,7 @@ export default function PdfAnnotatorViewer({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => void handleRequestClose()}
               className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               aria-label={isEn ? "Close" : "关闭"}
             >
@@ -727,6 +774,10 @@ export default function PdfAnnotatorViewer({
             {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
             {tocDrawerOpen && (
               <div
+                ref={tocDrawerRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label={isEn ? "Document Outline" : "目录大纲"}
                 data-testid="pdf-mobile-toc-drawer"
                 className="absolute inset-0 z-30 flex lg:hidden"
               >
@@ -876,7 +927,7 @@ export default function PdfAnnotatorViewer({
                           }}
                           title={ann.noteContent || ann.highlightText || (isEn ? "Highlight" : "高亮批注")}
                           className={`pointer-events-auto absolute cursor-pointer rounded-xs transition ${
-                            isActive ? "ring-2 ring-indigo-600" : "hover:brightness-95"
+                            isActive ? "ring-2 ring-[var(--role-primary)]" : "hover:brightness-95"
                           }`}
                           style={{
                             left: `${box.x * 100}%`,
@@ -1059,11 +1110,20 @@ export default function PdfAnnotatorViewer({
 
               <div className="flex-1 space-y-2.5 overflow-y-auto p-3">
                 {visibleSidebarAnnotations.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-[var(--surface-border)] p-4 text-center text-xs text-[var(--ink-muted)]">
-                    {isEn
-                      ? "No matching annotations yet. Select text on the PDF or add a note below."
-                      : "暂无符合条件的批注，可在左侧划词高亮或直接在下方添加笔记。"}
-                  </p>
+                  <EmptyState
+                    illustration="assignments"
+                    compact
+                    title={
+                      isEn
+                        ? "No matching annotations yet"
+                        : "暂无符合条件的批注"
+                    }
+                    description={
+                      isEn
+                        ? "Select text on the PDF or add a note below."
+                        : "可在左侧划词高亮或直接在下方添加笔记。"
+                    }
+                  />
                 ) : (
                   visibleSidebarAnnotations.map((ann) => {
                     const style = COLOR_STYLES[ann.color] ?? COLOR_STYLES.yellow;
@@ -1185,7 +1245,6 @@ export default function PdfAnnotatorViewer({
             </aside>
           </div>
         )}
-      </div>
-    </div>
+    </Dialog>
   );
 }

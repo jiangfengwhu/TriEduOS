@@ -49,11 +49,25 @@ type JoinClassResult struct {
 	AlreadyEnrolled bool
 }
 
+type BatchImportStudentRowInput struct {
+	Row         int    `json:"row,omitempty"`
+	Email       string `json:"email"`
+	DisplayName string `json:"displayName,omitempty"`
+}
+
+type BatchImportRowError struct {
+	Row    int    `json:"row"`
+	Email  string `json:"email"`
+	Reason string `json:"reason"`
+}
+
 type BatchImportStudentsResult struct {
-	Added           []repository.ClassStudentSummary `json:"added"`
-	AlreadyEnrolled []string                         `json:"alreadyEnrolled"`
-	NotFound        []string                         `json:"notFound"`
-	TotalProcessed  int                              `json:"totalProcessed"`
+	Added           []repository.ClassStudentSummary   `json:"added"`
+	AlreadyEnrolled []string                           `json:"alreadyEnrolled"`
+	NotFound        []string                           `json:"notFound"`
+	PreInvited      []repository.ClassStudentPreInvite `json:"preInvited"`
+	Errors          []BatchImportRowError              `json:"errors"`
+	TotalProcessed  int                                `json:"totalProcessed"`
 }
 
 func inferStageFromGrade(gradeLevel int) string {
@@ -369,22 +383,78 @@ func (s *ClassService) RemoveStudentFromClass(ctx context.Context, user *auth.Au
 	return nil
 }
 
-func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.AuthUser, classID string, rawEmails []string) (*BatchImportStudentsResult, error) {
+func (s *ClassService) ListClassPreInvites(ctx context.Context, user *auth.AuthUser, classID string) ([]repository.ClassStudentPreInvite, error) {
 	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
 		return nil, err
 	}
-	if len(rawEmails) == 0 {
+	return s.classRepo.ListClassPreInvites(ctx, classID)
+}
+
+func (s *ClassService) RevokeClassPreInvite(ctx context.Context, user *auth.AuthUser, classID, preInviteID string) error {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return err
+	}
+	revoked, err := s.classRepo.RevokeClassPreInvite(ctx, classID, preInviteID)
+	if err != nil {
+		return err
+	}
+	if !revoked {
+		return apierror.NotFound("PRE_INVITE_NOT_FOUND", "Pending pre-invite not found")
+	}
+	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "pre_invite_revoked", map[string]any{
+		"preInviteId": preInviteID,
+	})
+	return nil
+}
+
+func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.AuthUser, classID string, rawEmails []string) (*BatchImportStudentsResult, error) {
+	items := make([]BatchImportStudentRowInput, 0, len(rawEmails))
+	for i, email := range rawEmails {
+		items = append(items, BatchImportStudentRowInput{
+			Row:   i + 1,
+			Email: email,
+		})
+	}
+	return s.BatchImportClassStudentRows(ctx, user, classID, items)
+}
+
+func (s *ClassService) BatchImportClassStudentRows(ctx context.Context, user *auth.AuthUser, classID string, rawItems []BatchImportStudentRowInput) (*BatchImportStudentsResult, error) {
+	if err := s.EnsureTeacherOwnsClass(ctx, user, classID); err != nil {
+		return nil, err
+	}
+	if len(rawItems) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "emails must be a non-empty array")
 	}
-	if len(rawEmails) > 100 {
-		return nil, apierror.BadRequest("VALIDATION_ERROR", "Batch import supports at most 100 emails per request")
+	if len(rawItems) > 200 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Batch import supports at most 200 rows per request")
 	}
 
-	seen := make(map[string]struct{}, len(rawEmails))
-	normalized := make([]string, 0, len(rawEmails))
-	for _, raw := range rawEmails {
-		clean := strings.ToLower(strings.TrimSpace(raw))
+	type cleanRow struct {
+		row         int
+		email       string
+		displayName string
+	}
+	seen := make(map[string]struct{}, len(rawItems))
+	normalized := make([]string, 0, len(rawItems))
+	cleanRows := make([]cleanRow, 0, len(rawItems))
+	rowErrors := make([]BatchImportRowError, 0)
+
+	for idx, raw := range rawItems {
+		rowNum := raw.Row
+		if rowNum <= 0 {
+			rowNum = idx + 1
+		}
+		clean := strings.ToLower(strings.TrimSpace(raw.Email))
+		name := strings.TrimSpace(raw.DisplayName)
 		if clean == "" {
+			continue
+		}
+		if !emailRegex.MatchString(clean) {
+			rowErrors = append(rowErrors, BatchImportRowError{
+				Row:    rowNum,
+				Email:  strings.TrimSpace(raw.Email),
+				Reason: "INVALID_EMAIL",
+			})
 			continue
 		}
 		if _, dup := seen[clean]; dup {
@@ -392,18 +462,25 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 		}
 		seen[clean] = struct{}{}
 		normalized = append(normalized, clean)
+		cleanRows = append(cleanRows, cleanRow{
+			row:         rowNum,
+			email:       clean,
+			displayName: name,
+		})
 	}
-	if len(normalized) == 0 {
+	if len(normalized) == 0 && len(rowErrors) == 0 {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "No valid emails provided")
 	}
 
-	matchedRows, err := s.classRepo.FindSchoolStudentsByEmails(ctx, user.SchoolID, normalized)
-	if err != nil {
-		return nil, err
-	}
-	userByEmail := make(map[string]repository.MatchedStudentRow, len(matchedRows))
-	for _, row := range matchedRows {
-		userByEmail[strings.ToLower(row.Email)] = row
+	userByEmail := make(map[string]repository.MatchedStudentRow)
+	if len(normalized) > 0 {
+		matchedRows, err := s.classRepo.FindSchoolStudentsByEmails(ctx, user.SchoolID, normalized)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range matchedRows {
+			userByEmail[strings.ToLower(row.Email)] = row
+		}
 	}
 
 	enrolledSet, err := s.classRepo.ListEnrolledStudentIDs(ctx, classID)
@@ -414,17 +491,22 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 	added := make([]repository.ClassStudentSummary, 0)
 	alreadyEnrolled := make([]string, 0)
 	notFound := make([]string, 0)
+	preInviteInputs := make([]repository.PreInviteUpsertItem, 0)
 	toInsertIDs := make([]string, 0)
 	nowISO := repository.FormatISO(s.now())
 
-	for _, email := range normalized {
-		matched, ok := userByEmail[email]
+	for _, item := range cleanRows {
+		matched, ok := userByEmail[item.email]
 		if !ok {
-			notFound = append(notFound, email)
+			notFound = append(notFound, item.email)
+			preInviteInputs = append(preInviteInputs, repository.PreInviteUpsertItem{
+				Email:       item.email,
+				DisplayName: item.displayName,
+			})
 			continue
 		}
 		if _, exists := enrolledSet[matched.ID]; exists {
-			alreadyEnrolled = append(alreadyEnrolled, email)
+			alreadyEnrolled = append(alreadyEnrolled, item.email)
 			continue
 		}
 		enrolledSet[matched.ID] = struct{}{}
@@ -442,11 +524,19 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 		return nil, err
 	}
 
+	preInvited, err := s.classRepo.UpsertClassPreInvites(ctx, user.SchoolID, classID, user.ID, preInviteInputs)
+	if err != nil {
+		return nil, err
+	}
+
+	totalProcessed := len(normalized) + len(rowErrors)
 	s.classRepo.InsertRosterAuditLog(ctx, user.SchoolID, classID, user.ID, nil, "batch_imported", map[string]any{
-		"totalProcessed":       len(normalized),
+		"totalProcessed":       totalProcessed,
 		"addedCount":           len(added),
 		"alreadyEnrolledCount": len(alreadyEnrolled),
 		"notFoundCount":        len(notFound),
+		"preInvitedCount":      len(preInvited),
+		"errorCount":           len(rowErrors),
 	})
 	if s.auditSvc != nil {
 		if err := s.auditSvc.Record(ctx, AuditRecordInput{
@@ -458,15 +548,17 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 			ResourceID:   classID,
 			BeforeSnapshot: map[string]any{
 				"classId":        classID,
-				"requestedCount": len(normalized),
+				"requestedCount": totalProcessed,
 			},
 			AfterSnapshot: map[string]any{
 				"classId":              classID,
-				"totalProcessed":       len(normalized),
+				"totalProcessed":       totalProcessed,
 				"addedCount":           len(added),
 				"addedStudentIds":      toInsertIDs,
 				"alreadyEnrolledCount": len(alreadyEnrolled),
 				"notFoundCount":        len(notFound),
+				"preInvitedCount":      len(preInvited),
+				"errorCount":           len(rowErrors),
 			},
 		}); err != nil {
 			return nil, err
@@ -477,7 +569,9 @@ func (s *ClassService) BatchImportClassStudents(ctx context.Context, user *auth.
 		Added:           added,
 		AlreadyEnrolled: alreadyEnrolled,
 		NotFound:        notFound,
-		TotalProcessed:  len(normalized),
+		PreInvited:      preInvited,
+		Errors:          rowErrors,
+		TotalProcessed:  totalProcessed,
 	}, nil
 }
 
