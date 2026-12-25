@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/agent"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
@@ -98,6 +99,8 @@ func setupPhase3BEnv(t *testing.T) *phase3BEnv {
 			base.resetToken[email] = token
 		},
 	})
+
+	t.Cleanup(ai.EnableLoopbackForTest())
 
 	// Register Shutdown AFTER pool.Close() so LIFO cleanup shuts down goroutines BEFORE closing pool/dropping schema.
 	t.Cleanup(func() {

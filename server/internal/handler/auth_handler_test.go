@@ -322,4 +322,60 @@ func TestDemoLoginDisabledByDefaultInProductionAndExposedInRecoveryStatus(t *tes
 	}
 }
 
+func TestAuthHandler_Session_OptionalAuthNo401(t *testing.T) {
+	sessionToken := "session-check-token"
+	teacher := &auth.AuthUser{
+		ID:          "usr_teacher_session",
+		Email:       "teacher.session@school.edu",
+		Role:        "teacher",
+		DisplayName: "Session Teacher",
+		SchoolID:    "sch_01",
+	}
+	engine := newHandlerTestEngine(
+		&stubMailer{},
+		&handlerTestAuthStore{},
+		&handlerTestClassStore{},
+		map[string]*auth.AuthUser{
+			auth.HashSessionToken(sessionToken): teacher,
+		},
+	)
+
+	// 1. Unauthenticated request returns 200 with authenticated=false, user=nil
+	recAnon := httptest.NewRecorder()
+	engine.ServeHTTP(recAnon, httptest.NewRequest(http.MethodGet, "/api/auth/session", nil))
+	if recAnon.Code != http.StatusOK {
+		t.Fatalf("expected 200 for unauthenticated GET /api/auth/session, got %d: %s", recAnon.Code, recAnon.Body.String())
+	}
+	var anonBody map[string]any
+	if err := json.Unmarshal(recAnon.Body.Bytes(), &anonBody); err != nil {
+		t.Fatalf("unmarshal unauthenticated session body: %v", err)
+	}
+	if authFlag, ok := anonBody["authenticated"].(bool); !ok || authFlag {
+		t.Fatalf("expected authenticated=false, got %#v", anonBody["authenticated"])
+	}
+	if anonBody["user"] != nil {
+		t.Fatalf("expected user=nil when unauthenticated, got %#v", anonBody["user"])
+	}
+
+	// 2. Authenticated request returns 200 with authenticated=true and user payload
+	reqAuth := httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
+	reqAuth.Header.Set("Authorization", "Bearer "+sessionToken)
+	recAuth := httptest.NewRecorder()
+	engine.ServeHTTP(recAuth, reqAuth)
+	if recAuth.Code != http.StatusOK {
+		t.Fatalf("expected 200 for authenticated GET /api/auth/session, got %d: %s", recAuth.Code, recAuth.Body.String())
+	}
+	var authBody map[string]any
+	if err := json.Unmarshal(recAuth.Body.Bytes(), &authBody); err != nil {
+		t.Fatalf("unmarshal authenticated session body: %v", err)
+	}
+	if authFlag, ok := authBody["authenticated"].(bool); !ok || !authFlag {
+		t.Fatalf("expected authenticated=true, got %#v", authBody["authenticated"])
+	}
+	userMap, ok := authBody["user"].(map[string]any)
+	if !ok || userMap["id"] != teacher.ID {
+		t.Fatalf("expected authenticated user %q, got %#v", teacher.ID, authBody["user"])
+	}
+}
+
 var _ *repository.AuthRepository

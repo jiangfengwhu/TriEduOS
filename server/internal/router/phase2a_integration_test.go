@@ -92,6 +92,7 @@ func setupPhase2AEnv(t *testing.T) *phase2AEnv {
 			AppEnv:            "test",
 			JWTSecret:         "test-jwt-secret",
 			SessionCookieName: "trieduos_session",
+			EnableDemoLogin:   true,
 			CORSAllowOrigins:  []string{"*"},
 			StaticDir:         t.TempDir(),
 		},
@@ -476,10 +477,17 @@ func TestPhase2A_ClassesAndRosterFlow(t *testing.T) {
 }
 
 func (e *phase2AEnv) doMultipartUpload(category, filename, contentType string, content []byte, token string) *httptest.ResponseRecorder {
+	return e.doMultipartUploadWithScope(category, "", filename, contentType, content, token)
+}
+
+func (e *phase2AEnv) doMultipartUploadWithScope(category, scopeID, filename, contentType string, content []byte, token string) *httptest.ResponseRecorder {
 	e.t.Helper()
 	var mpBuf bytes.Buffer
 	writer := multipart.NewWriter(&mpBuf)
 	_ = writer.WriteField("category", category)
+	if scopeID != "" {
+		_ = writer.WriteField("scopeId", scopeID)
+	}
 	h := make(map[string][]string)
 	h["Content-Disposition"] = []string{fmt.Sprintf(`form-data; name="file"; filename="%s"`, filename)}
 	h["Content-Type"] = []string{contentType}
@@ -547,18 +555,52 @@ func TestPhase2A_StorageRBACAndUploadDownload(t *testing.T) {
 		t.Fatalf("expected 403 for non-owner teacher downloading mistake-photo, got %d", dlTeacher.Code)
 	}
 
-	// 4. Teacher uploads lesson-material via multipart/form-data
+	// 4. Teacher uploads unscoped lesson-material via multipart/form-data (default-deny for unrelated students)
 	mpRec := env.doMultipartUpload("lesson-materials", "syllabus.txt", "text/plain", []byte("Week 1: Limits and Derivatives"), teacherToken)
 	if mpRec.Code != http.StatusCreated {
 		t.Fatalf("multipart upload failed: %d %s", mpRec.Code, mpRec.Body.String())
 	}
 	lessonKey := decodeJSONMap(t, mpRec)["object"].(map[string]any)["key"].(string)
-	dlLesson := env.doJSON(http.MethodGet, "/api/storage/download?key="+url.QueryEscape(lessonKey)+"&disposition=attachment", nil, student1Token)
+	dlUnscoped := env.doJSON(http.MethodGet, "/api/storage/download?key="+url.QueryEscape(lessonKey)+"&disposition=attachment", nil, student1Token)
+	if dlUnscoped.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for unrelated student downloading unscoped lesson-material, got %d", dlUnscoped.Code)
+	}
+
+	// 4b. Teacher creates a class, enrolls student1, and uploads class-scoped lesson-material
+	clsRec := env.doJSON(http.MethodPost, "/api/classes", map[string]any{
+		"stage":        "middle",
+		"gradeLevel":   8,
+		"className":    "八年级存储测试班",
+		"classNameEn":  "Grade 8 Storage Test",
+		"subject":      "math",
+		"academicYear": "2026-2027",
+	}, teacherToken)
+	if clsRec.Code != http.StatusCreated {
+		t.Fatalf("create class failed: %d %s", clsRec.Code, clsRec.Body.String())
+	}
+	clsMap := decodeJSONMap(t, clsRec)["class"].(map[string]any)
+	classID := clsMap["id"].(string)
+	inviteCode := clsMap["inviteCode"].(string)
+	joinRec := env.doJSON(http.MethodPost, "/api/classes/join", map[string]any{"code": inviteCode}, student1Token)
+	if joinRec.Code != http.StatusOK {
+		t.Fatalf("student1 join class failed: %d %s", joinRec.Code, joinRec.Body.String())
+	}
+
+	mpClassRec := env.doMultipartUploadWithScope("lesson-materials", classID, "syllabus-class.txt", "text/plain", []byte("Week 1: Limits and Derivatives"), teacherToken)
+	if mpClassRec.Code != http.StatusCreated {
+		t.Fatalf("class-scoped multipart upload failed: %d %s", mpClassRec.Code, mpClassRec.Body.String())
+	}
+	classLessonKey := decodeJSONMap(t, mpClassRec)["object"].(map[string]any)["key"].(string)
+	dlLesson := env.doJSON(http.MethodGet, "/api/storage/download?key="+url.QueryEscape(classLessonKey)+"&disposition=attachment", nil, student1Token)
 	if dlLesson.Code != http.StatusOK {
-		t.Fatalf("student download lesson-material failed: %d", dlLesson.Code)
+		t.Fatalf("enrolled student download class-scoped lesson-material failed: %d %s", dlLesson.Code, dlLesson.Body.String())
 	}
 	if !strings.Contains(dlLesson.Header().Get("Content-Disposition"), "attachment") {
 		t.Fatalf("expected attachment Content-Disposition when disposition=attachment, got %q", dlLesson.Header().Get("Content-Disposition"))
+	}
+	dlNonMember := env.doJSON(http.MethodGet, "/api/storage/download?key="+url.QueryEscape(classLessonKey)+"&disposition=attachment", nil, student2Token)
+	if dlNonMember.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-member student downloading class-scoped lesson-material, got %d", dlNonMember.Code)
 	}
 
 	// 5. Teacher uploads lesson-material via JSON

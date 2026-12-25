@@ -22,8 +22,8 @@ import {
 import { clearSensitiveClientStorage } from "./lib/logout-cleanup";
 import {
   fetchAIProviders,
-  fetchCurrentUser,
   fetchNotificationsApi,
+  fetchOptionalSession,
   fetchParentUnreadSummary,
   fetchTeacherMessageThreads,
   fetchWorkspace,
@@ -194,11 +194,11 @@ function TriEduOSAppInner() {
     }
   }, []);
 
-  // Bootstrap session on initial load
+  // Bootstrap session on initial load without triggering 401 console errors when unauthenticated
   useEffect(() => {
-    void fetchCurrentUser()
+    void fetchOptionalSession()
       .then((res) => {
-        setAuthUser(res.user);
+        setAuthUser(res.authenticated ? res.user : null);
       })
       .catch(() => {
         setAuthUser(null);

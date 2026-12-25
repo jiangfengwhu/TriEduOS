@@ -1107,15 +1107,15 @@ export function TextbookLibraryPanel({
             <option value="">{t.textbooks.allSchoolSystems}</option>
             <option value="6-3">
               {t.textbooks.schoolSystem63}
-              {facets?.bySchoolSystem["6-3"] ? ` (${facets.bySchoolSystem["6-3"]})` : ""}
+              {facets?.bySchoolSystem?.["6-3"] ? ` (${facets.bySchoolSystem["6-3"]})` : ""}
             </option>
             <option value="5-4">
               {t.textbooks.schoolSystem54}
-              {facets?.bySchoolSystem["5-4"] ? ` (${facets.bySchoolSystem["5-4"]})` : ""}
+              {facets?.bySchoolSystem?.["5-4"] ? ` (${facets.bySchoolSystem["5-4"]})` : ""}
             </option>
             <option value="unified">
               {t.textbooks.schoolSystemUnified}
-              {facets?.bySchoolSystem["unified"] ? ` (${facets.bySchoolSystem["unified"]})` : ""}
+              {facets?.bySchoolSystem?.["unified"] ? ` (${facets.bySchoolSystem["unified"]})` : ""}
             </option>
           </select>
 
@@ -1127,7 +1127,7 @@ export function TextbookLibraryPanel({
           >
             <option value="">{t.textbooks.allGrades}</option>
             {stageGrades.map((g) => {
-              const count = facets?.byGrade[String(g)];
+              const count = facets?.byGrade?.[String(g)];
               return (
                 <option key={g} value={String(g)}>
                   {formatGrade(g)}
@@ -1145,7 +1145,7 @@ export function TextbookLibraryPanel({
           >
             <option value="">{t.textbooks.allSubjects}</option>
             {SUBJECT_OPTIONS.map((subj) => {
-              const count = facets?.bySubject[subj.code];
+              const count = facets?.bySubject?.[subj.code];
               return (
                 <option key={subj.code} value={subj.code}>
                   {locale === "en" ? subj.en : subj.zh}

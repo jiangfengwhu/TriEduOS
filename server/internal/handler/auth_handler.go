@@ -72,6 +72,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/auth/demo", h.LoginDemo)
 	api.POST("/auth/logout", h.Logout)
 	api.GET("/auth/me", h.authenticator.RequireAuth(), h.Me)
+	api.GET("/auth/session", h.authenticator.OptionalAuth(), h.Session)
 	api.GET("/auth/recovery-status", h.RecoveryStatus)
 	api.POST("/auth/forgot-password", rl.ForgotPassword, h.ForgotPassword)
 	api.POST("/auth/reset-password", rl.ResetPassword, h.ResetPassword)
@@ -157,6 +158,22 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 func (h *AuthHandler) Me(c *gin.Context) {
 	user, _ := auth.CurrentUser(c)
 	c.JSON(http.StatusOK, gin.H{"user": user})
+}
+
+func (h *AuthHandler) Session(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	user, ok := auth.CurrentUser(c)
+	if !ok || user == nil {
+		c.JSON(http.StatusOK, gin.H{
+			"authenticated": false,
+			"user":          nil,
+		})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"authenticated": true,
+		"user":          user,
+	})
 }
 
 func (h *AuthHandler) isEmailResetAvailable() bool {

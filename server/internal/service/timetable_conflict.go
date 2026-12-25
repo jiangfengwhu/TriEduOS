@@ -267,11 +267,8 @@ func DetectBatchTimetableConflicts(
 		}
 	}
 
-	for i, slot := range incomingSlots {
+	for _, slot := range incomingSlots {
 		slotWithKey := slot
-		if slotWithKey.ID == "" {
-			slotWithKey.ID = fmt.Sprintf("__incoming_%d", i)
-		}
 		cand, ok := indexTimetableSlot(slotWithKey)
 		if !ok {
 			continue

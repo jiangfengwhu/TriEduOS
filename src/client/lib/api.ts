@@ -150,6 +150,7 @@ const UNAUTHORIZED_EXCLUDED_PATHS = [
   "/auth/login",
   "/auth/register",
   "/auth/me",
+  "/auth/session",
   "/auth/recovery-status",
   "/auth/forgot-password",
   "/auth/reset-password",
@@ -444,6 +445,16 @@ async function streamSSEPost<TDone>(
 
 export function fetchCurrentUser(): Promise<AuthSessionResponse> {
   return requestJson<AuthSessionResponse>("/auth/me");
+}
+
+export function fetchOptionalSession(): Promise<{
+  authenticated: boolean;
+  user: AuthSessionResponse["user"] | null;
+}> {
+  return requestJson<{
+    authenticated: boolean;
+    user: AuthSessionResponse["user"] | null;
+  }>("/auth/session");
 }
 
 export function registerAccount(payload: {

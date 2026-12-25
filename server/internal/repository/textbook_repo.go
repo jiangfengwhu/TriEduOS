@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -202,6 +203,9 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 	subjectsSet := make(map[string]struct{})
 	publishersSet := make(map[string]struct{})
 	gradesSet := make(map[int]struct{})
+	bySubject := make(map[string]int)
+	byGrade := make(map[string]int)
+	bySchoolSystem := make(map[string]int)
 	for rows.Next() {
 		var it TextbookItem
 		if rows.Scan(
@@ -214,6 +218,11 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 			subjectsSet[it.SubjectCode] = struct{}{}
 			publishersSet[it.Publisher] = struct{}{}
 			gradesSet[it.GradeLevel] = struct{}{}
+			bySubject[it.SubjectCode]++
+			byGrade[strconv.Itoa(it.GradeLevel)]++
+			if it.SchoolSystem != "" {
+				bySchoolSystem[it.SchoolSystem]++
+			}
 		}
 	}
 
@@ -231,10 +240,13 @@ func (r *TextbookRepository) ListTextbooks(ctx context.Context, f TextbookFilter
 	}
 
 	facets := map[string]any{
-		"subjects":   subjects,
-		"publishers": publishers,
-		"grades":     grades,
-		"total":      len(items),
+		"subjects":       subjects,
+		"publishers":     publishers,
+		"grades":         grades,
+		"total":          len(items),
+		"bySubject":      bySubject,
+		"byGrade":        byGrade,
+		"bySchoolSystem": bySchoolSystem,
 	}
 	return items, facets, nil
 }
