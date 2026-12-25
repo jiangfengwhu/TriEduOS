@@ -1,0 +1,656 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+)
+
+type MistakeService struct {
+	repo *repository.MistakeRepository
+}
+
+func NewMistakeService(repo *repository.MistakeRepository) *MistakeService {
+	return &MistakeService{repo: repo}
+}
+
+func formatMistakeItem(m repository.MistakeRow, now time.Time) map[string]any {
+	cardIn := FSRSCardInput{
+		DueAt:         m.DueAt,
+		State:         m.FSRSState,
+		Stability:     m.FSRSStability,
+		Difficulty:    m.FSRSDifficulty,
+		Reps:          m.FSRSReps,
+		Lapses:        m.FSRSLapses,
+		ScheduledDays: m.FSRSScheduledDays,
+		LearningSteps: m.FSRSLearningSteps,
+		LastReviewAt:  m.FSRSLastReviewAt,
+	}
+	retr := ComputeRetrievability(cardIn, now)
+	return map[string]any{
+		"id":              m.ID,
+		"schoolId":        m.SchoolID,
+		"studentUserId":   m.StudentUserID,
+		"classId":         m.ClassID,
+		"courseId":        m.CourseID,
+		"assignmentId":    m.AssignmentID,
+		"submissionId":    m.SubmissionID,
+		"subject":         m.Subject,
+		"knowledgePoint":  m.KnowledgePoint,
+		"questionText":    m.QuestionText,
+		"studentAnswer":   m.StudentAnswer,
+		"correctAnswer":   m.CorrectAnswer,
+		"errorReason":     m.ErrorReason,
+		"difficulty":      m.Difficulty,
+		"masteryStatus":   m.MasteryStatus,
+		"notes":           m.Notes,
+		"sourceType":      m.SourceType,
+		"practiceCount":   m.PracticeCount,
+		"lastPracticedAt": repository.FormatISOPtr(m.LastPracticedAt),
+		"textbookId":      m.TextbookID,
+		"chapterId":       m.ChapterID,
+		"imageKey":        m.ImageKey,
+		"dueAt":           repository.FormatISOPtr(m.DueAt),
+		"fsrs": MistakeFSRSState{
+			DueAt:          repository.FormatISOPtr(m.DueAt),
+			State:          m.FSRSState,
+			Stability:      m.FSRSStability,
+			Difficulty:     m.FSRSDifficulty,
+			Reps:           m.FSRSReps,
+			Lapses:         m.FSRSLapses,
+			ScheduledDays:  m.FSRSScheduledDays,
+			LearningSteps:  m.FSRSLearningSteps,
+			LastReviewAt:   repository.FormatISOPtr(m.FSRSLastReviewAt),
+			Retrievability: retr,
+		},
+		"createdAt": repository.FormatISO(m.CreatedAt),
+		"updatedAt": repository.FormatISO(m.UpdatedAt),
+	}
+}
+
+func (s *MistakeService) ListMistakes(ctx context.Context, student *auth.AuthUser, f repository.MistakeFilter) ([]map[string]any, error) {
+	rows, err := s.repo.ListStudentMistakes(ctx, student.ID, f)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]map[string]any, 0, len(rows))
+	for _, m := range rows {
+		out = append(out, formatMistakeItem(m, now))
+	}
+	return out, nil
+}
+
+func (s *MistakeService) GetDueMistakes(ctx context.Context, student *auth.AuthUser, limit int) (map[string]any, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.repo.ListStudentMistakes(ctx, student.ID, repository.MistakeFilter{DueOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	queue := make([]map[string]any, 0)
+	for _, m := range rows {
+		if m.MasteryStatus == "mastered" && m.DueAt != nil && m.DueAt.After(now) {
+			continue
+		}
+		item := formatMistakeItem(m, now)
+		item["schedulePreview"] = PreviewMistakeSchedule(FSRSCardInput{
+			DueAt:         m.DueAt,
+			State:         m.FSRSState,
+			Stability:     m.FSRSStability,
+			Difficulty:    m.FSRSDifficulty,
+			Reps:          m.FSRSReps,
+			Lapses:        m.FSRSLapses,
+			ScheduledDays: m.FSRSScheduledDays,
+			LearningSteps: m.FSRSLearningSteps,
+			LastReviewAt:  m.FSRSLastReviewAt,
+		}, now)
+		queue = append(queue, item)
+		if len(queue) >= limit {
+			break
+		}
+	}
+
+	var reviewedToday int
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM mistake_review_logs WHERE student_user_id = $1 AND reviewed_at >= date_trunc('day', NOW())`,
+		student.ID,
+	).Scan(&reviewedToday)
+
+	return map[string]any{
+		"dueMistakes":   queue,
+		"totalDue":      len(queue),
+		"reviewedToday": reviewedToday,
+	}, nil
+}
+
+type MistakeInput struct {
+	ClassID        *string `json:"classId"`
+	CourseID       *string `json:"courseId"`
+	AssignmentID   *string `json:"assignmentId"`
+	SubmissionID   *string `json:"submissionId"`
+	Subject        string  `json:"subject"`
+	KnowledgePoint string  `json:"knowledgePoint"`
+	QuestionText   string  `json:"questionText"`
+	StudentAnswer  string  `json:"studentAnswer"`
+	CorrectAnswer  string  `json:"correctAnswer"`
+	ErrorReason    string  `json:"errorReason"`
+	Difficulty     string  `json:"difficulty"`
+	MasteryStatus  string  `json:"masteryStatus"`
+	Notes          string  `json:"notes"`
+	TextbookID     *string `json:"textbookId"`
+	ChapterID      *string `json:"chapterId"`
+	ImageKey       *string `json:"imageKey"`
+}
+
+func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUser, in MistakeInput) (map[string]any, error) {
+	subj := strings.TrimSpace(in.Subject)
+	kp := strings.TrimSpace(in.KnowledgePoint)
+	qText := strings.TrimSpace(in.QuestionText)
+	if subj == "" || kp == "" || qText == "" {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "subject, knowledgePoint, and questionText are required")
+	}
+	diff := in.Difficulty
+	if diff != "easy" && diff != "medium" && diff != "hard" {
+		diff = "medium"
+	}
+	mastery := in.MasteryStatus
+	if mastery != "unmastered" && mastery != "reviewing" && mastery != "mastered" {
+		mastery = "unmastered"
+	}
+
+	id := auth.NewID("mst", 10)
+	now := time.Now().UTC()
+	_, err := s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO student_mistakes (
+		   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+		   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+		   difficulty, mastery_status, notes, source_type, practice_count,
+		   textbook_id, chapter_id, image_key, due_at, created_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'manual', 0, $17, $18, $19, $20, $20, $20)`,
+		id, student.SchoolID, student.ID, in.ClassID, in.CourseID, in.AssignmentID, in.SubmissionID,
+		subj, kp, qText, strings.TrimSpace(in.StudentAnswer), strings.TrimSpace(in.CorrectAnswer),
+		strings.TrimSpace(in.ErrorReason), diff, mastery, strings.TrimSpace(in.Notes),
+		in.TextbookID, in.ChapterID, in.ImageKey, now,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to create mistake entry")
+	}
+	row, err := s.repo.GetMistakeByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return formatMistakeItem(*row, now), nil
+}
+
+func (s *MistakeService) UpdateMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, in MistakeInput) (map[string]any, error) {
+	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.StudentUserID != student.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to update this mistake entry")
+	}
+
+	subj := existing.Subject
+	if strings.TrimSpace(in.Subject) != "" {
+		subj = strings.TrimSpace(in.Subject)
+	}
+	kp := existing.KnowledgePoint
+	if strings.TrimSpace(in.KnowledgePoint) != "" {
+		kp = strings.TrimSpace(in.KnowledgePoint)
+	}
+	qText := existing.QuestionText
+	if strings.TrimSpace(in.QuestionText) != "" {
+		qText = strings.TrimSpace(in.QuestionText)
+	}
+	sAns := existing.StudentAnswer
+	if in.StudentAnswer != "" {
+		sAns = strings.TrimSpace(in.StudentAnswer)
+	}
+	cAns := existing.CorrectAnswer
+	if in.CorrectAnswer != "" {
+		cAns = strings.TrimSpace(in.CorrectAnswer)
+	}
+	errReason := existing.ErrorReason
+	if in.ErrorReason != "" {
+		errReason = strings.TrimSpace(in.ErrorReason)
+	}
+	diff := existing.Difficulty
+	if in.Difficulty == "easy" || in.Difficulty == "medium" || in.Difficulty == "hard" {
+		diff = in.Difficulty
+	}
+	mastery := existing.MasteryStatus
+	if in.MasteryStatus == "unmastered" || in.MasteryStatus == "reviewing" || in.MasteryStatus == "mastered" {
+		mastery = in.MasteryStatus
+	}
+	notes := existing.Notes
+	if in.Notes != "" {
+		notes = strings.TrimSpace(in.Notes)
+	}
+	imgKey := existing.ImageKey
+	if in.ImageKey != nil {
+		imgKey = in.ImageKey
+	}
+
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE student_mistakes SET
+		   subject = $1, knowledge_point = $2, question_text = $3, student_answer = $4,
+		   correct_answer = $5, error_reason = $6, difficulty = $7, mastery_status = $8,
+		   notes = $9, image_key = $10, updated_at = NOW()
+		 WHERE id = $11`,
+		subj, kp, qText, sAns, cAns, errReason, diff, mastery, notes, imgKey, mistakeID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to update mistake entry")
+	}
+	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	return formatMistakeItem(*updated, time.Now().UTC()), nil
+}
+
+func (s *MistakeService) DeleteMistake(ctx context.Context, student *auth.AuthUser, mistakeID string) error {
+	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return err
+	}
+	if existing.StudentUserID != student.ID {
+		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this mistake entry")
+	}
+	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM student_mistakes WHERE id = $1`, mistakeID)
+	if err != nil {
+		return apierror.Internal("Failed to delete mistake entry")
+	}
+	return nil
+}
+
+func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUser, mistakeID string, rating int, elapsedMs *int, source string) (map[string]any, error) {
+	if rating < 1 || rating > 4 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "rating must be 1 (Again), 2 (Hard), 3 (Good), or 4 (Easy)")
+	}
+	if source != "practice" {
+		source = "flashcard"
+	}
+	existing, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.StudentUserID != student.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to review this mistake entry")
+	}
+
+	now := time.Now().UTC()
+	outcome := ReviewMistakeCard(FSRSCardInput{
+		DueAt:         existing.DueAt,
+		State:         existing.FSRSState,
+		Stability:     existing.FSRSStability,
+		Difficulty:    existing.FSRSDifficulty,
+		Reps:          existing.FSRSReps,
+		Lapses:        existing.FSRSLapses,
+		ScheduledDays: existing.FSRSScheduledDays,
+		LearningSteps: existing.FSRSLearningSteps,
+		LastReviewAt:  existing.FSRSLastReviewAt,
+	}, rating, now)
+
+	tx, err := s.repo.Pool().Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("Failed to begin review transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	if _, err := tx.Exec(
+		ctx,
+		`UPDATE student_mistakes SET
+		   due_at = $1, fsrs_state = $2, fsrs_stability = $3, fsrs_difficulty = $4,
+		   fsrs_reps = $5, fsrs_lapses = $6, fsrs_scheduled_days = $7, fsrs_learning_steps = $8,
+		   fsrs_last_review_at = $9, mastery_status = $10, practice_count = practice_count + 1,
+		   last_practiced_at = $9, updated_at = $9
+		 WHERE id = $11`,
+		outcome.DueAtTime, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
+		outcome.FSRS.Reps, outcome.FSRS.Lapses, outcome.FSRS.ScheduledDays, outcome.FSRS.LearningSteps,
+		now, outcome.DerivedMasteryStatus, mistakeID,
+	); err != nil {
+		return nil, apierror.Internal("Failed to update FSRS state")
+	}
+
+	logID := auth.NewID("mrl", 10)
+	if _, err := tx.Exec(
+		ctx,
+		`INSERT INTO mistake_review_logs (
+		   id, mistake_id, student_user_id, school_id, rating,
+		   state_before, state_after, stability_after, difficulty_after,
+		   scheduled_days, due_after, elapsed_ms, source, reviewed_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		logID, mistakeID, student.ID, student.SchoolID, rating,
+		outcome.StateBefore, outcome.FSRS.State, outcome.FSRS.Stability, outcome.FSRS.Difficulty,
+		outcome.FSRS.ScheduledDays, outcome.DueAtTime, elapsedMs, source, now,
+	); err != nil {
+		return nil, apierror.Internal("Failed to append mistake review log")
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("Failed to commit FSRS review")
+	}
+
+	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint
+	s.updateBKTForKnowledgePoint(ctx, student, existing.KnowledgePoint, rating >= FSRSRatingGood)
+
+	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"mistake": formatMistakeItem(*updated, now),
+		"reviewLog": map[string]any{
+			"id":            logID,
+			"mistakeId":     mistakeID,
+			"rating":        rating,
+			"stateBefore":   outcome.StateBefore,
+			"stateAfter":    outcome.FSRS.State,
+			"scheduledDays": outcome.FSRS.ScheduledDays,
+			"dueAfter":      repository.FormatISO(outcome.DueAtTime),
+			"reviewedAt":    repository.FormatISO(now),
+		},
+	}, nil
+}
+
+func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, kp string, isCorrect bool) {
+	if strings.TrimSpace(kp) == "" {
+		return
+	}
+	var nodeID string
+	err := s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT id FROM knowledge_nodes WHERE name_zh = $1 OR name_en = $1 LIMIT 1`,
+		strings.TrimSpace(kp),
+	).Scan(&nodeID)
+	if err != nil || nodeID == "" {
+		return
+	}
+
+	state := CreateInitialBKTState()
+	var attempts, correct int
+	_ = s.repo.Pool().QueryRow(
+		ctx,
+		`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
+		 FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2 LIMIT 1`,
+		student.ID, nodeID,
+	).Scan(&state.PKnow, &state.PInit, &state.PTransit, &state.PGuess, &state.PSlip, &attempts, &correct)
+
+	next := UpdateBKTMastery(state, isCorrect)
+	attempts++
+	if isCorrect {
+		correct++
+	}
+	now := time.Now().UTC()
+	_, _ = s.repo.Pool().Exec(
+		ctx,
+		`INSERT INTO student_knowledge_mastery (
+		   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
+		   attempts, correct_count, last_event_at, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
+		 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
+		   p_know = EXCLUDED.p_know,
+		   attempts = EXCLUDED.attempts,
+		   correct_count = EXCLUDED.correct_count,
+		   last_event_at = EXCLUDED.last_event_at,
+		   updated_at = EXCLUDED.updated_at`,
+		auth.NewID("skm", 10), student.SchoolID, student.ID, nodeID,
+		next.PKnow, next.PInit, next.PTransit, next.PGuess, next.PSlip,
+		attempts, correct, now,
+	)
+}
+
+type ImportMistakeFromSubmissionInput struct {
+	SubmissionID    string `json:"submissionId"`
+	AssignmentID    string `json:"assignmentId"`
+	SplitByQuestion bool   `json:"splitByQuestion"`
+	KnowledgePoint  string `json:"knowledgePoint"`
+	ErrorReason     string `json:"errorReason"`
+}
+
+func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth.AuthUser, in ImportMistakeFromSubmissionInput) (map[string]any, error) {
+	pool := s.repo.Pool()
+	var (
+		subID, asgID, classID, courseID, titleZh, content, ansJSON, qsJSON string
+		subjectZh                                                          *string
+		tbID, chID                                                         *string
+	)
+	var err error
+	if strings.TrimSpace(in.SubmissionID) != "" {
+		err = pool.QueryRow(
+			ctx,
+			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
+			        a.questions_json, sc.name_zh, a.textbook_id, a.chapter_id
+			 FROM submissions s
+			 JOIN assignments a ON a.id = s.assignment_id
+			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+			 WHERE s.id = $1 AND s.student_user_id = $2 LIMIT 1`,
+			strings.TrimSpace(in.SubmissionID), student.ID,
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &subjectZh, &tbID, &chID)
+	} else if strings.TrimSpace(in.AssignmentID) != "" {
+		err = pool.QueryRow(
+			ctx,
+			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
+			        a.questions_json, sc.name_zh, a.textbook_id, a.chapter_id
+			 FROM submissions s
+			 JOIN assignments a ON a.id = s.assignment_id
+			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
+			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 LIMIT 1`,
+			strings.TrimSpace(in.AssignmentID), student.ID,
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &subjectZh, &tbID, &chID)
+	} else {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "submissionId or assignmentId is required")
+	}
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Submission not found")
+		}
+		return nil, apierror.Internal("Failed to load submission")
+	}
+
+	subject := "综合"
+	if subjectZh != nil && *subjectZh != "" {
+		subject = *subjectZh
+	}
+	kpDefault := strings.TrimSpace(in.KnowledgePoint)
+	if kpDefault == "" {
+		kpDefault = titleZh
+	}
+	errReason := strings.TrimSpace(in.ErrorReason)
+	if errReason == "" {
+		errReason = "作业/测验错题整理"
+	}
+
+	var questions []AssignmentQuestion
+	_ = json.Unmarshal([]byte(qsJSON), &questions)
+	var answers []map[string]any
+	_ = json.Unmarshal([]byte(ansJSON), &answers)
+	ansByQ := make(map[string]string)
+	for _, a := range answers {
+		if qid, ok := a["questionId"].(string); ok {
+			ans, _ := a["answer"].(string)
+			ansByQ[qid] = ans
+		}
+	}
+
+	type candidate struct {
+		qText, sAns, cAns string
+	}
+	cands := make([]candidate, 0)
+	if in.SplitByQuestion && len(questions) > 0 {
+		for _, q := range questions {
+			sAns := ansByQ[q.ID]
+			if strings.TrimSpace(q.AnswerKey) != "" && GradeObjectiveAssignmentQuestion(sAns, q) {
+				continue // skip correctly answered objective questions
+			}
+			cands = append(cands, candidate{qText: q.Prompt, sAns: sAns, cAns: q.AnswerKey})
+		}
+	}
+	if len(cands) == 0 {
+		cands = append(cands, candidate{qText: titleZh, sAns: content, cAns: ""})
+	}
+
+	now := time.Now().UTC()
+	imported := make([]map[string]any, 0)
+	skipped := 0
+	for _, c := range cands {
+		// Dedupe by (student_user_id, submission_id, question_text)
+		var existingID string
+		if pool.QueryRow(
+			ctx,
+			`SELECT id FROM student_mistakes WHERE student_user_id = $1 AND submission_id = $2 AND question_text = $3 LIMIT 1`,
+			student.ID, subID, c.qText,
+		).Scan(&existingID) == nil && existingID != "" {
+			skipped++
+			continue
+		}
+		id := auth.NewID("mst", 10)
+		if _, err := pool.Exec(
+			ctx,
+			`INSERT INTO student_mistakes (
+			   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+			   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+			   difficulty, mastery_status, notes, source_type, practice_count,
+			   textbook_id, chapter_id, due_at, created_at, updated_at
+			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'medium', 'unmastered', '', 'submission', 0, $14, $15, $16, $16, $16)`,
+			id, student.SchoolID, student.ID, classID, courseID, asgID, subID,
+			subject, kpDefault, c.qText, c.sAns, c.cAns, errReason, tbID, chID, now,
+		); err == nil {
+			if row, err := s.repo.GetMistakeByID(ctx, id); err == nil {
+				imported = append(imported, formatMistakeItem(*row, now))
+			}
+		}
+	}
+
+	var primary map[string]any
+	if len(imported) > 0 {
+		primary = imported[0]
+	}
+	return map[string]any{
+		"mistake":       primary,
+		"mistakes":      imported,
+		"importedCount": len(imported),
+		"skippedCount":  skipped,
+	}, nil
+}
+
+// ==================== Non-AI Practice Sessions ====================
+
+func (s *MistakeService) ListPracticeSessions(ctx context.Context, student *auth.AuthUser, mistakeID string) ([]map[string]any, error) {
+	rows, err := s.repo.ListPracticeSessions(ctx, student.ID, mistakeID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, repository.FormatPracticeSessionJSON(r))
+	}
+	return out, nil
+}
+
+type SubmitPracticeInput struct {
+	Answers []struct {
+		QuestionID string `json:"questionId"`
+		Answer     string `json:"answer"`
+	} `json:"answers"`
+}
+
+func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *auth.AuthUser, sessionID string, in SubmitPracticeInput) (map[string]any, error) {
+	sess, err := s.repo.GetPracticeSessionByID(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if sess.StudentUserID != student.ID {
+		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to submit this practice session")
+	}
+
+	var questions []PracticeQuestionItem
+	_ = json.Unmarshal([]byte(sess.QuestionsJSON), &questions)
+	ansByQ := make(map[string]string, len(in.Answers))
+	for _, a := range in.Answers {
+		ansByQ[a.QuestionID] = a.Answer
+	}
+
+	gradedAnswers := make([]map[string]any, 0, len(questions))
+	totalEarned := 0
+	totalPossible := 0
+	for _, q := range questions {
+		pts := q.Points
+		if pts <= 0 {
+			pts = 10
+		}
+		totalPossible += pts
+		studentAns := ansByQ[q.ID]
+		var isCorrect bool
+		var earned int
+		var feedback string
+		if q.Type == "single_choice" || q.Type == "multiple_choice" || q.Type == "true_false" {
+			isCorrect = GradeMultipleChoiceAnswer(studentAns, q.ReferenceAnswer, q.Options)
+			if isCorrect {
+				earned = pts
+				feedback = "回答正确！"
+			} else {
+				feedback = "参考答案：" + q.ReferenceAnswer
+			}
+		} else {
+			isCorrect, earned, feedback = GradeSubjectiveByKeyPoints(studentAns, q)
+		}
+		totalEarned += earned
+		gradedAnswers = append(gradedAnswers, map[string]any{
+			"questionId":   q.ID,
+			"answer":       studentAns,
+			"isCorrect":    isCorrect,
+			"earnedPoints": earned,
+			"maxPoints":    pts,
+			"feedback":     feedback,
+		})
+	}
+
+	score := 0.0
+	ratio := 0.0
+	if totalPossible > 0 {
+		ratio = float64(totalEarned) / float64(totalPossible)
+		score = math.Round(ratio*float64(sess.MaxScore)*100) / 100
+	}
+
+	ansJSON, _ := json.Marshal(gradedAnswers)
+	now := time.Now().UTC()
+	_, err = s.repo.Pool().Exec(
+		ctx,
+		`UPDATE student_practice_sessions
+		 SET answers_json = $1, score = $2, status = 'completed', completed_at = $3
+		 WHERE id = $4`,
+		string(ansJSON), score, now, sessionID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to submit practice session")
+	}
+
+	// If linked to a mistake, automatically apply FSRS review based on score ratio
+	if sess.MistakeID != nil && *sess.MistakeID != "" {
+		rating := ScoreRatioToFSRSRating(ratio)
+		_, _ = s.ReviewMistake(ctx, student, *sess.MistakeID, rating, nil, "practice")
+	}
+
+	updated, err := s.repo.GetPracticeSessionByID(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return repository.FormatPracticeSessionJSON(*updated), nil
+}

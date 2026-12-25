@@ -14,11 +14,11 @@ import (
 )
 
 const (
-	sessionTTL             = 7 * 24 * time.Hour
-	parentLinkTTL          = 7 * 24 * time.Hour
-	passwordResetTTL       = 30 * time.Minute
-	resetRateWindow        = 15 * time.Minute
-	resetRateMaxRequests   = 5
+	sessionTTL           = 7 * 24 * time.Hour
+	parentLinkTTL        = 7 * 24 * time.Hour
+	passwordResetTTL     = 30 * time.Minute
+	resetRateWindow      = 15 * time.Minute
+	resetRateMaxRequests = 5
 )
 
 var (

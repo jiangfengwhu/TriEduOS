@@ -8,8 +8,8 @@ import (
 
 // TeacherQuotaInput mirrors src/shared/types.ts TeacherQuotaAllocationInput.
 type TeacherQuotaInput struct {
-	Teachers     []TeacherQuotaSpec      `json:"teachers"`
-	Requirements []SubjectQuotaSpec      `json:"requirements"`
+	Teachers     []TeacherQuotaSpec `json:"teachers"`
+	Requirements []SubjectQuotaSpec `json:"requirements"`
 }
 
 type TeacherQuotaSpec struct {

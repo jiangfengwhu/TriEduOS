@@ -1,0 +1,1694 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+)
+
+// CommunicationRepository handles PostgreSQL persistence for notifications,
+// announcements & receipts, home-school messaging, and parent overview/hub/reports.
+type CommunicationRepository struct {
+	pool *pgxpool.Pool
+}
+
+func NewCommunicationRepository(pool *pgxpool.Pool) *CommunicationRepository {
+	return &CommunicationRepository{pool: pool}
+}
+
+func (r *CommunicationRepository) Pool() *pgxpool.Pool {
+	return r.pool
+}
+
+// ==================== Notifications & Preferences ====================
+
+type NotificationItem struct {
+	ID             string  `json:"id"`
+	SchoolID       string  `json:"schoolId"`
+	UserID         string  `json:"userId"`
+	Role           string  `json:"role"`
+	Category       string  `json:"category"`
+	Severity       string  `json:"severity"`
+	Title          string  `json:"title"`
+	Body           string  `json:"body"`
+	TargetView     string  `json:"targetView"`
+	TargetEntityID *string `json:"targetEntityId"`
+	ChildStudentID *string `json:"childStudentId"`
+	IsRead         bool    `json:"isRead"`
+	ReadAt         *string `json:"readAt"`
+	CreatedAt      string  `json:"createdAt"`
+}
+
+type NotificationListResponse struct {
+	Notifications []NotificationItem `json:"notifications"`
+	UnreadCount   int                `json:"unreadCount"`
+	Total         int                `json:"total"`
+}
+
+type NotificationPreferences struct {
+	UserID                   string  `json:"userId"`
+	EnableGradeAlerts        bool    `json:"enableGradeAlerts"`
+	GradeThreshold           int     `json:"gradeThreshold"`
+	EnableAssignmentAlerts   bool    `json:"enableAssignmentAlerts"`
+	EnableAnnouncementAlerts bool    `json:"enableAnnouncementAlerts"`
+	EnableAttendanceAlerts   bool    `json:"enableAttendanceAlerts"`
+	EnableMessageAlerts      bool    `json:"enableMessageAlerts"`
+	EnableAgentAlerts        bool    `json:"enableAgentAlerts"`
+	QuietHoursStart          *string `json:"quietHoursStart"`
+	QuietHoursEnd            *string `json:"quietHoursEnd"`
+	UpdatedAt                string  `json:"updatedAt"`
+}
+
+func DefaultNotificationPreferences(userID string) NotificationPreferences {
+	return NotificationPreferences{
+		UserID:                   userID,
+		EnableGradeAlerts:        true,
+		GradeThreshold:           75,
+		EnableAssignmentAlerts:   true,
+		EnableAnnouncementAlerts: true,
+		EnableAttendanceAlerts:   true,
+		EnableMessageAlerts:      true,
+		EnableAgentAlerts:        true,
+		QuietHoursStart:          nil,
+		QuietHoursEnd:            nil,
+		UpdatedAt:                FormatISO(time.Now().UTC()),
+	}
+}
+
+func (r *CommunicationRepository) ListNotifications(
+	ctx context.Context,
+	userID string,
+	unreadOnly bool,
+	category string,
+	limit, offset int,
+) (NotificationListResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return NotificationListResponse{}, err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	conds := []string{"user_id = $1"}
+	args := []any{userID}
+	argIdx := 2
+	if unreadOnly {
+		conds = append(conds, "is_read = 0")
+	}
+	if category != "" {
+		conds = append(conds, fmt.Sprintf("category = $%d", argIdx))
+		args = append(args, category)
+		argIdx++
+	}
+	whereClause := strings.Join(conds, " AND ")
+
+	var total, unreadCount int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE `+whereClause, args...).Scan(&total); err != nil {
+		return NotificationListResponse{}, apierror.Internal("Failed to count notifications")
+	}
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND is_read = 0`, userID).Scan(&unreadCount); err != nil {
+		return NotificationListResponse{}, apierror.Internal("Failed to count unread notifications")
+	}
+
+	query := fmt.Sprintf(`
+		SELECT id, school_id, user_id, role, category, severity, title, body,
+		       target_view, target_entity_id, child_student_id, is_read, read_at, created_at
+		FROM notifications
+		WHERE %s
+		ORDER BY created_at DESC, id DESC
+		LIMIT $%d OFFSET $%d
+	`, whereClause, argIdx, argIdx+1)
+	args = append(args, limit, offset)
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return NotificationListResponse{}, apierror.Internal("Failed to list notifications")
+	}
+	defer rows.Close()
+
+	items := make([]NotificationItem, 0)
+	for rows.Next() {
+		var (
+			it        NotificationItem
+			isReadInt int
+			readAt    *time.Time
+			createdAt time.Time
+		)
+		if err := rows.Scan(
+			&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
+			&it.Title, &it.Body, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
+			&isReadInt, &readAt, &createdAt,
+		); err != nil {
+			return NotificationListResponse{}, apierror.Internal("Failed to scan notification")
+		}
+		it.IsRead = isReadInt == 1
+		it.ReadAt = FormatISOPtr(readAt)
+		it.CreatedAt = FormatISO(createdAt)
+		items = append(items, it)
+	}
+
+	return NotificationListResponse{
+		Notifications: items,
+		UnreadCount:   unreadCount,
+		Total:         total,
+	}, nil
+}
+
+func (r *CommunicationRepository) MarkAllNotificationsRead(ctx context.Context, userID string) (int64, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return 0, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE notifications SET is_read = 1, read_at = NOW() WHERE user_id = $1 AND is_read = 0`,
+		userID,
+	)
+	if err != nil {
+		return 0, apierror.Internal("Failed to mark notifications read")
+	}
+	return tag.RowsAffected(), nil
+}
+
+func (r *CommunicationRepository) MarkNotificationRead(ctx context.Context, userID, notificationID string) (*NotificationItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var (
+		it        NotificationItem
+		isReadInt int
+		readAt    *time.Time
+		createdAt time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`UPDATE notifications
+		 SET is_read = 1, read_at = COALESCE(read_at, NOW())
+		 WHERE id = $1 AND user_id = $2
+		 RETURNING id, school_id, user_id, role, category, severity, title, body,
+		           target_view, target_entity_id, child_student_id, is_read, read_at, created_at`,
+		notificationID, userID,
+	).Scan(
+		&it.ID, &it.SchoolID, &it.UserID, &it.Role, &it.Category, &it.Severity,
+		&it.Title, &it.Body, &it.TargetView, &it.TargetEntityID, &it.ChildStudentID,
+		&isReadInt, &readAt, &createdAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Notification not found")
+		}
+		return nil, apierror.Internal("Failed to mark notification read")
+	}
+	it.IsRead = isReadInt == 1
+	it.ReadAt = FormatISOPtr(readAt)
+	it.CreatedAt = FormatISO(createdAt)
+	return &it, nil
+}
+
+func (r *CommunicationRepository) GetNotificationPreferences(ctx context.Context, userID string) (NotificationPreferences, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return DefaultNotificationPreferences(userID), nil
+	}
+	var (
+		pref      NotificationPreferences
+		g, a, an  int
+		at, m, ag int
+		updatedAt time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts,
+		        enable_announcement_alerts, enable_attendance_alerts, enable_message_alerts,
+		        enable_agent_alerts, quiet_hours_start, quiet_hours_end, updated_at
+		 FROM notification_preferences
+		 WHERE user_id = $1
+		 LIMIT 1`,
+		userID,
+	).Scan(
+		&pref.UserID, &g, &pref.GradeThreshold, &a, &an, &at, &m, &ag,
+		&pref.QuietHoursStart, &pref.QuietHoursEnd, &updatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return DefaultNotificationPreferences(userID), nil
+		}
+		return NotificationPreferences{}, apierror.Internal("Failed to load notification preferences")
+	}
+	pref.EnableGradeAlerts = g == 1
+	pref.EnableAssignmentAlerts = a == 1
+	pref.EnableAnnouncementAlerts = an == 1
+	pref.EnableAttendanceAlerts = at == 1
+	pref.EnableMessageAlerts = m == 1
+	pref.EnableAgentAlerts = ag == 1
+	pref.UpdatedAt = FormatISO(updatedAt)
+	return pref, nil
+}
+
+func (r *CommunicationRepository) UpsertNotificationPreferences(ctx context.Context, pref NotificationPreferences) (NotificationPreferences, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return NotificationPreferences{}, err
+	}
+	b2i := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO notification_preferences (
+		   user_id, enable_grade_alerts, grade_threshold, enable_assignment_alerts,
+		   enable_announcement_alerts, enable_attendance_alerts, enable_message_alerts,
+		   enable_agent_alerts, quiet_hours_start, quiet_hours_end, updated_at
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		 ON CONFLICT (user_id) DO UPDATE SET
+		   enable_grade_alerts = EXCLUDED.enable_grade_alerts,
+		   grade_threshold = EXCLUDED.grade_threshold,
+		   enable_assignment_alerts = EXCLUDED.enable_assignment_alerts,
+		   enable_announcement_alerts = EXCLUDED.enable_announcement_alerts,
+		   enable_attendance_alerts = EXCLUDED.enable_attendance_alerts,
+		   enable_message_alerts = EXCLUDED.enable_message_alerts,
+		   enable_agent_alerts = EXCLUDED.enable_agent_alerts,
+		   quiet_hours_start = EXCLUDED.quiet_hours_start,
+		   quiet_hours_end = EXCLUDED.quiet_hours_end,
+		   updated_at = EXCLUDED.updated_at`,
+		pref.UserID,
+		b2i(pref.EnableGradeAlerts),
+		pref.GradeThreshold,
+		b2i(pref.EnableAssignmentAlerts),
+		b2i(pref.EnableAnnouncementAlerts),
+		b2i(pref.EnableAttendanceAlerts),
+		b2i(pref.EnableMessageAlerts),
+		b2i(pref.EnableAgentAlerts),
+		pref.QuietHoursStart,
+		pref.QuietHoursEnd,
+		now,
+	)
+	if err != nil {
+		return NotificationPreferences{}, apierror.Internal("Failed to save notification preferences")
+	}
+	pref.UpdatedAt = FormatISO(now)
+	return pref, nil
+}
+
+// ==================== Announcements & Receipts ====================
+
+type AnnouncementItem struct {
+	ID                string  `json:"id"`
+	ClassID           *string `json:"classId,omitempty"`
+	ClassName         *string `json:"className,omitempty"`
+	ClassNameEn       *string `json:"classNameEn,omitempty"`
+	AuthorUserID      *string `json:"authorUserId,omitempty"`
+	TitleZh           string  `json:"titleZh"`
+	TitleEn           string  `json:"titleEn"`
+	BodyZh            string  `json:"bodyZh"`
+	BodyEn            string  `json:"bodyEn"`
+	Audience          string  `json:"audience"`
+	Priority          string  `json:"priority"`
+	AuthorName        string  `json:"authorName"`
+	AuthorNameEn      string  `json:"authorNameEn"`
+	PublishedAt       string  `json:"publishedAt"`
+	IsPinned          bool    `json:"isPinned"`
+	AttachmentKey     *string `json:"attachmentKey"`
+	AttachmentName    *string `json:"attachmentName"`
+	AttachmentMime    *string `json:"attachmentMime"`
+	UpdatedAt         *string `json:"updatedAt"`
+	LastRemindedAt    *string `json:"lastRemindedAt"`
+	AcknowledgedByMe  bool    `json:"acknowledgedByMe"`
+	AcknowledgedAt    *string `json:"acknowledgedAt"`
+	AcknowledgedCount *int    `json:"acknowledgedCount,omitempty"`
+	TargetParentCount *int    `json:"targetParentCount,omitempty"`
+}
+
+type AnnouncementReceiptItem struct {
+	ParentID       string   `json:"parentId"`
+	ParentName     string   `json:"parentName"`
+	ParentNameEn   string   `json:"parentNameEn"`
+	StudentNames   []string `json:"studentNames"`
+	Acknowledged   bool     `json:"acknowledged"`
+	AcknowledgedAt *string  `json:"acknowledgedAt"`
+}
+
+type AnnouncementReceiptsResponse struct {
+	AnnouncementID    string                    `json:"announcementId"`
+	TotalParents      int                       `json:"totalParents"`
+	AcknowledgedCount int                       `json:"acknowledgedCount"`
+	UnacknowledgedCnt int                       `json:"unacknowledgedCount"`
+	Acknowledged      []AnnouncementReceiptItem `json:"acknowledged"`
+	Unacknowledged    []AnnouncementReceiptItem `json:"unacknowledged"`
+}
+
+type AnnouncementRecord struct {
+	ID             string
+	SchoolID       string
+	ClassID        *string
+	AuthorUserID   string
+	TitleZh        string
+	TitleEn        string
+	BodyZh         string
+	BodyEn         string
+	Audience       string
+	Priority       string
+	IsPinned       int
+	AttachmentKey  *string
+	AttachmentName *string
+	AttachmentMime *string
+	PublishedAt    time.Time
+	UpdatedAt      *time.Time
+	LastRemindedAt *time.Time
+}
+
+func (r *CommunicationRepository) GetAnnouncementByID(ctx context.Context, id string) (*AnnouncementRecord, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	var rec AnnouncementRecord
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
+		        audience, priority, is_pinned, attachment_key, attachment_name, attachment_mime,
+		        published_at, updated_at, last_reminded_at
+		 FROM announcements WHERE id = $1 LIMIT 1`,
+		id,
+	).Scan(
+		&rec.ID, &rec.SchoolID, &rec.ClassID, &rec.AuthorUserID,
+		&rec.TitleZh, &rec.TitleEn, &rec.BodyZh, &rec.BodyEn,
+		&rec.Audience, &rec.Priority, &rec.IsPinned,
+		&rec.AttachmentKey, &rec.AttachmentName, &rec.AttachmentMime,
+		&rec.PublishedAt, &rec.UpdatedAt, &rec.LastRemindedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Announcement not found")
+		}
+		return nil, apierror.Internal("Failed to fetch announcement")
+	}
+	return &rec, nil
+}
+
+func (r *CommunicationRepository) ListAnnouncements(ctx context.Context, user *auth.AuthUser, classID string) ([]AnnouncementItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	var (
+		query string
+		args  []any
+	)
+	baseSelect := `
+		SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
+		       a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
+		       u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		       a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at,
+		       ar.acknowledged_at
+		FROM announcements a
+		JOIN users u ON u.id = a.author_user_id
+		LEFT JOIN grades_classes gc ON gc.id = a.class_id
+		LEFT JOIN announcement_receipts ar ON ar.announcement_id = a.id AND ar.user_id = $1
+	`
+
+	if classID != "" {
+		query = baseSelect + `
+			WHERE a.school_id = $2 AND (a.class_id = $3 OR a.class_id IS NULL)
+			ORDER BY a.is_pinned DESC, a.published_at DESC
+			LIMIT 80`
+		args = []any{user.ID, user.SchoolID, classID}
+	} else {
+		switch user.Role {
+		case "admin":
+			query = baseSelect + `
+				WHERE a.school_id = $2
+				ORDER BY a.is_pinned DESC, a.published_at DESC
+				LIMIT 80`
+			args = []any{user.ID, user.SchoolID}
+		case "teacher":
+			query = baseSelect + `
+				WHERE a.school_id = $2 AND (
+				  a.class_id IS NULL
+				  OR a.author_user_id = $1
+				  OR a.class_id IN (
+				    SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1
+				    UNION
+				    SELECT class_id FROM subjects_courses WHERE teacher_user_id = $1
+				  )
+				)
+				ORDER BY a.is_pinned DESC, a.published_at DESC
+				LIMIT 80`
+			args = []any{user.ID, user.SchoolID}
+		case "student":
+			query = baseSelect + `
+				WHERE a.school_id = $2
+				  AND a.audience IN ('all', 'students')
+				  AND (
+				    a.class_id IS NULL
+				    OR a.class_id IN (SELECT class_id FROM class_enrollments WHERE student_user_id = $1)
+				  )
+				ORDER BY a.is_pinned DESC, a.published_at DESC
+				LIMIT 80`
+			args = []any{user.ID, user.SchoolID}
+		default: // parent
+			query = baseSelect + `
+				WHERE a.school_id = $2
+				  AND a.audience IN ('all', 'parents')
+				  AND (
+				    a.class_id IS NULL
+				    OR a.class_id IN (
+				      SELECT ce.class_id
+				      FROM class_enrollments ce
+				      JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+				      WHERE psl.parent_user_id = $1
+				    )
+				  )
+				ORDER BY a.is_pinned DESC, a.published_at DESC
+				LIMIT 80`
+			args = []any{user.ID, user.SchoolID}
+		}
+	}
+
+	rows, err := r.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list announcements")
+	}
+	defer rows.Close()
+
+	items := make([]AnnouncementItem, 0)
+	for rows.Next() {
+		var (
+			it             AnnouncementItem
+			authorID       string
+			pubAt          time.Time
+			isPinnedInt    int
+			updatedAt      *time.Time
+			lastRemindedAt *time.Time
+			ackAt          *time.Time
+		)
+		if err := rows.Scan(
+			&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
+			&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
+			&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+			&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
+			&ackAt,
+		); err != nil {
+			return nil, apierror.Internal("Failed to scan announcement")
+		}
+		it.AuthorUserID = &authorID
+		it.PublishedAt = FormatISO(pubAt)
+		it.IsPinned = isPinnedInt == 1
+		it.UpdatedAt = FormatISOPtr(updatedAt)
+		it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
+		it.AcknowledgedByMe = ackAt != nil
+		it.AcknowledgedAt = FormatISOPtr(ackAt)
+		items = append(items, it)
+	}
+
+	// For teachers/admins, enrich with acknowledgedCount
+	if (user.Role == "teacher" || user.Role == "admin") && len(items) > 0 {
+		ids := make([]string, len(items))
+		for i, it := range items {
+			ids[i] = it.ID
+		}
+		cntRows, err := r.pool.Query(
+			ctx,
+			`SELECT announcement_id, COUNT(*) FROM announcement_receipts WHERE announcement_id = ANY($1) GROUP BY announcement_id`,
+			ids,
+		)
+		if err == nil {
+			defer cntRows.Close()
+			counts := make(map[string]int)
+			for cntRows.Next() {
+				var aid string
+				var cnt int
+				if cntRows.Scan(&aid, &cnt) == nil {
+					counts[aid] = cnt
+				}
+			}
+			for i := range items {
+				c := counts[items[i].ID]
+				items[i].AcknowledgedCount = &c
+			}
+		}
+	}
+
+	return items, nil
+}
+
+func (r *CommunicationRepository) CreateAnnouncement(
+	ctx context.Context,
+	author *auth.AuthUser,
+	classID *string,
+	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
+	attachmentKey, attachmentName, attachmentMime *string,
+) (AnnouncementItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return AnnouncementItem{}, err
+	}
+	id := auth.NewID("ann", 10)
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO announcements (
+		   id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en,
+		   audience, priority, published_at, is_pinned, attachment_key, attachment_name, attachment_mime
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 0, $12, $13, $14)`,
+		id, author.SchoolID, classID, author.ID, titleZh, titleEn, bodyZh, bodyEn,
+		audience, priority, now, attachmentKey, attachmentName, attachmentMime,
+	)
+	if err != nil {
+		return AnnouncementItem{}, apierror.Internal("Failed to create announcement")
+	}
+
+	authorID := author.ID
+	return AnnouncementItem{
+		ID:             id,
+		ClassID:        classID,
+		AuthorUserID:   &authorID,
+		TitleZh:        titleZh,
+		TitleEn:        titleEn,
+		BodyZh:         bodyZh,
+		BodyEn:         bodyEn,
+		Audience:       audience,
+		Priority:       priority,
+		AuthorName:     author.DisplayName,
+		AuthorNameEn:   author.DisplayNameEn,
+		PublishedAt:    FormatISO(now),
+		IsPinned:       false,
+		AttachmentKey:  attachmentKey,
+		AttachmentName: attachmentName,
+		AttachmentMime: attachmentMime,
+	}, nil
+}
+
+func (r *CommunicationRepository) UpdateAnnouncement(
+	ctx context.Context,
+	id string,
+	titleZh, titleEn, bodyZh, bodyEn, audience, priority string,
+	attachmentKey, attachmentName, attachmentMime *string,
+) (*AnnouncementItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`UPDATE announcements
+		 SET title_zh = $1, title_en = $2, body_zh = $3, body_en = $4,
+		     audience = $5, priority = $6,
+		     attachment_key = $7, attachment_name = $8, attachment_mime = $9,
+		     updated_at = $10
+		 WHERE id = $11`,
+		titleZh, titleEn, bodyZh, bodyEn, audience, priority,
+		attachmentKey, attachmentName, attachmentMime, now, id,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to update announcement")
+	}
+
+	var (
+		it             AnnouncementItem
+		authorID       string
+		pubAt          time.Time
+		isPinnedInt    int
+		updatedAt      *time.Time
+		lastRemindedAt *time.Time
+	)
+	err = r.pool.QueryRow(
+		ctx,
+		`SELECT a.id, a.class_id, gc.class_name, gc.class_name_en, a.author_user_id,
+		        a.title_zh, a.title_en, a.body_zh, a.body_en, a.audience, a.priority,
+		        u.display_name, u.display_name_en, a.published_at, a.is_pinned,
+		        a.attachment_key, a.attachment_name, a.attachment_mime, a.updated_at, a.last_reminded_at
+		 FROM announcements a
+		 JOIN users u ON u.id = a.author_user_id
+		 LEFT JOIN grades_classes gc ON gc.id = a.class_id
+		 WHERE a.id = $1 LIMIT 1`,
+		id,
+	).Scan(
+		&it.ID, &it.ClassID, &it.ClassName, &it.ClassNameEn, &authorID,
+		&it.TitleZh, &it.TitleEn, &it.BodyZh, &it.BodyEn, &it.Audience, &it.Priority,
+		&it.AuthorName, &it.AuthorNameEn, &pubAt, &isPinnedInt,
+		&it.AttachmentKey, &it.AttachmentName, &it.AttachmentMime, &updatedAt, &lastRemindedAt,
+	)
+	if err != nil {
+		return nil, apierror.NotFound("NOT_FOUND", "Announcement not found")
+	}
+	it.AuthorUserID = &authorID
+	it.PublishedAt = FormatISO(pubAt)
+	it.IsPinned = isPinnedInt == 1
+	it.UpdatedAt = FormatISOPtr(updatedAt)
+	it.LastRemindedAt = FormatISOPtr(lastRemindedAt)
+	return &it, nil
+}
+
+func (r *CommunicationRepository) SetAnnouncementPinned(ctx context.Context, id string, isPinned bool) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	v := 0
+	if isPinned {
+		v = 1
+	}
+	_, err := r.pool.Exec(ctx, `UPDATE announcements SET is_pinned = $1 WHERE id = $2`, v, id)
+	if err != nil {
+		return apierror.Internal("Failed to update pin status")
+	}
+	return nil
+}
+
+func (r *CommunicationRepository) DeleteAnnouncement(ctx context.Context, id string) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	_, err := r.pool.Exec(ctx, `DELETE FROM announcements WHERE id = $1`, id)
+	if err != nil {
+		return apierror.Internal("Failed to delete announcement")
+	}
+	return nil
+}
+
+func (r *CommunicationRepository) AcknowledgeAnnouncement(ctx context.Context, announcementID, userID string) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	_, err := r.pool.Exec(
+		ctx,
+		`INSERT INTO announcement_receipts (announcement_id, user_id, acknowledged_at)
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT (announcement_id, user_id) DO NOTHING`,
+		announcementID, userID, now,
+	)
+	if err != nil {
+		return "", apierror.Internal("Failed to record announcement receipt")
+	}
+	var ackAt time.Time
+	err = r.pool.QueryRow(
+		ctx,
+		`SELECT acknowledged_at FROM announcement_receipts WHERE announcement_id = $1 AND user_id = $2 LIMIT 1`,
+		announcementID, userID,
+	).Scan(&ackAt)
+	if err != nil {
+		return FormatISO(now), nil
+	}
+	return FormatISO(ackAt), nil
+}
+
+func (r *CommunicationRepository) GetAnnouncementReceipts(ctx context.Context, ann *AnnouncementRecord) (AnnouncementReceiptsResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return AnnouncementReceiptsResponse{}, err
+	}
+
+	var (
+		rows pgx.Rows
+		err  error
+	)
+	if ann.ClassID != nil && *ann.ClassID != "" {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT p.id, p.display_name, p.display_name_en, s.display_name, ar.acknowledged_at
+			 FROM class_enrollments ce
+			 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+			 JOIN users p ON p.id = psl.parent_user_id
+			 JOIN users s ON s.id = psl.student_user_id
+			 LEFT JOIN announcement_receipts ar ON ar.announcement_id = $1 AND ar.user_id = p.id
+			 WHERE ce.class_id = $2
+			 ORDER BY p.display_name ASC`,
+			ann.ID, *ann.ClassID,
+		)
+	} else {
+		rows, err = r.pool.Query(
+			ctx,
+			`SELECT p.id, p.display_name, p.display_name_en, s.display_name, ar.acknowledged_at
+			 FROM users p
+			 LEFT JOIN parent_student_links psl ON psl.parent_user_id = p.id
+			 LEFT JOIN users s ON s.id = psl.student_user_id
+			 LEFT JOIN announcement_receipts ar ON ar.announcement_id = $1 AND ar.user_id = p.id
+			 WHERE p.school_id = $2 AND p.role = 'parent' AND p.status = 'active'
+			 ORDER BY p.display_name ASC`,
+			ann.ID, ann.SchoolID,
+		)
+	}
+	if err != nil {
+		return AnnouncementReceiptsResponse{}, apierror.Internal("Failed to load announcement receipts")
+	}
+	defer rows.Close()
+
+	parentMap := make(map[string]*AnnouncementReceiptItem)
+	order := make([]string, 0)
+	for rows.Next() {
+		var (
+			pid, pname, pnameEn string
+			sname               *string
+			ackAt               *time.Time
+		)
+		if err := rows.Scan(&pid, &pname, &pnameEn, &sname, &ackAt); err != nil {
+			continue
+		}
+		item, exists := parentMap[pid]
+		if !exists {
+			item = &AnnouncementReceiptItem{
+				ParentID:       pid,
+				ParentName:     pname,
+				ParentNameEn:   pnameEn,
+				StudentNames:   make([]string, 0),
+				Acknowledged:   ackAt != nil,
+				AcknowledgedAt: FormatISOPtr(ackAt),
+			}
+			parentMap[pid] = item
+			order = append(order, pid)
+		}
+		if sname != nil && *sname != "" {
+			found := false
+			for _, existing := range item.StudentNames {
+				if existing == *sname {
+					found = true
+					break
+				}
+			}
+			if !found {
+				item.StudentNames = append(item.StudentNames, *sname)
+			}
+		}
+	}
+
+	ackList := make([]AnnouncementReceiptItem, 0)
+	unackList := make([]AnnouncementReceiptItem, 0)
+	for _, pid := range order {
+		it := *parentMap[pid]
+		if it.Acknowledged {
+			ackList = append(ackList, it)
+		} else {
+			unackList = append(unackList, it)
+		}
+	}
+
+	return AnnouncementReceiptsResponse{
+		AnnouncementID:    ann.ID,
+		TotalParents:      len(order),
+		AcknowledgedCount: len(ackList),
+		UnacknowledgedCnt: len(unackList),
+		Acknowledged:      ackList,
+		Unacknowledged:    unackList,
+	}, nil
+}
+
+func (r *CommunicationRepository) InsertRemindMessages(
+	ctx context.Context,
+	schoolID string,
+	classID *string,
+	senderID string,
+	announcementID string,
+	parentIDs []string,
+	subject, body string,
+	updateLastReminded bool,
+) (string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", err
+	}
+	now := time.Now().UTC()
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return "", apierror.Internal("Failed to begin remind transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, pid := range parentIDs {
+		_, err := tx.Exec(
+			ctx,
+			`INSERT INTO home_school_messages
+			   (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
+			 VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8)`,
+			auth.NewID("msg", 10), schoolID, classID, senderID, pid, subject, body, now,
+		)
+		if err != nil {
+			return "", apierror.Internal("Failed to insert remind message")
+		}
+	}
+	if updateLastReminded {
+		if _, err := tx.Exec(ctx, `UPDATE announcements SET last_reminded_at = $1 WHERE id = $2`, now, announcementID); err != nil {
+			return "", apierror.Internal("Failed to update last_reminded_at")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", apierror.Internal("Failed to commit remind transaction")
+	}
+	return FormatISO(now), nil
+}
+
+// ==================== Home-School Messaging ====================
+
+type HomeSchoolContactTeacher struct {
+	TeacherID          string   `json:"teacherId"`
+	DisplayName        string   `json:"displayName"`
+	DisplayNameEn      string   `json:"displayNameEn"`
+	Email              string   `json:"email"`
+	ClassID            string   `json:"classId"`
+	ClassName          string   `json:"className"`
+	ClassNameEn        string   `json:"classNameEn"`
+	Subjects           []string `json:"subjects"`
+	SubjectsEn         []string `json:"subjectsEn"`
+	UnreadCount        int      `json:"unreadCount"`
+	LastMessageAt      *string  `json:"lastMessageAt"`
+	LastMessagePreview *string  `json:"lastMessagePreview"`
+}
+
+type ParentThreadsResponse struct {
+	ChildID     string                     `json:"childId"`
+	Teachers    []HomeSchoolContactTeacher `json:"teachers"`
+	TotalUnread int                        `json:"totalUnread"`
+}
+
+type HomeSchoolContactParent struct {
+	ParentID           string  `json:"parentId"`
+	ParentName         string  `json:"parentName"`
+	ParentNameEn       string  `json:"parentNameEn"`
+	ParentEmail        string  `json:"parentEmail"`
+	Relationship       string  `json:"relationship"`
+	StudentID          string  `json:"studentId"`
+	StudentName        string  `json:"studentName"`
+	StudentNameEn      string  `json:"studentNameEn"`
+	ClassID            string  `json:"classId"`
+	ClassName          string  `json:"className"`
+	ClassNameEn        string  `json:"classNameEn"`
+	UnreadCount        int     `json:"unreadCount"`
+	LastMessageAt      *string `json:"lastMessageAt"`
+	LastMessagePreview *string `json:"lastMessagePreview"`
+}
+
+type TeacherThreadsResponse struct {
+	Threads     []HomeSchoolContactParent `json:"threads"`
+	TotalUnread int                       `json:"totalUnread"`
+}
+
+type HomeSchoolThreadMessage struct {
+	ID              string            `json:"id"`
+	ClassID         *string           `json:"classId"`
+	StudentUserID   *string           `json:"studentUserId"`
+	SenderID        string            `json:"senderId"`
+	SenderName      string            `json:"senderName"`
+	SenderNameEn    string            `json:"senderNameEn"`
+	SenderRole      string            `json:"senderRole"`
+	RecipientID     string            `json:"recipientId"`
+	RecipientName   string            `json:"recipientName"`
+	RecipientNameEn string            `json:"recipientNameEn"`
+	Subject         string            `json:"subject"`
+	Body            string            `json:"body"`
+	ReadAt          *string           `json:"readAt"`
+	CreatedAt       string            `json:"createdAt"`
+	AttachmentKey   *string           `json:"attachmentKey"`
+	AttachmentName  *string           `json:"attachmentName"`
+	AttachmentMime  *string           `json:"attachmentMime"`
+	AttachmentSize  *int64            `json:"attachmentSize"`
+	RecalledAt      *string           `json:"recalledAt"`
+	RecalledBy      *string           `json:"recalledBy"`
+	IsRecalled      bool              `json:"isRecalled"`
+	Translations    map[string]string `json:"translations,omitempty"`
+}
+
+type ThreadMessagesResponse struct {
+	StudentID       string                    `json:"studentId"`
+	CounterpartID   string                    `json:"counterpartId"`
+	Messages        []HomeSchoolThreadMessage `json:"messages"`
+	MarkedReadCount int64                     `json:"markedReadCount"`
+}
+
+type ParentUnreadSummaryResponse struct {
+	TotalUnread   int            `json:"totalUnread"`
+	UnreadByChild map[string]int `json:"unreadByChild"`
+}
+
+func formatLatestMessagePreview(body string, attachName *string, recalledAt *time.Time) *string {
+	if recalledAt != nil {
+		s := "[消息已撤回]"
+		return &s
+	}
+	trimmed := strings.TrimSpace(body)
+	if trimmed != "" {
+		runes := []rune(trimmed)
+		if len(runes) > 60 {
+			s := string(runes[:60]) + "..."
+			return &s
+		}
+		return &trimmed
+	}
+	if attachName != nil && *attachName != "" {
+		s := "[附件] " + *attachName
+		return &s
+	}
+	return nil
+}
+
+func (r *CommunicationRepository) GetUnreadSummaryForParent(ctx context.Context, parentID string) (ParentUnreadSummaryResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ParentUnreadSummaryResponse{}, err
+	}
+	unreadByChild := make(map[string]int)
+	rows, err := r.pool.Query(ctx, `SELECT student_user_id FROM parent_student_links WHERE parent_user_id = $1`, parentID)
+	if err != nil {
+		return ParentUnreadSummaryResponse{}, apierror.Internal("Failed to list linked children")
+	}
+	linkedIDs := make([]string, 0)
+	for rows.Next() {
+		var sid string
+		if rows.Scan(&sid) == nil {
+			linkedIDs = append(linkedIDs, sid)
+			unreadByChild[sid] = 0
+		}
+	}
+	rows.Close()
+	if len(linkedIDs) == 0 {
+		return ParentUnreadSummaryResponse{TotalUnread: 0, UnreadByChild: unreadByChild}, nil
+	}
+
+	cntRows, err := r.pool.Query(
+		ctx,
+		`SELECT student_user_id, COUNT(*)
+		 FROM home_school_messages
+		 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id = ANY($2)
+		 GROUP BY student_user_id`,
+		parentID, linkedIDs,
+	)
+	if err != nil {
+		return ParentUnreadSummaryResponse{}, apierror.Internal("Failed to aggregate unread messages")
+	}
+	defer cntRows.Close()
+
+	total := 0
+	for cntRows.Next() {
+		var sid string
+		var cnt int
+		if cntRows.Scan(&sid, &cnt) == nil {
+			unreadByChild[sid] = cnt
+			total += cnt
+		}
+	}
+	return ParentUnreadSummaryResponse{TotalUnread: total, UnreadByChild: unreadByChild}, nil
+}
+
+func (r *CommunicationRepository) GetEligibleTeachersForStudent(ctx context.Context, studentID string) ([]HomeSchoolContactTeacher, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	// Get student's enrolled classes
+	classRows, err := r.pool.Query(
+		ctx,
+		`SELECT gc.id, gc.class_name, gc.class_name_en, gc.subject, gc.homeroom_teacher_id
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 WHERE ce.student_user_id = $1`,
+		studentID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load student classes")
+	}
+	type clsInfo struct {
+		id, name, nameEn, subject string
+		homeroomID                *string
+	}
+	classes := make([]clsInfo, 0)
+	classMap := make(map[string]clsInfo)
+	classIDs := make([]string, 0)
+	for classRows.Next() {
+		var c clsInfo
+		if classRows.Scan(&c.id, &c.name, &c.nameEn, &c.subject, &c.homeroomID) == nil {
+			classes = append(classes, c)
+			classMap[c.id] = c
+			classIDs = append(classIDs, c.id)
+		}
+	}
+	classRows.Close()
+	if len(classIDs) == 0 {
+		return make([]HomeSchoolContactTeacher, 0), nil
+	}
+
+	type tEntry struct {
+		teacherID  string
+		classID    string
+		className  string
+		classNameE string
+		subjSet    map[string]struct{}
+		subjEnSet  map[string]struct{}
+	}
+	tMap := make(map[string]*tEntry)
+	ensure := func(tid string, c clsInfo) *tEntry {
+		if e, ok := tMap[tid]; ok {
+			return e
+		}
+		e := &tEntry{
+			teacherID:  tid,
+			classID:    c.id,
+			className:  c.name,
+			classNameE: c.nameEn,
+			subjSet:    make(map[string]struct{}),
+			subjEnSet:  make(map[string]struct{}),
+		}
+		tMap[tid] = e
+		return e
+	}
+
+	for _, c := range classes {
+		if c.homeroomID != nil && *c.homeroomID != "" {
+			e := ensure(*c.homeroomID, c)
+			if c.subject != "" {
+				e.subjSet[c.subject] = struct{}{}
+				e.subjEnSet[c.subject] = struct{}{}
+			}
+		}
+	}
+
+	cRows, err := r.pool.Query(
+		ctx,
+		`SELECT class_id, teacher_user_id, name_zh, name_en FROM subjects_courses WHERE class_id = ANY($1)`,
+		classIDs,
+	)
+	if err == nil {
+		for cRows.Next() {
+			var cid, tid, nzh, nen string
+			if cRows.Scan(&cid, &tid, &nzh, &nen) == nil {
+				if c, ok := classMap[cid]; ok {
+					e := ensure(tid, c)
+					if nzh != "" {
+						e.subjSet[nzh] = struct{}{}
+					}
+					if nen != "" {
+						e.subjEnSet[nen] = struct{}{}
+					} else if nzh != "" {
+						e.subjEnSet[nzh] = struct{}{}
+					}
+				}
+			}
+		}
+		cRows.Close()
+	}
+
+	if len(tMap) == 0 {
+		return make([]HomeSchoolContactTeacher, 0), nil
+	}
+	tIDs := make([]string, 0, len(tMap))
+	for tid := range tMap {
+		tIDs = append(tIDs, tid)
+	}
+
+	uRows, err := r.pool.Query(
+		ctx,
+		`SELECT id, display_name, display_name_en, email FROM users WHERE id = ANY($1) AND role IN ('teacher', 'admin')`,
+		tIDs,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to load teacher details")
+	}
+	defer uRows.Close()
+
+	res := make([]HomeSchoolContactTeacher, 0)
+	for uRows.Next() {
+		var uid, dn, dne, email string
+		if uRows.Scan(&uid, &dn, &dne, &email) != nil {
+			continue
+		}
+		e := tMap[uid]
+		subjs := make([]string, 0, len(e.subjSet))
+		for s := range e.subjSet {
+			subjs = append(subjs, s)
+		}
+		subjsEn := make([]string, 0, len(e.subjEnSet))
+		for s := range e.subjEnSet {
+			subjsEn = append(subjsEn, s)
+		}
+		res = append(res, HomeSchoolContactTeacher{
+			TeacherID:     uid,
+			DisplayName:   dn,
+			DisplayNameEn: dne,
+			Email:         email,
+			ClassID:       e.classID,
+			ClassName:     e.className,
+			ClassNameEn:   e.classNameE,
+			Subjects:      subjs,
+			SubjectsEn:    subjsEn,
+		})
+	}
+	return res, nil
+}
+
+func (r *CommunicationRepository) ListParentThreads(ctx context.Context, parentID, studentID string) (ParentThreadsResponse, error) {
+	teachers, err := r.GetEligibleTeachersForStudent(ctx, studentID)
+	if err != nil {
+		return ParentThreadsResponse{}, err
+	}
+	if len(teachers) == 0 {
+		return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: 0}, nil
+	}
+
+	unreadByTeacher := make(map[string]int)
+	uRows, err := r.pool.Query(
+		ctx,
+		`SELECT sender_user_id, COUNT(*)
+		 FROM home_school_messages
+		 WHERE student_user_id = $1 AND recipient_user_id = $2 AND read_at IS NULL
+		 GROUP BY sender_user_id`,
+		studentID, parentID,
+	)
+	if err == nil {
+		for uRows.Next() {
+			var tid string
+			var cnt int
+			if uRows.Scan(&tid, &cnt) == nil {
+				unreadByTeacher[tid] = cnt
+			}
+		}
+		uRows.Close()
+	}
+
+	type latestMsg struct {
+		body       string
+		attachName *string
+		recalledAt *time.Time
+		createdAt  time.Time
+	}
+	latestByTeacher := make(map[string]latestMsg)
+	lRows, err := r.pool.Query(
+		ctx,
+		`WITH ranked AS (
+		   SELECT
+		     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS teacher_id,
+		     body, attachment_name, recalled_at, created_at,
+		     ROW_NUMBER() OVER (
+		       PARTITION BY CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
+		       ORDER BY created_at DESC, id DESC
+		     ) AS rn
+		   FROM home_school_messages
+		   WHERE student_user_id = $2 AND (sender_user_id = $1 OR recipient_user_id = $1)
+		 )
+		 SELECT teacher_id, body, attachment_name, recalled_at, created_at
+		 FROM ranked WHERE rn = 1`,
+		parentID, studentID,
+	)
+	if err == nil {
+		for lRows.Next() {
+			var tid string
+			var lm latestMsg
+			if lRows.Scan(&tid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+				latestByTeacher[tid] = lm
+			}
+		}
+		lRows.Close()
+	}
+
+	totalUnread := 0
+	for i := range teachers {
+		t := &teachers[i]
+		t.UnreadCount = unreadByTeacher[t.TeacherID]
+		totalUnread += t.UnreadCount
+		if lm, ok := latestByTeacher[t.TeacherID]; ok {
+			iso := FormatISO(lm.createdAt)
+			t.LastMessageAt = &iso
+			t.LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
+		}
+	}
+
+	sort.Slice(teachers, func(i, j int) bool {
+		if teachers[i].UnreadCount != teachers[j].UnreadCount {
+			return teachers[i].UnreadCount > teachers[j].UnreadCount
+		}
+		if teachers[i].LastMessageAt != nil && teachers[j].LastMessageAt != nil {
+			return *teachers[i].LastMessageAt > *teachers[j].LastMessageAt
+		}
+		if teachers[i].LastMessageAt != nil {
+			return true
+		}
+		if teachers[j].LastMessageAt != nil {
+			return false
+		}
+		return teachers[i].DisplayName < teachers[j].DisplayName
+	})
+
+	return ParentThreadsResponse{ChildID: studentID, Teachers: teachers, TotalUnread: totalUnread}, nil
+}
+
+func (r *CommunicationRepository) ListTeacherThreads(ctx context.Context, teacher *auth.AuthUser, classFilter string) (TeacherThreadsResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return TeacherThreadsResponse{}, err
+	}
+
+	var (
+		cRows pgx.Rows
+		err   error
+	)
+	if teacher.Role == "admin" {
+		cRows, err = r.pool.Query(ctx, `SELECT id FROM grades_classes WHERE school_id = $1`, teacher.SchoolID)
+	} else {
+		cRows, err = r.pool.Query(
+			ctx,
+			`SELECT id FROM grades_classes WHERE homeroom_teacher_id = $1
+			 UNION
+			 SELECT class_id FROM subjects_courses WHERE teacher_user_id = $1`,
+			teacher.ID,
+		)
+	}
+	if err != nil {
+		return TeacherThreadsResponse{}, apierror.Internal("Failed to load teacher classes")
+	}
+	classIDs := make([]string, 0)
+	for cRows.Next() {
+		var cid string
+		if cRows.Scan(&cid) == nil {
+			if classFilter == "" || cid == classFilter {
+				classIDs = append(classIDs, cid)
+			}
+		}
+	}
+	cRows.Close()
+	if len(classIDs) == 0 {
+		return TeacherThreadsResponse{Threads: make([]HomeSchoolContactParent, 0), TotalUnread: 0}, nil
+	}
+
+	// Fetch parent-student-class pairs
+	pRows, err := r.pool.Query(
+		ctx,
+		`SELECT DISTINCT p.id, p.display_name, p.display_name_en, p.email, psl.relationship,
+		                 s.id, s.display_name, s.display_name_en,
+		                 gc.id, gc.class_name, gc.class_name_en
+		 FROM class_enrollments ce
+		 JOIN grades_classes gc ON gc.id = ce.class_id
+		 JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+		 JOIN users p ON p.id = psl.parent_user_id
+		 JOIN users s ON s.id = psl.student_user_id
+		 WHERE ce.class_id = ANY($1)
+		 ORDER BY s.display_name ASC, p.display_name ASC`,
+		classIDs,
+	)
+	if err != nil {
+		return TeacherThreadsResponse{}, apierror.Internal("Failed to load parent contacts")
+	}
+	threads := make([]HomeSchoolContactParent, 0)
+	seen := make(map[string]struct{})
+	for pRows.Next() {
+		var t HomeSchoolContactParent
+		if pRows.Scan(
+			&t.ParentID, &t.ParentName, &t.ParentNameEn, &t.ParentEmail, &t.Relationship,
+			&t.StudentID, &t.StudentName, &t.StudentNameEn,
+			&t.ClassID, &t.ClassName, &t.ClassNameEn,
+		) == nil {
+			key := t.StudentID + ":" + t.ParentID
+			if _, ok := seen[key]; !ok {
+				seen[key] = struct{}{}
+				threads = append(threads, t)
+			}
+		}
+	}
+	pRows.Close()
+	if len(threads) == 0 {
+		return TeacherThreadsResponse{Threads: threads, TotalUnread: 0}, nil
+	}
+
+	unreadMap := make(map[string]int)
+	uRows, err := r.pool.Query(
+		ctx,
+		`SELECT student_user_id, sender_user_id, COUNT(*)
+		 FROM home_school_messages
+		 WHERE recipient_user_id = $1 AND read_at IS NULL AND student_user_id IS NOT NULL
+		 GROUP BY student_user_id, sender_user_id`,
+		teacher.ID,
+	)
+	if err == nil {
+		for uRows.Next() {
+			var sid, pid string
+			var cnt int
+			if uRows.Scan(&sid, &pid, &cnt) == nil {
+				unreadMap[sid+":"+pid] = cnt
+			}
+		}
+		uRows.Close()
+	}
+
+	type latestMsg struct {
+		body       string
+		attachName *string
+		recalledAt *time.Time
+		createdAt  time.Time
+	}
+	latestMap := make(map[string]latestMsg)
+	lRows, err := r.pool.Query(
+		ctx,
+		`WITH ranked AS (
+		   SELECT
+		     student_user_id,
+		     CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END AS parent_id,
+		     body, attachment_name, recalled_at, created_at,
+		     ROW_NUMBER() OVER (
+		       PARTITION BY student_user_id, CASE WHEN sender_user_id = $1 THEN recipient_user_id ELSE sender_user_id END
+		       ORDER BY created_at DESC, id DESC
+		     ) AS rn
+		   FROM home_school_messages
+		   WHERE student_user_id IS NOT NULL AND (sender_user_id = $1 OR recipient_user_id = $1)
+		 )
+		 SELECT student_user_id, parent_id, body, attachment_name, recalled_at, created_at
+		 FROM ranked WHERE rn = 1`,
+		teacher.ID,
+	)
+	if err == nil {
+		for lRows.Next() {
+			var sid, pid string
+			var lm latestMsg
+			if lRows.Scan(&sid, &pid, &lm.body, &lm.attachName, &lm.recalledAt, &lm.createdAt) == nil {
+				latestMap[sid+":"+pid] = lm
+			}
+		}
+		lRows.Close()
+	}
+
+	totalUnread := 0
+	for i := range threads {
+		key := threads[i].StudentID + ":" + threads[i].ParentID
+		threads[i].UnreadCount = unreadMap[key]
+		totalUnread += threads[i].UnreadCount
+		if lm, ok := latestMap[key]; ok {
+			iso := FormatISO(lm.createdAt)
+			threads[i].LastMessageAt = &iso
+			threads[i].LastMessagePreview = formatLatestMessagePreview(lm.body, lm.attachName, lm.recalledAt)
+		}
+	}
+
+	sort.Slice(threads, func(i, j int) bool {
+		if threads[i].UnreadCount != threads[j].UnreadCount {
+			return threads[i].UnreadCount > threads[j].UnreadCount
+		}
+		if threads[i].LastMessageAt != nil && threads[j].LastMessageAt != nil {
+			return *threads[i].LastMessageAt > *threads[j].LastMessageAt
+		}
+		if threads[i].LastMessageAt != nil {
+			return true
+		}
+		if threads[j].LastMessageAt != nil {
+			return false
+		}
+		return threads[i].StudentName < threads[j].StudentName
+	})
+
+	return TeacherThreadsResponse{Threads: threads, TotalUnread: totalUnread}, nil
+}
+
+func (r *CommunicationRepository) FetchAndMarkThreadMessages(ctx context.Context, viewerID, counterpartID, studentID string) (ThreadMessagesResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return ThreadMessagesResponse{}, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE home_school_messages
+		 SET read_at = NOW()
+		 WHERE student_user_id = $1 AND sender_user_id = $2 AND recipient_user_id = $3 AND read_at IS NULL`,
+		studentID, counterpartID, viewerID,
+	)
+	if err != nil {
+		return ThreadMessagesResponse{}, apierror.Internal("Failed to mark thread messages read")
+	}
+
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT m.id, m.class_id, m.student_user_id, m.sender_user_id, m.recipient_user_id,
+		        m.subject, m.body, m.read_at, m.created_at,
+		        m.attachment_key, m.attachment_name, m.attachment_mime, m.attachment_size,
+		        m.recalled_at, m.recalled_by, m.translations_json,
+		        su.display_name, su.display_name_en, su.role,
+		        ru.display_name, ru.display_name_en
+		 FROM home_school_messages m
+		 JOIN users su ON su.id = m.sender_user_id
+		 JOIN users ru ON ru.id = m.recipient_user_id
+		 WHERE m.student_user_id = $1
+		   AND ((m.sender_user_id = $2 AND m.recipient_user_id = $3)
+		     OR (m.sender_user_id = $3 AND m.recipient_user_id = $2))
+		 ORDER BY m.created_at ASC, m.id ASC`,
+		studentID, viewerID, counterpartID,
+	)
+	if err != nil {
+		return ThreadMessagesResponse{}, apierror.Internal("Failed to load thread messages")
+	}
+	defer rows.Close()
+
+	msgs := make([]HomeSchoolThreadMessage, 0)
+	for rows.Next() {
+		var (
+			m          HomeSchoolThreadMessage
+			readAt     *time.Time
+			createdAt  time.Time
+			recalledAt *time.Time
+			transJSON  *string
+		)
+		if err := rows.Scan(
+			&m.ID, &m.ClassID, &m.StudentUserID, &m.SenderID, &m.RecipientID,
+			&m.Subject, &m.Body, &readAt, &createdAt,
+			&m.AttachmentKey, &m.AttachmentName, &m.AttachmentMime, &m.AttachmentSize,
+			&recalledAt, &m.RecalledBy, &transJSON,
+			&m.SenderName, &m.SenderNameEn, &m.SenderRole,
+			&m.RecipientName, &m.RecipientNameEn,
+		); err != nil {
+			return ThreadMessagesResponse{}, apierror.Internal("Failed to scan thread message")
+		}
+		m.ReadAt = FormatISOPtr(readAt)
+		m.CreatedAt = FormatISO(createdAt)
+		m.RecalledAt = FormatISOPtr(recalledAt)
+		m.IsRecalled = recalledAt != nil
+		if m.IsRecalled {
+			m.Subject = ""
+			m.Body = ""
+			m.AttachmentKey = nil
+			m.AttachmentName = nil
+			m.AttachmentMime = nil
+			m.AttachmentSize = nil
+		} else if transJSON != nil && *transJSON != "" {
+			var tr map[string]string
+			if json.Unmarshal([]byte(*transJSON), &tr) == nil {
+				m.Translations = tr
+			}
+		}
+		msgs = append(msgs, m)
+	}
+
+	return ThreadMessagesResponse{
+		StudentID:       studentID,
+		CounterpartID:   counterpartID,
+		Messages:        msgs,
+		MarkedReadCount: tag.RowsAffected(),
+	}, nil
+}
+
+func (r *CommunicationRepository) InsertMessage(
+	ctx context.Context,
+	sender *auth.AuthUser,
+	classID, studentID *string,
+	recipientID, subject, body string,
+	attachKey, attachName, attachMime *string,
+	attachSize *int64,
+) (HomeSchoolThreadMessage, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return HomeSchoolThreadMessage{}, err
+	}
+	var recName, recNameEn string
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT display_name, display_name_en FROM users WHERE id = $1 LIMIT 1`,
+		recipientID,
+	).Scan(&recName, &recNameEn)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return HomeSchoolThreadMessage{}, apierror.NotFound("NOT_FOUND", "Recipient user not found")
+		}
+		return HomeSchoolThreadMessage{}, apierror.Internal("Failed to look up recipient")
+	}
+
+	id := auth.NewID("msg", 12)
+	now := time.Now().UTC()
+	_, err = r.pool.Exec(
+		ctx,
+		`INSERT INTO home_school_messages (
+		   id, school_id, class_id, sender_user_id, recipient_user_id,
+		   student_user_id, subject, body, read_at, created_at,
+		   attachment_key, attachment_name, attachment_mime, attachment_size
+		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULL, $9, $10, $11, $12, $13)`,
+		id, sender.SchoolID, classID, sender.ID, recipientID,
+		studentID, subject, body, now,
+		attachKey, attachName, attachMime, attachSize,
+	)
+	if err != nil {
+		return HomeSchoolThreadMessage{}, apierror.Internal("Failed to send message")
+	}
+
+	return HomeSchoolThreadMessage{
+		ID:              id,
+		ClassID:         classID,
+		StudentUserID:   studentID,
+		SenderID:        sender.ID,
+		SenderName:      sender.DisplayName,
+		SenderNameEn:    sender.DisplayNameEn,
+		SenderRole:      sender.Role,
+		RecipientID:     recipientID,
+		RecipientName:   recName,
+		RecipientNameEn: recNameEn,
+		Subject:         subject,
+		Body:            body,
+		ReadAt:          nil,
+		CreatedAt:       FormatISO(now),
+		AttachmentKey:   attachKey,
+		AttachmentName:  attachName,
+		AttachmentMime:  attachMime,
+		AttachmentSize:  attachSize,
+		RecalledAt:      nil,
+		RecalledBy:      nil,
+		IsRecalled:      false,
+		Translations:    map[string]string{},
+	}, nil
+}
+
+func (r *CommunicationRepository) RecallMessage(ctx context.Context, userID, messageID string) (string, string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return "", "", err
+	}
+	var (
+		senderID   string
+		createdAt  time.Time
+		recalledAt *time.Time
+	)
+	err := r.pool.QueryRow(
+		ctx,
+		`SELECT sender_user_id, created_at, recalled_at FROM home_school_messages WHERE id = $1 LIMIT 1`,
+		messageID,
+	).Scan(&senderID, &createdAt, &recalledAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", apierror.NotFound("NOT_FOUND", "Message not found")
+		}
+		return "", "", apierror.Internal("Failed to fetch message")
+	}
+	if senderID != userID {
+		return "", "", apierror.Forbidden("FORBIDDEN", "Only the sender can recall this message")
+	}
+	if recalledAt != nil {
+		return messageID, FormatISO(*recalledAt), nil
+	}
+	if time.Since(createdAt) > 2*time.Minute {
+		return "", "", apierror.Conflict("RECALL_WINDOW_EXPIRED", "Messages can only be recalled within 2 minutes of sending")
+	}
+	now := time.Now().UTC()
+	if _, err := r.pool.Exec(
+		ctx,
+		`UPDATE home_school_messages SET recalled_at = $1, recalled_by = $2 WHERE id = $3`,
+		now, userID, messageID,
+	); err != nil {
+		return "", "", apierror.Internal("Failed to recall message")
+	}
+	return messageID, FormatISO(now), nil
+}
+
+// ==================== Parent Weekly Reports ====================
+
+type ParentWeeklyReportItem struct {
+	ID              string         `json:"id"`
+	StudentUserID   string         `json:"studentUserId"`
+	ParentUserID    string         `json:"parentUserId"`
+	Locale          string         `json:"locale"`
+	WeekStart       string         `json:"weekStart"`
+	WeekEnd         string         `json:"weekEnd"`
+	Title           string         `json:"title"`
+	Summary         string         `json:"summary"`
+	Highlights      []string       `json:"highlights"`
+	WeakPoints      []string       `json:"weakPoints"`
+	StudyHabits     []string       `json:"studyHabits"`
+	ParentTips      []string       `json:"parentTips"`
+	MetricsSnapshot map[string]any `json:"metricsSnapshot"`
+	AIProvider      *string        `json:"aiProvider"`
+	AIModel         *string        `json:"aiModel"`
+	UsedFallback    bool           `json:"usedFallback"`
+	CreatedAt       string         `json:"createdAt"`
+}
+
+func scanWeeklyReport(row pgx.Row) (*ParentWeeklyReportItem, error) {
+	var (
+		rep                                    ParentWeeklyReportItem
+		hiJSON, wpJSON, shJSON, ptJSON, msJSON string
+		usedFallback                           int
+		createdAt                              time.Time
+	)
+	if err := row.Scan(
+		&rep.ID, &rep.StudentUserID, &rep.ParentUserID, &rep.Locale, &rep.WeekStart, &rep.WeekEnd,
+		&rep.Title, &rep.Summary, &hiJSON, &wpJSON, &shJSON, &ptJSON, &msJSON,
+		&rep.AIProvider, &rep.AIModel, &usedFallback, &createdAt,
+	); err != nil {
+		return nil, err
+	}
+	rep.Highlights = make([]string, 0)
+	_ = json.Unmarshal([]byte(hiJSON), &rep.Highlights)
+	rep.WeakPoints = make([]string, 0)
+	_ = json.Unmarshal([]byte(wpJSON), &rep.WeakPoints)
+	rep.StudyHabits = make([]string, 0)
+	_ = json.Unmarshal([]byte(shJSON), &rep.StudyHabits)
+	rep.ParentTips = make([]string, 0)
+	_ = json.Unmarshal([]byte(ptJSON), &rep.ParentTips)
+	rep.MetricsSnapshot = map[string]any{}
+	_ = json.Unmarshal([]byte(msJSON), &rep.MetricsSnapshot)
+	rep.UsedFallback = usedFallback == 1
+	rep.CreatedAt = FormatISO(createdAt)
+	return &rep, nil
+}
+
+func (r *CommunicationRepository) ListWeeklyReports(ctx context.Context, parentID, studentID string) ([]ParentWeeklyReportItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, student_user_id, parent_user_id, locale, week_start, week_end,
+		        title, summary, highlights_json, weak_points_json, study_habits_json,
+		        parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
+		 FROM parent_weekly_reports
+		 WHERE student_user_id = $1 AND parent_user_id = $2
+		 ORDER BY created_at DESC
+		 LIMIT 20`,
+		studentID, parentID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list weekly reports")
+	}
+	defer rows.Close()
+
+	list := make([]ParentWeeklyReportItem, 0)
+	for rows.Next() {
+		rep, err := scanWeeklyReport(rows)
+		if err == nil {
+			list = append(list, *rep)
+		}
+	}
+	return list, nil
+}
+
+func (r *CommunicationRepository) GetWeeklyReport(ctx context.Context, parentID, studentID, reportID string) (*ParentWeeklyReportItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rep, err := scanWeeklyReport(r.pool.QueryRow(
+		ctx,
+		`SELECT id, student_user_id, parent_user_id, locale, week_start, week_end,
+		        title, summary, highlights_json, weak_points_json, study_habits_json,
+		        parent_tips_json, metrics_snapshot_json, ai_provider, ai_model, used_fallback, created_at
+		 FROM parent_weekly_reports
+		 WHERE id = $1 AND student_user_id = $2 AND parent_user_id = $3
+		 LIMIT 1`,
+		reportID, studentID, parentID,
+	))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apierror.NotFound("NOT_FOUND", "Weekly report not found")
+		}
+		return nil, apierror.Internal("Failed to load weekly report")
+	}
+	return rep, nil
+}

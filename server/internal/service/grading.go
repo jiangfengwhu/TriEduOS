@@ -1,0 +1,294 @@
+package service
+
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// AssignmentQuestion mirrors src/shared/types.ts AssignmentQuestion.
+type AssignmentQuestion struct {
+	ID            string   `json:"id"`
+	Prompt        string   `json:"prompt"`
+	Points        int      `json:"points"`
+	Type          string   `json:"type"`
+	Options       []string `json:"options,omitempty"`
+	AllowMultiple bool     `json:"allowMultiple,omitempty"`
+	AnswerKey     string   `json:"answerKey,omitempty"`
+}
+
+// PracticeQuestionItem mirrors src/shared/types.ts PracticeQuestionItem.
+type PracticeQuestionItem struct {
+	ID              string   `json:"id"`
+	Prompt          string   `json:"prompt"`
+	Type            string   `json:"type"`
+	Options         []string `json:"options,omitempty"`
+	Hint            string   `json:"hint"`
+	ReferenceAnswer string   `json:"referenceAnswer"`
+	Explanation     string   `json:"explanation"`
+	Points          int      `json:"points"`
+}
+
+var (
+	reNormPunct      = regexp.MustCompile(`[\s,.;:!?'"()\[\]{}，。；：！？、“”‘’（）【】]+`)
+	reSingleLetter   = regexp.MustCompile(`^[A-Fa-f]$`)
+	reLeadingLetter  = regexp.MustCompile(`^([A-Fa-f])\s*[.、:：)\]]`)
+	reStripPrefix    = regexp.MustCompile(`^[A-Fa-f]\s*[.、:：)\]]\s*`)
+	reMultiSplit     = regexp.MustCompile(`[,，;；|\s]+`)
+	reMathExpr       = regexp.MustCompile(`[a-z]\s*=\s*-?\d+(?:\.\d+)?|-?\d+(?:\.\d+)?(?:/\d+)?`)
+	reEnglishWord    = regexp.MustCompile(`[a-z]{3,}`)
+	reCJKSegment     = regexp.MustCompile(`[\p{Han}]{2,}`)
+	keywordStopWords = map[string]struct{}{
+		"the": {}, "and": {}, "for": {}, "that": {}, "with": {}, "this": {}, "from": {},
+		"into": {}, "then": {}, "than": {}, "when": {}, "what": {}, "which": {}, "where": {},
+		"have": {}, "will": {}, "your": {}, "answer": {}, "because": {}, "therefore": {},
+		"所以": {}, "因为": {}, "然后": {}, "可以": {}, "应该": {}, "答案": {}, "解析": {},
+		"步骤": {}, "我们": {}, "一个": {}, "这个": {}, "就是": {},
+	}
+)
+
+// StripAnswerKeysForStudent returns a copy of questions with AnswerKey cleared
+// whenever revealAnswers is false (i.e. student has not been graded yet).
+func StripAnswerKeysForStudent(questions []AssignmentQuestion, revealAnswers bool) []AssignmentQuestion {
+	if len(questions) == 0 {
+		return []AssignmentQuestion{}
+	}
+	if revealAnswers {
+		out := make([]AssignmentQuestion, len(questions))
+		copy(out, questions)
+		return out
+	}
+	out := make([]AssignmentQuestion, len(questions))
+	for i, q := range questions {
+		q.AnswerKey = ""
+		out[i] = q
+	}
+	return out
+}
+
+func normalizeAnswerForCheck(text string) string {
+	return strings.TrimSpace(reNormPunct.ReplaceAllString(strings.ToLower(text), ""))
+}
+
+func extractOptionLetter(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if reSingleLetter.MatchString(trimmed) {
+		return strings.ToUpper(trimmed)
+	}
+	m := reLeadingLetter.FindStringSubmatch(trimmed)
+	if len(m) > 1 {
+		return strings.ToUpper(m[1])
+	}
+	return ""
+}
+
+func stripOptionPrefix(text string) string {
+	return strings.TrimSpace(reStripPrefix.ReplaceAllString(strings.TrimSpace(text), ""))
+}
+
+// GradeMultipleChoiceAnswer checks a single-choice student answer against referenceAnswer & options.
+func GradeMultipleChoiceAnswer(studentAnswer, referenceAnswer string, options []string) bool {
+	trimmedStudent := strings.TrimSpace(studentAnswer)
+	trimmedRef := strings.TrimSpace(referenceAnswer)
+	if trimmedStudent == "" || trimmedRef == "" {
+		return false
+	}
+
+	normStudent := normalizeAnswerForCheck(trimmedStudent)
+	normRef := normalizeAnswerForCheck(trimmedRef)
+	if normStudent == normRef {
+		return true
+	}
+
+	refLetter := extractOptionLetter(trimmedRef)
+	refBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(trimmedRef))
+
+	matchedOption := ""
+	matchedOptionIdx := -1
+	for i, opt := range options {
+		optLetter := extractOptionLetter(opt)
+		if optLetter == "" {
+			optLetter = string(rune('A' + i))
+		}
+		optNorm := normalizeAnswerForCheck(opt)
+		optBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(opt))
+		if optNorm == normRef ||
+			(refBodyNorm != "" && optBodyNorm == refBodyNorm) ||
+			(refLetter != "" && optLetter == refLetter) {
+			matchedOption = opt
+			matchedOptionIdx = i
+			break
+		}
+	}
+
+	studentLetter := extractOptionLetter(trimmedStudent)
+	studentBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(trimmedStudent))
+
+	if matchedOptionIdx >= 0 {
+		canonicalLetter := extractOptionLetter(matchedOption)
+		if canonicalLetter == "" {
+			canonicalLetter = string(rune('A' + matchedOptionIdx))
+		}
+		canonicalNorm := normalizeAnswerForCheck(matchedOption)
+		canonicalBodyNorm := normalizeAnswerForCheck(stripOptionPrefix(matchedOption))
+
+		if normStudent == canonicalNorm || (studentBodyNorm != "" && studentBodyNorm == canonicalBodyNorm) {
+			return true
+		}
+		if studentLetter != "" && studentLetter == canonicalLetter {
+			if studentBodyNorm == "" || studentBodyNorm == canonicalBodyNorm {
+				return true
+			}
+		}
+		return false
+	}
+
+	if refLetter != "" && studentLetter != "" && refLetter == studentLetter {
+		return true
+	}
+	return refBodyNorm != "" && studentBodyNorm != "" && refBodyNorm == studentBodyNorm
+}
+
+// GradeObjectiveAssignmentQuestion grades single- or multi-select multiple-choice assignment questions.
+func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQuestion) bool {
+	ref := strings.TrimSpace(question.AnswerKey)
+	ans := strings.TrimSpace(studentAnswer)
+	if ref == "" || ans == "" {
+		return false
+	}
+
+	if question.AllowMultiple {
+		parseSet := func(raw string) []string {
+			seen := make(map[string]struct{})
+			for _, part := range reMultiSplit.Split(raw, -1) {
+				part = strings.TrimSpace(part)
+				if part == "" {
+					continue
+				}
+				tok := extractOptionLetter(part)
+				if tok == "" {
+					tok = normalizeAnswerForCheck(part)
+				}
+				if tok != "" {
+					seen[tok] = struct{}{}
+				}
+			}
+			res := make([]string, 0, len(seen))
+			for k := range seen {
+				res = append(res, k)
+			}
+			sort.Strings(res)
+			return res
+		}
+		refTokens := parseSet(ref)
+		ansTokens := parseSet(ans)
+		if len(refTokens) == 0 || len(refTokens) != len(ansTokens) {
+			return false
+		}
+		for i := range refTokens {
+			if refTokens[i] != ansTokens[i] {
+				return false
+			}
+		}
+		return true
+	}
+
+	if question.Type == "true_false" {
+		normTF := func(raw string) string {
+			v := strings.ToLower(strings.TrimSpace(raw))
+			switch v {
+			case "true", "t", "1", "yes", "正确", "对", "是", "√":
+				return "true"
+			case "false", "f", "0", "no", "错误", "错", "否", "×":
+				return "false"
+			default:
+				return ""
+			}
+		}
+		if a, r := normTF(ans), normTF(ref); a != "" && r != "" {
+			return a == r
+		}
+	}
+
+	return GradeMultipleChoiceAnswer(ans, ref, question.Options)
+}
+
+func extractKeyPoints(referenceAnswer string) []string {
+	tokens := make([]string, 0)
+	seen := make(map[string]struct{})
+	add := func(tok string) {
+		if tok == "" {
+			return
+		}
+		if _, ok := seen[tok]; !ok {
+			seen[tok] = struct{}{}
+			tokens = append(tokens, tok)
+		}
+	}
+
+	lower := strings.ToLower(referenceAnswer)
+	for _, m := range reMathExpr.FindAllString(lower, -1) {
+		add(strings.ReplaceAll(m, " ", ""))
+	}
+	for _, w := range reEnglishWord.FindAllString(lower, -1) {
+		if _, stop := keywordStopWords[w]; !stop {
+			add(w)
+		}
+	}
+	for _, seg := range reCJKSegment.FindAllString(referenceAnswer, -1) {
+		runes := []rune(seg)
+		if len(runes) <= 4 {
+			if _, stop := keywordStopWords[seg]; !stop {
+				add(seg)
+			}
+		} else {
+			for i := 0; i <= len(runes)-2; i += 2 {
+				piece := string(runes[i : i+2])
+				if _, stop := keywordStopWords[piece]; !stop {
+					add(piece)
+				}
+			}
+		}
+	}
+	if len(tokens) > 12 {
+		tokens = tokens[:12]
+	}
+	return tokens
+}
+
+// GradeSubjectiveByKeyPoints grades a subjective practice answer deterministically by key points.
+func GradeSubjectiveByKeyPoints(studentAnswer string, question PracticeQuestionItem) (isCorrect bool, earnedPoints int, feedback string) {
+	normStudent := normalizeAnswerForCheck(studentAnswer)
+	normRef := normalizeAnswerForCheck(question.ReferenceAnswer)
+
+	if normStudent == "" {
+		return false, 0, fmt.Sprintf("未作答，建议对照解析复盘关键步骤：%s", question.Explanation)
+	}
+	if normRef != "" && (normStudent == normRef || strings.Contains(normStudent, normRef)) {
+		return true, question.Points, "回答正确，思路清晰！"
+	}
+
+	keyPoints := extractKeyPoints(question.ReferenceAnswer)
+	if len(keyPoints) == 0 {
+		return false, 0, fmt.Sprintf("建议对照解析复盘关键步骤：%s", question.Explanation)
+	}
+
+	normStudentLower := strings.ReplaceAll(strings.ToLower(studentAnswer), " ", "")
+	matched := 0
+	for _, kp := range keyPoints {
+		if strings.Contains(normStudentLower, kp) || strings.Contains(normStudent, normalizeAnswerForCheck(kp)) {
+			matched++
+		}
+	}
+
+	hitRatio := float64(matched) / float64(len(keyPoints))
+	if hitRatio >= 0.75 && matched >= 1 {
+		return true, question.Points, "回答准确，关键要点已覆盖！"
+	}
+	if hitRatio >= 0.4 && (matched >= 2 || len(keyPoints) <= 2) {
+		return false, int(math.Round(float64(question.Points) * hitRatio)), fmt.Sprintf("答出了部分要点，建议结合解析补全细节：%s", question.Explanation)
+	}
+	return false, 0, fmt.Sprintf("核心要点未命中，建议对照解析重新梳理：%s", question.Explanation)
+}
