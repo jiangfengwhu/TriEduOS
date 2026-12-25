@@ -10,7 +10,7 @@ import (
 const (
 	DefaultListenAddr          = ":8787"
 	DefaultAppEnv              = "development"
-	DefaultAppDomain           = "297782.xyz"
+	DefaultAppDomain           = "eduos.297782.xyz"
 	DefaultDatabaseURL         = "postgres://trieduos:trieduos@127.0.0.1:5432/trieduos?sslmode=disable"
 	DefaultDBMaxConns          = int32(20)
 	DefaultDBMinConns          = int32(2)
@@ -165,7 +165,6 @@ func parseCSV(raw string) []string {
 func defaultCORSOrigins(domain, appEnv string) []string {
 	origins := []string{
 		"https://" + domain,
-		"https://www." + domain,
 	}
 	if !strings.EqualFold(strings.TrimSpace(appEnv), "production") {
 		origins = append(origins,

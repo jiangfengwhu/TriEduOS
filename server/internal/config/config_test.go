@@ -68,8 +68,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.IsProduction() {
 		t.Fatalf("expected IsProduction() to be false by default")
 	}
-	if len(cfg.CORSAllowOrigins) == 0 {
-		t.Fatalf("expected default CORS origins to be populated")
+	if len(cfg.CORSAllowOrigins) == 0 || cfg.CORSAllowOrigins[0] != "https://eduos.297782.xyz" {
+		t.Fatalf("expected default CORS origins to start with https://eduos.297782.xyz, got %#v", cfg.CORSAllowOrigins)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("LISTEN_ADDR", "")
 	t.Setenv("PORT", "9090")
 	t.Setenv("APP_ENV", "production")
-	t.Setenv("APP_DOMAIN", "297782.xyz")
+	t.Setenv("APP_DOMAIN", "eduos.297782.xyz")
 	t.Setenv("DATABASE_URL", "postgres://prod:secret@127.0.0.1:5432/trieduos_prod?sslmode=disable")
 	t.Setenv("DB_MAX_CONNS", "32")
 	t.Setenv("DB_MIN_CONNS", "4")
@@ -88,7 +88,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("STORAGE_DIR", "/var/lib/trieduos/storage")
 	t.Setenv("STATIC_DIR", "/opt/trieduos/dist/client")
 	t.Setenv("JWT_SECRET", "super-secret-prod-key")
-	t.Setenv("CORS_ALLOW_ORIGINS", "https://297782.xyz, https://www.297782.xyz")
+	t.Setenv("CORS_ALLOW_ORIGINS", "https://eduos.297782.xyz, https://admin.eduos.297782.xyz")
 
 	cfg := Load()
 
@@ -110,8 +110,22 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if cfg.JWTSecret != "super-secret-prod-key" {
 		t.Fatalf("unexpected JWTSecret: %q", cfg.JWTSecret)
 	}
-	if len(cfg.CORSAllowOrigins) != 2 || cfg.CORSAllowOrigins[0] != "https://297782.xyz" || cfg.CORSAllowOrigins[1] != "https://www.297782.xyz" {
+	if len(cfg.CORSAllowOrigins) != 2 || cfg.CORSAllowOrigins[0] != "https://eduos.297782.xyz" || cfg.CORSAllowOrigins[1] != "https://admin.eduos.297782.xyz" {
 		t.Fatalf("unexpected CORSAllowOrigins: %#v", cfg.CORSAllowOrigins)
+	}
+}
+
+func TestLoadProductionDefaultCORS(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("APP_DOMAIN", "")
+	t.Setenv("CORS_ALLOW_ORIGINS", "")
+
+	cfg := Load()
+	if cfg.AppDomain != "eduos.297782.xyz" {
+		t.Fatalf("expected default AppDomain eduos.297782.xyz, got %q", cfg.AppDomain)
+	}
+	if len(cfg.CORSAllowOrigins) != 1 || cfg.CORSAllowOrigins[0] != "https://eduos.297782.xyz" {
+		t.Fatalf("expected production default CORSAllowOrigins [https://eduos.297782.xyz], got %#v", cfg.CORSAllowOrigins)
 	}
 }
 

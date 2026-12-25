@@ -1,6 +1,6 @@
 [Unit]
 Description=TriEduOS Go + Gin Backend & SPA Server (PostgreSQL 16)
-Documentation=https://297782.xyz
+Documentation=https://eduos.297782.xyz
 After=network-online.target postgresql.service
 Wants=network-online.target postgresql.service
 
