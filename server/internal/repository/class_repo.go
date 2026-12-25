@@ -771,3 +771,230 @@ func (r *ClassRepository) InsertRosterAuditLog(
 		auth.NewID("cra", 10), schoolID, classID, actorUserID, targetStudentID, action, string(rawMeta),
 	)
 }
+
+type ClassStudentPreInvite struct {
+	ID                  string  `json:"id"`
+	SchoolID            string  `json:"schoolId"`
+	ClassID             string  `json:"classId"`
+	Email               string  `json:"email"`
+	DisplayName         string  `json:"displayName"`
+	CreatedBy           string  `json:"createdBy"`
+	Status              string  `json:"status"`
+	RedeemedByStudentID *string `json:"redeemedByStudentId,omitempty"`
+	RedeemedAt          *string `json:"redeemedAt,omitempty"`
+	CreatedAt           string  `json:"createdAt"`
+	UpdatedAt           string  `json:"updatedAt"`
+}
+
+type PreInviteUpsertItem struct {
+	Email       string
+	DisplayName string
+}
+
+func (r *ClassRepository) UpsertClassPreInvites(
+	ctx context.Context,
+	schoolID, classID, createdBy string,
+	items []PreInviteUpsertItem,
+) ([]ClassStudentPreInvite, error) {
+	if len(items) == 0 {
+		return []ClassStudentPreInvite{}, nil
+	}
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	out := make([]ClassStudentPreInvite, 0, len(items))
+	for _, item := range items {
+		var (
+			row        ClassStudentPreInvite
+			redeemedAt *time.Time
+			createdAt  time.Time
+			updatedAt  time.Time
+		)
+		err := tx.QueryRow(
+			ctx,
+			`INSERT INTO class_student_pre_invites (id, school_id, class_id, email, display_name, created_by, status)
+			 VALUES ($1, $2, $3, $4, $5, $6, 'pending')
+			 ON CONFLICT (class_id, email) DO UPDATE
+			 SET display_name = CASE WHEN EXCLUDED.display_name <> '' THEN EXCLUDED.display_name ELSE class_student_pre_invites.display_name END,
+			     status = CASE WHEN class_student_pre_invites.status = 'revoked' THEN 'pending' ELSE class_student_pre_invites.status END,
+			     updated_at = NOW()
+			 RETURNING id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at`,
+			auth.NewID("cpi", 10), schoolID, classID, item.Email, item.DisplayName, createdBy,
+		).Scan(
+			&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
+			&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
+			&createdAt, &updatedAt,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if redeemedAt != nil {
+			s := FormatISO(*redeemedAt)
+			row.RedeemedAt = &s
+		}
+		row.CreatedAt = FormatISO(createdAt)
+		row.UpdatedAt = FormatISO(updatedAt)
+		out = append(out, row)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *ClassRepository) ListClassPreInvites(ctx context.Context, classID string) ([]ClassStudentPreInvite, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT id, school_id, class_id, email, display_name, created_by, status, redeemed_by_student_id, redeemed_at, created_at, updated_at
+		 FROM class_student_pre_invites
+		 WHERE class_id = $1 AND status = 'pending'
+		 ORDER BY created_at DESC`,
+		classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]ClassStudentPreInvite, 0)
+	for rows.Next() {
+		var (
+			row        ClassStudentPreInvite
+			redeemedAt *time.Time
+			createdAt  time.Time
+			updatedAt  time.Time
+		)
+		if err := rows.Scan(
+			&row.ID, &row.SchoolID, &row.ClassID, &row.Email, &row.DisplayName,
+			&row.CreatedBy, &row.Status, &row.RedeemedByStudentID, &redeemedAt,
+			&createdAt, &updatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if redeemedAt != nil {
+			s := FormatISO(*redeemedAt)
+			row.RedeemedAt = &s
+		}
+		row.CreatedAt = FormatISO(createdAt)
+		row.UpdatedAt = FormatISO(updatedAt)
+		out = append(out, row)
+	}
+	return out, rows.Err()
+}
+
+func (r *ClassRepository) RevokeClassPreInvite(ctx context.Context, classID, preInviteID string) (bool, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return false, err
+	}
+	tag, err := r.pool.Exec(
+		ctx,
+		`UPDATE class_student_pre_invites
+		 SET status = 'revoked', updated_at = NOW()
+		 WHERE id = $1 AND class_id = $2 AND status = 'pending'`,
+		preInviteID, classID,
+	)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// RedeemPreInvitesForStudent idempotently enrolls a newly registered student into all classes
+// that have pending pre-invites matching their email and marks those pre-invites as redeemed.
+func (r *ClassRepository) RedeemPreInvitesForStudent(ctx context.Context, studentUserID, lowerEmail string) ([]string, error) {
+	if r.pool == nil || studentUserID == "" || lowerEmail == "" {
+		return nil, nil
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	rows, err := tx.Query(
+		ctx,
+		`SELECT id, class_id
+		 FROM class_student_pre_invites
+		 WHERE LOWER(email) = $1 AND status = 'pending'
+		 ORDER BY created_at ASC
+		 FOR UPDATE`,
+		lowerEmail,
+	)
+	if err != nil {
+		return nil, err
+	}
+	type pendingItem struct {
+		id      string
+		classID string
+	}
+	var pending []pendingItem
+	for rows.Next() {
+		var p pendingItem
+		if scanErr := rows.Scan(&p.id, &p.classID); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		pending = append(pending, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	if len(pending) == 0 {
+		return nil, tx.Commit(ctx)
+	}
+
+	enrolledClassIDs := make([]string, 0, len(pending))
+	for _, p := range pending {
+		if _, err := tx.Exec(
+			ctx,
+			`INSERT INTO class_enrollments (id, class_id, student_user_id, enrolled_via_code)
+			 VALUES ($1, $2, $3, 'PRE_INVITE')
+			 ON CONFLICT (class_id, student_user_id) DO NOTHING`,
+			auth.NewID("enr", 10), p.classID, studentUserID,
+		); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE class_student_pre_invites
+			 SET status = 'redeemed',
+			     redeemed_by_student_id = $1,
+			     redeemed_at = NOW(),
+			     updated_at = NOW()
+			 WHERE id = $2`,
+			studentUserID, p.id,
+		); err != nil {
+			return nil, err
+		}
+		enrolledClassIDs = append(enrolledClassIDs, p.classID)
+	}
+
+	if len(enrolledClassIDs) > 0 {
+		if _, err := tx.Exec(
+			ctx,
+			`UPDATE role_profiles SET class_id = COALESCE(class_id, $1) WHERE user_id = $2`,
+			enrolledClassIDs[0], studentUserID,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return enrolledClassIDs, nil
+}

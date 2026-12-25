@@ -1,26 +1,44 @@
 import { CheckCircle2, Link2 } from "lucide-react";
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import { useI18n } from "../../i18n/context";
 import { redeemParentLinkCode } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import {
+  clearPendingCodeFromBrowser,
+  readPendingLinkCodeFromStorage,
+} from "../../lib/roster-import";
 
 interface ParentLinkChildCardProps {
   onChildLinked?: (studentId: string) => Promise<void> | void;
   compact?: boolean;
   onClose?: () => void;
+  initialLinkCode?: string | null;
+  onConsumeLinkCode?: () => void;
 }
 
 export function ParentLinkChildCard({
   onChildLinked,
   compact = false,
   onClose,
+  initialLinkCode,
+  onConsumeLinkCode,
 }: ParentLinkChildCardProps) {
   const { t } = useI18n();
-  const [linkCode, setLinkCode] = useState("");
+  const [linkCode, setLinkCode] = useState(() => {
+    const seed = initialLinkCode?.trim() || readPendingLinkCodeFromStorage() || "";
+    return seed.toUpperCase();
+  });
   const [relationship, setRelationship] = useState<"mother" | "father" | "guardian">("mother");
   const [redeeming, setRedeeming] = useState(false);
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
   const [linkError, setLinkError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const incoming = initialLinkCode?.trim();
+    if (incoming) {
+      setLinkCode(incoming.toUpperCase());
+    }
+  }, [initialLinkCode]);
 
   async function handleRedeemLinkCode(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -34,6 +52,8 @@ export function ParentLinkChildCard({
         relationship,
       });
       setLinkCode("");
+      clearPendingCodeFromBrowser("link");
+      onConsumeLinkCode?.();
       setLinkNotice(t.parent.linkChildSuccess);
       await onChildLinked?.(res.child.studentId);
     } catch (err) {

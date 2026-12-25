@@ -47,6 +47,8 @@ func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/classes/:classId/students", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassStudents)
 	api.DELETE("/classes/:classId/students/:studentId", h.authenticator.RequireAuth("teacher", "admin"), h.RemoveStudentFromClass)
 	api.POST("/classes/:classId/students/import", h.authenticator.RequireAuth("teacher", "admin"), h.BatchImportStudents)
+	api.GET("/classes/:classId/pre-invites", h.authenticator.RequireAuth("teacher", "admin"), h.ListClassPreInvites)
+	api.DELETE("/classes/:classId/pre-invites/:preInviteId", h.authenticator.RequireAuth("teacher", "admin"), h.RevokeClassPreInvite)
 }
 
 func (h *ClassHandler) ListClasses(c *gin.Context) {
@@ -124,11 +126,34 @@ func (h *ClassHandler) RemoveStudentFromClass(c *gin.Context) {
 func (h *ClassHandler) BatchImportStudents(c *gin.Context) {
 	user := h.currentUser(c)
 	var body struct {
-		Emails []string `json:"emails"`
+		Emails []string                             `json:"emails"`
+		Items  []service.BatchImportStudentRowInput `json:"items"`
 	}
 	if !h.bindJSON(c, &body, false) {
 		return
 	}
-	res, err := h.classSvc.BatchImportClassStudents(c.Request.Context(), user, c.Param("classId"), body.Emails)
+	var (
+		res *service.BatchImportStudentsResult
+		err error
+	)
+	if len(body.Items) > 0 {
+		res, err = h.classSvc.BatchImportClassStudentRows(c.Request.Context(), user, c.Param("classId"), body.Items)
+	} else {
+		res, err = h.classSvc.BatchImportClassStudents(c.Request.Context(), user, c.Param("classId"), body.Emails)
+	}
 	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+func (h *ClassHandler) ListClassPreInvites(c *gin.Context) {
+	user := h.currentUser(c)
+	preInvites, err := h.classSvc.ListClassPreInvites(c.Request.Context(), user, c.Param("classId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"preInvites": preInvites}, err)
+}
+
+func (h *ClassHandler) RevokeClassPreInvite(c *gin.Context) {
+	user := h.currentUser(c)
+	classID := c.Param("classId")
+	preInviteID := c.Param("preInviteId")
+	err := h.classSvc.RevokeClassPreInvite(c.Request.Context(), user, classID, preInviteID)
+	h.writeJSON(c, http.StatusOK, gin.H{"revoked": true, "classId": classID, "preInviteId": preInviteID}, err)
 }

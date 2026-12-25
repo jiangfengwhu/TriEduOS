@@ -26,6 +26,7 @@ import { safeScrollIntoView } from "../../lib/motion";
 import type {
   ChapterProgressStatus,
   ClassTextbookBindingItem,
+  ClientAISettings,
   CurriculumRegionItem,
   K12Stage,
   SchoolClassSummary,
@@ -61,9 +62,10 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { EmptyState } from "../ui/EmptyState";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
-import { CardListSkeleton } from "../ui/Skeleton";
+import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 
 const LazyPdfAnnotatorViewer = lazy(() => import("./PdfAnnotatorViewer"));
 
@@ -118,6 +120,7 @@ export interface ParentTextbookTeacherLaunchPayload {
 interface TextbookLibraryPanelProps {
   role: WorkspaceRole;
   currentUserId?: string;
+  aiSettings?: ClientAISettings;
   classes?: SchoolClassSummary[];
   studentId?: string;
   weakKnowledgePoints?: string[];
@@ -148,6 +151,7 @@ const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = [
 export function TextbookLibraryPanel({
   role,
   currentUserId,
+  aiSettings,
   classes = [],
   studentId,
   weakKnowledgePoints = [],
@@ -381,9 +385,23 @@ export function TextbookLibraryPanel({
   }
 
   async function handleDeleteByodDoc(docId: string) {
+    const targetDoc = tbDocs.find((d) => d.id === docId);
+    const ok = await confirm({
+      title: isEn ? "Delete this handout?" : "确认删除这份讲义？",
+      description: isEn
+        ? `Delete "${targetDoc?.filename ?? "document"}" and its extracted text & annotations? This action cannot be undone.`
+        : `删除讲义「${targetDoc?.filename ?? "文档"}」后，其解析文本与批注将一并清除且不可恢复。`,
+      confirmLabel: isEn ? "Delete" : "确认删除",
+      variant: "danger",
+    });
+    if (!ok) return;
     try {
       await deleteDocumentApi(docId);
       setTbDocs((prev) => prev.filter((d) => d.id !== docId));
+      setFeedback({
+        type: "ok",
+        text: isEn ? "Handout deleted." : "已删除讲义。",
+      });
     } catch (err) {
       setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t) });
     }
@@ -1191,10 +1209,13 @@ export function TextbookLibraryPanel({
           {loadingCatalog ? (
             <CardListSkeleton count={4} />
           ) : textbooks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-200 p-8 text-center text-sm text-slate-500">
-              {t.textbooks.emptyCatalog}
-            </div>
+            <EmptyState
+              illustration="assignments"
+              title={t.textbooks.emptyCatalog}
+              compact
+            />
           ) : (
+            <ContentFadeIn>
             <div className="max-h-[640px] space-y-2.5 overflow-y-auto pr-1">
               {textbooks.map((tb) => {
                 const selected = tb.id === selectedTextbookId;
@@ -1237,6 +1258,7 @@ export function TextbookLibraryPanel({
                 );
               })}
             </div>
+            </ContentFadeIn>
           )}
         </div>
 
@@ -1262,7 +1284,7 @@ export function TextbookLibraryPanel({
               <p>{t.textbooks.selectTextbookPrompt}</p>
             </div>
           ) : (
-            <div className="space-y-5">
+            <ContentFadeIn className="space-y-5">
               {/* Metadata Header */}
               <div className="border-b border-slate-100 pb-4">
                 <div className="flex flex-wrap items-center gap-2">
@@ -1354,15 +1376,15 @@ export function TextbookLibraryPanel({
                   </div>
                 )}
 
-                {/* BYOD School-Owned Textbook & Courseware Reader / Annotator */}
-                <div className="mt-4 rounded-xl border border-indigo-200/80 bg-indigo-50/35 p-3.5">
+                {/* School-Owned & Custom Handouts Reader / Annotator */}
+                <div className="mt-4 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)]/45 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
-                      <FileText className="h-4 w-4 text-indigo-600" />
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
+                      <FileText className="h-4 w-4 text-[var(--role-primary)]" />
                       <span>
                         {isEn
-                          ? "BYOD Textbook Handouts & Online Reader"
-                          : "校本讲义挂载与在线阅读批注（BYOD）"}
+                          ? "School & Custom Handouts & Online Reader"
+                          : "校本与自带讲义与在线阅读批注"}
                       </span>
                     </div>
                     {role === "teacher" && (
@@ -1407,7 +1429,7 @@ export function TextbookLibraryPanel({
                       {tbDocs.map((doc) => (
                         <div
                           key={doc.id}
-                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-100 bg-white px-3 py-2 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs"
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -1457,7 +1479,7 @@ export function TextbookLibraryPanel({
                             <button
                               type="button"
                               onClick={() => setActiveReaderDocId(doc.id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:opacity-90"
                             >
                               <Eye className="h-3.5 w-3.5" />
                               <span>{isEn ? "Read & Annotate" : "在线阅读与批注"}</span>
@@ -1525,9 +1547,11 @@ export function TextbookLibraryPanel({
                 </h4>
 
                 {detail.chapters.length === 0 ? (
-                  <p className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-                    {t.textbooks.emptyChapters}
-                  </p>
+                  <EmptyState
+                    illustration="assignments"
+                    title={t.textbooks.emptyChapters}
+                    compact
+                  />
                 ) : (
                   <div className="space-y-3">
                     {detail.chapters
@@ -1742,7 +1766,7 @@ export function TextbookLibraryPanel({
                   </div>
                 )}
               </div>
-            </div>
+            </ContentFadeIn>
           )}
         </div>
       </div>
@@ -1891,6 +1915,7 @@ export function TextbookLibraryPanel({
             documentId={activeReaderDocId}
             currentUserId={currentUserId}
             canRunOcr={role === "teacher"}
+            aiSettings={aiSettings}
             locale={locale}
             onClose={() => setActiveReaderDocId(null)}
             onUpdated={() => {
