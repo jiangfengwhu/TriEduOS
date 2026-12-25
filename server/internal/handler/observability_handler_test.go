@@ -74,7 +74,13 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
 
 	jwtSecret := "test-observability-jwt-secret"
-	authenticator := auth.NewAuthenticator(jwtSecret, auth.DefaultSessionCookieName, nil)
+	obsSessions := &handlerTestSessionStore{
+		users: map[string]*auth.AuthUser{
+			auth.HashSessionToken("obs-teacher-tok"): {ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"},
+			auth.HashSessionToken("obs-admin-tok"):   {ID: "usr_admin_1", Role: "admin", SchoolID: "sch_1"},
+		},
+	}
+	authenticator := auth.NewAuthenticator(jwtSecret, auth.DefaultSessionCookieName, obsSessions)
 	h := NewObservabilityHandler(svc, authenticator, true)
 
 	r := gin.New()
@@ -120,17 +126,8 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	}
 
 	// 5. Teacher role -> 403
-	teacherToken, err := auth.SignJWT(auth.JWTClaims{
-		Subject:   "usr_t1",
-		Role:      "teacher",
-		SchoolID:  "sch_1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
-	}, jwtSecret)
-	if err != nil {
-		t.Fatalf("SignJWT teacher: %v", err)
-	}
 	reqTeacher := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/groups", nil)
-	reqTeacher.Header.Set("Authorization", "Bearer "+teacherToken)
+	reqTeacher.Header.Set("Authorization", "Bearer obs-teacher-tok")
 	wTeacher := httptest.NewRecorder()
 	r.ServeHTTP(wTeacher, reqTeacher)
 	if wTeacher.Code != http.StatusForbidden {
@@ -138,17 +135,8 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	}
 
 	// 6. Admin role -> 200 and can filter events by requestId
-	adminToken, err := auth.SignJWT(auth.JWTClaims{
-		Subject:   "usr_admin_1",
-		Role:      "admin",
-		SchoolID:  "sch_1",
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
-	}, jwtSecret)
-	if err != nil {
-		t.Fatalf("SignJWT admin: %v", err)
-	}
 	reqAdmin := httptest.NewRequest(http.MethodGet, "/api/v1/observability/errors/events?requestId=client-trace-001", nil)
-	reqAdmin.Header.Set("Authorization", "Bearer "+adminToken)
+	reqAdmin.Header.Set("Authorization", "Bearer obs-admin-tok")
 	wAdmin := httptest.NewRecorder()
 	r.ServeHTTP(wAdmin, reqAdmin)
 	if wAdmin.Code != http.StatusOK {

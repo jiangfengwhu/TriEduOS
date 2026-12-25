@@ -27,7 +27,7 @@ func TestNoopMailerAndHelpers(t *testing.T) {
 		t.Fatalf("expected ErrNotConfigured, got %v", err)
 	}
 
-	if got := BuildResetURL("https://eduos.example.com/", "tok+123/="); got != "https://eduos.example.com/?resetToken=tok%2B123%2F%3D" {
+	if got := BuildResetURL("https://eduos.example.com/", "tok+123/="); got != "https://eduos.example.com/#resetToken=tok%2B123%2F%3D" {
 		t.Fatalf("unexpected reset URL: %q", got)
 	}
 

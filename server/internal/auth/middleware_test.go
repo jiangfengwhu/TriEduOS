@@ -31,9 +31,20 @@ func (s *stubSessionStore) ResolveSession(_ context.Context, rawToken string) (*
 	return s.tokens[rawToken], nil
 }
 
-func TestAuthMiddlewareJWT(t *testing.T) {
-	const secret = "unit-test-jwt-secret"
-	authenticator := NewAuthenticator(secret, DefaultSessionCookieName, nil)
+func TestAuthMiddlewareRejectsStatelessJWTAndEnforcesSessionStore(t *testing.T) {
+	const secret = "unit-test-jwt-secret-must-not-bypass-sessions"
+	store := &stubSessionStore{
+		tokens: map[string]*AuthUser{
+			"active-session-token": {
+				ID:          "usr_student_01",
+				SchoolID:    "sch_triedu_01",
+				Email:       "zhang.yuhan@trieduos.edu",
+				DisplayName: "张宇涵",
+				Role:        "student",
+			},
+		},
+	}
+	authenticator := NewAuthenticator(secret, DefaultSessionCookieName, store)
 
 	r := gin.New()
 	r.GET("/protected", authenticator.RequireAuth(), func(c *gin.Context) {
@@ -56,8 +67,8 @@ func TestAuthMiddlewareJWT(t *testing.T) {
 		t.Fatalf("missing token: expected 401, got %d", w.Code)
 	}
 
-	// 2. Valid JWT via Authorization Bearer -> 200
-	validToken, err := SignJWT(JWTClaims{
+	// 2. Offline-signed HS256 JWT (even with matching secret) -> MUST return 401 UNAUTHORIZED
+	forgedJWT, err := SignJWT(JWTClaims{
 		Subject:     "usr_student_01",
 		SchoolID:    "sch_triedu_01",
 		Email:       "zhang.yuhan@trieduos.edu",
@@ -72,59 +83,50 @@ func TestAuthMiddlewareJWT(t *testing.T) {
 
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
-	req.Header.Set("Authorization", "Bearer "+validToken)
+	req.Header.Set("Authorization", "Bearer "+forgedJWT)
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("offline-signed Bearer JWT must be rejected with 401, got %d (%s)", w.Code, w.Body.String())
+	}
+
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
+	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: forgedJWT})
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("offline-signed Cookie JWT must be rejected with 401, got %d", w.Code)
+	}
+
+	// 3. Valid stateful session via Authorization Bearer -> 200
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
+	req.Header.Set("Authorization", "Bearer active-session-token")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusOK {
-		t.Fatalf("valid Bearer JWT: expected 200, got %d (%s)", w.Code, w.Body.String())
+		t.Fatalf("valid stateful session: expected 200, got %d (%s)", w.Code, w.Body.String())
 	}
 	var body map[string]string
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["userId"] != "usr_student_01" || body["role"] != "student" {
 		t.Fatalf("unexpected response body: %s", w.Body.String())
 	}
 
-	// 3. Valid JWT via Cookie -> 200
-	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
-	req.AddCookie(&http.Cookie{Name: DefaultSessionCookieName, Value: validToken})
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("valid Cookie JWT: expected 200, got %d", w.Code)
-	}
-
 	// 4. Role forbidden (student accessing teacher-only) -> 403
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/teacher-only", nil)
-	req.Header.Set("Authorization", "Bearer "+validToken)
+	req.Header.Set("Authorization", "Bearer active-session-token")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("forbidden role: expected 403, got %d (%s)", w.Code, w.Body.String())
 	}
 
-	// 5. Invalid/tampered JWT -> 401
+	// 5. Revoking session immediately invalidates credential on next request -> 401
+	delete(store.tokens, "active-session-token")
 	w = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
-	req.Header.Set("Authorization", "Bearer "+validToken+"tampered")
+	req.Header.Set("Authorization", "Bearer active-session-token")
 	r.ServeHTTP(w, req)
 	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("tampered JWT: expected 401, got %d", w.Code)
-	}
-
-	// 6. Expired JWT -> 401
-	expiredToken, err := SignJWT(JWTClaims{
-		Subject:   "usr_student_01",
-		Role:      "student",
-		IssuedAt:  time.Now().UTC().Add(-2 * time.Hour).Unix(),
-		ExpiresAt: time.Now().UTC().Add(-time.Hour).Unix(),
-	}, secret)
-	if err != nil {
-		t.Fatalf("SignJWT expired: %v", err)
-	}
-	w = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/protected", nil)
-	req.Header.Set("Authorization", "Bearer "+expiredToken)
-	r.ServeHTTP(w, req)
-	if w.Code != http.StatusUnauthorized {
-		t.Fatalf("expired JWT: expected 401, got %d", w.Code)
+		t.Fatalf("revoked session must immediately return 401, got %d", w.Code)
 	}
 }
 

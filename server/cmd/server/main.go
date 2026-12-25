@@ -25,8 +25,11 @@ func main() {
 	cfg := config.Load()
 	logger := observability.InitLogger(cfg.AppEnv, cfg.LogLevel, os.Stdout)
 
-	if cfg.IsProduction() && cfg.JWTSecret == config.DefaultJWTSecret {
-		logger.Warn("JWT_SECRET is using the default development value in production; please set JWT_SECRET in your environment")
+	if err := cfg.ValidateProductionSecurity(); err != nil {
+		logger.Error("production security configuration validation failed; refusing to start",
+			slog.String("error", err.Error()),
+		)
+		os.Exit(1)
 	}
 
 	mailer := mail.NewMailer(cfg.Mail)

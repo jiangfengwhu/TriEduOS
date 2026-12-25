@@ -69,13 +69,14 @@ func NewMailer(cfg config.MailConfig) Mailer {
 	}
 }
 
-// BuildResetURL constructs the direct password reset link for the SPA.
+// BuildResetURL constructs the direct password reset link for the SPA using a URL fragment
+// so browsers do not transmit the plaintext reset token to server access logs or Referer headers.
 func BuildResetURL(baseURL, token string) string {
 	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if trimmedBase == "" {
 		trimmedBase = "https://" + config.DefaultAppDomain
 	}
-	return trimmedBase + "/?resetToken=" + url.QueryEscape(strings.TrimSpace(token))
+	return trimmedBase + "/#resetToken=" + url.QueryEscape(strings.TrimSpace(token))
 }
 
 // BuildPasswordResetMessage renders a localized (zh-CN or en) password reset email

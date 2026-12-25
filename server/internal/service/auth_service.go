@@ -2,16 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -78,10 +79,9 @@ type AuthService struct {
 	authRepo  AuthStore
 	classRepo ClassAuthzStore
 
-	mu              sync.Mutex
-	resetRateLimits map[string][]time.Time
-	now             func() time.Time
-	onResetAudit    func(entry StudentPasswordResetAuditEntry)
+	resetRateLimiter *middleware.BoundedRateLimiter
+	now              func() time.Time
+	onResetAudit     func(entry StudentPasswordResetAuditEntry)
 }
 
 func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.ClassRepository) *AuthService {
@@ -89,11 +89,14 @@ func NewAuthService(authRepo *repository.AuthRepository, classRepo *repository.C
 }
 
 func NewAuthServiceWithStores(authRepo AuthStore, classRepo ClassAuthzStore) *AuthService {
+	nowFn := func() time.Time { return time.Now().UTC() }
+	rl := middleware.NewBoundedRateLimiter(resetRateMaxRequests, resetRateWindow, middleware.DefaultMaxRateLimitEntries)
+	rl.SetClock(nowFn)
 	return &AuthService{
-		authRepo:        authRepo,
-		classRepo:       classRepo,
-		resetRateLimits: make(map[string][]time.Time),
-		now:             func() time.Time { return time.Now().UTC() },
+		authRepo:         authRepo,
+		classRepo:        classRepo,
+		resetRateLimiter: rl,
+		now:              nowFn,
 	}
 }
 
@@ -406,25 +409,11 @@ func (s *AuthService) RevokeAllUserSessions(ctx context.Context, user *auth.Auth
 }
 
 func (s *AuthService) checkAndRecordResetRateLimit(key string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	now := s.now()
-	cutoff := now.Add(-resetRateWindow)
-	prev := s.resetRateLimits[key]
-	recent := prev[:0]
-	for _, ts := range prev {
-		if ts.After(cutoff) {
-			recent = append(recent, ts)
-		}
+	if s.resetRateLimiter == nil {
+		return true
 	}
-	if len(recent) >= resetRateMaxRequests {
-		s.resetRateLimits[key] = recent
-		return false
-	}
-	recent = append(recent, now)
-	s.resetRateLimits[key] = recent
-	return true
+	allowed, _ := s.resetRateLimiter.Allow(key)
+	return allowed
 }
 
 func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail, clientIP string) (*PasswordResetRequestResult, error) {
@@ -596,7 +585,13 @@ func (s *AuthService) ResetPassword(ctx context.Context, rawToken, newPassword s
 	if err != nil {
 		return err
 	}
-	return s.authRepo.CompletePasswordReset(ctx, row.ID, row.UserID, cred, now)
+	if err := s.authRepo.CompletePasswordReset(ctx, row.ID, row.UserID, cred, now); err != nil {
+		if errors.Is(err, repository.ErrResetTokenAlreadyUsedOrExpired) {
+			return apierror.BadRequest("INVALID_RESET_TOKEN", "Invalid, expired, or already used reset token")
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *AuthService) ChangePassword(ctx context.Context, user *auth.AuthUser, currentPassword, newPassword, currentToken string) error {
@@ -709,6 +704,9 @@ func (s *AuthService) RedeemParentLinkCode(ctx context.Context, parent *auth.Aut
 	}
 
 	if err := s.authRepo.RedeemParentLinkCode(ctx, auth.NewID("psl", 10), rec.ID, parent.ID, rec.StudentUserID, validRel, now); err != nil {
+		if errors.Is(err, repository.ErrParentLinkCodeAlreadyUsedOrExpired) {
+			return nil, apierror.New(http.StatusNotFound, "INVALID_LINK_CODE", "Link code is invalid, used, or expired")
+		}
 		return nil, err
 	}
 

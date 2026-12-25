@@ -181,7 +181,7 @@ func TestForgotPasswordConfiguredDeliversEmailAndHandlesFailure(t *testing.T) {
 	mailer := &stubMailer{configured: true, provider: "resend"}
 	engine := newHandlerTestEngine(mailer, store, &handlerTestClassStore{}, nil)
 
-	// 1. Registered user -> sends real email containing ?resetToken=
+	// 1. Registered user -> sends real email containing /#resetToken=
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/forgot-password", bytes.NewBufferString(`{"email":"stu@school.edu"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -192,8 +192,8 @@ func TestForgotPasswordConfiguredDeliversEmailAndHandlesFailure(t *testing.T) {
 	if len(mailer.sent) != 1 {
 		t.Fatalf("expected 1 email sent, got %d", len(mailer.sent))
 	}
-	if !strings.Contains(mailer.sent[0].TextBody, "https://eduos.example.com/?resetToken=") {
-		t.Fatalf("expected reset URL in email body, got: %s", mailer.sent[0].TextBody)
+	if !strings.Contains(mailer.sent[0].TextBody, "https://eduos.example.com/#resetToken=") {
+		t.Fatalf("expected fragment reset URL in email body, got: %s", mailer.sent[0].TextBody)
 	}
 
 	// 2. Unregistered email -> uniform 200 OK, no email sent
@@ -272,8 +272,53 @@ func TestIssueStudentResetTokenEndpointAuthz(t *testing.T) {
 	if err := json.Unmarshal(teacherRec.Body.Bytes(), &res); err != nil {
 		t.Fatalf("failed to decode response: %v", err)
 	}
-	if res.StudentID != student.ID || res.Token == "" || !strings.Contains(res.ResetURL, "?resetToken="+res.Token) {
+	if res.StudentID != student.ID || res.Token == "" || !strings.Contains(res.ResetURL, "/#resetToken="+res.Token) {
 		t.Fatalf("unexpected issued student reset token response: %+v", res)
+	}
+}
+
+func TestDemoLoginDisabledByDefaultInProductionAndExposedInRecoveryStatus(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	store := &handlerTestAuthStore{}
+	authSvc := service.NewAuthServiceWithStores(store, &handlerTestClassStore{})
+	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", &handlerTestSessionStore{})
+
+	// Production handler: demo login disabled by default
+	prodHandler := NewAuthHandler(authSvc, authenticator, true, &stubMailer{configured: false}, "https://eduos.example.com", nil)
+	engine := gin.New()
+	prodHandler.RegisterRoutes(engine.Group("/api"))
+
+	// recovery-status reports demoLoginEnabled=false
+	statusRec := httptest.NewRecorder()
+	engine.ServeHTTP(statusRec, httptest.NewRequest(http.MethodGet, "/api/auth/recovery-status", nil))
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for recovery-status, got %d", statusRec.Code)
+	}
+	var statusBody map[string]any
+	_ = json.Unmarshal(statusRec.Body.Bytes(), &statusBody)
+	if enabled, ok := statusBody["demoLoginEnabled"].(bool); !ok || enabled {
+		t.Fatalf("expected demoLoginEnabled=false in production, got %#v", statusBody["demoLoginEnabled"])
+	}
+
+	// POST /api/auth/demo -> 403 DEMO_LOGIN_DISABLED
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/demo", bytes.NewBufferString(`{"role":"teacher"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when demo login disabled in production, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "DEMO_LOGIN_DISABLED") {
+		t.Fatalf("expected DEMO_LOGIN_DISABLED error code, got %s", rec.Body.String())
+	}
+
+	// Explicit override enables demoLoginEnabled in recovery-status
+	prodHandler.SetDemoLoginEnabled(true)
+	statusRec2 := httptest.NewRecorder()
+	engine.ServeHTTP(statusRec2, httptest.NewRequest(http.MethodGet, "/api/auth/recovery-status", nil))
+	_ = json.Unmarshal(statusRec2.Body.Bytes(), &statusBody)
+	if enabled, ok := statusBody["demoLoginEnabled"].(bool); !ok || !enabled {
+		t.Fatalf("expected demoLoginEnabled=true after SetDemoLoginEnabled(true), got %#v", statusBody["demoLoginEnabled"])
 	}
 }
 

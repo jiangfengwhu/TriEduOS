@@ -29,7 +29,11 @@ import {
   requestPasswordResetApi,
   resetPasswordApi,
 } from "../lib/api";
-import { classifyForgotPasswordError } from "../lib/account-recovery";
+import {
+  classifyForgotPasswordError,
+  extractResetTokenFromLocation,
+  stripResetTokenFromURL,
+} from "../lib/account-recovery";
 import { getLocalizedErrorMessage } from "../lib/errors";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 
@@ -43,8 +47,7 @@ type AuthViewMode = "login" | "register" | "forgot" | "reset";
 
 function getInitialResetToken(): string {
   if (typeof window === "undefined") return "";
-  const params = new URLSearchParams(window.location.search);
-  return params.get("resetToken")?.trim() || "";
+  return extractResetTokenFromLocation(window.location);
 }
 
 export function AuthScreen({
@@ -73,6 +76,7 @@ export function AuthScreen({
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [warningNotice, setWarningNotice] = useState<string | null>(null);
   const [emailResetEnabled, setEmailResetEnabled] = useState<boolean | null>(null);
+  const [demoLoginEnabled, setDemoLoginEnabled] = useState<boolean>(true);
 
   const [submitting, setSubmitting] = useState(false);
   const [demoLoading, setDemoLoading] = useState<WorkspaceRole | null>(null);
@@ -96,21 +100,31 @@ export function AuthScreen({
   }, [activeVisualRole]);
 
   useEffect(() => {
-    if (mode !== "forgot") return;
+    if (typeof window === "undefined") return;
+    const cleaned = stripResetTokenFromURL(window.location.href);
+    if (cleaned !== null) {
+      window.history.replaceState({}, "", cleaned);
+    }
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     void getAuthRecoveryStatus()
       .then((res) => {
         if (!cancelled) {
           setEmailResetEnabled(res.emailResetEnabled);
+          if (typeof res.demoLoginEnabled === "boolean") {
+            setDemoLoginEnabled(res.demoLoginEnabled);
+          }
         }
       })
       .catch(() => {
-        // Keep null so form submission remains available and server error code governs UI state.
+        // Keep defaults so form submission remains available and server error code governs UI state.
       });
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, []);
 
   function switchMode(next: AuthViewMode) {
     setMode(next);
@@ -195,10 +209,11 @@ export function AuthScreen({
       setResetToken("");
       setNewPassword("");
       setConfirmPassword("");
-      if (typeof window !== "undefined" && window.location.search.includes("resetToken=")) {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("resetToken");
-        window.history.replaceState({}, "", url.pathname + url.search);
+      if (typeof window !== "undefined") {
+        const cleaned = stripResetTokenFromURL(window.location.href);
+        if (cleaned !== null) {
+          window.history.replaceState({}, "", cleaned);
+        }
       }
       setMode("login");
       setInfoNotice(t.auth.resetPasswordSuccess);
@@ -536,7 +551,8 @@ export function AuthScreen({
               </svg>
             </div>
 
-            {/* Quick Experience Mode Card */}
+            {/* Quick Experience Mode Card (hidden when server disables demo login in production) */}
+            {demoLoginEnabled && (
             <div className="k12-card-surface mt-5 rounded-2xl p-5 sm:p-6">
               <div className="mb-4">
                 <h2 className="text-[15px] font-bold text-[var(--ink-primary)]">
@@ -645,6 +661,7 @@ export function AuthScreen({
                 </button>
               </div>
             </div>
+            )}
           </section>
 
           {/* Right: Login / Register / Forgot / Reset Glass Hairline Form Card */}
