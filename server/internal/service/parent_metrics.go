@@ -70,10 +70,7 @@ func ComputeParentAttendanceMetrics(present, late, absent, excused int) ParentAt
 	if total > 0 {
 		rate = int(math.Round(float64(present+excused) / float64(total) * 100.0))
 	}
-	effectiveTotal := total - excused
-	if effectiveTotal < 0 {
-		effectiveTotal = 0
-	}
+	effectiveTotal := max(total-excused, 0)
 	return ParentAttendanceMetrics{
 		Total:          total,
 		Present:        present,

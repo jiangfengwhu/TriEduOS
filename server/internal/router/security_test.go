@@ -62,7 +62,7 @@ func assertBaselineSecurityHeaders(t *testing.T, w *httptest.ResponseRecorder, r
 		}
 	}
 	// Ensure script-src does not allow 'unsafe-inline'
-	for _, part := range strings.Split(csp, ";") {
+	for part := range strings.SplitSeq(csp, ";") {
 		trimmed := strings.TrimSpace(part)
 		if strings.HasPrefix(trimmed, "script-src ") && strings.Contains(trimmed, "unsafe-inline") {
 			t.Fatalf("%s: script-src must not allow 'unsafe-inline', got %q", route, trimmed)

@@ -1,12 +1,13 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -1682,7 +1683,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 	for _, sb := range subjMap {
 		bySubject = append(bySubject, sb)
 	}
-	sort.Slice(bySubject, func(i, j int) bool { return bySubject[i].Subject < bySubject[j].Subject })
+	slices.SortFunc(bySubject, func(a, b *subjBreakdown) int { return cmp.Compare(a.Subject, b.Subject) })
 	mistakesTotal := mastered + reviewing + unmastered
 	masteryRate := 100
 	if mistakesTotal > 0 {
@@ -1982,8 +1983,8 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 			"acknowledgedAt":   ann.AcknowledgedAt,
 		})
 	}
-	sort.Slice(timeline, func(i, j int) bool {
-		return timeline[i]["timestamp"].(string) > timeline[j]["timestamp"].(string)
+	slices.SortFunc(timeline, func(a, b map[string]any) int {
+		return cmp.Compare(b["timestamp"].(string), a["timestamp"].(string))
 	})
 
 	return map[string]any{

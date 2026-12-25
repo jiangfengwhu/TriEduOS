@@ -49,10 +49,10 @@ func NormalizeLeaveDurationSlot(raw string) (string, bool) {
 
 // LeaveRequestsOverlap reports whether two leave requests (YYYY-MM-DD ranges + duration slots)
 // conflict with each other.
-// - Disjoint date ranges never overlap.
-// - Overlapping date ranges always conflict if either is "full_day" or spans multiple days,
-//   or if both single-day requests share the same half-day slot ("morning" vs "morning").
-// - Opposite half-day slots on the same day ("morning" vs "afternoon") do NOT overlap.
+//   - Disjoint date ranges never overlap.
+//   - Overlapping date ranges always conflict if either is "full_day" or spans multiple days,
+//     or if both single-day requests share the same half-day slot ("morning" vs "morning").
+//   - Opposite half-day slots on the same day ("morning" vs "afternoon") do NOT overlap.
 func LeaveRequestsOverlap(startA, endA, slotA, startB, endB, slotB string) bool {
 	if startA > endB || startB > endA {
 		return false
@@ -200,10 +200,7 @@ func (s *AttendanceService) GetClassAttendance(ctx context.Context, user *auth.A
 	if limit > 500 {
 		limit = 500
 	}
-	offset := opts.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(opts.Offset, 0)
 
 	records, err := s.attRepo.ListAttendanceRecords(ctx, classID, opts.Date, fromDate, toDate, limit, offset)
 	if err != nil {

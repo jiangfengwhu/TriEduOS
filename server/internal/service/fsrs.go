@@ -109,13 +109,7 @@ func clampStability(s float64) float64 {
 }
 
 func fsrsInitStability(rating int) float64 {
-	idx := rating - 1
-	if idx < 0 {
-		idx = 0
-	}
-	if idx > 3 {
-		idx = 3
-	}
+	idx := min(max(rating-1, 0), 3)
 	return clampStability(fsrsDefaultWeights[idx])
 }
 
@@ -154,13 +148,7 @@ func fsrsNextInterval(stability float64) int {
 		return 1
 	}
 	ivl := stability / fsrsFactor * (math.Pow(fsrsRequestRetention, 1.0/fsrsDecay) - 1.0)
-	days := int(math.Round(ivl))
-	if days < 1 {
-		days = 1
-	}
-	if days > fsrsMaxIntervalDays {
-		days = fsrsMaxIntervalDays
-	}
+	days := min(max(int(math.Round(ivl)), 1), fsrsMaxIntervalDays)
 	return days
 }
 
@@ -239,10 +227,7 @@ func ScoreRatioToFSRSRating(scoreRatio float64) int {
 
 // FormatIntervalLabel formats a review interval in minutes for zh-CN or en locales.
 func FormatIntervalLabel(intervalMinutes int, locale string) string {
-	mins := intervalMinutes
-	if mins < 1 {
-		mins = 1
-	}
+	mins := max(intervalMinutes, 1)
 	if mins < 60 {
 		if locale == "en" {
 			return fmt.Sprintf("%dm", mins)
@@ -425,10 +410,7 @@ func ReviewMistakeCard(input FSRSCardInput, rating int, now time.Time) FSRSRevie
 				goodS := fsrsNextRecallStability(d, s, r, FSRSRatingGood)
 				goodIvl := fsrsNextInterval(goodS)
 				if nextScheduledDays <= goodIvl {
-					nextScheduledDays = goodIvl + 1
-					if nextScheduledDays > fsrsMaxIntervalDays {
-						nextScheduledDays = fsrsMaxIntervalDays
-					}
+					nextScheduledDays = min(goodIvl+1, fsrsMaxIntervalDays)
 				}
 			}
 			nextDue = now.Add(time.Duration(nextScheduledDays) * 24 * time.Hour)
@@ -475,10 +457,7 @@ func PreviewMistakeSchedule(input FSRSCardInput, now time.Time) map[int]FSRSPrev
 	out := make(map[int]FSRSPreviewOption, 4)
 	for _, rating := range []int{FSRSRatingAgain, FSRSRatingHard, FSRSRatingGood, FSRSRatingEasy} {
 		outcome := ReviewMistakeCard(input, rating, now)
-		intervalMins := int(math.Round(outcome.DueAtTime.Sub(now).Minutes()))
-		if intervalMins < 1 {
-			intervalMins = 1
-		}
+		intervalMins := max(int(math.Round(outcome.DueAtTime.Sub(now).Minutes())), 1)
 		out[rating] = FSRSPreviewOption{
 			Rating:          rating,
 			DueAt:           outcome.DueAtTime.UTC().Format("2006-01-02T15:04:05.000Z"),

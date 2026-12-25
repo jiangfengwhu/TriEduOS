@@ -66,8 +66,8 @@ func TestGetStudentHub_ConcurrentAndSingleAssignmentQuery(t *testing.T) {
 		ClassNameEn:      "Grade 8 Class 1",
 		CourseNameZh:     "数学",
 		CourseNameEn:     "Math",
-		SubmissionID:     strPtr("sub_u1"),
-		SubmissionStatus: strPtr("submitted"),
+		SubmissionID:     new("sub_u1"),
+		SubmissionStatus: new("submitted"),
 		SubmittedAt:      &subAt,
 		Now:              now,
 	})
@@ -84,8 +84,8 @@ func TestGetStudentHub_ConcurrentAndSingleAssignmentQuery(t *testing.T) {
 		ClassNameEn:      "Grade 8 Class 1",
 		CourseNameZh:     "数学",
 		CourseNameEn:     "Math",
-		SubmissionID:     strPtr("sub_g1"),
-		SubmissionStatus: strPtr("graded"),
+		SubmissionID:     new("sub_g1"),
+		SubmissionStatus: new("graded"),
 		Score:            &score88,
 		SubmittedAt:      &subAt,
 		GradedAt:         &gradedAt,
@@ -117,7 +117,7 @@ func TestGetStudentHub_ConcurrentAndSingleAssignmentQuery(t *testing.T) {
 			waitBarrier(ctx)
 			return StudentMistakeSummaryInput{
 				Total: 5, Unmastered: 2, Reviewing: 1, Mastered: 2, DueCount: 2, PracticeSessionsCompleted: 1,
-				BySubject: []StudentMistakeSubjectRow{{CourseID: strPtr("crs_math"), Subject: "数学", Total: 5, Mastered: 2}},
+				BySubject: []StudentMistakeSubjectRow{{CourseID: new("crs_math"), Subject: "数学", Total: 5, Mastered: 2}},
 			}
 		},
 		listTimetable: func(_ context.Context, classIDs []string) []repository.TimetableSlot {
@@ -252,21 +252,21 @@ func TestGetStudentProgress_LightweightProjectionEquivalence(t *testing.T) {
 
 	rows := []testCaseRow{
 		// Graded normal score
-		{"a1", "crs_math", "数学", "Math", "测验1", "Quiz 1", duePast, 100, strPtr("graded"), floatPtr(85.5), &g1},
+		{"a1", "crs_math", "数学", "Math", "测验1", "Quiz 1", duePast, 100, new("graded"), new(85.5), &g1},
 		// Graded zero score (MUST be included in score stats, NOT skipped)
-		{"a2", "crs_math", "数学", "Math", "测验2", "Quiz 2", duePast, 50, strPtr("graded"), floatPtr(0.0), &g2},
+		{"a2", "crs_math", "数学", "Math", "测验2", "Quiz 2", duePast, 50, new("graded"), new(0.0), &g2},
 		// Graded with maxScore <= 0 (MUST be skipped to avoid division by zero)
-		{"a3", "crs_math", "数学", "Math", "无满分测验", "Zero Max", duePast, 0, strPtr("graded"), floatPtr(10.0), &g3},
+		{"a3", "crs_math", "数学", "Math", "无满分测验", "Zero Max", duePast, 0, new("graded"), new(10.0), &g3},
 		// Submitted without score (counts toward completed, skipped in score stats)
-		{"a4", "crs_phys", "物理", "Physics", "实验报告", "Lab Report", dueFuture, 100, strPtr("submitted"), nil, nil},
+		{"a4", "crs_phys", "物理", "Physics", "实验报告", "Lab Report", dueFuture, 100, new("submitted"), nil, nil},
 		// Late submission without score (counts toward completed)
-		{"a5", "crs_phys", "物理", "Physics", "补交作业", "Late HW", duePast, 100, strPtr("late"), nil, nil},
+		{"a5", "crs_phys", "物理", "Physics", "补交作业", "Late HW", duePast, 100, new("late"), nil, nil},
 		// Returned assignment (counts toward returned & pending)
-		{"a6", "crs_eng", "英语", "English", "作文订正", "Essay Rev", dueFuture, 100, strPtr("returned"), nil, nil},
+		{"a6", "crs_eng", "英语", "English", "作文订正", "Essay Rev", dueFuture, 100, new("returned"), nil, nil},
 		// Pending overdue assignment (nil submission status -> "pending", isOverdue=true)
 		{"a7", "crs_eng", "英语", "English", "逾期作业", "Overdue HW", duePast, 100, nil, nil, nil},
 		// Pending non-overdue assignment
-		{"a8", "", "", "", "综合实践", "General Project", dueFuture, 20, strPtr("graded"), floatPtr(18.0), &g3},
+		{"a8", "", "", "", "综合实践", "General Project", dueFuture, 20, new("graded"), new(18.0), &g3},
 	}
 
 	fullAsgs := make([]map[string]any, 0, len(rows))
@@ -321,8 +321,8 @@ func TestGetStudentProgress_LightweightProjectionEquivalence(t *testing.T) {
 	mistakes := StudentMistakeSummaryInput{
 		Total: 6, Unmastered: 2, Reviewing: 1, Mastered: 3, DueCount: 2, PracticeSessionsCompleted: 2,
 		BySubject: []StudentMistakeSubjectRow{
-			{CourseID: strPtr("crs_math"), Subject: "数学", Total: 4, Mastered: 2},
-			{CourseID: strPtr("crs_chem"), Subject: "化学", Total: 2, Mastered: 1},
+			{CourseID: new("crs_math"), Subject: "数学", Total: 4, Mastered: 2},
+			{CourseID: new("crs_chem"), Subject: "化学", Total: 2, Mastered: 1},
 		},
 	}
 	attendance := []repository.AttendanceItem{
@@ -421,12 +421,12 @@ func TestListAssignmentSubmissions_FastPathAndSkipUnsubmittedDecoding(t *testing
 		StudentNameEn:      "Zhang San",
 		StudentEmail:       "zs@example.com",
 		SubmissionID:       nil,
-		AnswersJSON:        strPtr(`[{"questionId":"q1","answer":"A"}]`),
-		AIFeedbackJSON:     strPtr(`{"summary":"should not decode"}`),
-		RubricScoresJSON:   strPtr(`{"r1":10}`),
-		AutoObjSummaryJSON: strPtr(`{"correct":1}`),
-		QuestionScoresJSON: strPtr(`[{"questionId":"q1","score":10}]`),
-		FlaggedJSON:        strPtr(`["q1"]`),
+		AnswersJSON:        new(`[{"questionId":"q1","answer":"A"}]`),
+		AIFeedbackJSON:     new(`{"summary":"should not decode"}`),
+		RubricScoresJSON:   new(`{"r1":10}`),
+		AutoObjSummaryJSON: new(`{"correct":1}`),
+		QuestionScoresJSON: new(`[{"questionId":"q1","score":10}]`),
+		FlaggedJSON:        new(`["q1"]`),
 	})
 	if unsub["id"] != "pending_stu_unsub" || unsub["status"] != "pending" {
 		t.Fatalf("unexpected unsubmitted id/status: id=%v status=%v", unsub["id"], unsub["status"])
@@ -450,15 +450,15 @@ func TestListAssignmentSubmissions_FastPathAndSkipUnsubmittedDecoding(t *testing
 		AssignmentID:       "asg_1",
 		StudentID:          "stu_triv",
 		StudentName:        "李四",
-		SubmissionID:       strPtr("sub_triv"),
-		Status:             strPtr("submitted"),
-		Content:            strPtr("书面作业内容"),
-		AnswersJSON:        strPtr("[]"),
-		AIFeedbackJSON:     strPtr("{}"),
-		RubricScoresJSON:   strPtr(""),
-		AutoObjSummaryJSON: strPtr("null"),
-		QuestionScoresJSON: strPtr("[]"),
-		FlaggedJSON:        strPtr(" [] "),
+		SubmissionID:       new("sub_triv"),
+		Status:             new("submitted"),
+		Content:            new("书面作业内容"),
+		AnswersJSON:        new("[]"),
+		AIFeedbackJSON:     new("{}"),
+		RubricScoresJSON:   new(""),
+		AutoObjSummaryJSON: new("null"),
+		QuestionScoresJSON: new("[]"),
+		FlaggedJSON:        new(" [] "),
 	})
 	if trivial["id"] != "sub_triv" || trivial["status"] != "submitted" || trivial["content"] != "书面作业内容" {
 		t.Fatalf("unexpected trivial submission metadata: %+v", trivial)
@@ -478,18 +478,18 @@ func TestListAssignmentSubmissions_FastPathAndSkipUnsubmittedDecoding(t *testing
 		AssignmentID:       "asg_1",
 		StudentID:          "stu_real",
 		StudentName:        "王五",
-		SubmissionID:       strPtr("sub_real"),
-		Status:             strPtr("graded"),
-		Score:              floatPtr(92.5),
+		SubmissionID:       new("sub_real"),
+		Status:             new("graded"),
+		Score:              new(92.5),
 		SubmittedAt:        &now,
 		GradedAt:           &now,
 		RevisionCount:      &rev,
-		AnswersJSON:        strPtr(`[{"questionId":"q1","answer":"B"}]`),
-		AIFeedbackJSON:     strPtr(`{"summary":"思路清晰"}`),
-		RubricScoresJSON:   strPtr(`{"clarity":10}`),
-		AutoObjSummaryJSON: strPtr(`{"total":1,"correct":1}`),
-		QuestionScoresJSON: strPtr(`[{"questionId":"q1","earned":10,"max":10}]`),
-		FlaggedJSON:        strPtr(`["q2"]`),
+		AnswersJSON:        new(`[{"questionId":"q1","answer":"B"}]`),
+		AIFeedbackJSON:     new(`{"summary":"思路清晰"}`),
+		RubricScoresJSON:   new(`{"clarity":10}`),
+		AutoObjSummaryJSON: new(`{"total":1,"correct":1}`),
+		QuestionScoresJSON: new(`[{"questionId":"q1","earned":10,"max":10}]`),
+		FlaggedJSON:        new(`["q2"]`),
 	})
 	if ans := realSub["answers"].([]map[string]any); len(ans) != 1 || ans[0]["answer"] != "B" {
 		t.Fatalf("expected decoded answers, got %#v", ans)
@@ -514,7 +514,7 @@ func TestListAssignmentSubmissions_FastPathAndSkipUnsubmittedDecoding(t *testing
 func makeBenchmarkSubmissionRows(n int) []assignmentSubmissionRowParams {
 	rows := make([]assignmentSubmissionRowParams, n)
 	now := time.Date(2026, 6, 10, 9, 0, 0, 0, time.UTC)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		uid := fmt.Sprintf("stu_%03d", i)
 		p := assignmentSubmissionRowParams{
 			AssignmentID:  "asg_bench",
@@ -529,27 +529,27 @@ func makeBenchmarkSubmissionRows(n int) []assignmentSubmissionRowParams {
 			// Unsubmitted (LEFT JOIN NULL)
 		case 2, 3:
 			// Submitted written homework with default '[]' / '{}'
-			p.SubmissionID = strPtr("sub_" + uid)
-			p.Status = strPtr("submitted")
-			p.Content = strPtr("这是我的作业作答内容")
+			p.SubmissionID = new("sub_" + uid)
+			p.Status = new("submitted")
+			p.Content = new("这是我的作业作答内容")
 			p.SubmittedAt = &now
-			p.AnswersJSON = strPtr("[]")
-			p.FlaggedJSON = strPtr("[]")
-			p.AIFeedbackJSON = strPtr("{}")
-			p.RubricScoresJSON = strPtr("{}")
-			p.AutoObjSummaryJSON = strPtr("{}")
-			p.QuestionScoresJSON = strPtr("[]")
+			p.AnswersJSON = new("[]")
+			p.FlaggedJSON = new("[]")
+			p.AIFeedbackJSON = new("{}")
+			p.RubricScoresJSON = new("{}")
+			p.AutoObjSummaryJSON = new("{}")
+			p.QuestionScoresJSON = new("[]")
 		case 4:
 			// Submitted quiz with real JSON payloads
-			p.SubmissionID = strPtr("sub_" + uid)
-			p.Status = strPtr("graded")
-			p.Score = floatPtr(88.0)
+			p.SubmissionID = new("sub_" + uid)
+			p.Status = new("graded")
+			p.Score = new(88.0)
 			p.SubmittedAt = &now
 			p.GradedAt = &now
-			p.AnswersJSON = strPtr(`[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"C"}]`)
-			p.FlaggedJSON = strPtr(`["q2"]`)
-			p.AIFeedbackJSON = strPtr(`{"summary":"Good job"}`)
-			p.RubricScoresJSON = strPtr(`{"accuracy":9}`)
+			p.AnswersJSON = new(`[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"C"}]`)
+			p.FlaggedJSON = new(`["q2"]`)
+			p.AIFeedbackJSON = new(`{"summary":"Good job"}`)
+			p.RubricScoresJSON = new(`{"accuracy":9}`)
 		}
 		rows[i] = p
 	}
@@ -671,7 +671,7 @@ func BenchmarkComputeStudentProgress_LightweightVsFullMap(b *testing.B) {
 	kpJSON := `["导数","几何证明","函数单调性"]`
 	ansJSON := `[{"questionId":"q1","answer":"B"},{"questionId":"q2","answer":"我的证明过程"}]`
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		sc := float64(60 + (i % 41))
 		gAt := now.Add(-time.Duration(i+1) * time.Hour)
 		due := now.Add(-time.Duration(i) * time.Hour)
@@ -683,8 +683,8 @@ func BenchmarkComputeStudentProgress_LightweightVsFullMap(b *testing.B) {
 				DueAt: due, MaxScore: 100, Status: "published", AssignmentType: "quiz", CreatedAt: due,
 			},
 			Student: student, CourseNameZh: "数学", CourseNameEn: "Math",
-			SubmissionID: strPtr(fmt.Sprintf("sub_%03d", i)), SubmissionStatus: strPtr("graded"),
-			Score: &sc, AnswersJSON: strPtr(ansJSON), GradedAt: &gAt, Now: now,
+			SubmissionID: new(fmt.Sprintf("sub_%03d", i)), SubmissionStatus: new("graded"),
+			Score: &sc, AnswersJSON: new(ansJSON), GradedAt: &gAt, Now: now,
 		}
 		summaries[i] = studentAssignmentScoreSummary{
 			ID: fmt.Sprintf("asg_%03d", i), CourseID: "crs_math", CourseNameZh: "数学", CourseNameEn: "Math",
@@ -772,7 +772,7 @@ func TestGetStudentHub_ScopedMaterialsIsolation(t *testing.T) {
 			},
 			listAnnouncements: func(_ context.Context, _ *auth.AuthUser, _ string) ([]repository.AnnouncementItem, error) {
 				return []repository.AnnouncementItem{
-					{ID: "ann_1", AttachmentKey: strPtr(cls1Ann)},
+					{ID: "ann_1", AttachmentKey: new(cls1Ann)},
 				}, nil
 			},
 			listTimetable: func(_ context.Context, _ []string) []repository.TimetableSlot {

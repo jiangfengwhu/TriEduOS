@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -55,10 +56,8 @@ func AssertToolRole(user *auth.AuthUser, allowedRoles []string) (*auth.AuthUser,
 	if len(allowedRoles) == 0 {
 		return user, nil
 	}
-	for _, r := range allowedRoles {
-		if r == user.Role {
-			return user, nil
-		}
+	if slices.Contains(allowedRoles, user.Role) {
+		return user, nil
 	}
 	return nil, NewGuardError(
 		http.StatusForbidden,

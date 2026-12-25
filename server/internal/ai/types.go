@@ -270,10 +270,6 @@ type ProviderAdapter interface {
 	ChatStream(ctx context.Context, req ChatRequest, onDelta DeltaCallback) (InvocationResult, error)
 }
 
-func BoolPtr(v bool) *bool { return &v }
-
-func Float64Ptr(v float64) *float64 { return &v }
-
 func RandomHex(bytesLen int) string {
 	b := make([]byte, bytesLen)
 	if _, err := rand.Read(b); err != nil {
@@ -414,10 +410,7 @@ func applyCircuitStatus(status ProviderStatus, snap CircuitSnapshot) ProviderSta
 	switch snap.State {
 	case CircuitOpen:
 		status.Healthy = false
-		secs := int(math.Ceil(snap.RetryAfter.Seconds()))
-		if secs < 1 {
-			secs = 1
-		}
+		secs := max(int(math.Ceil(snap.RetryAfter.Seconds())), 1)
 		status.Reason = fmt.Sprintf("Circuit breaker open (%d consecutive failures; retry in %ds)", snap.ConsecutiveFailures, secs)
 	case CircuitHalfOpen:
 		status.Healthy = false
@@ -441,10 +434,7 @@ func EmitTextInChunks(ctx context.Context, text string, chunkSize int, onDelta D
 		if ctx != nil && ctx.Err() != nil {
 			return
 		}
-		end := i + chunkSize
-		if end > len(runes) {
-			end = len(runes)
-		}
+		end := min(i+chunkSize, len(runes))
 		onDelta(string(runes[i:end]))
 	}
 }

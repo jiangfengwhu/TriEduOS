@@ -314,7 +314,7 @@ func TestAIServicePrepareChatForbidsAnonymousDefaultKey(t *testing.T) {
 	// 1. Explicit allowFallback=false -> rejected with 401 UNAUTHORIZED
 	_, err := svc.PrepareChat(context.Background(), nil, ai.ChatRequest{
 		Provider:      ai.ProviderOpenAI,
-		AllowFallback: ai.BoolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []ai.Message{{Role: "user", Content: "anonymous trying to burn platform key"}},
 	})
 	if err == nil {

@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -562,8 +563,8 @@ func (s *LocalStorage) List(_ context.Context, prefix string) ([]ObjectSummary, 
 	}
 	s.indexMu.RUnlock()
 
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].Key < results[j].Key
+	slices.SortFunc(results, func(a, b ObjectSummary) int {
+		return cmp.Compare(a.Key, b.Key)
 	})
 	return results, nil
 }
@@ -627,8 +628,8 @@ func (s *LocalStorage) computeWalkStartDir(cleanPrefix string) string {
 		return s.baseDir
 	}
 	var dirPrefix string
-	if strings.HasSuffix(cleanPrefix, "/") {
-		dirPrefix = strings.TrimSuffix(cleanPrefix, "/")
+	if before, ok := strings.CutSuffix(cleanPrefix, "/"); ok {
+		dirPrefix = before
 	} else if idx := strings.LastIndex(cleanPrefix, "/"); idx >= 0 {
 		dirPrefix = cleanPrefix[:idx]
 	}
@@ -693,8 +694,8 @@ func (s *LocalStorage) listFromDisk(cleanPrefix string) ([]ObjectSummary, error)
 		return nil, fmt.Errorf("list storage objects: %w", err)
 	}
 
-	sort.Slice(results, func(i, j int) bool {
-		return results[i].Key < results[j].Key
+	slices.SortFunc(results, func(a, b ObjectSummary) int {
+		return cmp.Compare(a.Key, b.Key)
 	})
 	return results, nil
 }

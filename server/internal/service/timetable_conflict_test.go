@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"sort"
+	"slices"
 	"testing"
 	"time"
 
@@ -71,7 +71,7 @@ func TestExtractSchoolTimetableFacets(t *testing.T) {
 	}
 	teachers, rooms := ExtractSchoolTimetableFacets(slots)
 	wantTeachers := []string{"usr_t3", "林梅", "王老师"}
-	sort.Strings(wantTeachers)
+	slices.Sort(wantTeachers)
 	if !reflect.DeepEqual(teachers, wantTeachers) {
 		t.Fatalf("teachers mismatch: got %v, want %v", teachers, wantTeachers)
 	}
@@ -232,9 +232,9 @@ func buildConflictFreeBatch900() []TimetableSlotLike {
 	}
 	// 30 classes * 5 days * 6 periods = 900 slots, zero conflicts
 	slots := make([]TimetableSlotLike, 0, 900)
-	for c := 0; c < 30; c++ {
-		for d := 0; d < 5; d++ {
-			for p := 0; p < 6; p++ {
+	for c := range 30 {
+		for d := range 5 {
+			for p := range 6 {
 				slots = append(slots, TimetableSlotLike{
 					ClassID:       fmt.Sprintf("cls_%02d", c),
 					TeacherUserID: fmt.Sprintf("teacher_%02d", c),
@@ -253,7 +253,7 @@ func buildConflictFreeBatch900() []TimetableSlotLike {
 func TestBenchDetectBatch900Latency(t *testing.T) {
 	slots := buildConflictFreeBatch900()
 	durations := make([]time.Duration, 5)
-	for run := 0; run < 5; run++ {
+	for run := range 5 {
 		start := time.Now()
 		conflicts := DetectBatchTimetableConflicts(slots, nil)
 		durations[run] = time.Since(start)
@@ -261,7 +261,7 @@ func TestBenchDetectBatch900Latency(t *testing.T) {
 			t.Fatalf("expected 0 conflicts for 900 conflict-free slots, got %d", len(conflicts))
 		}
 	}
-	sort.Slice(durations, func(i, j int) bool { return durations[i] < durations[j] })
+	slices.Sort(durations)
 	median := durations[len(durations)/2]
 	t.Logf("DetectBatchTimetableConflicts(900) durations=%v median=%v", durations, median)
 	if median >= benchDetectBatch900MaxMedian {
@@ -283,7 +283,7 @@ func BenchmarkDetectBatch900(b *testing.B) {
 func BenchmarkDetectBatch900WithConflicts(b *testing.B) {
 	slots := buildConflictFreeBatch900()
 	// Inject 30 conflicting slots
-	for i := 0; i < 30; i++ {
+	for i := range 30 {
 		dup := slots[i]
 		dup.ID = ""
 		slots = append(slots, dup)

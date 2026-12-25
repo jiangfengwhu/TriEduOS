@@ -128,7 +128,7 @@ func TestEventBus_DeltaExtremeBackpressureTriggersSync(t *testing.T) {
 	defer unsubDelta()
 
 	// Publish far more bytes than deltaBufSize + deltaMaxBytes without reading.
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		rt.publishRunDelta(runID, RunDeltaEvent{
 			RunID:    runID,
 			Delta:    "0123456789",
@@ -171,7 +171,7 @@ func TestRuntimeService_BoundedConcurrencyAndGracefulShutdown(t *testing.T) {
 	user := &auth.AuthUser{ID: "u1", Role: "teacher", SchoolID: "s1"}
 	var scheduled atomic.Int32
 	var wg sync.WaitGroup
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()

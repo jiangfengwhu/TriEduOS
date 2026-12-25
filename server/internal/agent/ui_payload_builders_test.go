@@ -258,7 +258,7 @@ func TestBuildApprovalAndReminderPayload(t *testing.T) {
 
 func TestBuildGradebookDistributionPayload_NormalAndTruncation(t *testing.T) {
 	atRisk := make([]map[string]any, 0, 20)
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		atRisk = append(atRisk, map[string]any{
 			"studentId":   fmt.Sprintf("stu_%d", i),
 			"displayName": fmt.Sprintf("学生%d", i),

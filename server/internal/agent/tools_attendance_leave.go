@@ -26,26 +26,26 @@ func recordClassAttendanceTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId"},
 			Properties: map[string]*JSONSchema{
-				"classId":                  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "班级 ID"},
+				"classId":                  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "班级 ID"},
 				"recordDate":               {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "考勤日期（YYYY-MM-DD）"},
 				"notifyGuardiansOnAnomaly": {Type: "boolean", Description: "迟到/缺勤异常时是否通知家长"},
 				"records": {
 					Type:        "array",
-					MinItems:    IntPtr(1),
-					MaxItems:    IntPtr(100),
+					MinItems:    new(1),
+					MaxItems:    new(100),
 					Description: "传入该数组时执行批量登记；不传时仅查询考勤记录",
 					Items: &JSONSchema{
 						Type:                 "object",
-						AdditionalProperties: BoolPtr(false),
+						AdditionalProperties: new(false),
 						Required:             []string{"studentUserId", "status"},
 						Properties: map[string]*JSONSchema{
-							"studentUserId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)},
+							"studentUserId": {Type: "string", MinLength: new(1), MaxLength: new(64)},
 							"status":        {Type: "string", Enum: []any{"present", "late", "absent", "excused"}},
-							"noteZh":        {Type: "string", MaxLength: IntPtr(200)},
-							"noteEn":        {Type: "string", MaxLength: IntPtr(200)},
+							"noteZh":        {Type: "string", MaxLength: new(200)},
+							"noteEn":        {Type: "string", MaxLength: new(200)},
 						},
 					},
 				},
@@ -155,13 +155,13 @@ func reviewLeaveRequestTool() *ToolDefinition {
 		RequiresConfirmation: true,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId", "requestId", "decision"},
 			Properties: map[string]*JSONSchema{
-				"classId":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "班级 ID"},
-				"requestId":    {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "请假申请 ID"},
+				"classId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "班级 ID"},
+				"requestId":    {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "请假申请 ID"},
 				"decision":     {Type: "string", Enum: []any{"approved", "rejected"}, Description: "审批结论：approved（批准）或 rejected（驳回）"},
-				"reviewerNote": {Type: "string", MaxLength: IntPtr(500), Description: "审批意见备注"},
+				"reviewerNote": {Type: "string", MaxLength: new(500), Description: "审批意见备注"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -279,15 +279,15 @@ func createParentLeaveRequestTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"studentId", "leaveType", "startDate", "endDate", "reason"},
 			Properties: map[string]*JSONSchema{
-				"studentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "已绑定子女的学生 ID"},
-				"classId":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，目标班级 ID"},
+				"studentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "已绑定子女的学生 ID"},
+				"classId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，目标班级 ID"},
 				"leaveType": {Type: "string", Enum: []any{"sick", "personal"}, Description: "请假类型：病假/事假"},
 				"startDate": {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "开始日期（YYYY-MM-DD）"},
 				"endDate":   {Type: "string", Pattern: `^\d{4}-\d{2}-\d{2}$`, Description: "结束日期（YYYY-MM-DD）"},
-				"reason":    {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(1000), Description: "请假事由"},
+				"reason":    {Type: "string", MinLength: new(1), MaxLength: new(1000), Description: "请假事由"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {

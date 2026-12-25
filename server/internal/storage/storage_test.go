@@ -320,7 +320,7 @@ func TestLocalStorageUploadStreamAndOpenLargeFile(t *testing.T) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, rerr := rc.Read(buf)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			if buf[i] != 'Z' {
 				t.Fatalf("unexpected byte at offset %d: got %q, want 'Z'", totalRead+int64(i), buf[i])
 			}
@@ -345,11 +345,8 @@ func (p *patternReader) Read(dst []byte) (int, error) {
 	if p.remaining <= 0 {
 		return 0, io.EOF
 	}
-	n := int64(len(dst))
-	if n > p.remaining {
-		n = p.remaining
-	}
-	for i := int64(0); i < n; i++ {
+	n := min(int64(len(dst)), p.remaining)
+	for i := range n {
 		dst[i] = p.b
 	}
 	p.remaining -= n
@@ -381,7 +378,7 @@ func BenchmarkLocalStorageList(b *testing.B) {
 	if err != nil {
 		b.Fatalf("NewLocalStorage: %v", err)
 	}
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		school := "sch_01"
 		if i%5 != 0 {
 			school = "sch_0" + string(rune('2'+i%4))

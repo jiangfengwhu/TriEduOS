@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 )
 
@@ -169,10 +170,10 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Publish Status", Widget: "segmented", Group: "basic",
 	},
 	"maxScore": {
-		LabelEn: "Max Score", Widget: "number", Group: "details", Step: Float64Ptr(1),
+		LabelEn: "Max Score", Widget: "number", Group: "details", Step: new(1.0),
 	},
 	"score": {
-		LabelEn: "Score", Widget: "number", Group: "basic", Step: Float64Ptr(0.5),
+		LabelEn: "Score", Widget: "number", Group: "basic", Step: new(0.5),
 	},
 	"feedback": {
 		LabelEn: "Grading Feedback", Widget: "textarea", Group: "content",
@@ -226,7 +227,7 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Mastery Rating", Widget: "segmented", Group: "basic",
 	},
 	"elapsedMs": {
-		LabelEn: "Review Duration (ms)", Widget: "number", Group: "details", Step: Float64Ptr(1000),
+		LabelEn: "Review Duration (ms)", Widget: "number", Group: "details", Step: new(1000.0),
 	},
 	"knowledgePoint": {
 		LabelEn: "Knowledge Point", Widget: "text", Group: "basic",
@@ -263,10 +264,10 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 		LabelEn: "Education Stage", Widget: "segmented", Group: "basic",
 	},
 	"gradeLevel": {
-		LabelEn: "Grade Level", Widget: "number", Group: "basic", Step: Float64Ptr(1),
+		LabelEn: "Grade Level", Widget: "number", Group: "basic", Step: new(1.0),
 	},
 	"durationMinutes": {
-		LabelEn: "Duration (Minutes)", Widget: "number", Group: "schedule", Step: Float64Ptr(5),
+		LabelEn: "Duration (Minutes)", Widget: "number", Group: "schedule", Step: new(5.0),
 	},
 	"objectives": {
 		LabelEn: "Learning Objectives", Widget: "tag_list", Group: "content",
@@ -662,9 +663,7 @@ func ValidateAndMergeEditedParams(
 	editableFields []EditableField,
 ) EditedParamsValidationResult {
 	merged := make(map[string]any, len(paramsSnapshot))
-	for k, v := range paramsSnapshot {
-		merged[k] = v
-	}
+	maps.Copy(merged, paramsSnapshot)
 	if len(editedParams) == 0 {
 		return EditedParamsValidationResult{OK: true, MergedParams: merged}
 	}

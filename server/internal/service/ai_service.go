@@ -138,7 +138,7 @@ func (s *AIService) PrepareChat(ctx context.Context, authUser *auth.AuthUser, re
 			return nil, apierror.Unauthorized("UNAUTHORIZED", "未登录请求禁止使用服务端默认密钥，请先登录或提供自有 API Key")
 		}
 		req.Provider = ai.ProviderMock
-		req.AllowFallback = ai.BoolPtr(false)
+		req.AllowFallback = new(false)
 	}
 
 	var uid *string
@@ -659,13 +659,7 @@ func (s *AIService) GenerateChapterPractice(ctx context.Context, student *auth.A
 		subject = "数学"
 	}
 
-	qCount := in.QuestionCount
-	if qCount < 3 {
-		qCount = 3
-	}
-	if qCount > 5 {
-		qCount = 5
-	}
+	qCount := min(max(in.QuestionCount, 3), 5)
 
 	gen, err := ai.GenerateTargetedPracticeQuestions(ctx, s.registry, ai.TargetedPracticeInput{
 		RequestProviderConfig: in.RequestProviderConfig,
@@ -745,10 +739,7 @@ func ComputeNextHintLevel(messages []repository.TutorMessageItem, requestHint bo
 		}
 		return 0, hintsUsed
 	}
-	next := hintsUsed + 1
-	if next > MaxTutorHintLevel {
-		next = MaxTutorHintLevel
-	}
+	next := min(hintsUsed+1, MaxTutorHintLevel)
 	return next, next
 }
 
@@ -1068,10 +1059,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 	// Load reference answers strictly in memory for post-generation anti-leakage verification.
 	refAnswers := LoadTutorReferenceAnswers(ctx, s.aiRepo.Pool(), student.ID, detail.Session)
 
-	displayHint := hintLevel
-	if displayHint < 1 {
-		displayHint = 1
-	}
+	displayHint := max(hintLevel, 1)
 
 	return &PreparedTutorTurn{
 		SessionID:        sessionID,
@@ -1819,7 +1807,7 @@ func (s *AIService) TranslateMessage(ctx context.Context, user *auth.AuthUser, m
 		BaseURL:       in.BaseURL,
 		Role:          role,
 		Locale:        in.TargetLocale,
-		AllowFallback: ai.BoolPtr(false),
+		AllowFallback: new(false),
 		Messages: []ai.Message{
 			{
 				Role:    "system",
@@ -1870,10 +1858,7 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 		chapterID = docItem.ChapterID
 	}
 
-	pageNumber := in.PageNumber
-	if pageNumber < 1 {
-		pageNumber = 1
-	}
+	pageNumber := max(in.PageNumber, 1)
 
 	ocrText := strings.TrimSpace(in.ExtractedText)
 	if ocrText == "" && strings.TrimSpace(in.ImageDataURL) != "" {
@@ -1903,8 +1888,8 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 			BaseURL:       in.BaseURL,
 			Role:          "teacher",
 			Locale:        locale,
-			Temperature:   ai.Float64Ptr(0),
-			AllowFallback: ai.BoolPtr(false),
+			Temperature:   new(0.0),
+			AllowFallback: new(false),
 			Messages: []ai.Message{
 				{Role: "system", Content: sysPrompt},
 				{Role: "user", Content: userPrompt, ImageDataURL: in.ImageDataURL},

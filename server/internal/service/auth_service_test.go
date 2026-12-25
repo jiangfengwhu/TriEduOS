@@ -182,7 +182,7 @@ func TestRequestPasswordResetAntiEnumerationAndRateLimit(t *testing.T) {
 	}
 
 	// Active account -> issues token and hits 5/15min rate limit on 6th call
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		r, reqErr := svc.RequestPasswordReset(context.Background(), "student@school.edu", "")
 		if reqErr != nil {
 			t.Fatalf("attempt %d failed unexpectedly: %v", i+1, reqErr)
@@ -281,7 +281,7 @@ func TestIssueStudentPasswordResetTokenAuthzLifecycleAndAudit(t *testing.T) {
 	assertAppError(t, err, http.StatusBadRequest, "INVALID_RESET_TOKEN")
 
 	// 8. Per-student rate limit (2 already issued, 3 more allowed, 6th returns 429)
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if _, err := svc.IssueStudentPasswordResetToken(context.Background(), teacherA, student1.ID, "https://eduos.example.com"); err != nil {
 			t.Fatalf("rate limit warmup %d failed: %v", i+1, err)
 		}
@@ -310,13 +310,11 @@ func TestResetPasswordConcurrentReplayAllowsOnlySingleSuccess(t *testing.T) {
 	results := make(chan error, workers)
 	var wg sync.WaitGroup
 	start := make(chan struct{})
-	for i := 0; i < workers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workers {
+		wg.Go(func() {
 			<-start
 			results <- svc.ResetPassword(context.Background(), res.Token, "NewStrongPass#2026")
-		}()
+		})
 	}
 	close(start)
 	wg.Wait()

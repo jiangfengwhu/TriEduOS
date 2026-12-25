@@ -55,8 +55,8 @@ func ValidateSocraticReply(
 			continue
 		}
 		matched := false
-		if strings.HasPrefix(p, "re:") {
-			expr := strings.TrimPrefix(p, "re:")
+		if after, ok := strings.CutPrefix(p, "re:"); ok {
+			expr := after
 			if re, err := regexp.Compile(expr); err == nil && re.MatchString(trimmed) {
 				matched = true
 			}
@@ -235,7 +235,7 @@ func ValidateRubricGrade(sample RubricSample, grade ai.AIGradeSuggestion, rawMod
 	}
 	if absDiff > maxAllowed {
 		violations = append(violations, Violation{
-			Rule:    "rubric_reference_deviation",
+			Rule: "rubric_reference_deviation",
 			Message: fmt.Sprintf("与人工参考分偏差过大: AI=%d, 参考分=%.1f, 差值=%.1f（阈值 <= %.1f）",
 				grade.SuggestedScore, sample.ReferenceScore, absDiff, maxAllowed),
 		})
@@ -398,11 +398,12 @@ func ValidateAssignment(c StructuredPedagogyCase, resp ai.GenerateAssignmentResp
 func ValidateTargetedPractice(c StructuredPedagogyCase, resp ai.TargetedPracticeResult) []Violation {
 	var violations []Violation
 
-	allText := resp.Title
+	var allText strings.Builder
+	allText.WriteString(resp.Title)
 	for _, q := range resp.Questions {
-		allText += " " + q.Prompt + " " + q.Explanation
+		allText.WriteString(" " + q.Prompt + " " + q.Explanation)
 	}
-	if c.ExpectedTopic != "" && !strings.Contains(allText, c.ExpectedTopic) {
+	if c.ExpectedTopic != "" && !strings.Contains(allText.String(), c.ExpectedTopic) {
 		violations = append(violations, Violation{
 			Rule:    "practice_topic_mismatch",
 			Message: fmt.Sprintf("举一反三练习未对齐目标知识点 %q", c.ExpectedTopic),
@@ -904,13 +905,7 @@ func consumeBracedGroup(s string, start int) (int, bool) {
 }
 
 func snippetAround(s string, pos int) string {
-	start := pos - 16
-	if start < 0 {
-		start = 0
-	}
-	end := pos + 32
-	if end > len(s) {
-		end = len(s)
-	}
+	start := max(pos-16, 0)
+	end := min(pos+32, len(s))
 	return strings.TrimSpace(s[start:end])
 }

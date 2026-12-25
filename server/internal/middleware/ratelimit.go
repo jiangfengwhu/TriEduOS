@@ -144,10 +144,7 @@ func (rl *BoundedRateLimiter) Allow(key string) (bool, time.Duration) {
 	b.lastSeen = now
 
 	if len(b.timestamps) >= rl.maxRequests {
-		retryAfter := b.timestamps[0].Add(rl.window).Sub(now)
-		if retryAfter < time.Second {
-			retryAfter = time.Second
-		}
+		retryAfter := max(b.timestamps[0].Add(rl.window).Sub(now), time.Second)
 		return false, retryAfter
 	}
 
@@ -231,10 +228,7 @@ func RateLimitMiddleware(cfg RateLimitConfig) gin.HandlerFunc {
 }
 
 func abortRateLimited(c *gin.Context, retryAfter time.Duration, message string) {
-	secs := int(math.Ceil(retryAfter.Seconds()))
-	if secs < 1 {
-		secs = 1
-	}
+	secs := max(int(math.Ceil(retryAfter.Seconds())), 1)
 	c.Header("Retry-After", strconv.Itoa(secs))
 	apierror.WriteError(c, apierror.TooManyRequests("RATE_LIMITED", message), true)
 }

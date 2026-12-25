@@ -80,10 +80,7 @@ func truncateMessageTextHeadTail(text string, maxTokens int) string {
 	if EstimateTokens(text) <= maxTokens {
 		return text
 	}
-	maxRunes := int(float64(maxTokens) * 3.0)
-	if maxRunes < 60 {
-		maxRunes = 60
-	}
+	maxRunes := max(int(float64(maxTokens)*3.0), 60)
 	runes := []rune(text)
 	if len(runes) <= maxRunes {
 		return text
@@ -166,10 +163,7 @@ func TrimMessagesToBudget(messages []Message, maxContextTokens, maxOutputTokens 
 
 	outputReserve := maxOutputTokens
 	if outputReserve <= 0 {
-		outputReserve = maxContextTokens / 4
-		if outputReserve > 4096 {
-			outputReserve = 4096
-		}
+		outputReserve = min(maxContextTokens/4, 4096)
 	}
 	if outputReserve > maxContextTokens/2 {
 		outputReserve = maxContextTokens / 2
@@ -180,16 +174,10 @@ func TrimMessagesToBudget(messages []Message, maxContextTokens, maxOutputTokens 
 	}
 	budget := maxContextTokens - outputReserve - safetyMargin
 	if budget < minPromptBudgetTokens {
-		budget = maxContextTokens / 2
-		if budget < 64 {
-			budget = 64
-		}
+		budget = max(maxContextTokens/2, 64)
 	}
 	if aggressive {
-		budget = budget / 2
-		if budget < 64 {
-			budget = 64
-		}
+		budget = max(budget/2, 64)
 	}
 
 	// Fast path: if already within budget and not aggressive, avoid copying.
@@ -218,10 +206,7 @@ func TrimMessagesToBudget(messages []Message, maxContextTokens, maxOutputTokens 
 		sysTokens += estimateSingleMessageTokens(m)
 	}
 
-	remaining := budget - sysTokens
-	if remaining < 64 {
-		remaining = 64
-	}
+	remaining := max(budget-sysTokens, 64)
 
 	if len(nonSys) == 0 {
 		return sysMsgs, false
@@ -305,7 +290,7 @@ func TrimMessagesToBudget(messages []Message, maxContextTokens, maxOutputTokens 
 	}
 
 	// Also mark trimmed if any earlier units were skipped.
-	for i := 0; i < len(units); i++ {
+	for i := range units {
 		if !selected[i] {
 			trimmed = true
 			break

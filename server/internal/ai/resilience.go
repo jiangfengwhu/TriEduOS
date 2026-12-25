@@ -37,10 +37,7 @@ type RetryPolicy struct {
 func DefaultRetryPolicyFromEnv() RetryPolicy {
 	maxRetries := parseNonNegativeIntEnv("AI_RETRY_MAX_RETRIES", DefaultRetryMaxRetries)
 	baseBackoff := parsePositiveDurationEnv("AI_RETRY_BASE_BACKOFF", DefaultRetryBaseBackoff)
-	maxBackoff := parsePositiveDurationEnv("AI_RETRY_MAX_BACKOFF", DefaultRetryMaxBackoff)
-	if maxBackoff < baseBackoff {
-		maxBackoff = baseBackoff
-	}
+	maxBackoff := max(parsePositiveDurationEnv("AI_RETRY_MAX_BACKOFF", DefaultRetryMaxBackoff), baseBackoff)
 	return RetryPolicy{
 		MaxRetries:  maxRetries,
 		BaseBackoff: baseBackoff,
@@ -200,10 +197,7 @@ func ParseRetryAfter(headerVal string, now time.Time) (time.Duration, bool) {
 		return time.Duration(secs * float64(time.Second)), true
 	}
 	if t, err := http.ParseTime(trimmed); err == nil {
-		d := t.Sub(now)
-		if d < 0 {
-			d = 0
-		}
+		d := max(t.Sub(now), 0)
 		return d, true
 	}
 	return 0, false
@@ -214,10 +208,7 @@ func ParseRetryAfter(headerVal string, now time.Time) (time.Duration, bool) {
 // Otherwise, exponential backoff with Full Jitter in [0, min(MaxBackoff, BaseBackoff * 2^attempt)] is used.
 func computeRetryDelay(attempt int, policy RetryPolicy, retryAfter time.Duration, hasRetryAfter bool) time.Duration {
 	if hasRetryAfter {
-		d := retryAfter
-		if d < 0 {
-			d = 0
-		}
+		d := max(retryAfter, 0)
 		if policy.MaxBackoff > 0 && d > policy.MaxBackoff {
 			d = policy.MaxBackoff
 		}
@@ -226,7 +217,7 @@ func computeRetryDelay(attempt int, policy RetryPolicy, retryAfter time.Duration
 
 	exp := policy.BaseBackoff
 	if attempt > 0 {
-		for i := 0; i < attempt; i++ {
+		for range attempt {
 			if exp >= policy.MaxBackoff/2 {
 				exp = policy.MaxBackoff
 				break

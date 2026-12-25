@@ -343,9 +343,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 	// Copy user value to avoid any shared pointer mutation across goroutines
 	userCopy := *user
 
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		if releaseSlot != nil {
 			defer releaseSlot()
 		}
@@ -480,7 +478,7 @@ func (s *RuntimeService) ScheduleRunWithSlot(runID string, user *auth.AuthUser, 
 				})
 			}
 		}
-	}()
+	})
 }
 
 func resultCardStableKey(card map[string]any, fallbackIdx int) string {
@@ -1017,10 +1015,7 @@ func (s *RuntimeService) CreateRun(ctx context.Context, user *auth.AuthUser, in 
 			}
 		}
 		if len(in.AgentContext.Entities) > 0 {
-			limit := len(in.AgentContext.Entities)
-			if limit > 6 {
-				limit = 6
-			}
+			limit := min(len(in.AgentContext.Entities), 6)
 			parts := make([]string, 0, limit)
 			for _, e := range in.AgentContext.Entities[:limit] {
 				sub := ""
@@ -1357,7 +1352,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 		Model:         model,
 		APIKey:        opts.APIKey,
 		BaseURL:       opts.BaseURL,
-		AllowFallback: ai.BoolPtr(opts.AllowFallback),
+		AllowFallback: new(opts.AllowFallback),
 		SessionID:     initialRow.SessionID,
 		Role:          aiRole,
 		Locale:        locale,
@@ -1681,10 +1676,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	flushDeltaBatch(true)
 
 	if chatErr != nil {
-		runLatencyMs := time.Since(runStartedAt).Milliseconds()
-		if runLatencyMs < 1 {
-			runLatencyMs = 1
-		}
+		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
 		_, _ = repo.pool.Exec(bgCtx,
@@ -1709,10 +1701,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 	}
 
 	if pausedForConfirmation || cancelledDuringLoop || isRunCancelled() {
-		runLatencyMs := time.Since(runStartedAt).Milliseconds()
-		if runLatencyMs < 1 {
-			runLatencyMs = 1
-		}
+		runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 		bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer bgCancel()
 		_, _ = repo.pool.Exec(bgCtx, `
@@ -1816,10 +1805,7 @@ func (s *RuntimeService) ExecuteRun(ctx context.Context, runID string, user *aut
 			); err != nil {
 				return
 			}
-			runLatencyMs := time.Since(runStartedAt).Milliseconds()
-			if runLatencyMs < 1 {
-				runLatencyMs = 1
-			}
+			runLatencyMs := max(time.Since(runStartedAt).Milliseconds(), 1)
 			if _, err := tx.Exec(ctx, `
 				UPDATE agent_runs
 				SET status = 'completed',
@@ -2149,10 +2135,7 @@ func (s *RuntimeService) getRunDetailInternal(ctx context.Context, user *auth.Au
 	runItem := mapRunRow(reconciledRun)
 	fbMeta := repo.loadFallbackMetaByRunIDs(ctx, []string{runItem.ID})
 	applyFallbackMetaToRun(&runItem, fbMeta)
-	lastSeq := runItem.LastSeq
-	if afterSeq > lastSeq {
-		lastSeq = afterSeq
-	}
+	lastSeq := max(afterSeq, runItem.LastSeq)
 	if len(steps) > 0 {
 		lastSeq = steps[len(steps)-1].Seq
 	}

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,7 +69,7 @@ func resolveFallbackOrder(explicit []ProviderID, defaultOrder []ProviderID) []Pr
 			}
 		}
 	} else if rawEnv := strings.TrimSpace(os.Getenv("AI_FALLBACK_ORDER")); rawEnv != "" {
-		for _, part := range strings.Split(rawEnv, ",") {
+		for part := range strings.SplitSeq(rawEnv, ",") {
 			if norm, ok := NormalizeProviderID(part); ok {
 				add(norm)
 			}
@@ -528,10 +528,7 @@ func buildChatResponse(
 	startedAt time.Time,
 	toolTrace []ToolExecutionTraceStep,
 ) ChatResponse {
-	latencyMs := time.Since(startedAt).Milliseconds()
-	if latencyMs < 1 {
-		latencyMs = 1
-	}
+	latencyMs := max(time.Since(startedAt).Milliseconds(), 1)
 	return ChatResponse{
 		ID:                "msg_" + RandomHex(6),
 		SessionID:         sessionID,
@@ -991,7 +988,7 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		Model:         model,
 		APIKey:        req.APIKey,
 		BaseURL:       req.BaseURL,
-		AllowFallback: BoolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "Reply with OK."}},
 	})
 	if err != nil {
@@ -1672,10 +1669,7 @@ func executeToolCallsBatch(
 		return results
 	}
 
-	limit := maxConcurrent
-	if limit > len(toolCalls) {
-		limit = len(toolCalls)
-	}
+	limit := min(maxConcurrent, len(toolCalls))
 	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 
@@ -1712,10 +1706,7 @@ func newToolLoopDetector(maxDup int) *toolLoopDetector {
 	if maxDup < 1 {
 		maxDup = defaultMaxDuplicateCalls
 	}
-	windowSize := maxDup * 4
-	if windowSize < 8 {
-		windowSize = 8
-	}
+	windowSize := max(maxDup*4, 8)
 	return &toolLoopDetector{
 		maxDup:     maxDup,
 		windowSize: windowSize,
@@ -1768,7 +1759,7 @@ func buildToolBatchSignature(toolCalls []ToolCall) string {
 		b, _ := json.Marshal(tc.Arguments)
 		parts = append(parts, tc.Name+":"+string(b))
 	}
-	sort.Strings(parts)
+	slices.Sort(parts)
 	return strings.Join(parts, "|")
 }
 

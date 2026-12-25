@@ -41,7 +41,7 @@ func TestBoundedRateLimiterWindowRetryAfterAndEviction(t *testing.T) {
 	}
 
 	// Hard maxEntries cap prevents unbounded memory growth under random key flooding
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		now = now.Add(time.Second)
 		_, _ = rl.Allow(fmt.Sprintf("flood-%d", i))
 	}
@@ -58,11 +58,11 @@ func TestBoundedRateLimiterWindowRetryAfterAndEviction(t *testing.T) {
 func TestBoundedRateLimiterConcurrentSafety(t *testing.T) {
 	rl := NewBoundedRateLimiter(50, time.Minute, 200)
 	var wg sync.WaitGroup
-	for g := 0; g < 16; g++ {
+	for g := range 16 {
 		wg.Add(1)
 		go func(id int) {
 			defer wg.Done()
-			for i := 0; i < 40; i++ {
+			for i := range 40 {
 				_, _ = rl.Allow(fmt.Sprintf("key-%d-%d", id%4, i%10))
 			}
 		}(g)
@@ -143,7 +143,7 @@ func TestRateLimitMiddlewareTrustedIPAndDualDimension(t *testing.T) {
 	}
 
 	// 2. Spoofing X-Forwarded-For / CF-Connecting-IP cannot bypass IP rate limit when TrustedProxies is nil
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		w := doReq("203.0.113.9:5555", fmt.Sprintf("1.2.3.%d", i+1), fmt.Sprintf("9.8.7.%d", i+1), fmt.Sprintf("user%d@school.edu", i))
 		if w.Code != http.StatusOK {
 			t.Fatalf("IP attempt %d expected 200, got %d (%s)", i+1, w.Code, w.Body.String())
@@ -171,7 +171,7 @@ func TestRateLimitMiddlewareAuthenticatedUserKey(t *testing.T) {
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})
 
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodPost, "/redeem", nil)
 		req.RemoteAddr = fmt.Sprintf("10.0.0.%d:1234", i+1)

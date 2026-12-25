@@ -226,10 +226,7 @@ func SanitizeAgentContextPayload(authRole string, in *ai.AgentContextPayload) *a
 	cp.Summary = truncateRunesSafe(sanitizeControlChars(reDelimiterTag.ReplaceAllString(neutralizePredictablePrefixes(in.Summary), "[escaped-tag]")), maxAgentContextSummaryRunes)
 
 	if len(in.Entities) > 0 {
-		limit := len(in.Entities)
-		if limit > 5 {
-			limit = 5
-		}
+		limit := min(len(in.Entities), 5)
 		cp.Entities = make([]ai.AgentFocusedEntity, 0, limit)
 		for _, e := range in.Entities[:limit] {
 			cp.Entities = append(cp.Entities, ai.AgentFocusedEntity{

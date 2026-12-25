@@ -223,22 +223,16 @@ func redactValueDepth(v any, remainingDepth int) any {
 		if remainingDepth <= 0 {
 			return "[TRUNCATED_ARRAY]"
 		}
-		limit := len(val)
-		if limit > 20 {
-			limit = 20
-		}
+		limit := min(len(val), 20)
 		res := make([]any, 0, limit)
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			res = append(res, redactValueDepth(val[i], remainingDepth-1))
 		}
 		return res
 	case []string:
-		limit := len(val)
-		if limit > 20 {
-			limit = 20
-		}
+		limit := min(len(val), 20)
 		res := make([]string, 0, limit)
-		for i := 0; i < limit; i++ {
+		for i := range limit {
 			res = append(res, RedactString(val[i], 256))
 		}
 		return res

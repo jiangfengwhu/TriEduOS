@@ -119,8 +119,7 @@ func TestStreamRunEvents_EventDrivenNoPollingAndKeepAlive(t *testing.T) {
 	router := gin.New()
 	router.GET("/api/agent/runs/:runId/events", h.streamRunEvents)
 
-	reqCtx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	reqCtx := t.Context()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_sse_1/events?afterSeq=0", nil).WithContext(reqCtx)
 	req.Header.Set("Accept", "text/event-stream")
@@ -273,7 +272,7 @@ func TestStreamRunEvents_NoRaceOnGinContextReuse(t *testing.T) {
 	})
 
 	goroutinesBefore := runtime.NumGoroutine()
-	for i := 0; i < 10; i++ {
+	for range 10 {
 		sseReq := httptest.NewRequest(http.MethodGet, "/api/agent/runs/agrun_sse_reuse/events?afterSeq=0", nil)
 		sseReq.Header.Set("Accept", "text/event-stream")
 		sseRec := httptest.NewRecorder()

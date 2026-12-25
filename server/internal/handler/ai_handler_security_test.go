@@ -176,7 +176,7 @@ func TestAIHandler_PerUserRateLimiting(t *testing.T) {
 	student2 := signTestRoleToken(t, "stu-rl-2", "student")
 
 	// /api/ai/test per-user rate limit
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/test", map[string]any{"provider": "mock"}, teacher1)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("teacher1 request %d expected 200, got %d %s", i+1, rec.Code, rec.Body.String())
@@ -197,7 +197,7 @@ func TestAIHandler_PerUserRateLimiting(t *testing.T) {
 		"provider": "mock",
 		"messages": []map[string]any{{"role": "user", "content": "hello"}},
 	}
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		rec := doAISecurityRequest(engine, http.MethodPost, "/api/ai/chat", chatPayload, student1)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("student1 chat %d expected 200, got %d %s", i+1, rec.Code, rec.Body.String())

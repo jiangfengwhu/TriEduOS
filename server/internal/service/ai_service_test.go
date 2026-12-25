@@ -45,10 +45,7 @@ func TestComputeNextHintLevel_CountsOnlyHintTurnsAndCapsAt4(t *testing.T) {
 	// Consecutive hints: 1 -> 2 -> 3 -> 4 -> 4 (capped)
 	history := append([]repository.TutorMessageItem{}, normalHistory...)
 	for expected := 1; expected <= 6; expected++ {
-		want := expected
-		if want > MaxTutorHintLevel {
-			want = MaxTutorHintLevel
-		}
+		want := min(expected, MaxTutorHintLevel)
 		gotLvl, gotUsed := ComputeNextHintLevel(history, true)
 		if gotLvl != want || gotUsed != want {
 			t.Fatalf("step %d: expected (%d, %d), got (%d, %d)", expected, want, want, gotLvl, gotUsed)

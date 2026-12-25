@@ -3,11 +3,12 @@ package service
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -215,10 +216,7 @@ func ParsePlainTextBytes(data []byte, filename string) ParsedDocumentOutput {
 		chunks = append(chunks, PreparsedChunkInput{PageNumber: 1, Heading: filename, Content: text})
 		outline = append(outline, DocumentOutlineItem{Title: filename, PageNumber: 1, Level: 0})
 	}
-	pageCount := len(chunks)
-	if pageCount < 1 {
-		pageCount = 1
-	}
+	pageCount := max(len(chunks), 1)
 
 	return ParsedDocumentOutput{
 		PageCount:    pageCount,
@@ -311,10 +309,7 @@ func ParseDocxBytes(data []byte) (ParsedDocumentOutput, error) {
 	for _, c := range chunks {
 		totalWords += CountDocumentWords(c.Content)
 	}
-	pageCount := len(chunks)
-	if pageCount < 1 {
-		pageCount = 1
-	}
+	pageCount := max(len(chunks), 1)
 
 	return ParsedDocumentOutput{
 		PageCount:    pageCount,
@@ -356,7 +351,7 @@ func ParsePptxBytes(data []byte) (ParsedDocumentOutput, error) {
 		}
 	}
 
-	sort.Slice(slides, func(i, j int) bool { return slides[i].num < slides[j].num })
+	slices.SortFunc(slides, func(a, b slideEntry) int { return cmp.Compare(a.num, b.num) })
 	totalSlides := len(slides)
 	if len(slides) > MaxPDFParsePages {
 		slides = slides[:MaxPDFParsePages]
@@ -419,15 +414,9 @@ func ParseDocumentBytes(data []byte, filename, mimeType string) (ParsedDocumentO
 	}
 	if lowerMime == "application/pdf" || strings.HasSuffix(lowerName, ".pdf") {
 		// Lightweight PDF page count detection (client-side pdf.js typically supplies preparsedChunks)
-		pageCount := bytes.Count(data, []byte("/Type /Page")) - bytes.Count(data, []byte("/Type /Pages"))
-		if pageCount < 1 {
-			pageCount = 1
-		}
+		pageCount := max(bytes.Count(data, []byte("/Type /Page"))-bytes.Count(data, []byte("/Type /Pages")), 1)
 		scanned := make([]int, 0, pageCount)
-		limit := pageCount
-		if limit > MaxPDFParsePages {
-			limit = MaxPDFParsePages
-		}
+		limit := min(pageCount, MaxPDFParsePages)
 		for i := 1; i <= limit; i++ {
 			scanned = append(scanned, i)
 		}

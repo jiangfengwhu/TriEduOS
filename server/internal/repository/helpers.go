@@ -168,10 +168,7 @@ func DispatchNotifications(ctx context.Context, pool *pgxpool.Pool, items []Noti
 	}
 
 	for start := 0; start < len(filtered); start += notificationBatchSize {
-		end := start + notificationBatchSize
-		if end > len(filtered) {
-			end = len(filtered)
-		}
+		end := min(start+notificationBatchSize, len(filtered))
 		chunk := filtered[start:end]
 		n := len(chunk)
 

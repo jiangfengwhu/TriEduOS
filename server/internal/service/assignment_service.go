@@ -1,13 +1,14 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -2123,26 +2124,26 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 
 // StudentAssignmentRowParams holds scanned fields for building a student-facing assignment payload.
 type StudentAssignmentRowParams struct {
-	Assignment       repository.AssignmentRecord
-	Student          *auth.AuthUser
-	ClassName        string
-	ClassNameEn      string
-	CourseNameZh     string
-	CourseNameEn     string
-	SubmissionID     *string
-	SubmissionStatus *string
-	Score            *float64
-	Feedback         *string
-	SubContent       *string
-	SubAttachmentKey *string
-	AnswersJSON      *string
-	SubmittedAt      *time.Time
-	GradedAt         *time.Time
-	ReturnedAt       *time.Time
-	ReturnReason     *string
-	RevisionCount    *int
-	StartedAt        *time.Time
-	FlaggedJSON      *string
+	Assignment           repository.AssignmentRecord
+	Student              *auth.AuthUser
+	ClassName            string
+	ClassNameEn          string
+	CourseNameZh         string
+	CourseNameEn         string
+	SubmissionID         *string
+	SubmissionStatus     *string
+	Score                *float64
+	Feedback             *string
+	SubContent           *string
+	SubAttachmentKey     *string
+	AnswersJSON          *string
+	SubmittedAt          *time.Time
+	GradedAt             *time.Time
+	ReturnedAt           *time.Time
+	ReturnReason         *string
+	RevisionCount        *int
+	StartedAt            *time.Time
+	FlaggedJSON          *string
 	AISuggestedScore     *float64
 	AIFeedbackJSON       *string
 	RubricScoresJSON     *string
@@ -2729,11 +2730,11 @@ func computeStudentProgressFromSummaries(
 		agg.mistakesMastered += mr.Mastered
 	}
 
-	sort.Slice(trendEntries, func(i, j int) bool {
-		if trendEntries[i].sortKey == trendEntries[j].sortKey {
-			return trendEntries[i].assignmentID < trendEntries[j].assignmentID
+	slices.SortFunc(trendEntries, func(a, b trendEntry) int {
+		if c := cmp.Compare(a.sortKey, b.sortKey); c != 0 {
+			return c
 		}
-		return trendEntries[i].sortKey < trendEntries[j].sortKey
+		return cmp.Compare(a.assignmentID, b.assignmentID)
 	})
 
 	scoreTrend := make([]map[string]any, 0, len(trendEntries))
@@ -2756,7 +2757,7 @@ func computeStudentProgressFromSummaries(
 	for k := range subjByKey {
 		subjectKeys = append(subjectKeys, k)
 	}
-	sort.Strings(subjectKeys)
+	slices.Sort(subjectKeys)
 
 	subjectMastery := make([]map[string]any, 0, len(subjectKeys))
 	masterySum := 0.0
@@ -3545,8 +3546,8 @@ func (s *AssignmentService) aggregateVisibleMaterials(
 	for _, item := range byKey {
 		result = append(result, item)
 	}
-	sort.Slice(result, func(i, j int) bool {
-		return result[i].Key < result[j].Key
+	slices.SortFunc(result, func(a, b storage.ObjectSummary) int {
+		return cmp.Compare(a.Key, b.Key)
 	})
 	if len(result) > 50 {
 		result = result[:50]
@@ -3768,7 +3769,9 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	for d := range activeDateSet {
 		activeDates = append(activeDates, d)
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(activeDates)))
+	slices.SortFunc(activeDates, func(a, b string) int {
+		return cmp.Compare(b, a)
+	})
 
 	streakDays, checkedInToday := ComputeStudyStreak(activeDateSet, nowLocal)
 	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, nowLocal)
@@ -3905,21 +3908,21 @@ type WorkspaceChildSummary struct {
 }
 
 type WorkspaceDashboardResponse struct {
-	Role            string                            `json:"role"`
-	DataSource      string                            `json:"dataSource"`
-	School          WorkspaceSchool                   `json:"school"`
-	CurrentUser     WorkspaceCurrentUser              `json:"currentUser"`
-	Stats           WorkspaceStats                    `json:"stats"`
-	Classes         []repository.SchoolClassSummary   `json:"classes"`
-	Courses         []WorkspaceCourseItem             `json:"courses"`
-	Assignments     []WorkspaceAssignmentItem         `json:"assignments"`
-	Attendance      []repository.AttendanceItem       `json:"attendance"`
-	Announcements   []WorkspaceAnnouncementItem       `json:"announcements"`
-	Messages        []WorkspaceMessageItem            `json:"messages"`
-	Materials       []storage.ObjectSummary           `json:"materials"`
-	ParentLinkCodes *[]repository.ParentLinkCodeInfo  `json:"parentLinkCodes,omitempty"`
-	LinkedChildren  *[]repository.LinkedChildSummary  `json:"linkedChildren,omitempty"`
-	ChildSummary    *WorkspaceChildSummary            `json:"childSummary,omitempty"`
+	Role            string                           `json:"role"`
+	DataSource      string                           `json:"dataSource"`
+	School          WorkspaceSchool                  `json:"school"`
+	CurrentUser     WorkspaceCurrentUser             `json:"currentUser"`
+	Stats           WorkspaceStats                   `json:"stats"`
+	Classes         []repository.SchoolClassSummary  `json:"classes"`
+	Courses         []WorkspaceCourseItem            `json:"courses"`
+	Assignments     []WorkspaceAssignmentItem        `json:"assignments"`
+	Attendance      []repository.AttendanceItem      `json:"attendance"`
+	Announcements   []WorkspaceAnnouncementItem      `json:"announcements"`
+	Messages        []WorkspaceMessageItem           `json:"messages"`
+	Materials       []storage.ObjectSummary          `json:"materials"`
+	ParentLinkCodes *[]repository.ParentLinkCodeInfo `json:"parentLinkCodes,omitempty"`
+	LinkedChildren  *[]repository.LinkedChildSummary `json:"linkedChildren,omitempty"`
+	ChildSummary    *WorkspaceChildSummary           `json:"childSummary,omitempty"`
 }
 
 func (s *AssignmentService) GetWorkspaceDashboard(
@@ -4295,11 +4298,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					} else {
 						item.SubmissionStatus = "pending"
 					}
-					if enrolledCount > item.SubmittedCount {
-						item.TotalStudents = enrolledCount
-					} else {
-						item.TotalStudents = item.SubmittedCount
-					}
+					item.TotalStudents = max(enrolledCount, item.SubmittedCount)
 					localAssignments = append(localAssignments, item)
 				}
 			}

@@ -234,10 +234,7 @@ func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter Er
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	where := make([]string, 0, 6)
 	args := make([]any, 0, 8)
@@ -382,10 +379,7 @@ func (r *ObservabilityRepository) ListErrorEvents(ctx context.Context, filter Er
 	if limit <= 0 || limit > 100 {
 		limit = 20
 	}
-	offset := filter.Offset
-	if offset < 0 {
-		offset = 0
-	}
+	offset := max(filter.Offset, 0)
 
 	where := make([]string, 0, 8)
 	args := make([]any, 0, 10)

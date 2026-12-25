@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -288,7 +288,7 @@ func GradeObjectiveAssignmentQuestion(studentAnswer string, question AssignmentQ
 			for k := range seen {
 				res = append(res, k)
 			}
-			sort.Strings(res)
+			slices.Sort(res)
 			return res
 		}
 		refTokens := parseSet(ref)

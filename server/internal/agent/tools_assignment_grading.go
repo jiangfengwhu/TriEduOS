@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -32,11 +32,11 @@ func listClassAssignmentsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"classId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "班级 ID（教师/管理员查询时必填，学生查询时可选）"},
+				"classId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "班级 ID（教师/管理员查询时必填，学生查询时可选）"},
 				"status":  {Type: "string", Enum: []any{"draft", "published", "closed"}, Description: "按作业状态筛选"},
-				"limit":   {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+				"limit":   {Type: "integer", Minimum: new(1.0), Maximum: new(50.0), Description: "返回条数上限（默认最多 20 条）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -55,10 +55,7 @@ func listClassAssignmentsTool() *ToolDefinition {
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			classID := strArg(args, "classId")
 			statusFilter := strArg(args, "status")
-			limit := intArg(args, "limit", execCtx.MaxListItems)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), execCtx.MaxListItems)
 
 			if execCtx.User.Role == "student" {
 				list, err := execCtx.Services.AssignmentSvc.ListStudentAssignments(ctx, execCtx.User)
@@ -171,22 +168,22 @@ func createClassAssignmentTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId", "titleZh", "dueAt"},
 			Properties: map[string]*JSONSchema{
-				"classId":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "主班级 ID"},
-				"targetClassIds":   {Type: "array", MaxItems: IntPtr(10), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)}, Description: "可选，同时布置给其他自己任教的班级 ID"},
-				"titleZh":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "作业中文标题"},
-				"titleEn":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "作业英文标题"},
-				"descriptionZh":    {Type: "string", MaxLength: IntPtr(2000), Description: "作业要求说明（中文）"},
-				"descriptionEn":    {Type: "string", MaxLength: IntPtr(2000), Description: "作业要求说明（英文）"},
-				"dueAt":            {Type: "string", MinLength: IntPtr(8), MaxLength: IntPtr(40), Description: "截止时间（ISO 字符串）"},
-				"publishAt":        {Type: "string", MinLength: IntPtr(8), MaxLength: IntPtr(40), Description: "可选定时发布时间"},
+				"classId":          {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "主班级 ID"},
+				"targetClassIds":   {Type: "array", MaxItems: new(10), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，同时布置给其他自己任教的班级 ID"},
+				"titleZh":          {Type: "string", MinLength: new(1), MaxLength: new(160), Description: "作业中文标题"},
+				"titleEn":          {Type: "string", MinLength: new(1), MaxLength: new(160), Description: "作业英文标题"},
+				"descriptionZh":    {Type: "string", MaxLength: new(2000), Description: "作业要求说明（中文）"},
+				"descriptionEn":    {Type: "string", MaxLength: new(2000), Description: "作业要求说明（英文）"},
+				"dueAt":            {Type: "string", MinLength: new(8), MaxLength: new(40), Description: "截止时间（ISO 字符串）"},
+				"publishAt":        {Type: "string", MinLength: new(8), MaxLength: new(40), Description: "可选定时发布时间"},
 				"assignmentType":   {Type: "string", Enum: []any{"homework", "quiz"}},
 				"status":           {Type: "string", Enum: []any{"draft", "published", "closed"}},
-				"maxScore":         {Type: "number", Minimum: Float64Ptr(1), Maximum: Float64Ptr(1000)},
-				"timeLimitMinutes": {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(300)},
-				"knowledgePoints":  {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(80)}},
+				"maxScore":         {Type: "number", Minimum: new(1.0), Maximum: new(1000.0)},
+				"timeLimitMinutes": {Type: "integer", Minimum: new(1.0), Maximum: new(300.0)},
+				"knowledgePoints":  {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(80)}},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -283,26 +280,26 @@ func gradeAssignmentSubmissionTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"submissionId"},
 			Properties: map[string]*JSONSchema{
-				"submissionId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业提交记录 ID"},
+				"submissionId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业提交记录 ID"},
 				"action":       {Type: "string", Enum: []any{"grade", "return"}, Description: "操作类型：grade（评分）或 return（打回订正），默认 grade"},
-				"score":        {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(1000), Description: "评分分数（action=grade 时必填）"},
-				"feedback":     {Type: "string", MaxLength: IntPtr(2000), Description: "评语或批改反馈"},
-				"reason":       {Type: "string", MaxLength: IntPtr(500), Description: "打回原因（action=return 时使用）"},
+				"score":        {Type: "number", Minimum: new(0.0), Maximum: new(1000.0), Description: "评分分数（action=grade 时必填）"},
+				"feedback":     {Type: "string", MaxLength: new(2000), Description: "评语或批改反馈"},
+				"reason":       {Type: "string", MaxLength: new(500), Description: "打回原因（action=return 时使用）"},
 				"rubricScores": {
 					Type:     "array",
-					MaxItems: IntPtr(20),
+					MaxItems: new(20),
 					Items: &JSONSchema{
 						Type:                 "object",
-						AdditionalProperties: BoolPtr(false),
+						AdditionalProperties: new(false),
 						Required:             []string{"criterion", "maxPoints", "score"},
 						Properties: map[string]*JSONSchema{
-							"criterion": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120)},
-							"maxPoints": {Type: "number", Minimum: Float64Ptr(1), Maximum: Float64Ptr(1000)},
-							"score":     {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(1000)},
-							"comment":   {Type: "string", MaxLength: IntPtr(300)},
+							"criterion": {Type: "string", MinLength: new(1), MaxLength: new(120)},
+							"maxPoints": {Type: "number", Minimum: new(1.0), Maximum: new(1000.0)},
+							"score":     {Type: "number", Minimum: new(0.0), Maximum: new(1000.0)},
+							"comment":   {Type: "string", MaxLength: new(300)},
 						},
 					},
 				},
@@ -438,11 +435,11 @@ func remindMissingSubmissionsTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"assignmentId"},
 			Properties: map[string]*JSONSchema{
-				"assignmentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业 ID"},
-				"studentIds":   {Type: "array", MaxItems: IntPtr(50), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64)}, Description: "可选，仅催交指定的学生 ID 列表"},
+				"assignmentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业 ID"},
+				"studentIds":   {Type: "array", MaxItems: new(50), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(64)}, Description: "可选，仅催交指定的学生 ID 列表"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -499,12 +496,12 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"assignmentId"},
 			Properties: map[string]*JSONSchema{
-				"assignmentId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "作业 ID"},
+				"assignmentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "作业 ID"},
 				"status":       {Type: "string", Enum: []any{"pending", "submitted", "graded", "returned"}, Description: "可选，按提交状态筛选"},
-				"limit":        {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+				"limit":        {Type: "integer", Minimum: new(1.0), Maximum: new(50.0), Description: "返回条数上限（默认最多 20 条）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -532,10 +529,7 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
 			asgID := strArg(args, "assignmentId")
 			statusFilter := strArg(args, "status")
-			limit := intArg(args, "limit", execCtx.MaxListItems)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), execCtx.MaxListItems)
 
 			res, err := execCtx.Services.AssignmentSvc.ListAssignmentSubmissions(ctx, execCtx.User, asgID)
 			if err != nil {
@@ -623,11 +617,11 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 				cardTitle = fmt.Sprintf("作业批改与提交：%s", asgTitleZh)
 			}
 			return ToolHandlerResult{
-				CardType:      "submission_list",
-				UIComponent:   uiArt.UIComponent,
-				UIPayload:     uiArt.UIPayload,
-				Title:         cardTitle,
-				Summary:       fmt.Sprintf("作业 %s 共匹配 %d 条提交记录（已批改 %d / 待批改 %d / 待订正 %d / 未交 %d）。", fallbackText(asgTitleZh, asgID), total, gradedCount, submittedCount, returnedCount, pendingCount),
+				CardType:    "submission_list",
+				UIComponent: uiArt.UIComponent,
+				UIPayload:   uiArt.UIPayload,
+				Title:       cardTitle,
+				Summary:     fmt.Sprintf("作业 %s 共匹配 %d 条提交记录（已批改 %d / 待批改 %d / 待订正 %d / 未交 %d）。", fallbackText(asgTitleZh, asgID), total, gradedCount, submittedCount, returnedCount, pendingCount),
 				Metrics: []ResultCardMetric{
 					{Label: "已批改", Value: gradedCount, Tone: "success"},
 					{Label: "待批改", Value: submittedCount},
@@ -664,11 +658,11 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"classId"},
 			Properties: map[string]*JSONSchema{
-				"classId":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标班级 ID"},
-				"warningThreshold": {Type: "number", Minimum: Float64Ptr(0), Maximum: Float64Ptr(100), Description: "预警分数线（百分制，默认 60）"},
+				"classId":          {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标班级 ID"},
+				"warningThreshold": {Type: "number", Minimum: new(0.0), Maximum: new(100.0), Description: "预警分数线（百分制，默认 60）"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -747,7 +741,7 @@ func getClassGradebookAnalyticsTool() *ToolDefinition {
 				}
 			}
 
-			sort.Float64s(scores)
+			slices.Sort(scores)
 			avgVal := 0.0
 			medianVal := 0.0
 			passRate := 0.0

@@ -99,7 +99,7 @@ func TestStreaming_NotTruncatedByNonStreamTimeout(t *testing.T) {
 	var streamed strings.Builder
 	res, err := reg.ChatStream(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: boolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "请持续输出"}},
 	}, func(delta string, _ StreamDeltaMeta) {
 		streamed.WriteString(delta)
@@ -114,7 +114,7 @@ func TestStreaming_NotTruncatedByNonStreamTimeout(t *testing.T) {
 	// Non-streaming call SHOULD still be bounded by defaultNonStreamTimeout
 	_, err = reg.Chat(context.Background(), ChatRequest{
 		Provider:      ProviderOpenAI,
-		AllowFallback: boolPtr(false),
+		AllowFallback: new(false),
 		Messages:      []Message{{Role: "user", Content: "slow non-stream"}},
 	})
 	if err == nil {

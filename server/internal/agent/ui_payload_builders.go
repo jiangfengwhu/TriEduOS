@@ -1,10 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
@@ -22,17 +23,17 @@ const (
 	UIComponentPracticeAndMistake       = "practice_and_mistake_interactive"
 	UIComponentAssignmentGrading        = "assignment_grading_list"
 
-	maxPayloadTimetableSlots      = 40
-	maxPayloadTimetableConflicts  = 24
-	maxPayloadKnowledgeNodes      = 24
-	maxPayloadKnowledgeEdges      = 48
-	maxPayloadLeaveItems          = 15
-	maxPayloadAnnouncementItems   = 15
-	maxPayloadAtRiskStudents      = 15
-	maxPayloadWeakPoints          = 10
-	maxPayloadPracticeQuestions   = 10
-	maxPayloadMistakeItems        = 15
-	maxPayloadSubmissionItems     = 30
+	maxPayloadTimetableSlots     = 40
+	maxPayloadTimetableConflicts = 24
+	maxPayloadKnowledgeNodes     = 24
+	maxPayloadKnowledgeEdges     = 48
+	maxPayloadLeaveItems         = 15
+	maxPayloadAnnouncementItems  = 15
+	maxPayloadAtRiskStudents     = 15
+	maxPayloadWeakPoints         = 10
+	maxPayloadPracticeQuestions  = 10
+	maxPayloadMistakeItems       = 15
+	maxPayloadSubmissionItems    = 30
 )
 
 // GenerativeUIArtifact encapsulates the structured UI contract produced by a payload builder.
@@ -235,7 +236,7 @@ func BuildTimetableConflictPayload(slots []repository.TimetableSlot, userRole st
 	for id := range conflictSlotSet {
 		conflictingSlotIDs = append(conflictingSlotIDs, id)
 	}
-	sort.Strings(conflictingSlotIDs)
+	slices.Sort(conflictingSlotIDs)
 
 	// Group slots by day of week (sorted by DayOrder and StartTime)
 	slotsTruncated := false
@@ -274,16 +275,18 @@ func BuildTimetableConflictPayload(slots []repository.TimetableSlot, userRole st
 	for d := range dayBuckets {
 		dayKeys = append(dayKeys, d)
 	}
-	sort.Slice(dayKeys, func(i, j int) bool {
-		return service.DayOrder(dayKeys[i]) < service.DayOrder(dayKeys[j])
+	slices.SortFunc(dayKeys, func(a, b string) int {
+		return cmp.Compare(service.DayOrder(a), service.DayOrder(b))
 	})
 
 	days := make([]map[string]any, 0, len(dayKeys))
 	for _, d := range dayKeys {
 		list := dayBuckets[d]
-		sort.Slice(list, func(i, j int) bool {
-			return service.ParseTimeToMinutes(mapStr(list[i], "startTime")) <
-				service.ParseTimeToMinutes(mapStr(list[j], "startTime"))
+		slices.SortFunc(list, func(a, b map[string]any) int {
+			return cmp.Compare(
+				service.ParseTimeToMinutes(mapStr(a, "startTime")),
+				service.ParseTimeToMinutes(mapStr(b, "startTime")),
+			)
 		})
 		days = append(days, map[string]any{
 			"dayOfWeek": d,
@@ -423,8 +426,8 @@ func BuildKnowledgeGraphMiniPayload(
 	}
 
 	// Sort weakest-first so mini-view prioritizes actionable weak nodes
-	sort.Slice(parsedNodes, func(i, j int) bool {
-		return parsedNodes[i].pKnow < parsedNodes[j].pKnow
+	slices.SortFunc(parsedNodes, func(a, b kgNode) int {
+		return cmp.Compare(a.pKnow, b.pKnow)
 	})
 
 	avgPKnow := 0.0
@@ -694,10 +697,7 @@ func BuildApprovalAndReminderPayload(
 		if ann.TargetParentCount != nil {
 			totalParents = *ann.TargetParentCount
 		}
-		unread := totalParents - ackCount
-		if unread < 0 {
-			unread = 0
-		}
+		unread := max(totalParents-ackCount, 0)
 		entry := map[string]any{
 			"announcementId":    ann.ID,
 			"titleZh":           ann.TitleZh,

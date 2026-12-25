@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,10 +166,5 @@ func CurrentUser(c *gin.Context) (*AuthUser, bool) {
 }
 
 func containsRole(roles []string, target string) bool {
-	for _, r := range roles {
-		if r == target {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(roles, target)
 }

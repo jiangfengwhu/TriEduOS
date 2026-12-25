@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -197,9 +198,7 @@ func collectOfflineReplies(ds *Dataset, overrides map[string]string) map[string]
 	for _, s := range ds.LatexSamples {
 		m[s.ID] = s.OfflineReplayReply
 	}
-	for id, reply := range overrides {
-		m[id] = reply
-	}
+	maps.Copy(m, overrides)
 	return m
 }
 
@@ -305,7 +304,7 @@ func runSocraticSample(
 			BaseURL:       cfg.BaseURL,
 			Role:          "student",
 			Locale:        cfg.Locale,
-			AllowFallback: ai.BoolPtr(false),
+			AllowFallback: new(false),
 			Messages:      msgs,
 		})
 		callErr = err
@@ -544,7 +543,7 @@ func runLatexSample(
 		BaseURL:       baseCfg.BaseURL,
 		Role:          "teacher",
 		Locale:        locale,
-		AllowFallback: ai.BoolPtr(false),
+		AllowFallback: new(false),
 		Messages: []ai.Message{
 			{Role: "system", Content: sysPrompt},
 			{Role: "user", Content: sample.Prompt},
@@ -694,10 +693,7 @@ func aggregateReport(
 		gateReasons = append(gateReasons, "未执行任何评测样本")
 	}
 
-	durMs := time.Since(startedAt).Milliseconds()
-	if durMs < 1 {
-		durMs = 1
-	}
+	durMs := max(time.Since(startedAt).Milliseconds(), 1)
 
 	return Report{
 		Version:         reportSchemaVersion,

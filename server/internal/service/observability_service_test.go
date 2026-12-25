@@ -209,7 +209,7 @@ func TestObservabilityServiceAdaptiveSamplingAndVersionFallback(t *testing.T) {
 	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
 
 	// Burst 30 identical backend errors with empty ReleaseVersion
-	for i := 0; i < 30; i++ {
+	for range 30 {
 		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
 			SchoolID:   "sch_a",
 			RequestID:  "req-burst",

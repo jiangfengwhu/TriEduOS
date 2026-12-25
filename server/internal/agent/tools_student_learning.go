@@ -35,7 +35,7 @@ func getStudentLearningHubTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
 				"includeProgress": {Type: "boolean", Description: "是否同时聚合详细学习进度指标，默认 true"},
 			},
@@ -130,17 +130,14 @@ func listDueMistakesTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"subject": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "按学科关键词筛选"},
-				"limit":   {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(50), Description: "返回条数上限（默认最多 20 条）"},
+				"subject": {Type: "string", MinLength: new(1), MaxLength: new(60), Description: "按学科关键词筛选"},
+				"limit":   {Type: "integer", Minimum: new(1.0), Maximum: new(50.0), Description: "返回条数上限（默认最多 20 条）"},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
-			limit := intArg(args, "limit", execCtx.MaxListItems)
-			if limit > execCtx.MaxListItems {
-				limit = execCtx.MaxListItems
-			}
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), execCtx.MaxListItems)
 			due, err := execCtx.Services.MistakeSvc.GetDueMistakes(ctx, execCtx.User, 50)
 			if err != nil {
 				return ToolHandlerResult{}, err
@@ -194,11 +191,11 @@ func listDueMistakesTool() *ToolDefinition {
 			}
 			uiArt := BuildPracticeAndMistakePayload("mistake_review", strArg(args, "subject"), "", "", nil, filtered)
 			return ToolHandlerResult{
-				CardType:      "mistake_review",
-				UIComponent:   uiArt.UIComponent,
-				UIPayload:     uiArt.UIPayload,
-				Title:         "到期错题复习清单",
-				Summary:       fmt.Sprintf("当前共有 %d 道到期错题待复习（错题本总计 %d 道）。", total, totalBookCount),
+				CardType:    "mistake_review",
+				UIComponent: uiArt.UIComponent,
+				UIPayload:   uiArt.UIPayload,
+				Title:       "到期错题复习清单",
+				Summary:     fmt.Sprintf("当前共有 %d 道到期错题待复习（错题本总计 %d 道）。", total, totalBookCount),
 				Metrics: []ResultCardMetric{
 					{Label: "到期错题", Value: total, Tone: tone},
 					{Label: "错题本总数", Value: totalBookCount},
@@ -227,12 +224,12 @@ func scheduleMistakeReviewTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"mistakeId", "rating"},
 			Properties: map[string]*JSONSchema{
-				"mistakeId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "错题 ID"},
+				"mistakeId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "错题 ID"},
 				"rating":    {Type: "integer", Enum: []any{1, 2, 3, 4}, Description: "FSRS 复习评分：1=重来，2=困难，3=良好，4=简单"},
-				"elapsedMs": {Type: "integer", Minimum: Float64Ptr(0), Maximum: Float64Ptr(3600000), Description: "可选，本次复习耗时（毫秒）"},
+				"elapsedMs": {Type: "integer", Minimum: new(0.0), Maximum: new(3600000.0), Description: "可选，本次复习耗时（毫秒）"},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
@@ -302,15 +299,15 @@ func startOrResumeSocraticTutorTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"title":          {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "可选，辅导会话标题"},
-				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称，如数学、物理、英语"},
-				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "目标知识点或困惑主题"},
-				"mistakeId":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联错题 ID"},
-				"textbookId":     {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联教材 ID"},
-				"chapterId":      {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联章节 ID"},
-				"assignmentId":   {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联作业 ID"},
+				"title":          {Type: "string", MinLength: new(1), MaxLength: new(120), Description: "可选，辅导会话标题"},
+				"subject":        {Type: "string", MinLength: new(1), MaxLength: new(60), Description: "学科名称，如数学、物理、英语"},
+				"knowledgePoint": {Type: "string", MinLength: new(1), MaxLength: new(120), Description: "目标知识点或困惑主题"},
+				"mistakeId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联错题 ID"},
+				"textbookId":     {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联教材 ID"},
+				"chapterId":      {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联章节 ID"},
+				"assignmentId":   {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联作业 ID"},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
@@ -431,12 +428,12 @@ func generateWeakPointPracticeTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"knowledgePoint"},
 			Properties: map[string]*JSONSchema{
-				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称，如数学、物理、英语"},
-				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "薄弱知识点名称"},
-				"questionCount":  {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(5), Description: "生成题量（1-5 题，默认 3 题）"},
+				"subject":        {Type: "string", MinLength: new(1), MaxLength: new(60), Description: "学科名称，如数学、物理、英语"},
+				"knowledgePoint": {Type: "string", MinLength: new(1), MaxLength: new(120), Description: "薄弱知识点名称"},
+				"questionCount":  {Type: "integer", Minimum: new(1.0), Maximum: new(5.0), Description: "生成题量（1-5 题，默认 3 题）"},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
@@ -473,11 +470,11 @@ func generateWeakPointPracticeTool() *ToolDefinition {
 			total := len(items)
 			uiArt := BuildPracticeAndMistakePayload("practice", subject, kp, sessID, structuredQs, nil)
 			return ToolHandlerResult{
-				CardType:      "weak_point_practice",
-				UIComponent:   uiArt.UIComponent,
-				UIPayload:     uiArt.UIPayload,
-				Title:         fmt.Sprintf("已生成薄弱点专项练习：%s", sessTitle),
-				Summary:       fmt.Sprintf("已围绕「%s」生成 %d 道变式巩固题，可在对话卡片内直接作答并核对解析。", kp, total),
+				CardType:    "weak_point_practice",
+				UIComponent: uiArt.UIComponent,
+				UIPayload:   uiArt.UIPayload,
+				Title:       fmt.Sprintf("已生成薄弱点专项练习：%s", sessTitle),
+				Summary:     fmt.Sprintf("已围绕「%s」生成 %d 道变式巩固题，可在对话卡片内直接作答并核对解析。", kp, total),
 				Metrics: []ResultCardMetric{
 					{Label: "目标知识点", Value: kp},
 					{Label: "题目数量", Value: total, Unit: "题", Tone: "success"},
@@ -501,17 +498,17 @@ func addStudentMistakeTool() *ToolDefinition {
 		RiskLevel:    RiskWrite,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"subject", "knowledgePoint", "questionText"},
 			Properties: map[string]*JSONSchema{
-				"subject":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(60), Description: "学科名称"},
-				"knowledgePoint": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(120), Description: "对应知识点"},
-				"questionText":   {Type: "string", MinLength: IntPtr(2), MaxLength: IntPtr(2000), Description: "错题题干"},
-				"studentAnswer":  {Type: "string", MaxLength: IntPtr(1000), Description: "可选，学生原作答"},
-				"correctAnswer":  {Type: "string", MaxLength: IntPtr(1000), Description: "可选，正确解答或关键思路"},
-				"errorReason":    {Type: "string", MaxLength: IntPtr(500), Description: "可选，错因归类与反思"},
+				"subject":        {Type: "string", MinLength: new(1), MaxLength: new(60), Description: "学科名称"},
+				"knowledgePoint": {Type: "string", MinLength: new(1), MaxLength: new(120), Description: "对应知识点"},
+				"questionText":   {Type: "string", MinLength: new(2), MaxLength: new(2000), Description: "错题题干"},
+				"studentAnswer":  {Type: "string", MaxLength: new(1000), Description: "可选，学生原作答"},
+				"correctAnswer":  {Type: "string", MaxLength: new(1000), Description: "可选，正确解答或关键思路"},
+				"errorReason":    {Type: "string", MaxLength: new(500), Description: "可选，错因归类与反思"},
 				"difficulty":     {Type: "string", Enum: []any{"easy", "medium", "hard"}, Description: "难度：easy / medium / hard"},
-				"notes":          {Type: "string", MaxLength: IntPtr(1000), Description: "可选，个人复盘笔记"},
+				"notes":          {Type: "string", MaxLength: new(1000), Description: "可选，个人复盘笔记"},
 			},
 		},
 		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {

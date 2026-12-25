@@ -1,10 +1,11 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
@@ -28,13 +29,13 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"studentId":           {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "目标学生 ID（学生本人可省略；家长/教师/管理员需指定有权限查看的学生 ID）"},
-				"subjectCode":         {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(32), Description: "学科代码，如 math、physics"},
+				"studentId":           {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "目标学生 ID（学生本人可省略；家长/教师/管理员需指定有权限查看的学生 ID）"},
+				"subjectCode":         {Type: "string", MinLength: new(1), MaxLength: new(32), Description: "学科代码，如 math、physics"},
 				"includeOerQuestions": {Type: "boolean", Description: "是否同时检索配套 OER 练习题"},
 				"difficulty":          {Type: "string", Enum: []any{"easy", "medium", "hard"}, Description: "OER 题目难度筛选"},
-				"knowledgeNodeId":     {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "按知识点 ID 筛选 OER 题目"},
+				"knowledgeNodeId":     {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "按知识点 ID 筛选 OER 题目"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -101,7 +102,7 @@ func queryStudentKnowledgeGraphTool() *ToolDefinition {
 					attempts:     mapInt(m, "attempts"),
 				})
 			}
-			sort.Slice(nodes, func(i, j int) bool { return nodes[i].pKnow < nodes[j].pKnow })
+			slices.SortFunc(nodes, func(a, b nodeInfo) int { return cmp.Compare(a.pKnow, b.pKnow) })
 
 			totalNodes := len(nodes)
 			masteredCount := 0
@@ -184,12 +185,12 @@ func searchTextbookCurriculumTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"classId":    {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，按班级 ID 查询教材绑定"},
-				"studentId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "家长查询时可指定已绑定子女 ID"},
-				"textbookId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，查询指定教材上下文"},
-				"chapterId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，查询指定章节课标与要点"},
+				"classId":    {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，按班级 ID 查询教材绑定"},
+				"studentId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "家长查询时可指定已绑定子女 ID"},
+				"textbookId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，查询指定教材上下文"},
+				"chapterId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，查询指定章节课标与要点"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -277,15 +278,15 @@ func searchCoursewareDocumentsTool() *ToolDefinition {
 		RiskLevel:    RiskRead,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Properties: map[string]*JSONSchema{
-				"documentId":       {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，校验并检索指定文档 ID"},
-				"textbookId":       {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "按教材 ID 筛选"},
-				"chapterId":        {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "按章节 ID 筛选"},
+				"documentId":       {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，校验并检索指定文档 ID"},
+				"textbookId":       {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "按教材 ID 筛选"},
+				"chapterId":        {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "按章节 ID 筛选"},
 				"sourceType":       {Type: "string", Enum: []any{"textbook", "courseware"}, Description: "文档来源类型"},
-				"attachmentKeys":   {Type: "array", MaxItems: IntPtr(10), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(256)}, Description: "可选，指定附件 key 列表"},
+				"attachmentKeys":   {Type: "array", MaxItems: new(10), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(256)}, Description: "可选，指定附件 key 列表"},
 				"includeAiContext": {Type: "boolean", Description: "是否构建面向 AI 的课件文本摘要上下文"},
-				"maxChars":         {Type: "integer", Minimum: Float64Ptr(500), Maximum: Float64Ptr(10000), Description: "AI 上下文最大字符预算"},
+				"maxChars":         {Type: "integer", Minimum: new(500.0), Maximum: new(10000.0), Description: "AI 上下文最大字符预算"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
@@ -385,21 +386,21 @@ func createAndSaveLessonPlanTool() *ToolDefinition {
 		RequiresConfirmation: true,
 		InputSchema: JSONSchema{
 			Type:                 "object",
-			AdditionalProperties: BoolPtr(false),
+			AdditionalProperties: new(false),
 			Required:             []string{"subject", "topic"},
 			Properties: map[string]*JSONSchema{
-				"classId":         {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联的任教班级 ID"},
+				"classId":         {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联的任教班级 ID"},
 				"stage":           {Type: "string", Enum: []any{"elementary", "middle", "high"}, Description: "学段：elementary / middle / high，默认 middle"},
-				"gradeLevel":      {Type: "integer", Minimum: Float64Ptr(1), Maximum: Float64Ptr(12), Description: "年级（1-12），默认 8"},
-				"subject":         {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(80), Description: "学科名称"},
-				"topic":           {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(160), Description: "教案课题名称"},
-				"durationMinutes": {Type: "integer", Minimum: Float64Ptr(10), Maximum: Float64Ptr(240), Description: "课时时长（分钟），默认 45"},
-				"objectives":      {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学目标列表"},
-				"keyPoints":       {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学重点列表"},
-				"difficultPoints": {Type: "array", MaxItems: IntPtr(15), Items: &JSONSchema{Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(300)}, Description: "教学难点列表"},
+				"gradeLevel":      {Type: "integer", Minimum: new(1.0), Maximum: new(12.0), Description: "年级（1-12），默认 8"},
+				"subject":         {Type: "string", MinLength: new(1), MaxLength: new(80), Description: "学科名称"},
+				"topic":           {Type: "string", MinLength: new(1), MaxLength: new(160), Description: "教案课题名称"},
+				"durationMinutes": {Type: "integer", Minimum: new(10.0), Maximum: new(240.0), Description: "课时时长（分钟），默认 45"},
+				"objectives":      {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(300)}, Description: "教学目标列表"},
+				"keyPoints":       {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(300)}, Description: "教学重点列表"},
+				"difficultPoints": {Type: "array", MaxItems: new(15), Items: &JSONSchema{Type: "string", MinLength: new(1), MaxLength: new(300)}, Description: "教学难点列表"},
 				"teachingFlow": {
 					Type:     "array",
-					MaxItems: IntPtr(15),
+					MaxItems: new(15),
 					Items: &JSONSchema{
 						Type: "object",
 					},
@@ -407,15 +408,15 @@ func createAndSaveLessonPlanTool() *ToolDefinition {
 				},
 				"differentiatedExercises": {
 					Type:     "array",
-					MaxItems: IntPtr(15),
+					MaxItems: new(15),
 					Items: &JSONSchema{
 						Type: "object",
 					},
 					Description: "分层练习题列表",
 				},
-				"notes":      {Type: "string", MaxLength: IntPtr(4000), Description: "教案备注与板书/反思"},
-				"textbookId": {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联教材 ID"},
-				"chapterId":  {Type: "string", MinLength: IntPtr(1), MaxLength: IntPtr(64), Description: "可选，关联章节 ID"},
+				"notes":      {Type: "string", MaxLength: new(4000), Description: "教案备注与板书/反思"},
+				"textbookId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联教材 ID"},
+				"chapterId":  {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "可选，关联章节 ID"},
 			},
 		},
 		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {

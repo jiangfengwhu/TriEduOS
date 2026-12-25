@@ -251,7 +251,7 @@ func TestRateLimiterLRUHardCap(t *testing.T) {
 	rl.now = func() time.Time { return now }
 
 	// Inject 20,500 non-expired unique keys within the same second
-	for i := 0; i < 20500; i++ {
+	for i := range 20500 {
 		key := "fp:10.0.0.1:" + strings.Repeat("a", 4) + string(rune('0'+i%10)) + "_" + time.Duration(i).String()
 		_ = rl.Allow(key)
 	}
