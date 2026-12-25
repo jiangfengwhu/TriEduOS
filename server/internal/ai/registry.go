@@ -183,9 +183,18 @@ func (r *Registry) SetSchoolConfigResolver(resolver SchoolAIConfigResolver) {
 	r.schoolResolverMu.Unlock()
 }
 
+type resolvedSchoolConfigContextKey struct{}
+
+type resolvedSchoolConfigCache struct {
+	cfg *SchoolAIConfig
+}
+
 func (r *Registry) resolveSchoolConfig(ctx context.Context) *SchoolAIConfig {
 	if r == nil || ctx == nil {
 		return nil
+	}
+	if cached, ok := ctx.Value(resolvedSchoolConfigContextKey{}).(*resolvedSchoolConfigCache); ok && cached != nil {
+		return cached.cfg
 	}
 	schoolID := strings.TrimSpace(CallMetaFromContext(ctx).SchoolID)
 	if schoolID == "" {
@@ -1364,6 +1373,13 @@ func (r *Registry) ChatWithToolsStream(
 	}
 
 	startedAt := time.Now()
+	// 在单次多步工具调用请求内复用已解析的学校 AI 配置（含未配置负结果），避免每步重复查库与解密。
+	if !hasRequestCredentialsOverride(req) && req.Provider != ProviderMock && ctx != nil {
+		if _, alreadyCached := ctx.Value(resolvedSchoolConfigContextKey{}).(*resolvedSchoolConfigCache); !alreadyCached {
+			resolved := r.resolveSchoolConfig(ctx)
+			ctx = context.WithValue(ctx, resolvedSchoolConfigContextKey{}, &resolvedSchoolConfigCache{cfg: resolved})
+		}
+	}
 	maxSteps := defaultMaxToolSteps
 	if req.ToolLoopConfig != nil && req.ToolLoopConfig.MaxSteps > 0 {
 		maxSteps = req.ToolLoopConfig.MaxSteps

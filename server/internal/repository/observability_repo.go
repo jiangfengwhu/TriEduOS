@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -113,6 +114,14 @@ type ObservabilityStore interface {
 	ListErrorEvents(ctx context.Context, filter ErrorEventFilter) ([]ObservabilityErrorEvent, int64, error)
 	CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (CleanupResult, error)
 }
+
+// ObservabilityBatchStore is an optional batch-write extension implemented by ObservabilityRepository
+// to collapse per-event SQL round-trips into at most 2 batch statements (groups upsert + sampled events insert).
+type ObservabilityBatchStore interface {
+	RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]string, error)
+}
+
+var _ ObservabilityBatchStore = (*ObservabilityRepository)(nil)
 
 // ObservabilityRepository implements ObservabilityStore backed by PostgreSQL 16.
 type ObservabilityRepository struct {
@@ -224,6 +233,252 @@ func (r *ObservabilityRepository) RecordError(ctx context.Context, in RecordErro
 	}
 
 	return resolvedGroupID, nil
+}
+
+type aggregatedErrorGroup struct {
+	key               string
+	id                string
+	schoolID          string
+	fingerprint       string
+	source            string
+	errorType         string
+	normalizedMessage string
+	sampleMessage     string
+	sampleStack       string
+	route             string
+	releaseVersion    string
+	statusCode        *int
+	affectedRoles     []string
+	occurrenceCount   int64
+	firstSeenAt       time.Time
+	lastSeenAt        time.Time
+}
+
+// RecordErrorBatch persists a batch of error events using at most 2 SQL statements:
+// 1) a pre-aggregated, deterministically ordered batch UPSERT into observability_error_groups;
+// 2) a single multi-row INSERT into observability_error_events for sampled occurrences.
+func (r *ObservabilityRepository) RecordErrorBatch(ctx context.Context, inputs []RecordErrorInput) ([]string, error) {
+	if r == nil || r.pool == nil || len(inputs) == 0 {
+		return nil, nil
+	}
+	if len(inputs) == 1 {
+		gid, err := r.RecordError(ctx, inputs[0])
+		if err != nil {
+			return nil, err
+		}
+		return []string{gid}, nil
+	}
+
+	fallbackNow := time.Now().UTC()
+	groupByKey := make(map[string]*aggregatedErrorGroup, len(inputs))
+	normalizedInputs := make([]RecordErrorInput, len(inputs))
+
+	for i, in := range inputs {
+		now := in.OccurredAt
+		if now.IsZero() {
+			now = fallbackNow
+		}
+		role := strings.TrimSpace(in.Role)
+		if role == "" {
+			role = "anonymous"
+		}
+		schoolID := strings.TrimSpace(in.SchoolID)
+
+		in.OccurredAt = now
+		in.Role = role
+		in.SchoolID = schoolID
+		normalizedInputs[i] = in
+
+		key := schoolID + "\x00" + in.Fingerprint
+		agg, exists := groupByKey[key]
+		if !exists {
+			agg = &aggregatedErrorGroup{
+				key:               key,
+				id:                auth.NewID("egrp", 12),
+				schoolID:          schoolID,
+				fingerprint:       in.Fingerprint,
+				source:            in.Source,
+				errorType:         in.ErrorType,
+				normalizedMessage: in.NormalizedMessage,
+				sampleMessage:     in.Message,
+				sampleStack:       in.Stack,
+				route:             in.Route,
+				releaseVersion:    in.ReleaseVersion,
+				statusCode:        in.HTTPStatus,
+				affectedRoles:     []string{role},
+				occurrenceCount:   1,
+				firstSeenAt:       now,
+				lastSeenAt:        now,
+			}
+			groupByKey[key] = agg
+			continue
+		}
+
+		agg.occurrenceCount++
+		if now.Before(agg.firstSeenAt) {
+			agg.firstSeenAt = now
+		}
+		if !now.Before(agg.lastSeenAt) {
+			agg.lastSeenAt = now
+			agg.sampleMessage = in.Message
+		}
+		if in.Stack != "" {
+			agg.sampleStack = in.Stack
+		}
+		if in.ReleaseVersion != "" {
+			agg.releaseVersion = in.ReleaseVersion
+		}
+		if in.HTTPStatus != nil {
+			agg.statusCode = in.HTTPStatus
+		}
+		if !slices.Contains(agg.affectedRoles, role) {
+			agg.affectedRoles = append(agg.affectedRoles, role)
+		}
+	}
+
+	// Deterministic sort by (school_id, fingerprint) avoids PostgreSQL row-lock deadlocks across concurrent batches.
+	groups := make([]*aggregatedErrorGroup, 0, len(groupByKey))
+	for _, g := range groupByKey {
+		groups = append(groups, g)
+	}
+	slices.SortFunc(groups, func(a, b *aggregatedErrorGroup) int {
+		if a.schoolID != b.schoolID {
+			return strings.Compare(a.schoolID, b.schoolID)
+		}
+		return strings.Compare(a.fingerprint, b.fingerprint)
+	})
+
+	// 1. Batch UPSERT observability_error_groups
+	var groupValues strings.Builder
+	groupArgs := make([]any, 0, len(groups)*15)
+	for i, g := range groups {
+		if i > 0 {
+			groupValues.WriteString(", ")
+		}
+		base := i*15 + 1
+		fmt.Fprintf(&groupValues,
+			"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d::text[], $%d, $%d, $%d, $%d, $%d)",
+			base, base+1, base+2, base+3, base+4, base+5,
+			base+6, base+7, base+8, base+9, base+10,
+			base+11, base+12, base+13, base+14, base+13, base+14,
+		)
+		groupArgs = append(groupArgs,
+			g.id,
+			g.schoolID,
+			g.fingerprint,
+			g.source,
+			g.errorType,
+			g.normalizedMessage,
+			g.sampleMessage,
+			g.sampleStack,
+			g.route,
+			g.releaseVersion,
+			g.statusCode,
+			g.affectedRoles,
+			g.occurrenceCount,
+			g.firstSeenAt,
+			g.lastSeenAt,
+		)
+	}
+
+	groupQuery := `
+		INSERT INTO observability_error_groups (
+			id, school_id, fingerprint, source, error_type, normalized_message,
+			sample_message, sample_stack, route, release_version, status_code,
+			affected_roles, occurrence_count, first_seen_at, last_seen_at, created_at, updated_at
+		) VALUES ` + groupValues.String() + `
+		ON CONFLICT (school_id, fingerprint) DO UPDATE SET
+			occurrence_count = observability_error_groups.occurrence_count + EXCLUDED.occurrence_count,
+			last_seen_at = GREATEST(observability_error_groups.last_seen_at, EXCLUDED.last_seen_at),
+			updated_at = GREATEST(observability_error_groups.updated_at, EXCLUDED.updated_at),
+			sample_message = EXCLUDED.sample_message,
+			sample_stack = CASE WHEN EXCLUDED.sample_stack <> '' THEN EXCLUDED.sample_stack ELSE observability_error_groups.sample_stack END,
+			release_version = CASE WHEN EXCLUDED.release_version <> '' THEN EXCLUDED.release_version ELSE observability_error_groups.release_version END,
+			status_code = COALESCE(EXCLUDED.status_code, observability_error_groups.status_code),
+			affected_roles = ARRAY(
+				SELECT DISTINCT r
+				FROM unnest(observability_error_groups.affected_roles || EXCLUDED.affected_roles) AS r
+			)
+		RETURNING school_id, fingerprint, id`
+
+	rows, err := r.pool.Query(ctx, groupQuery, groupArgs...)
+	if err != nil {
+		return nil, err
+	}
+	resolvedIDs := make(map[string]string, len(groups))
+	for rows.Next() {
+		var sid, fp, gid string
+		if scanErr := rows.Scan(&sid, &fp, &gid); scanErr != nil {
+			rows.Close()
+			return nil, scanErr
+		}
+		resolvedIDs[sid+"\x00"+fp] = gid
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	outGroupIDs := make([]string, len(normalizedInputs))
+	var eventValues strings.Builder
+	eventArgs := make([]any, 0, len(normalizedInputs)*15)
+	sampledCount := 0
+
+	for i, in := range normalizedInputs {
+		gid := resolvedIDs[in.SchoolID+"\x00"+in.Fingerprint]
+		outGroupIDs[i] = gid
+		if !in.SampleEvent || gid == "" {
+			continue
+		}
+		metaJSON := []byte("{}")
+		if len(in.Metadata) > 0 {
+			if encoded, mErr := json.Marshal(in.Metadata); mErr == nil {
+				metaJSON = encoded
+			}
+		}
+		if sampledCount > 0 {
+			eventValues.WriteString(", ")
+		}
+		base := sampledCount*15 + 1
+		fmt.Fprintf(&eventValues,
+			"($%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d, $%d::jsonb, $%d)",
+			base, base+1, base+2, base+3, base+4, base+5, base+6,
+			base+7, base+8, base+9, base+10, base+11, base+12, base+13, base+14,
+		)
+		eventArgs = append(eventArgs,
+			auth.NewID("eevt", 12),
+			in.SchoolID,
+			gid,
+			in.EventID,
+			in.RequestID,
+			in.Source,
+			in.ErrorType,
+			in.Message,
+			in.Stack,
+			in.Route,
+			in.ReleaseVersion,
+			in.Role,
+			in.HTTPStatus,
+			string(metaJSON),
+			in.OccurredAt,
+		)
+		sampledCount++
+	}
+
+	// 2. Batch INSERT sampled observability_error_events
+	if sampledCount > 0 {
+		eventQuery := `
+			INSERT INTO observability_error_events (
+				id, school_id, group_id, event_id, request_id, source, error_type,
+				message, stack, route, release_version, role, http_status, metadata, created_at
+			) VALUES ` + eventValues.String()
+		if _, err := r.pool.Exec(ctx, eventQuery, eventArgs...); err != nil {
+			return outGroupIDs, err
+		}
+	}
+
+	return outGroupIDs, nil
 }
 
 func (r *ObservabilityRepository) ListErrorGroups(ctx context.Context, filter ErrorGroupFilter) ([]ObservabilityErrorGroup, int64, error) {

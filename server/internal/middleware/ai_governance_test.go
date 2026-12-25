@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -254,5 +256,162 @@ func TestAIGovernorDailyPlatformTokenQuotaAndBYOKExemption(t *testing.T) {
 	}
 	if !strings.Contains(wBYOK2.Body.String(), "AI_RPM_LIMITED") {
 		t.Fatalf("expected AI_RPM_LIMITED for BYOK over RPM, got %s", wBYOK2.Body.String())
+	}
+}
+
+type countingQuotaProvider struct {
+	mu          sync.Mutex
+	policy      *repository.AIQuotaPolicy
+	dailyUsed   int64
+	policyCalls atomic.Int32
+	dailyCalls  atomic.Int32
+}
+
+func (p *countingQuotaProvider) GetEffectiveQuotaPolicy(_ context.Context, _, _ string) (*repository.AIQuotaPolicy, error) {
+	p.policyCalls.Add(1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.policy == nil {
+		return nil, nil
+	}
+	cp := *p.policy
+	return &cp, nil
+}
+
+func (p *countingQuotaProvider) GetDailyPlatformTokens(_ context.Context, _, _ string, _ time.Time) (int64, error) {
+	p.dailyCalls.Add(1)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dailyUsed, nil
+}
+
+func TestAIGovernorQuotaPolicyAndDailyUsageCacheLifecycle(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	var clockMu sync.Mutex
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	provider := &countingQuotaProvider{
+		policy: &repository.AIQuotaPolicy{
+			SchoolID:        "sch_cache",
+			Role:            "student",
+			DailyTokenLimit: 1000,
+			RPMLimit:        50,
+			MaxConcurrent:   5,
+			Enabled:         true,
+		},
+		dailyUsed: 600,
+	}
+
+	authenticator := newGovTestAuth()
+	gov := NewAIGovernor(AIGovernanceConfig{
+		QuotaProvider:      provider,
+		PolicyCacheTTL:     30 * time.Second,
+		DailyUsageCacheTTL: 10 * time.Second,
+		Now:                nowFn,
+	})
+
+	r := gin.New()
+	r.POST("/ai/chat", authenticator.RequireAuth(), gov.Middleware("ai.chat"), func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": true})
+	})
+
+	doReq := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/ai/chat", bytes.NewBufferString(`{"message":"hi"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok:stu_cache:sch_cache:student")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	// First two requests: provider called only once for policy and once for daily usage
+	if w := doReq(); w.Code != http.StatusOK {
+		t.Fatalf("req 1 expected 200, got %d", w.Code)
+	}
+	if w := doReq(); w.Code != http.StatusOK {
+		t.Fatalf("req 2 expected 200, got %d", w.Code)
+	}
+	if provider.policyCalls.Load() != 1 || provider.dailyCalls.Load() != 1 {
+		t.Fatalf("expected 1 policy call and 1 daily usage call via cache, got policy=%d daily=%d",
+			provider.policyCalls.Load(), provider.dailyCalls.Load())
+	}
+
+	// Atomically add 450 tokens -> cached total becomes 1050 >= 1000 -> immediately blocks without hitting DB
+	gov.AddDailyPlatformTokens("sch_cache", "student", nowFn(), 450)
+	if w := doReq(); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after AddDailyPlatformTokens crossed limit, got %d", w.Code)
+	}
+	if provider.dailyCalls.Load() != 1 {
+		t.Fatalf("expected cached daily usage hit without extra DB lookup, got %d", provider.dailyCalls.Load())
+	}
+
+	// Advance clock past dailyUsageCacheTTL (10s) -> daily usage reloads from provider (still 600), policy still cached
+	clockMu.Lock()
+	now = now.Add(11 * time.Second)
+	clockMu.Unlock()
+	if w := doReq(); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 after daily usage cache TTL reload, got %d", w.Code)
+	}
+	if provider.policyCalls.Load() != 1 || provider.dailyCalls.Load() != 2 {
+		t.Fatalf("expected policy still cached (1) and daily reloaded (2), got policy=%d daily=%d",
+			provider.policyCalls.Load(), provider.dailyCalls.Load())
+	}
+
+	// InvalidateQuotaPolicy forces reload on next request
+	provider.mu.Lock()
+	provider.policy.DailyTokenLimit = 500 // now 600 >= 500 -> should block
+	provider.mu.Unlock()
+	gov.InvalidateQuotaPolicy("sch_cache")
+
+	if w := doReq(); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 immediately after InvalidateQuotaPolicy, got %d", w.Code)
+	}
+	if provider.policyCalls.Load() != 2 {
+		t.Fatalf("expected policy reloaded after invalidation, got %d", provider.policyCalls.Load())
+	}
+}
+
+func TestAIGovernorAllowRPMFullCapacityO1EvictionAndConcurrency(t *testing.T) {
+	now := time.Date(2026, 12, 25, 14, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	gov := NewAIGovernor(AIGovernanceConfig{
+		RPMWindow: time.Minute,
+		Now: func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return now
+		},
+	})
+	gov.maxEntries = 32
+
+	// Flood 200 distinct active keys concurrently within the same window
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := range 50 {
+				_, _ = gov.allowRPM(gov.userRPMBuckets, fmt.Sprintf("user:%d-%d", id, i), 5)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	gov.mu.Lock()
+	mapLen := len(gov.userRPMBuckets.buckets)
+	lruLen := gov.userRPMBuckets.lru.Len()
+	gov.mu.Unlock()
+
+	if mapLen > gov.maxEntries {
+		t.Fatalf("expected userRPMBuckets size <= %d, got %d", gov.maxEntries, mapLen)
+	}
+	if mapLen != lruLen {
+		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
 	}
 }

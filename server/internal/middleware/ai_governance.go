@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"encoding/json"
 	"io"
@@ -25,7 +26,38 @@ const (
 	DefaultAIUserMaxConcurrent = 4
 	DefaultAISchoolMaxConcurr  = 24
 	defaultGovernancePeekBytes = 128 << 10 // 128 KiB peek to detect BYOK apiKey
+	defaultQuotaPolicyCacheTTL = 30 * time.Second
+	defaultDailyUsageCacheTTL  = 10 * time.Second
+	defaultGovCacheMaxEntries  = 4096
 )
+
+type rpmBucketTable struct {
+	buckets map[string]*rateLimitBucket
+	lru     *list.List
+}
+
+func newRPMBucketTable() *rpmBucketTable {
+	return &rpmBucketTable{
+		buckets: make(map[string]*rateLimitBucket),
+		lru:     list.New(),
+	}
+}
+
+type quotaPolicyCacheEntry struct {
+	key       string
+	schoolID  string
+	policy    *repository.AIQuotaPolicy // nil 表示负缓存（无生效策略）
+	expiresAt time.Time
+	elem      *list.Element
+}
+
+type dailyUsageCacheEntry struct {
+	key       string
+	schoolID  string
+	tokens    int64
+	expiresAt time.Time
+	elem      *list.Element
+}
 
 // AIQuotaProvider supplies school/role quota policies and daily platform token usage.
 type AIQuotaProvider interface {
@@ -41,6 +73,8 @@ type AIGovernanceConfig struct {
 	DefaultUserConcurr  int
 	DefaultSchoolConcur int
 	RPMWindow           time.Duration
+	PolicyCacheTTL      time.Duration // <=0 uses default (30s)
+	DailyUsageCacheTTL  time.Duration // <=0 uses default (10s)
 	IsProd              bool
 	Now                 func() time.Time
 }
@@ -55,15 +89,24 @@ type AIGovernor struct {
 	defaultUserConcurr  int
 	defaultSchoolConcur int
 	rpmWindow           time.Duration
+	policyCacheTTL      time.Duration
+	dailyUsageCacheTTL  time.Duration
 	isProd              bool
 	now                 func() time.Time
 
 	mu              sync.Mutex
-	userRPMBuckets  map[string]*rateLimitBucket
-	schoolRPMBucket map[string]*rateLimitBucket
+	userRPMBuckets  *rpmBucketTable
+	schoolRPMBucket *rpmBucketTable
 	userInFlight    map[string]int
 	schoolInFlight  map[string]int
 	maxEntries      int
+
+	cacheMu         sync.Mutex
+	policyCache     map[string]*quotaPolicyCacheEntry
+	policyLRU       *list.List
+	dailyUsageCache map[string]*dailyUsageCacheEntry
+	dailyUsageLRU   *list.List
+	cacheMaxEntries int
 }
 
 func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
@@ -82,6 +125,14 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 	if cfg.RPMWindow <= 0 {
 		cfg.RPMWindow = time.Minute
 	}
+	policyTTL := cfg.PolicyCacheTTL
+	if policyTTL <= 0 {
+		policyTTL = defaultQuotaPolicyCacheTTL
+	}
+	dailyTTL := cfg.DailyUsageCacheTTL
+	if dailyTTL <= 0 {
+		dailyTTL = defaultDailyUsageCacheTTL
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
@@ -93,14 +144,243 @@ func NewAIGovernor(cfg AIGovernanceConfig) *AIGovernor {
 		defaultUserConcurr:  cfg.DefaultUserConcurr,
 		defaultSchoolConcur: cfg.DefaultSchoolConcur,
 		rpmWindow:           cfg.RPMWindow,
+		policyCacheTTL:      policyTTL,
+		dailyUsageCacheTTL:  dailyTTL,
 		isProd:              cfg.IsProd,
 		now:                 nowFn,
-		userRPMBuckets:      make(map[string]*rateLimitBucket),
-		schoolRPMBucket:     make(map[string]*rateLimitBucket),
+		userRPMBuckets:      newRPMBucketTable(),
+		schoolRPMBucket:     newRPMBucketTable(),
 		userInFlight:        make(map[string]int),
 		schoolInFlight:      make(map[string]int),
 		maxEntries:          DefaultMaxRateLimitEntries,
+		policyCache:         make(map[string]*quotaPolicyCacheEntry),
+		policyLRU:           list.New(),
+		dailyUsageCache:     make(map[string]*dailyUsageCacheEntry),
+		dailyUsageLRU:       list.New(),
+		cacheMaxEntries:     defaultGovCacheMaxEntries,
 	}
+}
+
+func quotaPolicyCacheKey(schoolID, role string) string {
+	rl := strings.TrimSpace(role)
+	if rl == "" {
+		rl = "*"
+	}
+	return strings.TrimSpace(schoolID) + "|" + rl
+}
+
+func dailyUsageCacheKey(schoolID, role string, date time.Time) string {
+	rl := strings.TrimSpace(role)
+	if rl == "" {
+		rl = "*"
+	}
+	return strings.TrimSpace(schoolID) + "|" + rl + "|" + date.UTC().Format("2006-01-02")
+}
+
+// InvalidateQuotaPolicy 主动失效指定学校的配额策略缓存（策略更新/删除时调用）。
+func (g *AIGovernor) InvalidateQuotaPolicy(schoolID string) {
+	if g == nil {
+		return
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return
+	}
+	g.cacheMu.Lock()
+	for k, entry := range g.policyCache {
+		if entry.schoolID == sid {
+			if g.policyLRU != nil && entry.elem != nil {
+				g.policyLRU.Remove(entry.elem)
+			}
+			delete(g.policyCache, k)
+		}
+	}
+	g.cacheMu.Unlock()
+}
+
+// InvalidateAllQuotaPolicies 清空全部配额策略缓存。
+func (g *AIGovernor) InvalidateAllQuotaPolicies() {
+	if g == nil {
+		return
+	}
+	g.cacheMu.Lock()
+	g.policyCache = make(map[string]*quotaPolicyCacheEntry)
+	g.policyLRU = list.New()
+	g.cacheMu.Unlock()
+}
+
+// AddDailyPlatformTokens 在记录平台 Token 用量后同步递增对应学校/角色/当日缓存，避免配额拦截明显漂移。
+func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Time, delta int64) {
+	if g == nil || delta <= 0 {
+		return
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return
+	}
+	now := g.now()
+	keys := []string{dailyUsageCacheKey(sid, "*", date)}
+	if rl := strings.TrimSpace(role); rl != "" && rl != "*" {
+		keys = append(keys, dailyUsageCacheKey(sid, rl, date))
+	}
+
+	g.cacheMu.Lock()
+	for _, k := range keys {
+		if entry, ok := g.dailyUsageCache[k]; ok && now.Before(entry.expiresAt) {
+			entry.tokens += delta
+			if g.dailyUsageLRU != nil && entry.elem != nil {
+				g.dailyUsageLRU.MoveToFront(entry.elem)
+			}
+		}
+	}
+	g.cacheMu.Unlock()
+}
+
+// InvalidateDailyPlatformTokens 主动失效指定学校的当日平台用量缓存。
+func (g *AIGovernor) InvalidateDailyPlatformTokens(schoolID string) {
+	if g == nil {
+		return
+	}
+	sid := strings.TrimSpace(schoolID)
+	if sid == "" {
+		return
+	}
+	g.cacheMu.Lock()
+	for k, entry := range g.dailyUsageCache {
+		if entry.schoolID == sid {
+			if g.dailyUsageLRU != nil && entry.elem != nil {
+				g.dailyUsageLRU.Remove(entry.elem)
+			}
+			delete(g.dailyUsageCache, k)
+		}
+	}
+	g.cacheMu.Unlock()
+}
+
+func (g *AIGovernor) getEffectiveQuotaPolicy(ctx context.Context, schoolID, role string) (*repository.AIQuotaPolicy, error) {
+	key := quotaPolicyCacheKey(schoolID, role)
+	now := g.now()
+
+	g.cacheMu.Lock()
+	if entry, ok := g.policyCache[key]; ok {
+		if now.Before(entry.expiresAt) {
+			if g.policyLRU != nil && entry.elem != nil {
+				g.policyLRU.MoveToFront(entry.elem)
+			}
+			var out *repository.AIQuotaPolicy
+			if entry.policy != nil {
+				cp := *entry.policy
+				out = &cp
+			}
+			g.cacheMu.Unlock()
+			return out, nil
+		}
+		if g.policyLRU != nil && entry.elem != nil {
+			g.policyLRU.Remove(entry.elem)
+		}
+		delete(g.policyCache, key)
+	}
+	g.cacheMu.Unlock()
+
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	p, err := g.quotaProvider.GetEffectiveQuotaPolicy(qCtx, schoolID, role)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+
+	var stored *repository.AIQuotaPolicy
+	if p != nil {
+		cp := *p
+		stored = &cp
+	}
+
+	g.cacheMu.Lock()
+	if existing, ok := g.policyCache[key]; ok {
+		existing.policy = stored
+		existing.expiresAt = now.Add(g.policyCacheTTL)
+		if g.policyLRU != nil && existing.elem != nil {
+			g.policyLRU.MoveToFront(existing.elem)
+		}
+	} else {
+		for len(g.policyCache) >= g.cacheMaxEntries {
+			back := g.policyLRU.Back()
+			if back == nil {
+				break
+			}
+			oldest := back.Value.(*quotaPolicyCacheEntry)
+			g.policyLRU.Remove(back)
+			delete(g.policyCache, oldest.key)
+		}
+		entry := &quotaPolicyCacheEntry{
+			key:       key,
+			schoolID:  strings.TrimSpace(schoolID),
+			policy:    stored,
+			expiresAt: now.Add(g.policyCacheTTL),
+		}
+		entry.elem = g.policyLRU.PushFront(entry)
+		g.policyCache[key] = entry
+	}
+	g.cacheMu.Unlock()
+	return p, nil
+}
+
+func (g *AIGovernor) getDailyPlatformTokens(ctx context.Context, schoolID, role string, date time.Time) (int64, error) {
+	key := dailyUsageCacheKey(schoolID, role, date)
+	now := g.now()
+
+	g.cacheMu.Lock()
+	if entry, ok := g.dailyUsageCache[key]; ok {
+		if now.Before(entry.expiresAt) {
+			if g.dailyUsageLRU != nil && entry.elem != nil {
+				g.dailyUsageLRU.MoveToFront(entry.elem)
+			}
+			tokens := entry.tokens
+			g.cacheMu.Unlock()
+			return tokens, nil
+		}
+		if g.dailyUsageLRU != nil && entry.elem != nil {
+			g.dailyUsageLRU.Remove(entry.elem)
+		}
+		delete(g.dailyUsageCache, key)
+	}
+	g.cacheMu.Unlock()
+
+	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	usedTokens, err := g.quotaProvider.GetDailyPlatformTokens(qCtx, schoolID, role, date)
+	cancel()
+	if err != nil {
+		return 0, err
+	}
+
+	g.cacheMu.Lock()
+	if existing, ok := g.dailyUsageCache[key]; ok {
+		existing.tokens = usedTokens
+		existing.expiresAt = now.Add(g.dailyUsageCacheTTL)
+		if g.dailyUsageLRU != nil && existing.elem != nil {
+			g.dailyUsageLRU.MoveToFront(existing.elem)
+		}
+	} else {
+		for len(g.dailyUsageCache) >= g.cacheMaxEntries {
+			back := g.dailyUsageLRU.Back()
+			if back == nil {
+				break
+			}
+			oldest := back.Value.(*dailyUsageCacheEntry)
+			g.dailyUsageLRU.Remove(back)
+			delete(g.dailyUsageCache, oldest.key)
+		}
+		entry := &dailyUsageCacheEntry{
+			key:       key,
+			schoolID:  strings.TrimSpace(schoolID),
+			tokens:    usedTokens,
+			expiresAt: now.Add(g.dailyUsageCacheTTL),
+		}
+		entry.elem = g.dailyUsageLRU.PushFront(entry)
+		g.dailyUsageCache[key] = entry
+	}
+	g.cacheMu.Unlock()
+	return usedTokens, nil
 }
 
 // Middleware returns a Gin middleware enforcing multi-dimensional AI governance and
@@ -133,12 +413,10 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 			c.Request = c.Request.WithContext(ai.WithCallMeta(c.Request.Context(), meta))
 		}
 
-		// Load effective school/role quota policy if configured.
+		// Load effective school/role quota policy if configured (via short-TTL cache).
 		var policy *repository.AIQuotaPolicy
 		if g.quotaProvider != nil && schoolID != "" {
-			qCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-			p, err := g.quotaProvider.GetEffectiveQuotaPolicy(qCtx, schoolID, role)
-			cancel()
+			p, err := g.getEffectiveQuotaPolicy(c.Request.Context(), schoolID, role)
 			if err != nil {
 				slog.WarnContext(c.Request.Context(), "ai_quota_policy_lookup_failed",
 					slog.String("school_id", schoolID),
@@ -181,9 +459,7 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 		// 2. Daily Platform Token Quota Check (BYOK requests are exempt from platform token quota).
 		isBYOK := requestHasBYOKKey(c)
 		if !isBYOK && policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 && g.quotaProvider != nil && schoolID != "" {
-			qCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-			usedTokens, err := g.quotaProvider.GetDailyPlatformTokens(qCtx, schoolID, policy.Role, g.now())
-			cancel()
+			usedTokens, err := g.getDailyPlatformTokens(c.Request.Context(), schoolID, policy.Role, g.now())
 			if err != nil {
 				slog.WarnContext(c.Request.Context(), "ai_daily_usage_lookup_failed",
 					slog.String("school_id", schoolID),
@@ -214,8 +490,8 @@ func (g *AIGovernor) Middleware(endpoint string) gin.HandlerFunc {
 	}
 }
 
-func (g *AIGovernor) allowRPM(buckets map[string]*rateLimitBucket, key string, limit int) (bool, time.Duration) {
-	if limit <= 0 || key == "" {
+func (g *AIGovernor) allowRPM(table *rpmBucketTable, key string, limit int) (bool, time.Duration) {
+	if limit <= 0 || key == "" || table == nil {
 		return true, 0
 	}
 	now := g.now()
@@ -224,21 +500,44 @@ func (g *AIGovernor) allowRPM(buckets map[string]*rateLimitBucket, key string, l
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if len(buckets) > g.maxEntries {
-		for k, b := range buckets {
-			if !b.lastSeen.After(cutoff) {
-				delete(buckets, k)
-			}
-		}
+	if table.lru == nil {
+		table.lru = list.New()
 	}
 
-	b, ok := buckets[key]
+	// O(1) bounded tail expiration: LRU tail always holds the oldest lastSeen bucket.
+	for range maxLazyStaleEvictions {
+		back := table.lru.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*rateLimitBucket)
+		if oldest.lastSeen.After(cutoff) {
+			break
+		}
+		table.lru.Remove(back)
+		delete(table.buckets, oldest.key)
+	}
+
+	b, ok := table.buckets[key]
 	if !ok {
+		for len(table.buckets) >= g.maxEntries {
+			back := table.lru.Back()
+			if back == nil {
+				break
+			}
+			oldest := back.Value.(*rateLimitBucket)
+			table.lru.Remove(back)
+			delete(table.buckets, oldest.key)
+		}
 		b = &rateLimitBucket{
+			key:        key,
 			timestamps: make([]time.Time, 0, min(limit, 16)),
 			lastSeen:   now,
 		}
-		buckets[key] = b
+		b.elem = table.lru.PushFront(b)
+		table.buckets[key] = b
+	} else if b.elem != nil {
+		table.lru.MoveToFront(b.elem)
 	}
 
 	kept := b.timestamps[:0]

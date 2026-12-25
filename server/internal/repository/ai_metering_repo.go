@@ -1,17 +1,243 @@
 package repository
 
 import (
+	"container/list"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 )
+
+const (
+	defaultRepoPolicyCacheTTL     = 30 * time.Second
+	defaultRepoDailyUsageCacheTTL = 10 * time.Second
+	defaultRepoCacheMaxEntries    = 4096
+)
+
+type repoPolicyCacheItem struct {
+	key       string
+	schoolID  string
+	policy    *AIQuotaPolicy // nil 表示负缓存
+	expiresAt time.Time
+	elem      *list.Element
+}
+
+type repoDailyUsageCacheItem struct {
+	key       string
+	schoolID  string
+	tokens    int64
+	expiresAt time.Time
+	elem      *list.Element
+}
+
+type aiMeteringRepoCache struct {
+	mu           sync.Mutex
+	policyTTL    time.Duration
+	dailyTTL     time.Duration
+	maxEntries   int
+	now          func() time.Time
+	policyItems  map[string]*repoPolicyCacheItem
+	policyLRU    *list.List
+	dailyItems   map[string]*repoDailyUsageCacheItem
+	dailyLRU     *list.List
+}
+
+var aiMeteringRepoCaches sync.Map // map[*AIRepository]*aiMeteringRepoCache
+
+func (r *AIRepository) meteringCache() *aiMeteringRepoCache {
+	if r == nil {
+		return nil
+	}
+	if v, ok := aiMeteringRepoCaches.Load(r); ok {
+		return v.(*aiMeteringRepoCache)
+	}
+	c := &aiMeteringRepoCache{
+		policyTTL:   defaultRepoPolicyCacheTTL,
+		dailyTTL:    defaultRepoDailyUsageCacheTTL,
+		maxEntries:  defaultRepoCacheMaxEntries,
+		now:         func() time.Time { return time.Now().UTC() },
+		policyItems: make(map[string]*repoPolicyCacheItem),
+		policyLRU:   list.New(),
+		dailyItems:  make(map[string]*repoDailyUsageCacheItem),
+		dailyLRU:    list.New(),
+	}
+	actual, _ := aiMeteringRepoCaches.LoadOrStore(r, c)
+	return actual.(*aiMeteringRepoCache)
+}
+
+func (c *aiMeteringRepoCache) getPolicy(schoolID, role string) (*AIQuotaPolicy, bool) {
+	if c == nil {
+		return nil, false
+	}
+	key := schoolID + "|" + role
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, ok := c.policyItems[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(item.expiresAt) {
+		if item.elem != nil {
+			c.policyLRU.Remove(item.elem)
+		}
+		delete(c.policyItems, key)
+		return nil, false
+	}
+	if item.elem != nil {
+		c.policyLRU.MoveToFront(item.elem)
+	}
+	if item.policy == nil {
+		return nil, true
+	}
+	cp := *item.policy
+	return &cp, true
+}
+
+func (c *aiMeteringRepoCache) setPolicy(schoolID, role string, policy *AIQuotaPolicy) {
+	if c == nil {
+		return
+	}
+	key := schoolID + "|" + role
+	now := c.now()
+	var stored *AIQuotaPolicy
+	if policy != nil {
+		cp := *policy
+		stored = &cp
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.policyItems[key]; ok {
+		existing.policy = stored
+		existing.expiresAt = now.Add(c.policyTTL)
+		if existing.elem != nil {
+			c.policyLRU.MoveToFront(existing.elem)
+		}
+		return
+	}
+	for len(c.policyItems) >= c.maxEntries {
+		back := c.policyLRU.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*repoPolicyCacheItem)
+		c.policyLRU.Remove(back)
+		delete(c.policyItems, oldest.key)
+	}
+	item := &repoPolicyCacheItem{
+		key:       key,
+		schoolID:  schoolID,
+		policy:    stored,
+		expiresAt: now.Add(c.policyTTL),
+	}
+	item.elem = c.policyLRU.PushFront(item)
+	c.policyItems[key] = item
+}
+
+func (c *aiMeteringRepoCache) invalidateSchoolPolicies(schoolID string) {
+	if c == nil || schoolID == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, item := range c.policyItems {
+		if item.schoolID == schoolID {
+			if item.elem != nil {
+				c.policyLRU.Remove(item.elem)
+			}
+			delete(c.policyItems, k)
+		}
+	}
+}
+
+func (c *aiMeteringRepoCache) getDailyTokens(schoolID, role, day string) (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	key := schoolID + "|" + role + "|" + day
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item, ok := c.dailyItems[key]
+	if !ok {
+		return 0, false
+	}
+	if !now.Before(item.expiresAt) {
+		if item.elem != nil {
+			c.dailyLRU.Remove(item.elem)
+		}
+		delete(c.dailyItems, key)
+		return 0, false
+	}
+	if item.elem != nil {
+		c.dailyLRU.MoveToFront(item.elem)
+	}
+	return item.tokens, true
+}
+
+func (c *aiMeteringRepoCache) setDailyTokens(schoolID, role, day string, tokens int64) {
+	if c == nil {
+		return
+	}
+	key := schoolID + "|" + role + "|" + day
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if existing, ok := c.dailyItems[key]; ok {
+		existing.tokens = tokens
+		existing.expiresAt = now.Add(c.dailyTTL)
+		if existing.elem != nil {
+			c.dailyLRU.MoveToFront(existing.elem)
+		}
+		return
+	}
+	for len(c.dailyItems) >= c.maxEntries {
+		back := c.dailyLRU.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*repoDailyUsageCacheItem)
+		c.dailyLRU.Remove(back)
+		delete(c.dailyItems, oldest.key)
+	}
+	item := &repoDailyUsageCacheItem{
+		key:       key,
+		schoolID:  schoolID,
+		tokens:    tokens,
+		expiresAt: now.Add(c.dailyTTL),
+	}
+	item.elem = c.dailyLRU.PushFront(item)
+	c.dailyItems[key] = item
+}
+
+func (c *aiMeteringRepoCache) addDailyTokens(schoolID, role, day string, delta int64) {
+	if c == nil || schoolID == "" || delta <= 0 {
+		return
+	}
+	now := c.now()
+	keys := []string{schoolID + "|*|" + day}
+	if role != "" && role != "*" {
+		keys = append(keys, schoolID+"|"+role+"|"+day)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range keys {
+		if item, ok := c.dailyItems[k]; ok && now.Before(item.expiresAt) {
+			item.tokens += delta
+			if item.elem != nil {
+				c.dailyLRU.MoveToFront(item.elem)
+			}
+		}
+	}
+}
 
 // ==================== AI Metering & Quota Models ====================
 
@@ -265,6 +491,9 @@ func (r *AIRepository) RecordUsageEvent(ctx context.Context, ev ai.UsageEvent) e
 		if err != nil {
 			return err
 		}
+		if platformTokens > 0 {
+			r.meteringCache().addDailyTokens(schoolID, role, usageDate, platformTokens)
+		}
 	}
 
 	return nil
@@ -328,33 +557,161 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 		DailyTrend:  []AIUsageDailyPoint{},
 	}
 
-	var s AIUsageSummary
-	err := r.pool.QueryRow(ctx, fmt.Sprintf(`
+	// 单次 MATERIALIZED CTE 扫描 ai_usage_logs，合并总览及 5 个维度分组聚合，消除 6 次串行全范围扫描。
+	query := fmt.Sprintf(`
+		WITH filtered AS MATERIALIZED (
+			SELECT
+				status,
+				used_fallback,
+				prompt_tokens,
+				completion_tokens,
+				total_tokens,
+				key_source,
+				is_estimated,
+				latency_ms,
+				ttft_ms,
+				COALESCE(NULLIF(endpoint, ''), 'unknown') AS ep,
+				provider_id,
+				model,
+				role,
+				TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day
+			FROM ai_usage_logs
+			WHERE %s
+		),
+		summary_agg AS (
+			SELECT
+				COUNT(*) AS total_requests,
+				COUNT(*) FILTER (WHERE status = 'success') AS success_count,
+				COUNT(*) FILTER (WHERE status = 'fallback' OR used_fallback = 1) AS fallback_count,
+				COUNT(*) FILTER (WHERE status = 'error') AS error_count,
+				COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+				COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+				COALESCE(SUM(total_tokens), 0) AS total_tokens,
+				COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0) AS platform_tokens,
+				COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0) AS byok_tokens,
+				COUNT(*) FILTER (WHERE is_estimated = TRUE) AS estimated_count,
+				COALESCE(AVG(latency_ms), 0)::double precision AS avg_latency_ms,
+				COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms), 0)::double precision AS p95_latency_ms,
+				COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::double precision AS avg_ttft_ms,
+				COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::double precision AS p95_ttft_ms
+			FROM filtered
+		),
+		ep_agg AS (
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY total_tokens DESC, requests DESC), '[]'::jsonb) AS data
+			FROM (
+				SELECT
+					jsonb_build_object(
+						'endpoint', ep,
+						'requests', COUNT(*),
+						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
+						'totalTokens', COALESCE(SUM(total_tokens), 0),
+						'avgLatencyMs', COALESCE(AVG(latency_ms), 0)::double precision,
+						'avgTtftMs', COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)::double precision
+					) AS row_data,
+					COALESCE(SUM(total_tokens), 0) AS total_tokens,
+					COUNT(*) AS requests
+				FROM filtered
+				GROUP BY ep
+				ORDER BY SUM(total_tokens) DESC, COUNT(*) DESC
+				LIMIT 50
+			) t
+		),
+		model_agg AS (
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY total_tokens DESC, requests DESC), '[]'::jsonb) AS data
+			FROM (
+				SELECT
+					jsonb_build_object(
+						'provider', provider_id,
+						'model', model,
+						'requests', COUNT(*),
+						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
+						'totalTokens', COALESCE(SUM(total_tokens), 0)
+					) AS row_data,
+					COALESCE(SUM(total_tokens), 0) AS total_tokens,
+					COUNT(*) AS requests
+				FROM filtered
+				GROUP BY provider_id, model
+				ORDER BY SUM(total_tokens) DESC, COUNT(*) DESC
+				LIMIT 50
+			) t
+		),
+		role_agg AS (
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY total_tokens DESC), '[]'::jsonb) AS data
+			FROM (
+				SELECT
+					jsonb_build_object(
+						'role', role,
+						'requests', COUNT(*),
+						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
+						'totalTokens', COALESCE(SUM(total_tokens), 0)
+					) AS row_data,
+					COALESCE(SUM(total_tokens), 0) AS total_tokens
+				FROM filtered
+				GROUP BY role
+				ORDER BY SUM(total_tokens) DESC
+			) t
+		),
+		ks_agg AS (
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY total_tokens DESC), '[]'::jsonb) AS data
+			FROM (
+				SELECT
+					jsonb_build_object(
+						'keySource', key_source,
+						'requests', COUNT(*),
+						'totalTokens', COALESCE(SUM(total_tokens), 0)
+					) AS row_data,
+					COALESCE(SUM(total_tokens), 0) AS total_tokens
+				FROM filtered
+				GROUP BY key_source
+				ORDER BY SUM(total_tokens) DESC
+			) t
+		),
+		daily_agg AS (
+			SELECT COALESCE(jsonb_agg(row_data ORDER BY day ASC), '[]'::jsonb) AS data
+			FROM (
+				SELECT
+					jsonb_build_object(
+						'date', day,
+						'requests', COUNT(*),
+						'errorCount', COUNT(*) FILTER (WHERE status = 'error'),
+						'totalTokens', COALESCE(SUM(total_tokens), 0),
+						'platformTokens', COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0),
+						'byokTokens', COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0)
+					) AS row_data,
+					day
+				FROM filtered
+				GROUP BY day
+				ORDER BY day ASC
+				LIMIT 90
+			) t
+		)
 		SELECT
-			COUNT(*) AS total_requests,
-			COUNT(*) FILTER (WHERE status = 'success') AS success_count,
-			COUNT(*) FILTER (WHERE status = 'fallback' OR used_fallback = 1) AS fallback_count,
-			COUNT(*) FILTER (WHERE status = 'error') AS error_count,
-			COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
-			COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
-			COALESCE(SUM(total_tokens), 0) AS total_tokens,
-			COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0) AS platform_tokens,
-			COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0) AS byok_tokens,
-			COUNT(*) FILTER (WHERE is_estimated = TRUE) AS estimated_count,
-			COALESCE(AVG(latency_ms), 0) AS avg_latency_ms,
-			COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY latency_ms), 0) AS p95_latency_ms,
-			COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0) AS avg_ttft_ms,
-			COALESCE(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms > 0), 0) AS p95_ttft_ms
-		FROM ai_usage_logs
-		WHERE %s`, whereSQL), args...).Scan(
+			s.total_requests, s.success_count, s.fallback_count, s.error_count,
+			s.prompt_tokens, s.completion_tokens, s.total_tokens,
+			s.platform_tokens, s.byok_tokens, s.estimated_count,
+			s.avg_latency_ms, s.p95_latency_ms, s.avg_ttft_ms, s.p95_ttft_ms,
+			ep.data, m.data, rl.data, ks.data, d.data
+		FROM summary_agg s
+		CROSS JOIN ep_agg ep
+		CROSS JOIN model_agg m
+		CROSS JOIN role_agg rl
+		CROSS JOIN ks_agg ks
+		CROSS JOIN daily_agg d
+	`, whereSQL)
+
+	var s AIUsageSummary
+	var epRaw, modelRaw, roleRaw, ksRaw, dailyRaw []byte
+	err := r.pool.QueryRow(ctx, query, args...).Scan(
 		&s.TotalRequests, &s.SuccessCount, &s.FallbackCount, &s.ErrorCount,
 		&s.PromptTokens, &s.CompletionTokens, &s.TotalTokens,
 		&s.PlatformTokens, &s.BYOKTokens, &s.EstimatedCount,
 		&s.AvgLatencyMs, &s.P95LatencyMs, &s.AvgTTFTMs, &s.P95TTFTMs,
+		&epRaw, &modelRaw, &roleRaw, &ksRaw, &dailyRaw,
 	)
 	if err != nil {
 		return nil, err
 	}
+
 	s.ErrorRate = roundRate(s.ErrorCount, s.TotalRequests)
 	s.FallbackRate = roundRate(s.FallbackCount, s.TotalRequests)
 	s.BYOKRatio = roundRate(s.BYOKTokens, s.PlatformTokens+s.BYOKTokens)
@@ -364,99 +721,38 @@ func (r *AIRepository) QueryUsageReport(ctx context.Context, filter AIUsageFilte
 	s.P95TTFTMs = round1(s.P95TTFTMs)
 	report.Summary = s
 
-	// Breakdown by endpoint
-	if rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT COALESCE(NULLIF(endpoint, ''), 'unknown') AS ep,
-		       COUNT(*),
-		       COUNT(*) FILTER (WHERE status = 'error'),
-		       COALESCE(SUM(total_tokens), 0),
-		       COALESCE(AVG(latency_ms), 0),
-		       COALESCE(AVG(ttft_ms) FILTER (WHERE ttft_ms > 0), 0)
-		FROM ai_usage_logs
-		WHERE %s
-		GROUP BY ep
-		ORDER BY SUM(total_tokens) DESC, COUNT(*) DESC
-		LIMIT 50`, whereSQL), args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item AIUsageEndpointBreakdown
-			if err := rows.Scan(&item.Endpoint, &item.Requests, &item.ErrorCount, &item.TotalTokens, &item.AvgLatencyMs, &item.AvgTTFTMs); err == nil {
-				item.AvgLatencyMs = round1(item.AvgLatencyMs)
-				item.AvgTTFTMs = round1(item.AvgTTFTMs)
-				report.ByEndpoint = append(report.ByEndpoint, item)
-			}
+	if len(epRaw) > 0 && json.Unmarshal(epRaw, &report.ByEndpoint) == nil {
+		for i := range report.ByEndpoint {
+			report.ByEndpoint[i].AvgLatencyMs = round1(report.ByEndpoint[i].AvgLatencyMs)
+			report.ByEndpoint[i].AvgTTFTMs = round1(report.ByEndpoint[i].AvgTTFTMs)
 		}
 	}
-
-	// Breakdown by provider + model
-	if rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT provider_id, model, COUNT(*), COUNT(*) FILTER (WHERE status = 'error'), COALESCE(SUM(total_tokens), 0)
-		FROM ai_usage_logs
-		WHERE %s
-		GROUP BY provider_id, model
-		ORDER BY SUM(total_tokens) DESC, COUNT(*) DESC
-		LIMIT 50`, whereSQL), args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item AIUsageModelBreakdown
-			if err := rows.Scan(&item.Provider, &item.Model, &item.Requests, &item.ErrorCount, &item.TotalTokens); err == nil {
-				report.ByModel = append(report.ByModel, item)
-			}
-		}
+	if report.ByEndpoint == nil {
+		report.ByEndpoint = []AIUsageEndpointBreakdown{}
 	}
-
-	// Breakdown by role
-	if rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT role, COUNT(*), COUNT(*) FILTER (WHERE status = 'error'), COALESCE(SUM(total_tokens), 0)
-		FROM ai_usage_logs
-		WHERE %s
-		GROUP BY role
-		ORDER BY SUM(total_tokens) DESC`, whereSQL), args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item AIUsageRoleBreakdown
-			if err := rows.Scan(&item.Role, &item.Requests, &item.ErrorCount, &item.TotalTokens); err == nil {
-				report.ByRole = append(report.ByRole, item)
-			}
-		}
+	if len(modelRaw) > 0 {
+		_ = json.Unmarshal(modelRaw, &report.ByModel)
 	}
-
-	// Breakdown by key_source
-	if rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT key_source, COUNT(*), COALESCE(SUM(total_tokens), 0)
-		FROM ai_usage_logs
-		WHERE %s
-		GROUP BY key_source
-		ORDER BY SUM(total_tokens) DESC`, whereSQL), args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item AIUsageKeySourceBreakdown
-			if err := rows.Scan(&item.KeySource, &item.Requests, &item.TotalTokens); err == nil {
-				report.ByKeySource = append(report.ByKeySource, item)
-			}
-		}
+	if report.ByModel == nil {
+		report.ByModel = []AIUsageModelBreakdown{}
 	}
-
-	// Daily trend
-	if rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-		       COUNT(*),
-		       COUNT(*) FILTER (WHERE status = 'error'),
-		       COALESCE(SUM(total_tokens), 0),
-		       COALESCE(SUM(CASE WHEN key_source = 'platform' THEN total_tokens ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN key_source = 'byok' THEN total_tokens ELSE 0 END), 0)
-		FROM ai_usage_logs
-		WHERE %s
-		GROUP BY day
-		ORDER BY day ASC
-		LIMIT 90`, whereSQL), args...); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var item AIUsageDailyPoint
-			if err := rows.Scan(&item.Date, &item.Requests, &item.ErrorCount, &item.TotalTokens, &item.PlatformTokens, &item.BYOKTokens); err == nil {
-				report.DailyTrend = append(report.DailyTrend, item)
-			}
-		}
+	if len(roleRaw) > 0 {
+		_ = json.Unmarshal(roleRaw, &report.ByRole)
+	}
+	if report.ByRole == nil {
+		report.ByRole = []AIUsageRoleBreakdown{}
+	}
+	if len(ksRaw) > 0 {
+		_ = json.Unmarshal(ksRaw, &report.ByKeySource)
+	}
+	if report.ByKeySource == nil {
+		report.ByKeySource = []AIUsageKeySourceBreakdown{}
+	}
+	if len(dailyRaw) > 0 {
+		_ = json.Unmarshal(dailyRaw, &report.DailyTrend)
+	}
+	if report.DailyTrend == nil {
+		report.DailyTrend = []AIUsageDailyPoint{}
 	}
 
 	return report, nil
@@ -515,6 +811,10 @@ func (r *AIRepository) GetEffectiveQuotaPolicy(ctx context.Context, schoolID, ro
 	if rl == "" {
 		rl = "*"
 	}
+	cache := r.meteringCache()
+	if cached, hit := cache.getPolicy(sid, rl); hit {
+		return cached, nil
+	}
 	p, err := scanQuotaPolicy(r.pool.QueryRow(ctx,
 		`SELECT id, school_id, role, daily_token_limit, rpm_limit, max_concurrent, enabled, updated_by, created_at, updated_at
 		 FROM ai_quota_policies
@@ -524,11 +824,13 @@ func (r *AIRepository) GetEffectiveQuotaPolicy(ctx context.Context, schoolID, ro
 		sid, rl,
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
+		cache.setPolicy(sid, rl, nil)
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	cache.setPolicy(sid, rl, p)
 	return p, nil
 }
 
@@ -542,6 +844,7 @@ func (r *AIRepository) UpsertQuotaPolicy(ctx context.Context, in UpsertAIQuotaPo
 	if ub := strings.TrimSpace(in.UpdatedBy); ub != "" {
 		updatedBy = &ub
 	}
+	sid := strings.TrimSpace(in.SchoolID)
 	p, err := scanQuotaPolicy(r.pool.QueryRow(ctx,
 		`INSERT INTO ai_quota_policies (
 			id, school_id, role, daily_token_limit, rpm_limit, max_concurrent, enabled, updated_by, created_at, updated_at
@@ -554,12 +857,13 @@ func (r *AIRepository) UpsertQuotaPolicy(ctx context.Context, in UpsertAIQuotaPo
 			updated_by        = EXCLUDED.updated_by,
 			updated_at        = EXCLUDED.updated_at
 		RETURNING id, school_id, role, daily_token_limit, rpm_limit, max_concurrent, enabled, updated_by, created_at, updated_at`,
-		id, strings.TrimSpace(in.SchoolID), strings.TrimSpace(in.Role),
+		id, sid, strings.TrimSpace(in.Role),
 		in.DailyTokenLimit, in.RPMLimit, in.MaxConcurrent, in.Enabled, updatedBy, now,
 	))
 	if err != nil {
 		return nil, err
 	}
+	r.meteringCache().invalidateSchoolPolicies(sid)
 	return p, nil
 }
 
@@ -567,10 +871,14 @@ func (r *AIRepository) DeleteQuotaPolicy(ctx context.Context, schoolID, role str
 	if r == nil || r.pool == nil {
 		return nil
 	}
+	sid := strings.TrimSpace(schoolID)
 	_, err := r.pool.Exec(ctx,
 		`DELETE FROM ai_quota_policies WHERE school_id = $1 AND role = $2`,
-		strings.TrimSpace(schoolID), strings.TrimSpace(role),
+		sid, strings.TrimSpace(role),
 	)
+	if err == nil {
+		r.meteringCache().invalidateSchoolPolicies(sid)
+	}
 	return err
 }
 
@@ -582,10 +890,19 @@ func (r *AIRepository) GetDailyPlatformTokens(ctx context.Context, schoolID, rol
 	if sid == "" {
 		return 0, nil
 	}
+	rl := strings.TrimSpace(role)
+	if rl == "" {
+		rl = "*"
+	}
 	day := date.UTC().Format("2006-01-02")
+	cache := r.meteringCache()
+	if cached, hit := cache.getDailyTokens(sid, rl, day); hit {
+		return cached, nil
+	}
+
 	var total int64
 	var err error
-	if rl := strings.TrimSpace(role); rl != "" && rl != "*" {
+	if rl != "*" {
 		err = r.pool.QueryRow(ctx,
 			`SELECT COALESCE(SUM(platform_tokens), 0)
 			 FROM ai_quota_daily_usage
@@ -603,5 +920,6 @@ func (r *AIRepository) GetDailyPlatformTokens(ctx context.Context, schoolID, rol
 	if err != nil {
 		return 0, err
 	}
+	cache.setDailyTokens(sid, rl, day, total)
 	return total, nil
 }

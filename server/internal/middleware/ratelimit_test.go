@@ -189,3 +189,49 @@ func TestRateLimitMiddlewareAuthenticatedUserKey(t *testing.T) {
 		t.Fatalf("3rd attempt for same authenticated user expected 429, got %d", w.Code)
 	}
 }
+
+func TestBoundedRateLimiterFullCapacityO1LRUEvictionOrder(t *testing.T) {
+	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	rl := NewBoundedRateLimiter(5, time.Minute, 3)
+	rl.SetClock(func() time.Time { return now })
+
+	// Insert k1, k2, k3
+	_, _ = rl.Allow("k1")
+	now = now.Add(time.Second)
+	_, _ = rl.Allow("k2")
+	now = now.Add(time.Second)
+	_, _ = rl.Allow("k3")
+	now = now.Add(time.Second)
+
+	// Touch k1 so k2 becomes the LRU oldest entry
+	_, _ = rl.Allow("k1")
+	now = now.Add(time.Second)
+
+	// Insert k4 -> must evict k2 in O(1), keeping k1, k3, k4
+	_, _ = rl.Allow("k4")
+	if rl.Len() != 3 {
+		t.Fatalf("expected Len()=3, got %d", rl.Len())
+	}
+	rl.mu.Lock()
+	_, hasK1 := rl.buckets["k1"]
+	_, hasK2 := rl.buckets["k2"]
+	_, hasK3 := rl.buckets["k3"]
+	_, hasK4 := rl.buckets["k4"]
+	lruLen := rl.lru.Len()
+	rl.mu.Unlock()
+
+	if !hasK1 || hasK2 || !hasK3 || !hasK4 {
+		t.Fatalf("expected k2 evicted and k1/k3/k4 retained, got k1=%v k2=%v k3=%v k4=%v", hasK1, hasK2, hasK3, hasK4)
+	}
+	if lruLen != 3 {
+		t.Fatalf("expected lru.Len()=3 matching map size, got %d", lruLen)
+	}
+
+	// Flood 500 active keys within window -> capacity must stay strictly <= 3
+	for i := range 500 {
+		_, _ = rl.Allow(fmt.Sprintf("active-flood-%d", i))
+	}
+	if rl.Len() != 3 {
+		t.Fatalf("expected Len()=3 after active flood, got %d", rl.Len())
+	}
+}
