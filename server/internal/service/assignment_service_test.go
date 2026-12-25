@@ -715,3 +715,171 @@ func BenchmarkComputeStudentProgress_LightweightVsFullMap(b *testing.B) {
 		}
 	})
 }
+
+func TestGetStudentHub_ScopedMaterialsIsolation(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	// Visible to studentA (sch_a, enrolled in cls_1)
+	ownHomework := "schools/sch_a/homework/stu_a/1-my-hw.pdf"
+	cls1Lesson := "schools/sch_a/lesson-materials/cls_1/1-math-slides.pdf"
+	cls1Ann := "schools/sch_a/announcements/cls_1/1-class-notice.pdf"
+	asgPrompt := "schools/sch_a/homework/tch_1/1-hw-prompt.pdf"
+
+	// Must NEVER be visible to studentA
+	otherStudentHomework := "schools/sch_a/homework/stu_b/2-other-hw.pdf"
+	otherClassLesson := "schools/sch_a/lesson-materials/cls_2/2-other-slides.pdf"
+	otherClassAnn := "schools/sch_a/announcements/cls_2/2-other-notice.pdf"
+	ownMistakePhoto := "schools/sch_a/mistake-photos/stu_a/1-mistake.png"
+	otherMistakePhoto := "schools/sch_a/mistake-photos/stu_b/2-mistake.png"
+	leaveAttachment := "schools/sch_a/leave-attachments/par_a/1-leave.pdf"
+	messageAttachment := "schools/sch_a/messages/tch_1/1-msg.pdf"
+	avatarFile := "schools/sch_a/avatars/stu_a/1-avatar.png"
+	otherSchoolHomework := "schools/sch_b/homework/stu_c/1-cross-school.pdf"
+	otherSchoolLesson := "schools/sch_b/lesson-materials/cls_b1/1-cross-school.pdf"
+
+	allKeys := []string{
+		ownHomework, cls1Lesson, cls1Ann, asgPrompt,
+		otherStudentHomework, otherClassLesson, otherClassAnn,
+		ownMistakePhoto, otherMistakePhoto, leaveAttachment, messageAttachment, avatarFile,
+		otherSchoolHomework, otherSchoolLesson,
+	}
+	for _, k := range allKeys {
+		if _, err := store.Put(context.Background(), k, []byte("data"), "application/pdf", "doc.pdf"); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+
+	studentA := &auth.AuthUser{ID: "stu_a", Role: "student", SchoolID: "sch_a"}
+	svc := &AssignmentService{
+		store: store,
+		hubHooks: &studentHubHooks{
+			listClasses: func(_ context.Context, _ *auth.AuthUser) ([]repository.SchoolClassSummary, error) {
+				return []repository.SchoolClassSummary{{ID: "cls_1", ClassName: "八年级1班"}}, nil
+			},
+			listAssignments: func(_ context.Context, _ *auth.AuthUser) ([]map[string]any, error) {
+				return []map[string]any{
+					{
+						"id":            "asg_1",
+						"attachmentKey": asgPrompt,
+						"submission": map[string]any{
+							"attachmentKey": ownHomework,
+						},
+					},
+				}, nil
+			},
+			listAnnouncements: func(_ context.Context, _ *auth.AuthUser, _ string) ([]repository.AnnouncementItem, error) {
+				return []repository.AnnouncementItem{
+					{ID: "ann_1", AttachmentKey: strPtr(cls1Ann)},
+				}, nil
+			},
+			listTimetable: func(_ context.Context, _ []string) []repository.TimetableSlot {
+				return []repository.TimetableSlot{}
+			},
+			listMaterials: func(_ context.Context, _ []string) []map[string]any {
+				return []map[string]any{
+					{"id": "lp_1", "attachmentKeys": []string{cls1Lesson}},
+				}
+			},
+			queryMistakes:      func(_ context.Context, _ string) StudentMistakeSummaryInput { return StudentMistakeSummaryInput{} },
+			queryAttendance:    func(_ context.Context, _ string) []repository.AttendanceItem { return nil },
+			queryClassPercents: func(_ context.Context, _ []string) []float64 { return nil },
+			queryActiveDates:   func(_ context.Context, _ string, _ time.Time) map[string]struct{} { return nil },
+			queryReviewedToday: func(_ context.Context, _ string, _ time.Time) int { return 0 },
+		},
+	}
+
+	hub, err := svc.GetStudentHub(context.Background(), studentA)
+	if err != nil {
+		t.Fatalf("GetStudentHub failed: %v", err)
+	}
+
+	r2Materials, ok := hub["r2Materials"].([]storage.ObjectSummary)
+	if !ok {
+		t.Fatalf("expected r2Materials []storage.ObjectSummary, got %T", hub["r2Materials"])
+	}
+
+	gotSet := make(map[string]bool, len(r2Materials))
+	for _, item := range r2Materials {
+		gotSet[item.Key] = true
+	}
+
+	for _, want := range []string{ownHomework, cls1Lesson, cls1Ann, asgPrompt} {
+		if !gotSet[want] {
+			t.Errorf("expected visible material %q in GetStudentHub r2Materials, got %v", want, gotSet)
+		}
+	}
+	for _, forbidden := range []string{
+		otherStudentHomework, otherClassLesson, otherClassAnn,
+		ownMistakePhoto, otherMistakePhoto, leaveAttachment, messageAttachment, avatarFile,
+		otherSchoolHomework, otherSchoolLesson,
+	} {
+		if gotSet[forbidden] {
+			t.Errorf("forbidden/leaked key %q appeared in GetStudentHub r2Materials", forbidden)
+		}
+	}
+}
+
+func TestAggregateVisibleMaterials_RoleAndTenantIsolation(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	childHomework := "schools/sch_a/homework/stu_a/1-child-hw.pdf"
+	otherStudentHW := "schools/sch_a/homework/stu_b/2-other-hw.pdf"
+	cls1Lesson := "schools/sch_a/lesson-materials/cls_1/1-slides.pdf"
+	cls2Lesson := "schools/sch_a/lesson-materials/cls_2/2-slides.pdf"
+	annCls1 := "schools/sch_a/announcements/cls_1/1-ann.pdf"
+	sensitiveMsg := "schools/sch_a/messages/tch_1/1-msg.pdf"
+	sensitiveLeave := "schools/sch_a/leave-attachments/par_a/1-leave.pdf"
+	sensitiveMistake := "schools/sch_a/mistake-photos/stu_a/1-mistake.png"
+	otherSchoolHW := "schools/sch_b/homework/stu_c/1-other-school.pdf"
+
+	for _, k := range []string{
+		childHomework, otherStudentHW, cls1Lesson, cls2Lesson, annCls1,
+		sensitiveMsg, sensitiveLeave, sensitiveMistake, otherSchoolHW,
+	} {
+		if _, err := store.Put(context.Background(), k, []byte("data"), "application/pdf", "doc.pdf"); err != nil {
+			t.Fatalf("Put(%q): %v", k, err)
+		}
+	}
+
+	svc := &AssignmentService{store: store}
+
+	// Parent of stu_a (cls_1) must only see stu_a homework and cls_1 lesson materials
+	parentA := &auth.AuthUser{ID: "par_a", Role: "parent", SchoolID: "sch_a"}
+	parentItems := svc.aggregateVisibleMaterials(context.Background(), parentA, "sch_a", []string{"cls_1"}, []string{"stu_a"}, nil)
+	parentSet := make(map[string]bool, len(parentItems))
+	for _, it := range parentItems {
+		parentSet[it.Key] = true
+	}
+	if !parentSet[childHomework] || !parentSet[cls1Lesson] {
+		t.Fatalf("parent missing expected child/class materials: %v", parentSet)
+	}
+	for _, forbidden := range []string{otherStudentHW, cls2Lesson, sensitiveMsg, sensitiveLeave, sensitiveMistake, otherSchoolHW} {
+		if parentSet[forbidden] {
+			t.Fatalf("parent received unauthorized key %q", forbidden)
+		}
+	}
+
+	// Admin of sch_a sees sch_a homework/lesson-materials/announcements, never sch_b or sensitive categories
+	adminA := &auth.AuthUser{ID: "adm_a", Role: "admin", SchoolID: "sch_a"}
+	adminItems := svc.aggregateVisibleMaterials(context.Background(), adminA, "sch_a", nil, nil, nil)
+	adminSet := make(map[string]bool, len(adminItems))
+	for _, it := range adminItems {
+		adminSet[it.Key] = true
+	}
+	for _, want := range []string{childHomework, otherStudentHW, cls1Lesson, cls2Lesson, annCls1} {
+		if !adminSet[want] {
+			t.Fatalf("admin missing expected school material %q", want)
+		}
+	}
+	for _, forbidden := range []string{otherSchoolHW, sensitiveMsg, sensitiveLeave, sensitiveMistake} {
+		if adminSet[forbidden] {
+			t.Fatalf("admin received forbidden/sensitive key %q", forbidden)
+		}
+	}
+}

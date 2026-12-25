@@ -1,0 +1,482 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+type fakeStorageAuthRepo struct {
+	leaves       map[string]*repository.LeaveAttachmentRecord
+	messages     map[string]*repository.MessageAttachmentRecord
+	textbooks    map[string]*repository.TextbookDocumentAuthRecord
+	submissions  map[string]*repository.HomeworkSubmissionAuthRecord
+	assignments  map[string]*repository.AssignmentAttachmentAuthRecord
+	lessonPlans  map[string]*repository.LessonPlanAttachmentAuthRecord
+	announcements map[string]*repository.AnnouncementAttachmentAuthRecord
+	parentLinks  map[string]bool // "parentID:studentID"
+	classSchools map[string]string // classID -> schoolID
+}
+
+func (f *fakeStorageAuthRepo) FindLeaveByAttachmentKey(_ context.Context, key string) (*repository.LeaveAttachmentRecord, error) {
+	return f.leaves[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindMessageByAttachmentKey(_ context.Context, key string) (*repository.MessageAttachmentRecord, error) {
+	return f.messages[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindTextbookDocumentByKey(_ context.Context, key string) (*repository.TextbookDocumentAuthRecord, error) {
+	return f.textbooks[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindHomeworkSubmissionByAttachmentKey(_ context.Context, key string) (*repository.HomeworkSubmissionAuthRecord, error) {
+	return f.submissions[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindAssignmentByAttachmentKey(_ context.Context, key string) (*repository.AssignmentAttachmentAuthRecord, error) {
+	return f.assignments[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindLessonPlanByAttachmentKey(_ context.Context, key string) (*repository.LessonPlanAttachmentAuthRecord, error) {
+	return f.lessonPlans[key], nil
+}
+
+func (f *fakeStorageAuthRepo) FindAnnouncementByAttachmentKey(_ context.Context, key string) (*repository.AnnouncementAttachmentAuthRecord, error) {
+	return f.announcements[key], nil
+}
+
+func (f *fakeStorageAuthRepo) IsParentOfStudent(_ context.Context, parentUserID, studentUserID string) (bool, error) {
+	return f.parentLinks[parentUserID+":"+studentUserID], nil
+}
+
+func (f *fakeStorageAuthRepo) IsClassInSchool(_ context.Context, classID, schoolID string) (bool, error) {
+	return f.classSchools[classID] == schoolID, nil
+}
+
+type fakeClassAuthChecker struct {
+	teacherClasses  map[string]bool // "userID:classID"
+	teacherStudents map[string]bool // "userID:studentID"
+	readableClasses map[string]bool // "userID:classID"
+}
+
+func (f *fakeClassAuthChecker) IsTeacherOfClass(_ context.Context, user *auth.AuthUser, classID string) (bool, error) {
+	if user == nil {
+		return false, nil
+	}
+	if user.Role == "admin" {
+		return true, nil
+	}
+	return f.teacherClasses[user.ID+":"+classID], nil
+}
+
+func (f *fakeClassAuthChecker) IsTeacherOfStudent(_ context.Context, user *auth.AuthUser, studentID string) (bool, error) {
+	if user == nil {
+		return false, nil
+	}
+	if user.Role == "admin" {
+		return true, nil
+	}
+	return f.teacherStudents[user.ID+":"+studentID], nil
+}
+
+func (f *fakeClassAuthChecker) CanReadClass(_ context.Context, user *auth.AuthUser, classID string) (bool, error) {
+	if user == nil {
+		return false, nil
+	}
+	if user.Role == "admin" {
+		return true, nil
+	}
+	return f.readableClasses[user.ID+":"+classID], nil
+}
+
+func assertAPIStatus(t *testing.T, err error, wantStatus int, wantCode string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected API error %d (%s), got nil", wantStatus, wantCode)
+	}
+	var appErr *apierror.AppError
+	if !errors.As(err, &appErr) {
+		t.Fatalf("expected *apierror.AppError, got %T: %v", err, err)
+	}
+	if appErr.Status != wantStatus {
+		t.Fatalf("expected HTTP status %d, got %d (code=%s, msg=%s)", wantStatus, appErr.Status, appErr.Code, appErr.Message)
+	}
+	if wantCode != "" && appErr.Code != wantCode {
+		t.Fatalf("expected error code %q, got %q (msg=%s)", wantCode, appErr.Code, appErr.Message)
+	}
+}
+
+func mustPutObject(t *testing.T, store storage.Store, key string) {
+	t.Helper()
+	if _, err := store.Put(context.Background(), key, []byte("sample-payload"), "text/plain", "file.txt"); err != nil {
+		t.Fatalf("Put(%q) failed: %v", key, err)
+	}
+}
+
+func mustDownloadOK(t *testing.T, svc *StorageService, user *auth.AuthUser, key string) {
+	t.Helper()
+	res, err := svc.Download(context.Background(), user, key, "attachment")
+	if err != nil {
+		t.Fatalf("expected Download(%q) for role=%s id=%s to succeed, got error: %v", key, user.Role, user.ID, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	data, err := io.ReadAll(res.Body)
+	if err != nil || string(data) != "sample-payload" {
+		t.Fatalf("unexpected download body: %q (err=%v)", string(data), err)
+	}
+}
+
+func TestStorageService_Download_DefaultDenyAndCrossSchool(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	svc := &StorageService{
+		store:           store,
+		storageAuthRepo: &fakeStorageAuthRepo{},
+		classRepo:       &fakeClassAuthChecker{},
+	}
+
+	studentA := &auth.AuthUser{ID: "stu_a", Role: "student", SchoolID: "sch_a"}
+	adminA := &auth.AuthUser{ID: "adm_a", Role: "admin", SchoolID: "sch_a"}
+
+	// Seed objects that should never be downloadable via invalid/unknown/cross-school keys
+	unknownCatKey := "schools/sch_a/unknown-category/stu_a/1-secret.txt"
+	crossSchoolKey := "schools/sch_b/avatars/stu_b/1-avatar.png"
+	legacyKey := "legacy/no-school-prefix.txt"
+	shortKey := "schools/sch_a/homework/no-scope.txt"
+
+	mustPutObject(t, store, unknownCatKey)
+	mustPutObject(t, store, crossSchoolKey)
+	mustPutObject(t, store, legacyKey)
+	mustPutObject(t, store, shortKey)
+
+	for _, badKey := range []string{unknownCatKey, crossSchoolKey, legacyKey, shortKey, "schools/sch_a/../sch_b/avatars/stu_b/1.png"} {
+		_, err := svc.Download(context.Background(), studentA, badKey, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.Download(context.Background(), adminA, badKey, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+}
+
+func TestStorageService_Download_HomeworkLessonAnnouncementsAvatarsAndOrphans(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	cls1 := "cls_1"
+	cls2 := "cls_2"
+	recalledAt := time.Now().UTC()
+
+	hwSubA := "schools/sch_a/homework/stu_a/1-subA.pdf"
+	hwAsgCls1 := "schools/sch_a/homework/tch_1/2-prompt1.pdf"
+	hwAsgDraft := "schools/sch_a/homework/tch_1/3-draft.pdf"
+	hwOrphanA := "schools/sch_a/homework/stu_a/4-orphan.pdf"
+	hwOrphanOther := "schools/sch_a/homework/other_scope/5-orphan.pdf"
+
+	lpCls1 := "schools/sch_a/lesson-materials/cls_1/1-slides.pdf"
+	lpPrefixCls1 := "schools/sch_a/lesson-materials/cls_1/2-unlinked-slides.pdf"
+	lpOrphanTch1 := "schools/sch_a/lesson-materials/tch_1/3-orphan.pdf"
+
+	annSchoolAll := "schools/sch_a/announcements/tch_1/1-school.pdf"
+	annSchoolTeachers := "schools/sch_a/announcements/tch_1/2-teachers-only.pdf"
+	annCls1 := "schools/sch_a/announcements/cls_1/3-cls1.pdf"
+	annOrphanTch1 := "schools/sch_a/announcements/tch_1/4-orphan.pdf"
+
+	avatarA := "schools/sch_a/avatars/stu_a/1-avatar.png"
+	msgRecalled := "schools/sch_a/messages/tch_1/1-recalled.pdf"
+	tbOrphanTch1 := "schools/sch_a/textbook-docs/tch_1/1-orphan.pdf"
+
+	for _, k := range []string{
+		hwSubA, hwAsgCls1, hwAsgDraft, hwOrphanA, hwOrphanOther,
+		lpCls1, lpPrefixCls1, lpOrphanTch1,
+		annSchoolAll, annSchoolTeachers, annCls1, annOrphanTch1,
+		avatarA, msgRecalled, tbOrphanTch1,
+	} {
+		mustPutObject(t, store, k)
+	}
+
+	authRepo := &fakeStorageAuthRepo{
+		submissions: map[string]*repository.HomeworkSubmissionAuthRecord{
+			hwSubA: {
+				SchoolID:      "sch_a",
+				ClassID:       cls1,
+				AssignmentID:  "asg_1",
+				StudentUserID: "stu_a",
+				TeacherUserID: "tch_1",
+			},
+		},
+		assignments: map[string]*repository.AssignmentAttachmentAuthRecord{
+			hwAsgCls1: {
+				SchoolID:      "sch_a",
+				ClassID:       cls1,
+				TeacherUserID: "tch_1",
+				Status:        "published",
+			},
+			hwAsgDraft: {
+				SchoolID:      "sch_a",
+				ClassID:       cls1,
+				TeacherUserID: "tch_1",
+				Status:        "draft",
+			},
+		},
+		lessonPlans: map[string]*repository.LessonPlanAttachmentAuthRecord{
+			lpCls1: {
+				SchoolID:      "sch_a",
+				ClassID:       &cls1,
+				TeacherUserID: "tch_1",
+			},
+		},
+		announcements: map[string]*repository.AnnouncementAttachmentAuthRecord{
+			annSchoolAll: {
+				SchoolID:     "sch_a",
+				ClassID:      nil,
+				AuthorUserID: "tch_1",
+				Audience:     "all",
+			},
+			annSchoolTeachers: {
+				SchoolID:     "sch_a",
+				ClassID:      nil,
+				AuthorUserID: "tch_1",
+				Audience:     "teachers",
+			},
+			annCls1: {
+				SchoolID:     "sch_a",
+				ClassID:      &cls1,
+				AuthorUserID: "tch_1",
+				Audience:     "all",
+			},
+		},
+		messages: map[string]*repository.MessageAttachmentRecord{
+			msgRecalled: {
+				SenderUserID:    "tch_1",
+				RecipientUserID: "par_a",
+				RecalledAt:      &recalledAt,
+			},
+		},
+		parentLinks: map[string]bool{
+			"par_a:stu_a": true,
+		},
+		classSchools: map[string]string{
+			cls1: "sch_a",
+			cls2: "sch_a",
+		},
+	}
+
+	classRepo := &fakeClassAuthChecker{
+		teacherClasses: map[string]bool{
+			"tch_1:" + cls1: true,
+		},
+		teacherStudents: map[string]bool{
+			"tch_1:stu_a": true,
+		},
+		readableClasses: map[string]bool{
+			"stu_a:" + cls1: true,
+			"par_a:" + cls1: true,
+			"tch_1:" + cls1: true,
+			"stu_b:" + cls2: true,
+			"par_b:" + cls2: true,
+			"tch_2:" + cls2: true,
+		},
+	}
+
+	svc := &StorageService{
+		store:           store,
+		storageAuthRepo: authRepo,
+		classRepo:       classRepo,
+	}
+
+	studentA := &auth.AuthUser{ID: "stu_a", Role: "student", SchoolID: "sch_a"}
+	studentB := &auth.AuthUser{ID: "stu_b", Role: "student", SchoolID: "sch_a"}
+	parentA := &auth.AuthUser{ID: "par_a", Role: "parent", SchoolID: "sch_a"}
+	parentB := &auth.AuthUser{ID: "par_b", Role: "parent", SchoolID: "sch_a"}
+	teacher1 := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
+	teacher2 := &auth.AuthUser{ID: "tch_2", Role: "teacher", SchoolID: "sch_a"}
+	adminA := &auth.AuthUser{ID: "adm_a", Role: "admin", SchoolID: "sch_a"}
+	studentOtherSchool := &auth.AuthUser{ID: "stu_c", Role: "student", SchoolID: "sch_b"}
+
+	// 1. Homework submission
+	mustDownloadOK(t, svc, studentA, hwSubA)
+	mustDownloadOK(t, svc, parentA, hwSubA)
+	mustDownloadOK(t, svc, teacher1, hwSubA)
+	mustDownloadOK(t, svc, adminA, hwSubA)
+	for _, denied := range []*auth.AuthUser{studentB, parentB, teacher2, studentOtherSchool} {
+		_, err := svc.Download(context.Background(), denied, hwSubA, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+
+	// 2. Homework assignment prompt (published vs draft)
+	mustDownloadOK(t, svc, studentA, hwAsgCls1)
+	mustDownloadOK(t, svc, parentA, hwAsgCls1)
+	mustDownloadOK(t, svc, teacher1, hwAsgCls1)
+	for _, denied := range []*auth.AuthUser{studentB, parentB, teacher2} {
+		_, err := svc.Download(context.Background(), denied, hwAsgCls1, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+	mustDownloadOK(t, svc, teacher1, hwAsgDraft)
+	_, err = svc.Download(context.Background(), studentA, hwAsgDraft, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	// 3. Orphan homework files: non-admin only allowed for own userID prefix
+	mustDownloadOK(t, svc, studentA, hwOrphanA)
+	mustDownloadOK(t, svc, adminA, hwOrphanA)
+	for _, denied := range []*auth.AuthUser{studentB, parentA, teacher1} {
+		_, err := svc.Download(context.Background(), denied, hwOrphanA, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+	_, err = svc.Download(context.Background(), studentA, hwOrphanOther, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	// 4. Lesson materials (DB lesson_plan + class prefix fallback + orphan)
+	for _, allowed := range []*auth.AuthUser{studentA, parentA, teacher1, adminA} {
+		mustDownloadOK(t, svc, allowed, lpCls1)
+		mustDownloadOK(t, svc, allowed, lpPrefixCls1)
+	}
+	for _, denied := range []*auth.AuthUser{studentB, parentB, teacher2} {
+		_, err := svc.Download(context.Background(), denied, lpCls1, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+		_, err = svc.Download(context.Background(), denied, lpPrefixCls1, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+	mustDownloadOK(t, svc, teacher1, lpOrphanTch1)
+	_, err = svc.Download(context.Background(), studentA, lpOrphanTch1, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	// 5. Announcements (school-wide all, teachers-only, class-scoped, orphan)
+	for _, allowed := range []*auth.AuthUser{studentA, studentB, parentA, teacher1, teacher2, adminA} {
+		mustDownloadOK(t, svc, allowed, annSchoolAll)
+	}
+	_, err = svc.Download(context.Background(), studentOtherSchool, annSchoolAll, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	mustDownloadOK(t, svc, teacher2, annSchoolTeachers)
+	_, err = svc.Download(context.Background(), studentA, annSchoolTeachers, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+	_, err = svc.Download(context.Background(), parentA, annSchoolTeachers, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	for _, allowed := range []*auth.AuthUser{studentA, parentA, teacher1, adminA} {
+		mustDownloadOK(t, svc, allowed, annCls1)
+	}
+	for _, denied := range []*auth.AuthUser{studentB, parentB, teacher2} {
+		_, err := svc.Download(context.Background(), denied, annCls1, "")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+
+	mustDownloadOK(t, svc, teacher1, annOrphanTch1)
+	_, err = svc.Download(context.Background(), studentA, annOrphanTch1, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	// 6. Avatars (same-school allowed, cross-school forbidden)
+	for _, allowed := range []*auth.AuthUser{studentA, studentB, parentA, teacher1, adminA} {
+		mustDownloadOK(t, svc, allowed, avatarA)
+	}
+	_, err = svc.Download(context.Background(), studentOtherSchool, avatarA, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+	// 7. Recalled message returns 410 even for admin
+	_, err = svc.Download(context.Background(), adminA, msgRecalled, "")
+	assertAPIStatus(t, err, 410, "MESSAGE_RECALLED")
+
+	// 8. Orphan textbook-docs: non-admin only allowed for own prefix
+	mustDownloadOK(t, svc, teacher1, tbOrphanTch1)
+	_, err = svc.Download(context.Background(), teacher2, tbOrphanTch1, "")
+	assertAPIStatus(t, err, 403, "FORBIDDEN")
+}
+
+func TestStorageService_UnifiedUploadPolicyAndScopeBinding(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	svc := NewStorageService(store, nil, nil)
+	ctx := context.Background()
+
+	student := &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_a"}
+	parent := &auth.AuthUser{ID: "par_1", Role: "parent", SchoolID: "sch_a"}
+	teacher := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
+	admin := &auth.AuthUser{ID: "adm_1", Role: "admin", SchoolID: "sch_a"}
+
+	// 1. announcements must be restricted to teacher/admin across all 3 upload entry points
+	for _, denied := range []*auth.AuthUser{student, parent} {
+		_, err := svc.UploadJSON(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", "hello")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.UploadMultipart(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", []byte("hello"))
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+
+		_, err = svc.UploadMultipartStream(ctx, denied, "announcements", "cls_1", "notice.txt", "text/plain", bytes.NewReader([]byte("hello")))
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+	for _, allowed := range []*auth.AuthUser{teacher, admin} {
+		obj, err := svc.UploadJSON(ctx, allowed, "announcements", "cls_1", "notice.txt", "text/plain", "hello")
+		if err != nil {
+			t.Fatalf("expected %s to upload announcements via JSON, got: %v", allowed.Role, err)
+		}
+		if !strings.HasPrefix(obj.Key, "schools/sch_a/announcements/cls_1/") {
+			t.Fatalf("unexpected announcement key: %s", obj.Key)
+		}
+	}
+
+	// 2. UploadJSON must block students from leave-attachments, messages, announcements, lesson-materials, textbook-docs
+	for _, cat := range []string{"leave-attachments", "messages", "announcements", "lesson-materials", "textbook-docs"} {
+		_, err := svc.UploadJSON(ctx, student, cat, "spoofed_scope", "doc.txt", "text/plain", "payload")
+		assertAPIStatus(t, err, 403, "FORBIDDEN")
+	}
+
+	// 3. Forged scopeID must be forcibly overwritten with user.ID for personal categories and student homework
+	personalCases := []struct {
+		user     *auth.AuthUser
+		category string
+		mime     string
+		filename string
+	}{
+		{student, "homework", "text/plain", "hw.txt"},
+		{student, "mistake-photos", "image/png", "m.png"},
+		{student, "avatars", "image/png", "a.png"},
+		{parent, "leave-attachments", "image/png", "leave.png"},
+		{parent, "messages", "text/plain", "msg.txt"},
+		{teacher, "avatars", "image/png", "avatar.png"},
+	}
+
+	for _, tc := range personalCases {
+		wantPrefix := "schools/sch_a/" + tc.category + "/" + tc.user.ID + "/"
+
+		objJSON, err := svc.UploadJSON(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, "payload")
+		if err != nil {
+			t.Fatalf("UploadJSON(%s, %s) failed: %v", tc.user.Role, tc.category, err)
+		}
+		if !strings.HasPrefix(objJSON.Key, wantPrefix) {
+			t.Fatalf("UploadJSON(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objJSON.Key, wantPrefix)
+		}
+
+		objMP, err := svc.UploadMultipart(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, []byte("payload"))
+		if err != nil {
+			t.Fatalf("UploadMultipart(%s, %s) failed: %v", tc.user.Role, tc.category, err)
+		}
+		if !strings.HasPrefix(objMP.Key, wantPrefix) {
+			t.Fatalf("UploadMultipart(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objMP.Key, wantPrefix)
+		}
+
+		objStream, err := svc.UploadMultipartStream(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, bytes.NewReader([]byte("payload")))
+		if err != nil {
+			t.Fatalf("UploadMultipartStream(%s, %s) failed: %v", tc.user.Role, tc.category, err)
+		}
+		if !strings.HasPrefix(objStream.Key, wantPrefix) {
+			t.Fatalf("UploadMultipartStream(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objStream.Key, wantPrefix)
+		}
+	}
+}
