@@ -83,6 +83,10 @@ func New(deps Dependencies) *gin.Engine {
 	})
 
 	engine := gin.New()
+	if err := engine.SetTrustedProxies(deps.Config.TrustedProxies); err != nil {
+		// Fall back to trusting no proxies if TRUSTED_PROXIES contains an invalid CIDR.
+		_ = engine.SetTrustedProxies(nil)
+	}
 	engine.Use(
 		observability.RequestIDMiddleware(),
 		observability.AccessLogMiddleware(),
@@ -159,6 +163,7 @@ func New(deps Dependencies) *gin.Engine {
 		deps.Config.ResetPasswordBaseURL(),
 		deps.OnPasswordResetIssued,
 	)
+	authHandler.SetDemoLoginEnabled(deps.Config.EnableDemoLogin)
 	storageHandler := handler.NewStorageHandler(storageSvc, deps.Authenticator, isProd)
 	classHandler := handler.NewClassHandler(classSvc, deps.Authenticator, isProd)
 	attHandler := handler.NewAttendanceHandler(attSvc, deps.Authenticator, isProd)

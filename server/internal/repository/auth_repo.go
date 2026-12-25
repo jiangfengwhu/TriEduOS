@@ -480,6 +480,14 @@ func (r *AuthRepository) FindPasswordResetToken(ctx context.Context, tokenHash s
 	return &row, nil
 }
 
+// ErrResetTokenAlreadyUsedOrExpired indicates an atomic reset-token claim failed because the token
+// was already consumed by a concurrent request or expired.
+var ErrResetTokenAlreadyUsedOrExpired = errors.New("password reset token already used or expired")
+
+// ErrParentLinkCodeAlreadyUsedOrExpired indicates an atomic parent-link-code claim failed because
+// the code was already redeemed by a concurrent request or expired.
+var ErrParentLinkCodeAlreadyUsedOrExpired = errors.New("parent link code already used or expired")
+
 func (r *AuthRepository) CompletePasswordReset(
 	ctx context.Context,
 	resetID, userID string,
@@ -495,6 +503,23 @@ func (r *AuthRepository) CompletePasswordReset(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	nowUTC := now.UTC()
+	tag, err := tx.Exec(
+		ctx,
+		`UPDATE password_reset_tokens
+		 SET used_at = $1
+		 WHERE id = $2
+		   AND used_at IS NULL
+		   AND expires_at > $1`,
+		nowUTC, resetID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrResetTokenAlreadyUsedOrExpired
+	}
+
 	_, err = tx.Exec(
 		ctx,
 		`INSERT INTO user_credentials (user_id, password_hash, password_salt, iterations, updated_at)
@@ -504,16 +529,7 @@ func (r *AuthRepository) CompletePasswordReset(
 		   password_salt = EXCLUDED.password_salt,
 		   iterations = EXCLUDED.iterations,
 		   updated_at = EXCLUDED.updated_at`,
-		userID, cred.Hash, cred.Salt, cred.Iterations, now.UTC(),
-	)
-	if err != nil {
-		return err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE password_reset_tokens SET used_at = $1 WHERE id = $2`,
-		now.UTC(), resetID,
+		userID, cred.Hash, cred.Salt, cred.Iterations, nowUTC,
 	)
 	if err != nil {
 		return err
@@ -522,7 +538,7 @@ func (r *AuthRepository) CompletePasswordReset(
 	_, err = tx.Exec(
 		ctx,
 		`UPDATE user_sessions SET revoked_at = $1 WHERE user_id = $2 AND revoked_at IS NULL`,
-		now.UTC(), userID,
+		nowUTC, userID,
 	)
 	if err != nil {
 		return err
@@ -721,23 +737,29 @@ func (r *AuthRepository) RedeemParentLinkCode(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	nowUTC := now.UTC()
+	tag, err := tx.Exec(
+		ctx,
+		`UPDATE parent_link_codes
+		 SET is_used = 1, used_by_parent_id = $1, used_at = $2
+		 WHERE id = $3
+		   AND is_used = 0
+		   AND expires_at > $2`,
+		parentUserID, nowUTC, codeID,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrParentLinkCodeAlreadyUsedOrExpired
+	}
+
 	_, err = tx.Exec(
 		ctx,
 		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary)
 		 VALUES ($1, $2, $3, $4, 1)
 		 ON CONFLICT (parent_user_id, student_user_id) DO NOTHING`,
 		linkID, parentUserID, studentUserID, relationship,
-	)
-	if err != nil {
-		return err
-	}
-
-	_, err = tx.Exec(
-		ctx,
-		`UPDATE parent_link_codes
-		 SET is_used = 1, used_by_parent_id = $1, used_at = $2
-		 WHERE id = $3`,
-		parentUserID, now.UTC(), codeID,
 	)
 	if err != nil {
 		return err

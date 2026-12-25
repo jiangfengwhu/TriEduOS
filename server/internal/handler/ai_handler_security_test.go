@@ -2,9 +2,11 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,22 @@ import (
 
 const aiSecurityTestJWTSecret = "ai-security-test-jwt-secret"
 
+type aiSecurityStubSessionStore struct{}
+
+func (s *aiSecurityStubSessionStore) ResolveSession(_ context.Context, rawToken string) (*auth.AuthUser, error) {
+	parts := strings.Split(rawToken, ":")
+	if len(parts) != 3 || parts[0] != "tok" || parts[1] == "" || parts[2] == "" {
+		return nil, nil
+	}
+	return &auth.AuthUser{
+		ID:          parts[1],
+		SchoolID:    "school-sec-1",
+		Role:        parts[2],
+		Email:       parts[1] + "@school.edu",
+		DisplayName: parts[1],
+	}, nil
+}
+
 func newAISecurityTestEngine(t *testing.T, isProd bool, aiCfg config.AIConfig) (*gin.Engine, *AIHandler) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -25,7 +43,8 @@ func newAISecurityTestEngine(t *testing.T, isProd bool, aiCfg config.AIConfig) (
 	reg := ai.NewRegistry(aiCfg, nil)
 	aiRepo := repository.NewAIRepository(nil)
 	aiSvc := service.NewAIService(reg, aiRepo, nil, nil, nil)
-	authenticator := auth.NewAuthenticator(aiSecurityTestJWTSecret, auth.DefaultSessionCookieName, nil)
+	sessions := &aiSecurityStubSessionStore{}
+	authenticator := auth.NewAuthenticator(aiSecurityTestJWTSecret, auth.DefaultSessionCookieName, sessions)
 	h := NewAIHandler(aiSvc, authenticator, isProd)
 
 	engine := gin.New()
@@ -36,20 +55,7 @@ func newAISecurityTestEngine(t *testing.T, isProd bool, aiCfg config.AIConfig) (
 
 func signTestRoleToken(t *testing.T, userID, role string) string {
 	t.Helper()
-	now := time.Now().UTC()
-	tok, err := auth.SignJWT(auth.JWTClaims{
-		Subject:     userID,
-		SchoolID:    "school-sec-1",
-		Role:        role,
-		Email:       userID + "@school.edu",
-		DisplayName: userID,
-		IssuedAt:    now.Unix(),
-		ExpiresAt:   now.Add(time.Hour).Unix(),
-	}, aiSecurityTestJWTSecret)
-	if err != nil {
-		t.Fatalf("SignJWT failed: %v", err)
-	}
-	return tok
+	return "tok:" + userID + ":" + role
 }
 
 func doAISecurityRequest(engine *gin.Engine, method, path string, body any, token string) *httptest.ResponseRecorder {

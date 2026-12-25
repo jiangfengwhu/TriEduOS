@@ -9,6 +9,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/mail"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
@@ -18,9 +19,11 @@ type AuthHandler struct {
 	authSvc               *service.AuthService
 	authenticator         *auth.Authenticator
 	isProduction          bool
+	enableDemoLogin       bool
 	mailer                mail.Mailer
 	appBaseURL            string
 	onPasswordResetIssued func(email, token string)
+	rateLimiters          *middleware.AuthRateLimiters
 }
 
 func NewAuthHandler(
@@ -35,24 +38,45 @@ func NewAuthHandler(
 		authSvc:               authSvc,
 		authenticator:         authenticator,
 		isProduction:          isProduction,
+		enableDemoLogin:       !isProduction,
 		mailer:                mailer,
 		appBaseURL:            strings.TrimRight(strings.TrimSpace(appBaseURL), "/"),
 		onPasswordResetIssued: onPasswordResetIssued,
+		rateLimiters:          middleware.NewDefaultAuthRateLimiters(),
+	}
+}
+
+// SetDemoLoginEnabled overrides whether POST /api/auth/demo is permitted.
+func (h *AuthHandler) SetDemoLoginEnabled(enabled bool) {
+	if h != nil {
+		h.enableDemoLogin = enabled
+	}
+}
+
+// SetRateLimiters overrides the default auth rate-limit middlewares (useful for tests).
+func (h *AuthHandler) SetRateLimiters(rl *middleware.AuthRateLimiters) {
+	if h != nil && rl != nil {
+		h.rateLimiters = rl
 	}
 }
 
 func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
+	rl := h.rateLimiters
+	if rl == nil {
+		rl = middleware.NewDefaultAuthRateLimiters()
+	}
+
 	// Auth & Sessions
-	api.POST("/auth/register", h.Register)
-	api.POST("/auth/login", h.Login)
+	api.POST("/auth/register", rl.Register, h.Register)
+	api.POST("/auth/login", rl.Login, h.Login)
 	api.POST("/auth/demo", h.LoginDemo)
 	api.POST("/auth/logout", h.Logout)
 	api.GET("/auth/me", h.authenticator.RequireAuth(), h.Me)
 	api.GET("/auth/recovery-status", h.RecoveryStatus)
-	api.POST("/auth/forgot-password", h.ForgotPassword)
-	api.POST("/auth/reset-password", h.ResetPassword)
+	api.POST("/auth/forgot-password", rl.ForgotPassword, h.ForgotPassword)
+	api.POST("/auth/reset-password", rl.ResetPassword, h.ResetPassword)
 	api.POST("/auth/admin/students/:studentId/reset-token", h.authenticator.RequireAuth("teacher", "admin"), h.IssueStudentResetToken)
-	api.POST("/auth/change-password", h.authenticator.RequireAuth(), h.ChangePassword)
+	api.POST("/auth/change-password", h.authenticator.RequireAuth(), rl.ChangePassword, h.ChangePassword)
 	api.PATCH("/auth/profile", h.authenticator.RequireAuth(), h.UpdateProfile)
 	api.GET("/auth/sessions", h.authenticator.RequireAuth(), h.ListSessions)
 	api.POST("/auth/sessions/revoke-all", h.authenticator.RequireAuth(), h.RevokeAllSessions)
@@ -60,7 +84,7 @@ func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	// Parent-Student Link Codes & Multi-Child Management
 	api.POST("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.CreateParentLinkCode)
 	api.GET("/parent-links/codes", h.authenticator.RequireAuth("student", "teacher", "admin"), h.ListParentLinkCodes)
-	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), h.RedeemParentLinkCode)
+	api.POST("/parent-links/redeem", h.authenticator.RequireAuth("parent"), rl.RedeemParent, h.RedeemParentLinkCode)
 	api.GET("/parent/children", h.authenticator.RequireAuth("parent"), h.ListLinkedChildren)
 	api.PATCH("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UpdateChildRelationship)
 	api.DELETE("/parent/children/:studentId", h.authenticator.RequireAuth("parent"), h.UnlinkChild)
@@ -97,6 +121,14 @@ func (h *AuthHandler) Login(c *gin.Context) {
 }
 
 func (h *AuthHandler) LoginDemo(c *gin.Context) {
+	if !h.enableDemoLogin {
+		apierror.WriteError(
+			c,
+			apierror.Forbidden("DEMO_LOGIN_DISABLED", "Demo login is disabled in this environment"),
+			h.isProduction,
+		)
+		return
+	}
 	var body struct {
 		Role string `json:"role"`
 	}
@@ -134,6 +166,7 @@ func (h *AuthHandler) isEmailResetAvailable() bool {
 func (h *AuthHandler) RecoveryStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"emailResetEnabled": h.isEmailResetAvailable(),
+		"demoLoginEnabled":  h.enableDemoLogin,
 	})
 }
 
@@ -158,12 +191,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 
-	clientIP := strings.TrimSpace(c.GetHeader("CF-Connecting-IP"))
-	if clientIP == "" {
-		if xff := strings.TrimSpace(c.GetHeader("X-Forwarded-For")); xff != "" {
-			clientIP = strings.TrimSpace(strings.Split(xff, ",")[0])
-		}
-	}
+	clientIP := strings.TrimSpace(c.ClientIP())
 
 	res, err := h.authSvc.RequestPasswordReset(c.Request.Context(), body.Email, clientIP)
 	if err != nil {

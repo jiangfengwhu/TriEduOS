@@ -437,33 +437,28 @@ func TestStorageService_UnifiedUploadPolicyAndScopeBinding(t *testing.T) {
 		assertAPIStatus(t, err, 403, "FORBIDDEN")
 	}
 
+	validPNG := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0x00, 0x00, 0x00, 0x0D, 'I', 'H', 'D', 'R'}
+
 	// 3. Forged scopeID must be forcibly overwritten with user.ID for personal categories and student homework
-	personalCases := []struct {
+	multipartPersonalCases := []struct {
 		user     *auth.AuthUser
 		category string
 		mime     string
 		filename string
+		payload  []byte
 	}{
-		{student, "homework", "text/plain", "hw.txt"},
-		{student, "mistake-photos", "image/png", "m.png"},
-		{student, "avatars", "image/png", "a.png"},
-		{parent, "leave-attachments", "image/png", "leave.png"},
-		{parent, "messages", "text/plain", "msg.txt"},
-		{teacher, "avatars", "image/png", "avatar.png"},
+		{student, "homework", "text/plain", "hw.txt", []byte("homework text content")},
+		{student, "mistake-photos", "image/png", "m.png", validPNG},
+		{student, "avatars", "image/png", "a.png", validPNG},
+		{parent, "leave-attachments", "image/png", "leave.png", validPNG},
+		{parent, "messages", "text/plain", "msg.txt", []byte("hello teacher")},
+		{teacher, "avatars", "image/png", "avatar.png", validPNG},
 	}
 
-	for _, tc := range personalCases {
+	for _, tc := range multipartPersonalCases {
 		wantPrefix := "schools/sch_a/" + tc.category + "/" + tc.user.ID + "/"
 
-		objJSON, err := svc.UploadJSON(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, "payload")
-		if err != nil {
-			t.Fatalf("UploadJSON(%s, %s) failed: %v", tc.user.Role, tc.category, err)
-		}
-		if !strings.HasPrefix(objJSON.Key, wantPrefix) {
-			t.Fatalf("UploadJSON(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objJSON.Key, wantPrefix)
-		}
-
-		objMP, err := svc.UploadMultipart(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, []byte("payload"))
+		objMP, err := svc.UploadMultipart(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, tc.payload)
 		if err != nil {
 			t.Fatalf("UploadMultipart(%s, %s) failed: %v", tc.user.Role, tc.category, err)
 		}
@@ -471,12 +466,93 @@ func TestStorageService_UnifiedUploadPolicyAndScopeBinding(t *testing.T) {
 			t.Fatalf("UploadMultipart(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objMP.Key, wantPrefix)
 		}
 
-		objStream, err := svc.UploadMultipartStream(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, bytes.NewReader([]byte("payload")))
+		objStream, err := svc.UploadMultipartStream(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, bytes.NewReader(tc.payload))
 		if err != nil {
 			t.Fatalf("UploadMultipartStream(%s, %s) failed: %v", tc.user.Role, tc.category, err)
 		}
 		if !strings.HasPrefix(objStream.Key, wantPrefix) {
 			t.Fatalf("UploadMultipartStream(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objStream.Key, wantPrefix)
 		}
+	}
+
+	// UploadJSON enforces scopeID binding for text-capable personal categories
+	jsonPersonalCases := []struct {
+		user     *auth.AuthUser
+		category string
+		mime     string
+		filename string
+	}{
+		{student, "homework", "text/plain", "hw.txt"},
+		{parent, "messages", "text/markdown", "msg.md"},
+	}
+	for _, tc := range jsonPersonalCases {
+		wantPrefix := "schools/sch_a/" + tc.category + "/" + tc.user.ID + "/"
+		objJSON, err := svc.UploadJSON(ctx, tc.user, tc.category, "stu_victim", tc.filename, tc.mime, "safe text payload")
+		if err != nil {
+			t.Fatalf("UploadJSON(%s, %s) failed: %v", tc.user.Role, tc.category, err)
+		}
+		if !strings.HasPrefix(objJSON.Key, wantPrefix) {
+			t.Fatalf("UploadJSON(%s, %s) did not override forged scopeID: got %q, want prefix %q", tc.user.Role, tc.category, objJSON.Key, wantPrefix)
+		}
+	}
+}
+
+func TestStorageService_MagicByteAndWhitelistSecurity(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	svc := NewStorageService(store, nil, nil)
+	ctx := context.Background()
+
+	teacher := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
+	student := &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_a"}
+
+	// 1. HTML / SVG disguised as image/png must be rejected with 400 and zero files stored
+	htmlPayload := []byte("<!DOCTYPE html><html><body><script>alert(1)</script></body></html>")
+	svgPayload := []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>`)
+
+	for _, bad := range [][]byte{htmlPayload, svgPayload} {
+		_, err := svc.UploadMultipart(ctx, student, "mistake-photos", student.ID, "photo.png", "image/png", bad)
+		assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+		_, err = svc.UploadMultipartStream(ctx, student, "mistake-photos", student.ID, "photo.png", "image/png", bytes.NewReader(bad))
+		assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+	}
+
+	// 2. UploadJSON must reject text/html, image/svg+xml, image/png, dangerous extensions, and HTML/SVG content disguised as text/plain
+	_, err = svc.UploadJSON(ctx, teacher, "lesson-materials", "cls_1", "evil.html", "text/html", "<h1>xss</h1>")
+	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+	_, err = svc.UploadJSON(ctx, teacher, "lesson-materials", "cls_1", "evil.svg", "image/svg+xml", "<svg></svg>")
+	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+	_, err = svc.UploadJSON(ctx, teacher, "lesson-materials", "cls_1", "note.txt", "text/plain", "<script>alert(1)</script>")
+	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+	_, err = svc.UploadJSON(ctx, student, "mistake-photos", student.ID, "m.png", "image/png", "not-a-png")
+	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+	// 3. Extension mismatch (valid PDF bytes named .png) must be rejected
+	validPDF := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n")
+	_, err = svc.UploadMultipart(ctx, teacher, "lesson-materials", "cls_1", "fake.png", "application/pdf", validPDF)
+	assertAPIStatus(t, err, 400, "UNSUPPORTED_MEDIA_TYPE")
+
+	// 4. Verify zero files were persisted for all rejected uploads
+	items, listErr := store.List(ctx, "")
+	if listErr != nil {
+		t.Fatalf("store.List: %v", listErr)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected 0 persisted objects after rejected uploads, got %d: %+v", len(items), items)
+	}
+
+	// 5. Valid PDF with matching extension and Content-Type succeeds
+	obj, err := svc.UploadMultipartStream(ctx, teacher, "lesson-materials", "cls_1", "slides.pdf", "application/pdf", bytes.NewReader(validPDF))
+	if err != nil {
+		t.Fatalf("expected valid PDF upload to succeed, got: %v", err)
+	}
+	if obj.ContentType != "application/pdf" {
+		t.Fatalf("expected verified ContentType application/pdf, got %q", obj.ContentType)
 	}
 }

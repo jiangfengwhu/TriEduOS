@@ -105,15 +105,19 @@ func (f *fakeAuthStore) FindPasswordResetToken(_ context.Context, tokenHash stri
 func (f *fakeAuthStore) CompletePasswordReset(_ context.Context, resetID, userID string, cred auth.PasswordHashResult, now time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.credentials[userID] = cred
 	for _, row := range f.tokensByHash {
 		if row.ID == resetID {
+			if row.UsedAt != nil || !row.ExpiresAt.After(now) {
+				return repository.ErrResetTokenAlreadyUsedOrExpired
+			}
 			t := now
 			row.UsedAt = &t
+			f.credentials[userID] = cred
+			f.revokedUserIDs = append(f.revokedUserIDs, userID)
+			return nil
 		}
 	}
-	f.revokedUserIDs = append(f.revokedUserIDs, userID)
-	return nil
+	return repository.ErrResetTokenAlreadyUsedOrExpired
 }
 
 type fakeClassAuthzStore struct {
@@ -246,7 +250,7 @@ func TestIssueStudentPasswordResetTokenAuthzLifecycleAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected teacherA to issue token, got %v", err)
 	}
-	if first.Token == "" || !strings.HasPrefix(first.ResetURL, "https://eduos.example.com/?resetToken=") || first.ExpiresInMinutes != 30 {
+	if first.Token == "" || !strings.HasPrefix(first.ResetURL, "https://eduos.example.com/#resetToken=") || first.ExpiresInMinutes != 30 {
 		t.Fatalf("unexpected first issued payload: %+v", first)
 	}
 	if len(audits) != 1 || audits[0].ActorID != teacherA.ID || audits[0].TargetStudentID != student1.ID {
@@ -284,4 +288,51 @@ func TestIssueStudentPasswordResetTokenAuthzLifecycleAndAudit(t *testing.T) {
 	}
 	_, err = svc.IssueStudentPasswordResetToken(context.Background(), teacherA, student1.ID, "https://eduos.example.com")
 	assertAppError(t, err, http.StatusTooManyRequests, "RATE_LIMITED")
+}
+
+func TestResetPasswordConcurrentReplayAllowsOnlySingleSuccess(t *testing.T) {
+	student := &auth.AuthUser{
+		ID:          "usr_stu_replay",
+		SchoolID:    "sch_1",
+		Email:       "replay@school.edu",
+		DisplayName: "重放测试",
+		Role:        "student",
+	}
+	store := newFakeAuthStore(student)
+	svc := NewAuthServiceWithStores(store, &fakeClassAuthzStore{})
+
+	res, err := svc.RequestPasswordReset(context.Background(), student.Email, "10.0.0.1")
+	if err != nil || !res.Issued || res.Token == "" {
+		t.Fatalf("RequestPasswordReset failed: res=%+v err=%v", res, err)
+	}
+
+	const workers = 8
+	results := make(chan error, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			results <- svc.ResetPassword(context.Background(), res.Token, "NewStrongPass#2026")
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	successes := 0
+	failures := 0
+	for rErr := range results {
+		if rErr == nil {
+			successes++
+		} else {
+			assertAppError(t, rErr, http.StatusBadRequest, "INVALID_RESET_TOKEN")
+			failures++
+		}
+	}
+	if successes != 1 || failures != workers-1 {
+		t.Fatalf("expected exactly 1 success and %d failures under concurrent replay, got successes=%d failures=%d", workers-1, successes, failures)
+	}
 }

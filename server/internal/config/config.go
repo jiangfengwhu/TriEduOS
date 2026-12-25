@@ -21,6 +21,7 @@ const (
 	DefaultStorageDir          = "data/storage"
 	DefaultStaticDir           = "dist/client"
 	DefaultJWTSecret           = "trieduos-dev-jwt-secret-change-in-production"
+	MinProductionJWTSecretBytes = 32
 	DefaultSessionCookieName   = "trieduos_session"
 	DefaultAIDefaultProvider   = "openai"
 	DefaultOpenAIBaseURL       = "https://api.openai.com/v1"
@@ -94,6 +95,7 @@ type AIConfig struct {
 type Config struct {
 	ListenAddr          string
 	AppEnv              string
+	GinMode             string
 	AppDomain           string
 	DatabaseURL         string
 	DBMaxConns          int32
@@ -106,7 +108,9 @@ type Config struct {
 	StaticDir           string
 	JWTSecret           string
 	SessionCookieName   string
-	CORSAllowOrigins      []string
+	EnableDemoLogin     bool
+	TrustedProxies      []string
+	CORSAllowOrigins    []string
 	LogLevel              string
 	ObsEventRetentionDays int
 	ObsGroupRetentionDays int
@@ -119,6 +123,7 @@ type Config struct {
 func Load() Config {
 	listenAddr := firstNonEmpty(os.Getenv("LISTEN_ADDR"), formatPort(os.Getenv("PORT")), DefaultListenAddr)
 	appEnv := firstNonEmpty(os.Getenv("APP_ENV"), DefaultAppEnv)
+	ginMode := strings.TrimSpace(os.Getenv("GIN_MODE"))
 	appDomain := firstNonEmpty(os.Getenv("APP_DOMAIN"), DefaultAppDomain)
 	databaseURL := firstNonEmpty(os.Getenv("DATABASE_URL"), DefaultDatabaseURL)
 	dbMaxConns := parsePositiveInt32(os.Getenv("DB_MAX_CONNS"), DefaultDBMaxConns)
@@ -134,6 +139,9 @@ func Load() Config {
 	staticDir := firstNonEmpty(os.Getenv("STATIC_DIR"), DefaultStaticDir)
 	jwtSecret := firstNonEmpty(os.Getenv("JWT_SECRET"), os.Getenv("SESSION_SECRET"), DefaultJWTSecret)
 	sessionCookieName := firstNonEmpty(os.Getenv("SESSION_COOKIE_NAME"), DefaultSessionCookieName)
+	isProd := strings.EqualFold(strings.TrimSpace(appEnv), "production") || strings.EqualFold(ginMode, "release")
+	enableDemoLogin := parseBool(os.Getenv("ENABLE_DEMO_LOGIN"), !isProd)
+	trustedProxies := parseCSV(os.Getenv("TRUSTED_PROXIES"))
 
 	corsOrigins := parseCSV(os.Getenv("CORS_ALLOW_ORIGINS"))
 	if len(corsOrigins) == 0 {
@@ -193,6 +201,7 @@ func Load() Config {
 	return Config{
 		ListenAddr:            listenAddr,
 		AppEnv:                appEnv,
+		GinMode:               ginMode,
 		AppDomain:             appDomain,
 		DatabaseURL:           databaseURL,
 		DBMaxConns:            dbMaxConns,
@@ -205,6 +214,8 @@ func Load() Config {
 		StaticDir:             staticDir,
 		JWTSecret:             jwtSecret,
 		SessionCookieName:     sessionCookieName,
+		EnableDemoLogin:       enableDemoLogin,
+		TrustedProxies:        trustedProxies,
 		CORSAllowOrigins:      corsOrigins,
 		LogLevel:              logLevel,
 		ObsEventRetentionDays: obsEventRetentionDays,
@@ -220,9 +231,42 @@ func (c Config) ResetPasswordBaseURL() string {
 	return normalizeBaseURL(c.Mail.AppBaseURL, c.AppDomain)
 }
 
-// IsProduction returns true when APP_ENV is set to "production".
+// IsProduction returns true when APP_ENV is set to "production" or GIN_MODE is "release".
 func (c Config) IsProduction() bool {
-	return strings.EqualFold(strings.TrimSpace(c.AppEnv), "production")
+	return strings.EqualFold(strings.TrimSpace(c.AppEnv), "production") ||
+		strings.EqualFold(strings.TrimSpace(c.GinMode), "release")
+}
+
+// ValidateProductionSecurity enforces fail-closed security invariants in production environments.
+// In development/test environments, it returns nil to preserve local ergonomics.
+func (c Config) ValidateProductionSecurity() error {
+	if !c.IsProduction() {
+		return nil
+	}
+	secret := strings.TrimSpace(c.JWTSecret)
+	if secret == "" || secret == DefaultJWTSecret {
+		return &SecurityConfigError{
+			Field:   "JWT_SECRET",
+			Message: "JWT_SECRET must be explicitly configured in production and must not use the default development value",
+		}
+	}
+	if len(secret) < MinProductionJWTSecretBytes {
+		return &SecurityConfigError{
+			Field:   "JWT_SECRET",
+			Message: "JWT_SECRET must be at least 32 bytes long in production",
+		}
+	}
+	return nil
+}
+
+// SecurityConfigError describes a startup-blocking security misconfiguration.
+type SecurityConfigError struct {
+	Field   string
+	Message string
+}
+
+func (e *SecurityConfigError) Error() string {
+	return e.Field + ": " + e.Message
 }
 
 func firstNonEmpty(values ...string) string {

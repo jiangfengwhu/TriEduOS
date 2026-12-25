@@ -6,28 +6,42 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
 // ClassHandler serves /api/classes/*, invite codes, enrollment, and class roster endpoints.
 type ClassHandler struct {
-	classSvc      *service.ClassService
-	authenticator *auth.Authenticator
-	isProduction  bool
+	classSvc        *service.ClassService
+	authenticator   *auth.Authenticator
+	isProduction    bool
+	joinRateLimiter gin.HandlerFunc
 }
 
 func NewClassHandler(classSvc *service.ClassService, authenticator *auth.Authenticator, isProduction bool) *ClassHandler {
 	return &ClassHandler{
-		classSvc:      classSvc,
-		authenticator: authenticator,
-		isProduction:  isProduction,
+		classSvc:        classSvc,
+		authenticator:   authenticator,
+		isProduction:    isProduction,
+		joinRateLimiter: middleware.NewDefaultAuthRateLimiters().JoinClass,
+	}
+}
+
+// SetJoinRateLimiter overrides the rate-limit middleware for POST /api/classes/join.
+func (h *ClassHandler) SetJoinRateLimiter(mw gin.HandlerFunc) {
+	if h != nil && mw != nil {
+		h.joinRateLimiter = mw
 	}
 }
 
 func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
+	joinLimiter := h.joinRateLimiter
+	if joinLimiter == nil {
+		joinLimiter = middleware.NewDefaultAuthRateLimiters().JoinClass
+	}
 	api.GET("/classes", h.authenticator.RequireAuth("teacher", "student", "admin"), h.ListClasses)
 	api.POST("/classes", h.authenticator.RequireAuth("teacher", "admin"), h.CreateClass)
-	api.POST("/classes/join", h.authenticator.RequireAuth("student"), h.JoinClass)
+	api.POST("/classes/join", h.authenticator.RequireAuth("student"), joinLimiter, h.JoinClass)
 	api.GET("/classes/:classId/invite-code", h.authenticator.RequireAuth("teacher", "admin"), h.GetInviteCode)
 	api.POST("/classes/:classId/invite-code/rotate", h.authenticator.RequireAuth("teacher", "admin"), h.RotateInviteCode)
 	api.PATCH("/classes/:classId/invite-code", h.authenticator.RequireAuth("teacher", "admin"), h.UpdateInviteCode)

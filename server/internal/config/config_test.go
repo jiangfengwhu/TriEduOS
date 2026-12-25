@@ -223,3 +223,71 @@ func TestLoadMailConfigResendAndTimeoutClamp(t *testing.T) {
 	}
 }
 
+func TestValidateProductionSecurityAndFlags(t *testing.T) {
+	// 1. Development allows default JWT secret and enables demo login by default
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("GIN_MODE", "")
+	t.Setenv("JWT_SECRET", "")
+	t.Setenv("SESSION_SECRET", "")
+	t.Setenv("ENABLE_DEMO_LOGIN", "")
+	t.Setenv("TRUSTED_PROXIES", "")
+
+	devCfg := Load()
+	if err := devCfg.ValidateProductionSecurity(); err != nil {
+		t.Fatalf("development should allow default secret, got: %v", err)
+	}
+	if !devCfg.EnableDemoLogin {
+		t.Fatalf("expected EnableDemoLogin=true in development by default")
+	}
+	if len(devCfg.TrustedProxies) != 0 {
+		t.Fatalf("expected empty TrustedProxies by default, got %#v", devCfg.TrustedProxies)
+	}
+
+	// 2. Production with default JWT_SECRET -> must fail
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("JWT_SECRET", "")
+	prodDefaultCfg := Load()
+	if err := prodDefaultCfg.ValidateProductionSecurity(); err == nil {
+		t.Fatalf("expected production with default JWT_SECRET to fail validation")
+	}
+	if prodDefaultCfg.EnableDemoLogin {
+		t.Fatalf("expected EnableDemoLogin=false in production by default")
+	}
+
+	// 3. Production with short (<32 bytes) JWT_SECRET -> must fail
+	t.Setenv("JWT_SECRET", "too-short-secret-123")
+	if err := Load().ValidateProductionSecurity(); err == nil {
+		t.Fatalf("expected production with <32 byte JWT_SECRET to fail validation")
+	}
+
+	// 4. GIN_MODE=release with default JWT_SECRET -> also treated as production and must fail
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("GIN_MODE", "release")
+	t.Setenv("JWT_SECRET", DefaultJWTSecret)
+	releaseCfg := Load()
+	if !releaseCfg.IsProduction() {
+		t.Fatalf("expected GIN_MODE=release to report IsProduction()=true")
+	}
+	if err := releaseCfg.ValidateProductionSecurity(); err == nil {
+		t.Fatalf("expected GIN_MODE=release with default JWT_SECRET to fail validation")
+	}
+
+	// 5. Production with strong >=32-byte JWT_SECRET, explicit ENABLE_DEMO_LOGIN=true, and TRUSTED_PROXIES
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("GIN_MODE", "")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef-strong-prod-secret")
+	t.Setenv("ENABLE_DEMO_LOGIN", "true")
+	t.Setenv("TRUSTED_PROXIES", "127.0.0.1/32, 10.0.0.0/8")
+
+	prodValidCfg := Load()
+	if err := prodValidCfg.ValidateProductionSecurity(); err != nil {
+		t.Fatalf("expected strong production secret to pass validation, got: %v", err)
+	}
+	if !prodValidCfg.EnableDemoLogin {
+		t.Fatalf("expected ENABLE_DEMO_LOGIN=true to enable demo login in production")
+	}
+	if len(prodValidCfg.TrustedProxies) != 2 || prodValidCfg.TrustedProxies[0] != "127.0.0.1/32" || prodValidCfg.TrustedProxies[1] != "10.0.0.0/8" {
+		t.Fatalf("unexpected TrustedProxies: %#v", prodValidCfg.TrustedProxies)
+	}
+}
+

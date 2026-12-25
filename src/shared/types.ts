@@ -241,6 +241,7 @@ export interface AuthSessionResponse {
 
 export interface AuthRecoveryStatusResponse {
   emailResetEnabled: boolean;
+  demoLoginEnabled?: boolean;
 }
 
 export interface StudentPasswordResetTokenResponse {

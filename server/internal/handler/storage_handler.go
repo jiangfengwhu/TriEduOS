@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -9,6 +10,13 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
+)
+
+const (
+	// MaxMultipartUploadBodyBytes caps raw HTTP multipart upload bodies (25 MiB max file + 1 MiB form framing).
+	MaxMultipartUploadBodyBytes int64 = 26 << 20
+	// MaxJSONUploadBodyBytes caps JSON text/markdown upload request bodies (2 MiB).
+	MaxJSONUploadBodyBytes int64 = 2 << 20
 )
 
 // StorageHandler serves /api/storage/upload and /api/storage/download.
@@ -36,7 +44,17 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 	reqCT := strings.ToLower(c.GetHeader("Content-Type"))
 
 	if strings.Contains(reqCT, "multipart/form-data") {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxMultipartUploadBodyBytes)
 		if err := c.Request.ParseMultipartForm(2 << 20); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) || strings.Contains(err.Error(), "http: request body too large") {
+				apierror.WriteError(
+					c,
+					apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"),
+					h.isProduction,
+				)
+				return
+			}
 			apierror.WriteError(c, apierror.BadRequest("INVALID_FORM_DATA", "Invalid multipart form data"), h.isProduction)
 			return
 		}
@@ -68,6 +86,15 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 			file,
 		)
 		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				apierror.WriteError(
+					c,
+					apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size"),
+					h.isProduction,
+				)
+				return
+			}
 			apierror.WriteError(c, err, h.isProduction)
 			return
 		}
@@ -75,6 +102,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		return
 	}
 
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, MaxJSONUploadBodyBytes)
 	var body struct {
 		Category    string `json:"category"`
 		ScopeID     string `json:"scopeId"`
@@ -82,7 +110,7 @@ func (h *StorageHandler) Upload(c *gin.Context) {
 		ContentType string `json:"contentType"`
 		Content     string `json:"content"`
 	}
-	if err := apierror.BindJSON(c, &body, false); err != nil {
+	if err := apierror.BindJSONWithLimit(c, &body, false, MaxJSONUploadBodyBytes); err != nil {
 		apierror.WriteError(c, err, h.isProduction)
 		return
 	}

@@ -87,3 +87,36 @@ func TestWriteErrorIncludesRequestIDAndLogs5xx(t *testing.T) {
 		t.Fatalf("expected 4xx not to trigger 5xx observer, got %d events", len(observed))
 	}
 }
+
+func TestBindJSONWithLimitRejectsOversizedBodyWith413(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	r := gin.New()
+	r.POST("/small", func(c *gin.Context) {
+		var dst map[string]any
+		if err := BindJSONWithLimit(c, &dst, false, 32); err != nil {
+			WriteError(c, err, true)
+			return
+		}
+		c.JSON(http.StatusOK, dst)
+	})
+
+	// Within limit -> 200
+	wOK := httptest.NewRecorder()
+	reqOK := httptest.NewRequest(http.MethodPost, "/small", strings.NewReader(`{"ok":true}`))
+	r.ServeHTTP(wOK, reqOK)
+	if wOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 for small JSON, got %d", wOK.Code)
+	}
+
+	// Exceeding limit -> 413 PAYLOAD_TOO_LARGE
+	wBig := httptest.NewRecorder()
+	reqBig := httptest.NewRequest(http.MethodPost, "/small", strings.NewReader(`{"data":"`+strings.Repeat("x", 64)+`"}`))
+	r.ServeHTTP(wBig, reqBig)
+	if wBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized JSON, got %d (%s)", wBig.Code, wBig.Body.String())
+	}
+	if !strings.Contains(wBig.Body.String(), "PAYLOAD_TOO_LARGE") {
+		t.Fatalf("expected PAYLOAD_TOO_LARGE code, got %s", wBig.Body.String())
+	}
+}

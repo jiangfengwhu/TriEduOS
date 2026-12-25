@@ -1,17 +1,26 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
+)
+
+const (
+	maxJSONUploadContentBytes = 2 << 20 // 2 MiB decoded content limit for JSON text/markdown uploads
+	magicSniffBytes           = 512
 )
 
 var (
@@ -50,6 +59,51 @@ var (
 		"image/jpeg":      {},
 		"image/webp":      {},
 		"application/pdf": {},
+	}
+
+	allowedJSONMIMETypes = map[string]struct{}{
+		"text/plain":    {},
+		"text/markdown": {},
+	}
+
+	dangerousExtensions = map[string]struct{}{
+		".svg":   {},
+		".svgz":  {},
+		".html":  {},
+		".htm":   {},
+		".xhtml": {},
+		".xml":   {},
+		".js":    {},
+		".mjs":   {},
+		".cjs":   {},
+		".ts":    {},
+		".jsx":   {},
+		".tsx":   {},
+		".php":   {},
+		".sh":    {},
+		".bash":  {},
+		".bat":   {},
+		".cmd":   {},
+		".ps1":   {},
+		".exe":   {},
+		".dll":   {},
+		".so":    {},
+		".jsp":   {},
+		".asp":   {},
+		".aspx":  {},
+	}
+
+	mimeAllowedExtensions = map[string][]string{
+		"image/png":  {".png"},
+		"image/jpeg": {".jpg", ".jpeg"},
+		"image/webp": {".webp"},
+		"application/pdf": {".pdf"},
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   {".docx"},
+		"application/vnd.openxmlformats-officedocument.presentationml.presentation": {".pptx"},
+		"application/msword":            {".doc"},
+		"application/vnd.ms-powerpoint": {".ppt"},
+		"text/plain":                    {".txt"},
+		"text/markdown":                 {".md", ".markdown"},
 	}
 
 	safeInlineMIMETypes = map[string]struct{}{
@@ -149,19 +203,201 @@ func normalizeCategory(raw string) storage.Category {
 	return storage.CategoryLessonMaterials
 }
 
-func hasAllowedExtension(lowerName string) bool {
-	allowedExts := []string{".md", ".txt", ".pdf", ".ppt", ".pptx", ".doc", ".docx", ".png", ".jpg", ".jpeg", ".webp"}
-	for _, ext := range allowedExts {
-		if strings.HasSuffix(lowerName, ext) {
+func baseMIME(contentType string) string {
+	parts := strings.SplitN(contentType, ";", 2)
+	return strings.ToLower(strings.TrimSpace(parts[0]))
+}
+
+func extensionMatchesMIME(ext, mime string) bool {
+	if ext == "" {
+		return true
+	}
+	allowed, ok := mimeAllowedExtensions[mime]
+	if !ok {
+		return false
+	}
+	for _, a := range allowed {
+		if ext == a {
 			return true
 		}
 	}
 	return false
 }
 
-func baseMIME(contentType string) string {
-	parts := strings.SplitN(contentType, ";", 2)
-	return strings.ToLower(strings.TrimSpace(parts[0]))
+// looksLikeMarkupOrScript detects HTML, SVG, XML, or script payloads even when
+// http.DetectContentType classifies them as text/plain.
+func looksLikeMarkupOrScript(sample []byte) bool {
+	trimmed := bytes.TrimSpace(sample)
+	// Strip UTF-8 BOM if present.
+	trimmed = bytes.TrimPrefix(trimmed, []byte{0xEF, 0xBB, 0xBF})
+	trimmed = bytes.TrimSpace(trimmed)
+	lower := strings.ToLower(string(trimmed))
+	dangerousPrefixes := []string{
+		"<!doctype html",
+		"<html",
+		"<head",
+		"<body",
+		"<svg",
+		"<script",
+		"<?xml",
+		"<iframe",
+		"<object",
+		"<embed",
+	}
+	for _, prefix := range dangerousPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.Contains(lower, "<script") || strings.Contains(lower, "<svg") {
+		return true
+	}
+	return false
+}
+
+// detectRealMIME inspects the leading magic bytes and validates against the filename extension.
+func detectRealMIME(sample []byte, ext, declaredBase string) (string, error) {
+	if len(sample) == 0 {
+		return "", apierror.BadRequest("VALIDATION_ERROR", "Cannot upload an empty file")
+	}
+
+	// 1. Binary magic byte signatures
+	switch {
+	case len(sample) >= 8 && bytes.Equal(sample[:8], []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}):
+		return "image/png", nil
+	case len(sample) >= 3 && sample[0] == 0xFF && sample[1] == 0xD8 && sample[2] == 0xFF:
+		return "image/jpeg", nil
+	case len(sample) >= 12 && bytes.Equal(sample[:4], []byte("RIFF")) && bytes.Equal(sample[8:12], []byte("WEBP")):
+		return "image/webp", nil
+	case len(sample) >= 5 && bytes.Equal(sample[:5], []byte("%PDF-")):
+		return "application/pdf", nil
+	case len(sample) >= 4 && bytes.Equal(sample[:4], []byte{0x50, 0x4B, 0x03, 0x04}):
+		switch ext {
+		case ".docx":
+			return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", nil
+		case ".pptx":
+			return "application/vnd.openxmlformats-officedocument.presentationml.presentation", nil
+		default:
+			return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "ZIP archive uploads are only allowed for .docx and .pptx documents")
+		}
+	case len(sample) >= 8 && bytes.Equal(sample[:8], []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}):
+		switch ext {
+		case ".doc":
+			return "application/msword", nil
+		case ".ppt":
+			return "application/vnd.ms-powerpoint", nil
+		default:
+			return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "Compound binary uploads are only allowed for .doc and .ppt documents")
+		}
+	}
+
+	// 2. Fallback to Go's standard content sniffing
+	detected := baseMIME(http.DetectContentType(sample))
+	switch detected {
+	case "text/html", "text/xml", "application/xml", "image/svg+xml", "application/javascript", "text/javascript":
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Executable or markup content type is not allowed (%s)", detected))
+	}
+
+	if looksLikeMarkupOrScript(sample) {
+		return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "HTML, SVG, XML, or script content is not allowed")
+	}
+
+	if detected == "text/plain" {
+		if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
+			return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", "Invalid binary content masquerading as text")
+		}
+		if ext == ".md" || ext == ".markdown" || (ext == "" && declaredBase == "text/markdown") {
+			return "text/markdown", nil
+		}
+		return "text/plain", nil
+	}
+
+	return "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Unsupported or unrecognized file content type: %s", detected))
+}
+
+func validateMIMEAndExtension(
+	sample []byte,
+	filename, declaredCT string,
+	category storage.Category,
+	jsonOnly bool,
+) (safeFilename string, verifiedContentType string, err error) {
+	trimmedName := strings.TrimSpace(filename)
+	if trimmedName == "" {
+		trimmedName = "upload"
+	}
+	safeFilename = storage.SanitizeFilename(trimmedName)
+	ext := strings.ToLower(filepath.Ext(safeFilename))
+	if _, banned := dangerousExtensions[ext]; banned {
+		return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("File extension %s is not allowed", ext))
+	}
+
+	declaredBase := baseMIME(declaredCT)
+	if declaredBase == "text/html" || declaredBase == "image/svg+xml" || declaredBase == "application/javascript" || declaredBase == "text/javascript" || declaredBase == "application/xml" || declaredBase == "text/xml" {
+		return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Content type %s is not allowed", declaredBase))
+	}
+	if jsonOnly && declaredBase != "" {
+		if _, ok := allowedJSONMIMETypes[declaredBase]; !ok {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("JSON uploads only allow text/plain or text/markdown (got %s)", declaredBase))
+		}
+	}
+
+	detectedBase, err := detectRealMIME(sample, ext, declaredBase)
+	if err != nil {
+		return "", "", err
+	}
+
+	if jsonOnly {
+		if _, ok := allowedJSONMIMETypes[detectedBase]; !ok {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("JSON uploads only allow text/plain or text/markdown content (detected %s)", detectedBase))
+		}
+	}
+
+	// Enforce extension <-> detected MIME consistency
+	if ext != "" && !extensionMatchesMIME(ext, detectedBase) {
+		// Allow .txt with text/markdown or .md with text/plain? No, require strict match.
+		return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("File extension %s does not match detected content type %s", ext, detectedBase))
+	}
+
+	// Enforce declared Content-Type <-> detected MIME consistency when client provides a specific type
+	if declaredBase != "" && declaredBase != "application/octet-stream" {
+		compatible := declaredBase == detectedBase ||
+			(declaredBase == "text/plain" && detectedBase == "text/markdown") ||
+			(declaredBase == "text/markdown" && detectedBase == "text/plain")
+		if !compatible {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Declared Content-Type %s does not match detected content type %s", declaredBase, detectedBase))
+		}
+	}
+
+	// Enforce category-level MIME whitelist
+	if category == storage.CategoryMistakePhotos {
+		if _, ok := imageOnlyMIMETypes[detectedBase]; !ok {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (detected %s)", detectedBase))
+		}
+	}
+	if category == storage.CategoryLeaveAttachments {
+		if _, ok := leaveAttachmentMIMETypes[detectedBase]; !ok {
+			return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("leave-attachments only allows JPEG, PNG, WebP, or PDF files (detected %s)", detectedBase))
+		}
+	}
+	if _, ok := allowedMultipartMIMETypes[detectedBase]; !ok {
+		return "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Unsupported file type: %s", detectedBase))
+	}
+
+	verifiedContentType = detectedBase
+	if detectedBase == "text/plain" || detectedBase == "text/markdown" {
+		verifiedContentType = detectedBase + "; charset=utf-8"
+	}
+	return safeFilename, verifiedContentType, nil
+}
+
+func mapStorageUploadError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, storage.ErrFileTooLarge) {
+		return apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", err.Error())
+	}
+	return apierror.BadRequest("UPLOAD_ERROR", err.Error())
 }
 
 // validateUploadPolicy enforces unified category RBAC and server-side scopeID owner binding
@@ -206,60 +442,22 @@ func (s *StorageService) validateUploadPolicy(
 	return category, scopeID, nil
 }
 
-func (s *StorageService) validateUploadMultipart(
-	user *auth.AuthUser,
-	rawCategory, rawScopeID, filename, contentType string,
-) (storage.Category, string, string, string, error) {
-	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
-	if err != nil {
-		return "", "", "", "", err
-	}
-
-	mimeType := baseMIME(contentType)
-	if mimeType == "" {
-		mimeType = "application/octet-stream"
-	}
-	lowerName := strings.ToLower(filename)
-
-	if category == storage.CategoryMistakePhotos {
-		if _, ok := imageOnlyMIMETypes[mimeType]; !ok {
-			return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("mistake-photos only allows PNG, JPEG, or WebP images (got %s)", mimeType))
-		}
-	}
-	if category == storage.CategoryLeaveAttachments {
-		if _, ok := leaveAttachmentMIMETypes[mimeType]; !ok {
-			return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("leave-attachments only allows JPEG, PNG, WebP, or PDF files (got %s)", mimeType))
-		}
-	}
-	if _, ok := allowedMultipartMIMETypes[mimeType]; !ok && !(mimeType == "application/octet-stream" && hasAllowedExtension(lowerName)) {
-		display := mimeType
-		if display == "" {
-			display = filename
-		}
-		return "", "", "", "", apierror.BadRequest("UNSUPPORTED_MEDIA_TYPE", fmt.Sprintf("Unsupported file type: %s", display))
-	}
-
-	resolvedContentType := mimeType
-	if mimeType == "application/octet-stream" && strings.HasSuffix(lowerName, ".md") {
-		resolvedContentType = "text/markdown; charset=utf-8"
-	}
-	if strings.TrimSpace(filename) == "" {
-		filename = "upload"
-	}
-
-	return category, scopeID, filename, resolvedContentType, nil
-}
-
-// UploadMultipart validates category RBAC, MIME type, and delegates to local storage.
+// UploadMultipart validates category RBAC, real magic bytes, MIME/extension consistency, and delegates to local storage.
 func (s *StorageService) UploadMultipart(
 	ctx context.Context,
 	user *auth.AuthUser,
 	rawCategory, rawScopeID, filename, contentType string,
 	body []byte,
 ) (*storage.ObjectSummary, error) {
-	category, scopeID, resolvedFilename, resolvedContentType, err := s.validateUploadMultipart(
-		user, rawCategory, rawScopeID, filename, contentType,
-	)
+	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
+	if err != nil {
+		return nil, err
+	}
+	sampleLen := len(body)
+	if sampleLen > magicSniffBytes {
+		sampleLen = magicSniffBytes
+	}
+	safeFilename, verifiedCT, err := validateMIMEAndExtension(body[:sampleLen], filename, contentType, category, false)
 	if err != nil {
 		return nil, err
 	}
@@ -268,45 +466,65 @@ func (s *StorageService) UploadMultipart(
 		SchoolID:    user.SchoolID,
 		Category:    category,
 		ScopeID:     scopeID,
-		Filename:    resolvedFilename,
-		ContentType: resolvedContentType,
+		Filename:    safeFilename,
+		ContentType: verifiedCT,
 		Body:        body,
 	})
 	if err != nil {
-		return nil, apierror.BadRequest("UPLOAD_ERROR", err.Error())
+		return nil, mapStorageUploadError(err)
 	}
 	return obj, nil
 }
 
-// UploadMultipartStream validates category RBAC and MIME type, then streams body directly to storage.
+// UploadMultipartStream validates category RBAC, sniffs leading magic bytes, enforces MIME/extension
+// consistency, and streams body directly to storage without trusting client Content-Type.
 func (s *StorageService) UploadMultipartStream(
 	ctx context.Context,
 	user *auth.AuthUser,
 	rawCategory, rawScopeID, filename, contentType string,
 	body io.Reader,
 ) (*storage.ObjectSummary, error) {
-	category, scopeID, resolvedFilename, resolvedContentType, err := s.validateUploadMultipart(
-		user, rawCategory, rawScopeID, filename, contentType,
-	)
+	category, scopeID, err := s.validateUploadPolicy(user, rawCategory, rawScopeID)
+	if err != nil {
+		return nil, err
+	}
+	if body == nil {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "Cannot upload an empty file")
+	}
+
+	sniffBuf := make([]byte, magicSniffBytes)
+	n, readErr := io.ReadFull(body, sniffBuf)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(readErr, &maxBytesErr) {
+			return nil, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", "Upload payload exceeds maximum allowed size")
+		}
+		return nil, apierror.BadRequest("UPLOAD_ERROR", "Failed to read upload stream")
+	}
+	headerBytes := sniffBuf[:n]
+
+	safeFilename, verifiedCT, err := validateMIMEAndExtension(headerBytes, filename, contentType, category, false)
 	if err != nil {
 		return nil, err
 	}
 
+	combined := io.MultiReader(bytes.NewReader(headerBytes), body)
 	obj, err := s.store.UploadStream(ctx, storage.UploadStreamInput{
 		SchoolID:    user.SchoolID,
 		Category:    category,
 		ScopeID:     scopeID,
-		Filename:    resolvedFilename,
-		ContentType: resolvedContentType,
-		Body:        body,
+		Filename:    safeFilename,
+		ContentType: verifiedCT,
+		Body:        combined,
 	})
 	if err != nil {
-		return nil, apierror.BadRequest("UPLOAD_ERROR", err.Error())
+		return nil, mapStorageUploadError(err)
 	}
 	return obj, nil
 }
 
-// UploadJSON handles JSON-based text/markdown uploads using the unified upload policy.
+// UploadJSON handles JSON-based text/markdown uploads using the unified upload policy,
+// strict text/plain & text/markdown whitelist, magic-byte inspection, and decoded size limit.
 func (s *StorageService) UploadJSON(
 	ctx context.Context,
 	user *auth.AuthUser,
@@ -322,20 +540,34 @@ func (s *StorageService) UploadJSON(
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "filename and content are required")
 	}
 
+	rawBytes := []byte(content)
+	if len(rawBytes) > maxJSONUploadContentBytes {
+		return nil, apierror.PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("Uploaded content exceeds maximum allowed size of %d bytes", maxJSONUploadContentBytes))
+	}
+
 	if strings.TrimSpace(contentType) == "" {
 		contentType = "text/plain; charset=utf-8"
+	}
+
+	sampleLen := len(rawBytes)
+	if sampleLen > magicSniffBytes {
+		sampleLen = magicSniffBytes
+	}
+	safeFilename, verifiedCT, err := validateMIMEAndExtension(rawBytes[:sampleLen], trimmedName, contentType, category, true)
+	if err != nil {
+		return nil, err
 	}
 
 	obj, err := s.store.Upload(ctx, storage.UploadInput{
 		SchoolID:    user.SchoolID,
 		Category:    category,
 		ScopeID:     scopeID,
-		Filename:    trimmedName,
-		ContentType: contentType,
-		Body:        []byte(content),
+		Filename:    safeFilename,
+		ContentType: verifiedCT,
+		Body:        rawBytes,
 	})
 	if err != nil {
-		return nil, apierror.BadRequest("UPLOAD_ERROR", err.Error())
+		return nil, mapStorageUploadError(err)
 	}
 	return obj, nil
 }

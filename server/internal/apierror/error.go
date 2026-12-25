@@ -123,6 +123,10 @@ func TooManyRequests(code, message string) *AppError {
 	return New(http.StatusTooManyRequests, code, message)
 }
 
+func PayloadTooLarge(code, message string) *AppError {
+	return New(http.StatusRequestEntityTooLarge, code, message)
+}
+
 func ServiceUnavailable(code, message string) *AppError {
 	return New(http.StatusServiceUnavailable, code, message)
 }
@@ -222,19 +226,38 @@ func WriteError(c *gin.Context, err error, isProduction bool) {
 	c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": payload})
 }
 
-// BindJSON decodes the request body into dst, returning a 400 INVALID_JSON AppError on failure.
+// DefaultMaxJSONBodyBytes is the default maximum JSON request body size accepted by BindJSON (1 MiB).
+const DefaultMaxJSONBodyBytes int64 = 1 << 20
+
+// BindJSON decodes the request body into dst with the default 1 MiB body limit,
+// returning 413 PAYLOAD_TOO_LARGE if exceeded or 400 INVALID_JSON on malformed JSON.
 // When optional is true, an empty request body is accepted without error.
 func BindJSON(c *gin.Context, dst any, optional bool) error {
+	return BindJSONWithLimit(c, dst, optional, DefaultMaxJSONBodyBytes)
+}
+
+// BindJSONWithLimit decodes the request body into dst enforcing a hard byte limit.
+func BindJSONWithLimit(c *gin.Context, dst any, optional bool, maxBytes int64) error {
 	if c.Request == nil || c.Request.Body == nil {
 		if optional {
 			return nil
 		}
 		return BadRequest("INVALID_JSON", "Request body must be valid JSON")
 	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxJSONBodyBytes
+	}
 
-	raw, err := io.ReadAll(c.Request.Body)
+	raw, err := io.ReadAll(io.LimitReader(c.Request.Body, maxBytes+1))
 	if err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("Request body exceeds maximum allowed size of %d bytes", maxBytesErr.Limit))
+		}
 		return BadRequest("INVALID_JSON", "Request body must be valid JSON")
+	}
+	if int64(len(raw)) > maxBytes {
+		return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("Request body exceeds maximum allowed size of %d bytes", maxBytes))
 	}
 
 	trimmed := bytes.TrimSpace(raw)

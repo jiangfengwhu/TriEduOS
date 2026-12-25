@@ -71,24 +71,15 @@ func (a *Authenticator) ExtractToken(r *http.Request) string {
 	return ""
 }
 
-// AuthenticateToken validates a token either as a signed HS256 JWT or via the PostgreSQL session store.
+// AuthenticateToken validates a credential strictly against the stateful PostgreSQL session store,
+// enforcing revocation (revoked_at IS NULL), expiration (expires_at > NOW()), and user status ('active').
+// Stateless HS256 JWT passthrough is disabled to prevent offline-forged or revoked credentials from bypassing revocation.
 func (a *Authenticator) AuthenticateToken(ctx context.Context, token string) (*AuthUser, error) {
 	trimmed := strings.TrimSpace(token)
 	if trimmed == "" {
 		return nil, nil
 	}
 
-	// If token looks like a 3-segment JWT, verify it via HS256 first.
-	if strings.Count(trimmed, ".") == 2 && a.jwtSecret != "" {
-		claims, err := VerifyJWT(trimmed, a.jwtSecret, a.now())
-		if err == nil {
-			return claims.ToAuthUser(), nil
-		}
-		// Return explicit expiration/invalid errors for JWT tokens without falling through.
-		return nil, err
-	}
-
-	// Otherwise, fall back to the existing opaque session token stored in PostgreSQL user_sessions.
 	if a.sessions != nil {
 		user, err := a.sessions.ResolveSession(ctx, trimmed)
 		if err != nil {

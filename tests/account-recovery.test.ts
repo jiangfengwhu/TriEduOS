@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { en } from "../src/client/i18n/dictionaries/en";
 import { zhCN } from "../src/client/i18n/dictionaries/zh-CN";
-import { classifyForgotPasswordError } from "../src/client/lib/account-recovery";
+import {
+  classifyForgotPasswordError,
+  extractResetTokenFromLocation,
+  stripResetTokenFromURL,
+} from "../src/client/lib/account-recovery";
 import { ApiError } from "../src/client/lib/api";
 import { getLocalizedErrorMessage } from "../src/client/lib/errors";
 
@@ -78,5 +82,52 @@ describe("Multi-channel Account Recovery: Honest Degradation & Error Mapping", (
     expect(zhCN.teacher.rosterResetModalWarning).toContain("仅展示一次");
     expect(en.teacher.rosterResetModalWarning).toContain("30 minutes");
     expect(en.teacher.rosterResetModalWarning.toLowerCase()).toContain("only once");
+  });
+});
+
+describe("Password Reset Token Fragment Extraction & URL Sanitization", () => {
+  it("extracts resetToken from URL fragment (#resetToken= and #token=)", () => {
+    expect(
+      extractResetTokenFromLocation({
+        hash: "#resetToken=abc%2B123%3D",
+        search: "",
+      }),
+    ).toBe("abc+123=");
+
+    expect(
+      extractResetTokenFromLocation({
+        hash: "#token=frag_tok_456",
+        search: "",
+      }),
+    ).toBe("frag_tok_456");
+  });
+
+  it("prefers URL fragment over legacy query string and falls back to query string when hash is absent", () => {
+    expect(
+      extractResetTokenFromLocation({
+        hash: "#resetToken=from_hash",
+        search: "?resetToken=from_query",
+      }),
+    ).toBe("from_hash");
+
+    expect(
+      extractResetTokenFromLocation({
+        hash: "",
+        search: "?resetToken=legacy_query_tok",
+      }),
+    ).toBe("legacy_query_tok");
+
+    expect(extractResetTokenFromLocation({ hash: "", search: "" })).toBe("");
+  });
+
+  it("strips resetToken and token from both fragment and query string while preserving unrelated params", () => {
+    expect(stripResetTokenFromURL("https://eduos.example.com/#resetToken=secret123")).toBe("/");
+    expect(
+      stripResetTokenFromURL("https://eduos.example.com/?lang=zh-CN&resetToken=secret123#foo=bar"),
+    ).toBe("/?lang=zh-CN#foo=bar");
+    expect(
+      stripResetTokenFromURL("https://eduos.example.com/login?resetToken=q1#resetToken=h1&tab=reset"),
+    ).toBe("/login#tab=reset");
+    expect(stripResetTokenFromURL("https://eduos.example.com/?lang=en#section")).toBeNull();
   });
 });
