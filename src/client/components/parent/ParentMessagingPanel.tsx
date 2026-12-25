@@ -143,18 +143,20 @@ export function ParentMessagingPanel({
           ? await runInFlightDedup(dedupKey, () => fetchParentThreads(targetStudentId, options?.signal))
           : await fetchParentThreads(targetStudentId, options?.signal);
         if (options?.signal?.aborted || seq !== threadsSeqRef.current) return;
-        setTeachers(res.teachers);
+        const nextTeachers = res.teachers ?? [];
+        const totalUnread = res.totalUnread ?? 0;
+        setTeachers(nextTeachers);
         if (onChildUnreadChangeRef.current) {
-          onChildUnreadChangeRef.current(targetStudentId, res.totalUnread);
+          onChildUnreadChangeRef.current(targetStudentId, totalUnread);
         } else if (!silent && onRefreshUnreadRef.current) {
           onRefreshUnreadRef.current();
         } else {
-          onUnreadChangeRef.current?.(res.totalUnread);
+          onUnreadChangeRef.current?.(totalUnread);
         }
         setSelectedTeacherId((prev) =>
-          prev && res.teachers.some((item) => item.teacherId === prev)
+          prev && nextTeachers.some((item) => item.teacherId === prev)
             ? prev
-            : (res.teachers[0]?.teacherId ?? null),
+            : (nextTeachers[0]?.teacherId ?? null),
         );
       } catch (err) {
         if (isAbortError(err) || options?.signal?.aborted || seq !== threadsSeqRef.current) return;
@@ -192,8 +194,9 @@ export function ParentMessagingPanel({
             )
           : await fetchParentThreadMessages(targetStudentId, teacherId, options?.signal);
         if (options?.signal?.aborted || seq !== messagesSeqRef.current) return;
-        setMessages(res.messages);
-        if (res.markedReadCount > 0) {
+        const nextMessages = res.messages ?? [];
+        setMessages(nextMessages);
+        if ((res.markedReadCount ?? 0) > 0) {
           const nextTeachers = teachersRef.current.map((item) =>
             item.teacherId === teacherId ? { ...item, unreadCount: 0 } : item,
           );
@@ -207,11 +210,11 @@ export function ParentMessagingPanel({
             onUnreadChangeRef.current?.(nextUnread);
           }
         }
-        if (forceScrollNextRef.current || (wasNearBottom && res.messages.length > prevMsgCountRef.current)) {
+        if (forceScrollNextRef.current || (wasNearBottom && nextMessages.length > prevMsgCountRef.current)) {
           forceScrollNextRef.current = false;
           requestAnimationFrame(() => scrollToBottom(silent ? "smooth" : "auto"));
         }
-        prevMsgCountRef.current = res.messages.length;
+        prevMsgCountRef.current = nextMessages.length;
       } catch (err) {
         if (isAbortError(err) || options?.signal?.aborted || seq !== messagesSeqRef.current) return;
         if (!silent) {
