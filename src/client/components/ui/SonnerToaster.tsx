@@ -6,7 +6,7 @@ export function resolveSonnerTheme(theme: AppearanceTheme): "light" | "dark" {
 }
 
 /**
- * Global Sonner Toaster synced with TriEduOS's 3-state theme (light / eyecare / dark).
+ * Global Sonner Toaster synced with TriEduOS's 2-state theme (light / dark).
  * Zero network requests, non-blocking mount, semantic CSS variable styling.
  */
 export function SonnerToaster() {

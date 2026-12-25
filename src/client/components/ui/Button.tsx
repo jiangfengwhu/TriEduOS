@@ -5,7 +5,7 @@ import { forwardRef, type ButtonHTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl text-sm font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] disabled:pointer-events-none disabled:opacity-55 [&_svg]:pointer-events-none [&_svg]:shrink-0",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl text-sm font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] disabled:pointer-events-none disabled:opacity-55 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -14,7 +14,7 @@ export const buttonVariants = cva(
         secondary:
           "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]",
         outline:
-          "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs hover:bg-[var(--surface-hover)] hover:border-[var(--role-border)]",
+          "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] hover:border-[var(--role-border)]",
         ghost:
           "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
         destructive:
@@ -24,7 +24,7 @@ export const buttonVariants = cva(
       size: {
         sm: "h-8 rounded-lg px-3 text-xs",
         default: "h-10 px-4 py-2 text-sm",
-        lg: "h-11 px-5 text-sm tracking-wide",
+        lg: "h-10.5 px-5 text-sm font-semibold",
         icon: "h-9 w-9 p-0",
       },
     },

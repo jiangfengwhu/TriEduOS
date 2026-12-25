@@ -16,7 +16,6 @@ export interface TranslationDictionary {
   theme: {
     label: string;
     light: string;
-    eyecare: string;
     dark: string;
   };
   locale: {

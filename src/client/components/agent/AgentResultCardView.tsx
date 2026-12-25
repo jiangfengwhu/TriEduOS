@@ -71,7 +71,7 @@ export function normalizeResultMetrics(raw: unknown): NormalizedMetric[] {
 
 /**
  * Semantic status token mappings backed by src/client/index.css --tone-* variables
- * (WCAG AA >= 4.5:1 across light, eyecare, and dark themes + tri-role palettes).
+ * (WCAG AA >= 4.5:1 across day and dark themes + tri-role palettes).
  */
 const METRIC_TONE_CLASSES: Record<NormalizedMetric["tone"], { box: string; value: string }> = {
   default: {

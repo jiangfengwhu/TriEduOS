@@ -2,7 +2,6 @@ import {
   BookOpen,
   Calendar,
   ClipboardCheck,
-  Eye,
   Globe,
   GraduationCap,
   HeartHandshake,
@@ -85,7 +84,7 @@ const DRAWER_FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ");
 
-const THEME_CYCLE: readonly AppearanceTheme[] = ["light", "eyecare", "dark"];
+const THEME_CYCLE: readonly AppearanceTheme[] = ["light", "dark"];
 
 export function AppShell({
   authUser,
@@ -383,10 +382,10 @@ export function AppShell({
     parent: "bg-[var(--parent-accent-bg)] text-[var(--parent-accent-ink)]",
   };
 
-  const roleBrandGradient: Record<WorkspaceRole, string> = {
-    teacher: "from-[var(--role-primary)] to-[var(--role-primary-hover)]",
-    student: "from-emerald-600 to-teal-500",
-    parent: "from-amber-600 to-amber-800",
+  const roleBrandSurface: Record<WorkspaceRole, string> = {
+    teacher: "bg-[var(--role-primary)]",
+    student: "bg-[var(--role-primary)]",
+    parent: "bg-[var(--role-primary)]",
   };
 
   const isTeacherDesktopConsolidated = role === "teacher";
@@ -400,9 +399,8 @@ export function AppShell({
     Boolean(activeProviderObj?.configured) || isBrowserConfigured(selectedProvider, aiSettings);
 
   const themeOptions: Array<{ id: AppearanceTheme; title: string; icon: typeof Sun; activeClass: string }> = [
-    { id: "light", title: t.theme.light, icon: Sun, activeClass: "text-amber-500" },
-    { id: "eyecare", title: t.theme.eyecare, icon: Eye, activeClass: "text-amber-700" },
-    { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-indigo-400" },
+    { id: "light", title: t.theme.light, icon: Sun, activeClass: "text-[var(--ink-primary)]" },
+    { id: "dark", title: t.theme.dark, icon: Moon, activeClass: "text-[var(--ink-primary)]" },
   ];
 
   const currentThemeOption =
@@ -614,7 +612,7 @@ export function AppShell({
 
             <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
               <div
-                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${roleBrandGradient[role]} text-white shadow-sm sm:h-9 sm:w-9`}
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-black/10 ${roleBrandSurface[role]} text-white shadow-2xs sm:h-9 sm:w-9`}
               >
                 {role === "teacher" && <School className="h-4 w-4 sm:h-5 sm:w-5" />}
                 {role === "student" && <GraduationCap className="h-4 w-4 sm:h-5 sm:w-5" />}
@@ -826,7 +824,7 @@ export function AppShell({
                       <p className="mb-1.5 text-[11px] font-medium text-[var(--ink-muted)]">
                         {t.theme.label}
                       </p>
-                      <div className="grid grid-cols-3 gap-1">
+                      <div className="grid grid-cols-2 gap-1.5">
                         {themeOptions.map(({ id, title, icon: Icon, activeClass }) => {
                           const active = theme === id;
                           return (

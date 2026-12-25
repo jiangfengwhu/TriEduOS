@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { normalizeStoredTheme } from "../src/client/theme/context";
 
 function walkTsxFiles(dir: string): string[] {
   const out: string[] = [];
@@ -70,11 +71,32 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     expect(themeScript).toContain("prefers-color-scheme: dark");
   });
 
-  it("defines semantic surface, ink, tone, and chart tokens for light, eyecare, and dark themes", () => {
+  it("normalizes legacy eyecare / eye-care storage values to light while preserving day and dark themes", () => {
+    expect(normalizeStoredTheme("light")).toBe("light");
+    expect(normalizeStoredTheme("dark")).toBe("dark");
+    expect(normalizeStoredTheme("eyecare")).toBe("light");
+    expect(normalizeStoredTheme("eye-care")).toBe("light");
+    expect(normalizeStoredTheme("EYE-CARE")).toBe("light");
+    expect(normalizeStoredTheme("unknown")).toBeNull();
+    expect(normalizeStoredTheme(null)).toBeNull();
+
+    const themeScript = fs.readFileSync(
+      path.resolve(process.cwd(), "public/theme-init.js"),
+      "utf8",
+    );
+    expect(themeScript).toContain("eyecare");
+    expect(themeScript).toContain("eye-care");
+    expect(themeScript).toContain('localStorage.setItem("trieduos.theme", "light")');
+  });
+
+  it("defines semantic surface, ink, tone, and chart tokens for merged day (light) and dark themes without legacy eyecare selector", () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
-    for (const selector of ['[data-theme="light"]', '[data-theme="eyecare"]', '[data-theme="dark"]']) {
+    for (const selector of ['[data-theme="light"]', '[data-theme="dark"]']) {
       expect(css).toContain(selector);
     }
+    expect(css).not.toContain('[data-theme="eyecare"]');
+    expect(css).toContain("--surface-canvas: #f8f7f4;");
+    expect(css).toContain("--surface-canvas: #09090b;");
     for (const token of [
       "--surface-canvas",
       "--surface-card",
@@ -105,10 +127,9 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     }
   });
 
-  it("maps translucent bg-white surface overlays for both eyecare and dark themes", () => {
+  it("maps translucent bg-white surface overlays for dark theme", () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
     for (const alpha of ["60", "70", "80", "85", "90", "95"]) {
-      expect(css).toContain(`[data-theme="eyecare"] .bg-white\\/${alpha}`);
       expect(css).toContain(`[data-theme="dark"] .bg-white\\/${alpha}`);
     }
   });
@@ -136,7 +157,7 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
   it("calibrates all --role-primary tokens to meet WCAG 2.1 AA (>= 4.5:1) against white text", () => {
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
     const matches = [...css.matchAll(/--role-primary:\s*(#[0-9a-fA-F]{6})\s*;/g)];
-    expect(matches.length).toBeGreaterThanOrEqual(9);
+    expect(matches.length).toBeGreaterThanOrEqual(6);
 
     const toLinear = (channel: number) => {
       const c = channel / 255;

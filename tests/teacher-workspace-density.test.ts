@@ -9,7 +9,7 @@ function readClientFile(relPath: string): string {
 }
 
 describe("Teacher Workspace Visual System & First-Screen Density Refactor", () => {
-  it("calibrates teacher role tokens to deep ocean blue across light, dark, and eyecare themes without altering student or parent palettes", () => {
+  it("calibrates teacher role tokens to deep ocean blue across day and dark themes without altering student or parent palettes", () => {
     const css = readClientFile("src/client/index.css");
 
     // Teacher deep ocean blue tokens

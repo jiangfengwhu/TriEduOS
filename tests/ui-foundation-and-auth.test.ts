@@ -13,9 +13,8 @@ describe("UI & Motion Foundation Contracts", () => {
     );
   });
 
-  it("maps TriEduOS 3-state appearance themes to Sonner Toaster theme", () => {
+  it("maps TriEduOS 2-state appearance themes to Sonner Toaster theme", () => {
     expect(resolveSonnerTheme("light")).toBe("light");
-    expect(resolveSonnerTheme("eyecare")).toBe("light");
     expect(resolveSonnerTheme("dark")).toBe("dark");
   });
 
@@ -68,15 +67,16 @@ describe("UI & Motion Foundation Contracts", () => {
     expect(reducedBlock).toContain(".magic-border-beam");
   });
 
-  it("preserves AuthScreen Obsidian stage, 3 preview cards, and existing auth/smoke contracts", () => {
+  it("preserves AuthScreen matte Obsidian Bento stage and existing auth/smoke contracts", () => {
     const authSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/client/components/AuthScreen.tsx"),
       "utf8",
     );
     const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
 
-    expect(css).toContain("background-color: #07090f;");
+    expect(css).toContain("background-color: #09090b;");
     expect(authSrc).toContain("auth-obsidian-stage");
+    expect(authSrc).toContain("auth-bento-shell");
     expect(authSrc).toContain("previewTeacherTitle");
     expect(authSrc).toContain("previewStudentTitle");
     expect(authSrc).toContain("previewParentTitle");

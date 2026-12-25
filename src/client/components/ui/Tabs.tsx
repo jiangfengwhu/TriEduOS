@@ -104,7 +104,7 @@ export function SegmentedControl<T extends string>({
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
               size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-xs sm:text-[13px]",
               active
-                ? "border border-[var(--role-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-xs"
+                ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
                 : "border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
           >

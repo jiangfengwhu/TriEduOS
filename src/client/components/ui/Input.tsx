@@ -14,10 +14,10 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 export const Input = forwardRef<HTMLInputElement, InputProps>(
   ({ className, type = "text", leadingIcon, trailingSlot, invalid = false, ...props }, ref) => {
     const baseInputClass = cn(
-      "flex h-11 w-full rounded-xl border bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] shadow-2xs transition-[border-color,background-color,box-shadow] duration-150",
+      "flex h-10.5 w-full rounded-xl border bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
       "placeholder:text-[var(--ink-muted)]",
-      "hover:border-[var(--role-border)]",
-      "focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus:ring-4 focus:ring-[var(--focus-ring)] focus-visible:outline-none",
+      "hover:border-[var(--ink-muted)]/40",
+      "focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus:ring-3 focus:ring-[var(--focus-ring)] focus-visible:outline-none",
       "disabled:cursor-not-allowed disabled:opacity-55",
       invalid
         ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]"
