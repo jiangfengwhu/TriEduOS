@@ -44,7 +44,7 @@ import { getLocalizedErrorMessage } from "../lib/errors";
 import {
   clearPendingCodeFromBrowser,
   resolveAuthDeepLinkLock,
-} from "../lib/roster-import";
+} from "../lib/invite-codes";
 import { cn } from "../lib/utils";
 import { useTheme, type AppearanceTheme } from "../theme/context";
 import { AnimatedGridPattern } from "./magicui/AnimatedGridPattern";

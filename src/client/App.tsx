@@ -9,8 +9,6 @@ import type {
   WorkspaceDashboardResponse,
   WorkspaceRole,
 } from "../shared/types";
-import { GlobalAgentProvider } from "./agent/GlobalAgentProvider";
-import { AppShell } from "./components/AppShell";
 import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
@@ -55,7 +53,7 @@ import {
   PENDING_JOIN_CODE_KEY,
   PENDING_LINK_CODE_KEY,
   readPendingLinkCodeFromStorage,
-} from "./lib/roster-import";
+} from "./lib/invite-codes";
 import type { GlobalSearchItem } from "./lib/search-api";
 import {
   normalizeTabForRole,
@@ -75,6 +73,18 @@ import { ThemeProvider } from "./theme/context";
 const LazyAuthScreen = lazy(() =>
   import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
 );
+
+export const loadGlobalAgentProviderChunk = () =>
+  import("./agent/GlobalAgentProvider").then((m) => ({ default: m.GlobalAgentProvider }));
+export const loadAppShellChunk = () =>
+  import("./components/AppShell").then((m) => ({ default: m.AppShell }));
+
+export function preloadAuthenticatedShellChunks(): Promise<unknown> {
+  return Promise.all([loadGlobalAgentProviderChunk(), loadAppShellChunk()]);
+}
+
+const LazyGlobalAgentProvider = lazy(loadGlobalAgentProviderChunk);
+const LazyAppShell = lazy(loadAppShellChunk);
 
 export const loadTeacherWorkspaceChunk = () =>
   import("./views/TeacherWorkspace").then((m) => ({ default: m.TeacherWorkspace }));
@@ -383,6 +393,7 @@ function TriEduOSAppInner() {
           } else {
             setActiveEntityContext(null);
           }
+          void preloadAuthenticatedShellChunks();
           void preloadWorkspaceChunk(targetRole);
           if (targetRole === "student") {
             void prefetchStudentHub(res.user.id).catch(() => {
@@ -586,6 +597,7 @@ function TriEduOSAppInner() {
     clearWorkspacePrefetch();
     syncedChildIdRef.current = null;
     const targetRole = toWorkspaceRole(user.role);
+    void preloadAuthenticatedShellChunks();
     void preloadWorkspaceChunk(targetRole);
     if (targetRole === "student") {
       void prefetchStudentHub(user.id).catch(() => {
@@ -841,19 +853,31 @@ function TriEduOSAppInner() {
   }
 
   return (
-    <GlobalAgentProvider
-      authUser={authUser}
-      role={role}
-      activeTab={activeTab}
-      selectedChildId={selectedChildId}
-      aiSettings={aiSettings}
-      onChangeTab={handleChangeTab}
-      onSelectChild={(studentId) => setSelectedChildId(studentId)}
-      onOpenAISettings={() => setAIModalOpen(true)}
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[var(--surface-canvas)]">
+          {networkBanner}
+          <div className="p-6">
+            <div className="mx-auto max-w-6xl">
+              <WorkspaceSkeleton />
+            </div>
+          </div>
+        </div>
+      }
     >
-      {networkBanner}
-      <AppShell
+      <LazyGlobalAgentProvider
         authUser={authUser}
+        role={role}
+        activeTab={activeTab}
+        selectedChildId={selectedChildId}
+        aiSettings={aiSettings}
+        onChangeTab={handleChangeTab}
+        onSelectChild={(studentId) => setSelectedChildId(studentId)}
+        onOpenAISettings={() => setAIModalOpen(true)}
+      >
+        {networkBanner}
+        <LazyAppShell
+          authUser={authUser}
         role={role}
         onSwitchDemoRole={(nextRole) => void handleSwitchDemoRole(nextRole)}
         onSignOut={() => void handleSignOut()}
@@ -1120,8 +1144,9 @@ function TriEduOSAppInner() {
           </Suspense>
         </ErrorBoundary>
       )}
-      </AppShell>
-    </GlobalAgentProvider>
+        </LazyAppShell>
+      </LazyGlobalAgentProvider>
+    </Suspense>
   );
 }
 

@@ -6,7 +6,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import {
   clearPendingCodeFromBrowser,
   readPendingLinkCodeFromStorage,
-} from "../../lib/roster-import";
+} from "../../lib/invite-codes";
 
 interface ParentLinkChildCardProps {
   onChildLinked?: (studentId: string) => Promise<void> | void;
