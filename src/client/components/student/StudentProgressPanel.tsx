@@ -19,6 +19,7 @@ import { fetchStudentProgress } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { useTheme, type AppearanceTheme } from "../../theme/context";
 import { EChartsBox } from "../charts/EChartsBox";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
@@ -139,15 +140,15 @@ export function StudentProgressPanel({
   return (
     <div className="space-y-6">
       {/* View Switcher: Analytics vs Knowledge Map & Practice */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-white px-4 py-3 shadow-2xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] px-4 py-3 shadow-2xs">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setActiveTab("analytics")}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
               activeTab === "analytics"
-                ? "bg-emerald-600 text-white shadow-2xs"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             }`}
           >
             <BarChart3 className="h-3.5 w-3.5" />
@@ -158,8 +159,8 @@ export function StudentProgressPanel({
             onClick={() => setActiveTab("knowledge")}
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
               activeTab === "knowledge"
-                ? "bg-emerald-600 text-white shadow-2xs"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                : "bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             }`}
           >
             <GitBranch className="h-3.5 w-3.5" />
@@ -254,20 +255,23 @@ export function StudentProgressPanel({
 
           {/* Anonymous Class Benchmark Bar (Privacy-Safe Aggregated Stats) */}
           {progress.classAnonymousDistribution && (
-            <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-teal-100 bg-teal-50/50 px-4 py-2.5 text-xs text-slate-700 tabular-nums">
-              <span className="font-semibold text-teal-800">
+            <div
+              data-testid="class-anonymous-benchmark"
+              className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] px-4 py-2.5 text-xs text-[var(--ink-secondary)] tabular-nums"
+            >
+              <span className="font-semibold text-[var(--role-soft-ink)]">
                 {isEn ? "Anonymous Class Benchmark" : "班级匿名参考分布"}:
               </span>
-              <span className="rounded-lg bg-white px-2.5 py-0.5 shadow-2xs">
+              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
                 P25: <strong>{progress.classAnonymousDistribution.q1}%</strong>
               </span>
-              <span className="rounded-lg bg-white px-2.5 py-0.5 shadow-2xs">
+              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
                 {isEn ? "Median" : "中位数"}: <strong>{progress.classAnonymousDistribution.median}%</strong>
               </span>
-              <span className="rounded-lg bg-white px-2.5 py-0.5 shadow-2xs">
+              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
                 P75: <strong>{progress.classAnonymousDistribution.q3}%</strong>
               </span>
-              <span className="rounded-lg bg-white px-2.5 py-0.5 shadow-2xs">
+              <span className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-0.5 text-[var(--ink-primary)] shadow-2xs">
                 {isEn ? "Mean" : "均值"}: <strong>{progress.classAnonymousDistribution.mean}%</strong>
               </span>
             </div>
@@ -275,7 +279,7 @@ export function StudentProgressPanel({
 
           {/* Subject Mastery Radar Chart & Score Trend Line Chart (ECharts) */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
                 <TrendingUp className="h-5 w-5 text-emerald-600" />
                 <div>
@@ -319,7 +323,7 @@ export function StudentProgressPanel({
             </section>
 
             {/* Score Trend Line Chart */}
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
                 <Award className="h-5 w-5 text-teal-600" />
                 <div>
@@ -449,6 +453,223 @@ export function StudentProgressPanel({
   );
 }
 
+export interface StudentProgressChartPalette {
+  axisLabel: string;
+  radarAxisName: string;
+  radarSplitArea: [string, string];
+  radarSplitLine: string;
+  radarAxisLine: string;
+  gridSplitLine: string;
+  axisLine: string;
+  primaryLine: string;
+  radarAreaFill: string;
+  trendAreaTop: string;
+  trendAreaBottom: string;
+  medianLine: string;
+  medianLabelColor: string;
+  medianLabelBg: string;
+  medianLabelBorder: string;
+  tooltipBg: string;
+  tooltipBorder: string;
+  tooltipText: string;
+}
+
+export function buildStudentProgressChartPalette(
+  theme: AppearanceTheme,
+): StudentProgressChartPalette {
+  if (theme === "dark") {
+    return {
+      axisLabel: "#a1a1aa",
+      radarAxisName: "#e4e4e7",
+      radarSplitArea: ["rgba(255, 255, 255, 0.03)", "rgba(255, 255, 255, 0.06)"],
+      radarSplitLine: "rgba(255, 255, 255, 0.12)",
+      radarAxisLine: "rgba(255, 255, 255, 0.16)",
+      gridSplitLine: "rgba(255, 255, 255, 0.09)",
+      axisLine: "rgba(255, 255, 255, 0.16)",
+      primaryLine: "#34d399",
+      radarAreaFill: "rgba(52, 211, 153, 0.24)",
+      trendAreaTop: "rgba(52, 211, 153, 0.30)",
+      trendAreaBottom: "rgba(52, 211, 153, 0.03)",
+      medianLine: "#2dd4bf",
+      medianLabelColor: "#99f6e4",
+      medianLabelBg: "rgba(17, 17, 20, 0.92)",
+      medianLabelBorder: "rgba(45, 212, 191, 0.36)",
+      tooltipBg: "#18181b",
+      tooltipBorder: "rgba(255, 255, 255, 0.14)",
+      tooltipText: "#f4f4f5",
+    };
+  }
+
+  return {
+    axisLabel: "#52525b",
+    radarAxisName: "#1e293b",
+    radarSplitArea: ["#f8fafc", "#f1f5f9"],
+    radarSplitLine: "rgba(15, 23, 42, 0.10)",
+    radarAxisLine: "rgba(15, 23, 42, 0.14)",
+    gridSplitLine: "rgba(15, 23, 42, 0.08)",
+    axisLine: "rgba(15, 23, 42, 0.16)",
+    primaryLine: "#047857",
+    radarAreaFill: "rgba(4, 120, 87, 0.22)",
+    trendAreaTop: "rgba(4, 120, 87, 0.26)",
+    trendAreaBottom: "rgba(4, 120, 87, 0.02)",
+    medianLine: "#0d9488",
+    medianLabelColor: "#065f46",
+    medianLabelBg: "rgba(238, 246, 242, 0.94)",
+    medianLabelBorder: "#a7f3d0",
+    tooltipBg: "#ffffff",
+    tooltipBorder: "rgba(17, 24, 39, 0.12)",
+    tooltipText: "#111827",
+  };
+}
+
+export function buildSubjectMasteryRadarOption(
+  items: SubjectMasteryItem[],
+  getLabel: (item: SubjectMasteryItem) => string,
+  isEn: boolean,
+  theme: AppearanceTheme,
+): EChartsCoreOption {
+  const palette = buildStudentProgressChartPalette(theme);
+  const indicators = items.map((it) => ({
+    name: getLabel(it).replace(/（.*?）|\(.*?\)/g, "").slice(0, 10),
+    max: 100,
+  }));
+  const values = items.map((it) => Math.min(100, Math.max(0, it.masteryPercent)));
+  while (indicators.length < 3) {
+    indicators.push({ name: "—", max: 100 });
+    values.push(0);
+  }
+
+  return {
+    backgroundColor: "transparent",
+    tooltip: {
+      trigger: "item",
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText, fontSize: 12 },
+    },
+    radar: {
+      indicator: indicators,
+      radius: "64%",
+      splitNumber: 4,
+      axisName: { color: palette.radarAxisName, fontSize: 11, fontWeight: 600 },
+      axisLine: { lineStyle: { color: palette.radarAxisLine } },
+      splitLine: { lineStyle: { color: palette.radarSplitLine } },
+      splitArea: { areaStyle: { color: palette.radarSplitArea } },
+    },
+    series: [
+      {
+        type: "radar",
+        data: [
+          {
+            value: values,
+            name: isEn ? "Mastery %" : "学科掌握度 %",
+            areaStyle: { color: palette.radarAreaFill },
+            lineStyle: { color: palette.primaryLine, width: 2.2 },
+            itemStyle: { color: palette.primaryLine },
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export function buildScoreTrendLineOption(
+  points: ScoreTrendPoint[],
+  getTitle: (point: ScoreTrendPoint) => string,
+  formatDate: (iso: string) => string,
+  classMedian: number | undefined,
+  isEn: boolean,
+  theme: AppearanceTheme,
+): EChartsCoreOption {
+  const palette = buildStudentProgressChartPalette(theme);
+  const labels = points.map((pt) => formatDate(pt.gradedAt).slice(-5));
+  const values = points.map((pt) => ({
+    value: Math.min(100, Math.max(0, pt.percent)),
+    title: getTitle(pt),
+    scoreText: `${pt.score}/${pt.maxScore}`,
+  }));
+
+  return {
+    backgroundColor: "transparent",
+    tooltip: {
+      trigger: "axis",
+      backgroundColor: palette.tooltipBg,
+      borderColor: palette.tooltipBorder,
+      textStyle: { color: palette.tooltipText, fontSize: 12 },
+      formatter: (params: unknown) => {
+        const list = Array.isArray(params) ? params : [params];
+        const first = list[0] as {
+          data?: { value?: number; title?: string; scoreText?: string };
+        };
+        if (!first?.data) return "";
+        return `<strong>${first.data.title}</strong><br/>${first.data.scoreText} (${first.data.value}%)`;
+      },
+    },
+    grid: { left: 16, right: 20, top: 32, bottom: 16, containLabel: true },
+    xAxis: {
+      type: "category",
+      data: labels,
+      axisLine: { lineStyle: { color: palette.axisLine } },
+      axisTick: { lineStyle: { color: palette.axisLine } },
+      axisLabel: { color: palette.axisLabel, fontSize: 10 },
+    },
+    yAxis: {
+      type: "value",
+      min: 0,
+      max: 100,
+      axisLabel: { color: palette.axisLabel, fontSize: 10, formatter: "{value}%" },
+      splitLine: { lineStyle: { type: "dashed", color: palette.gridSplitLine } },
+    },
+    series: [
+      {
+        name: isEn ? "Score %" : "得分率",
+        type: "line",
+        smooth: true,
+        symbolSize: 8,
+        data: values,
+        lineStyle: { color: palette.primaryLine, width: 2.5 },
+        itemStyle: { color: palette.primaryLine },
+        areaStyle: {
+          color: {
+            type: "linear",
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: palette.trendAreaTop },
+              { offset: 1, color: palette.trendAreaBottom },
+            ],
+          },
+        },
+        ...(classMedian !== undefined
+          ? {
+              markLine: {
+                silent: true,
+                symbol: "none",
+                lineStyle: { type: "dashed", color: palette.medianLine, width: 1.5 },
+                label: {
+                  position: "insideEndTop",
+                  distance: [0, 4],
+                  formatter: `${isEn ? "Class Median" : "班级中位数"} ${classMedian}%`,
+                  color: palette.medianLabelColor,
+                  backgroundColor: palette.medianLabelBg,
+                  borderColor: palette.medianLabelBorder,
+                  borderWidth: 1,
+                  borderRadius: 4,
+                  padding: [2, 6],
+                  fontSize: 10,
+                  fontWeight: 600,
+                },
+                data: [{ yAxis: classMedian }],
+              },
+            }
+          : {}),
+      },
+    ],
+  };
+}
+
 function SubjectMasteryRadarChart({
   items,
   getLabel,
@@ -457,44 +678,13 @@ function SubjectMasteryRadarChart({
   getLabel: (item: SubjectMasteryItem) => string;
 }) {
   const { t, locale } = useI18n();
+  const { theme } = useTheme();
   const isEn = locale === "en";
 
-  const option = useMemo<EChartsCoreOption>(() => {
-    const indicators = items.map((it) => ({
-      name: getLabel(it).replace(/（.*?）|\(.*?\)/g, "").slice(0, 10),
-      max: 100,
-    }));
-    const values = items.map((it) => Math.min(100, Math.max(0, it.masteryPercent)));
-    while (indicators.length < 3) {
-      indicators.push({ name: "—", max: 100 });
-      values.push(0);
-    }
-
-    return {
-      tooltip: { trigger: "item" },
-      radar: {
-        indicator: indicators,
-        radius: "66%",
-        splitNumber: 4,
-        axisName: { color: "#334155", fontSize: 11, fontWeight: 600 },
-        splitArea: { areaStyle: { color: ["#f8fafc", "#f1f5f9"] } },
-      },
-      series: [
-        {
-          type: "radar",
-          data: [
-            {
-              value: values,
-              name: isEn ? "Mastery %" : "学科掌握度 %",
-              areaStyle: { color: "rgba(16, 185, 129, 0.24)" },
-              lineStyle: { color: "#059669", width: 2.2 },
-              itemStyle: { color: "#059669" },
-            },
-          ],
-        },
-      ],
-    };
-  }, [items, getLabel, isEn]);
+  const option = useMemo<EChartsCoreOption>(
+    () => buildSubjectMasteryRadarOption(items, getLabel, isEn, theme),
+    [items, getLabel, isEn, theme],
+  );
 
   return (
     <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-2">
@@ -515,82 +705,13 @@ function ScoreTrendLineChart({
   classMedian?: number;
 }) {
   const { t, locale } = useI18n();
+  const { theme } = useTheme();
   const isEn = locale === "en";
 
-  const option = useMemo<EChartsCoreOption>(() => {
-    const labels = points.map((pt) => formatDate(pt.gradedAt).slice(-5));
-    const values = points.map((pt) => ({
-      value: Math.min(100, Math.max(0, pt.percent)),
-      title: getTitle(pt),
-      scoreText: `${pt.score}/${pt.maxScore}`,
-    }));
-
-    return {
-      tooltip: {
-        trigger: "axis",
-        formatter: (params: unknown) => {
-          const list = Array.isArray(params) ? params : [params];
-          const first = list[0] as {
-            data?: { value?: number; title?: string; scoreText?: string };
-          };
-          if (!first?.data) return "";
-          return `<strong>${first.data.title}</strong><br/>${first.data.scoreText} (${first.data.value}%)`;
-        },
-      },
-      grid: { left: 40, right: 20, top: 24, bottom: 28 },
-      xAxis: {
-        type: "category",
-        data: labels,
-        axisLabel: { color: "#64748b", fontSize: 10 },
-      },
-      yAxis: {
-        type: "value",
-        min: 0,
-        max: 100,
-        axisLabel: { color: "#64748b", fontSize: 10, formatter: "{value}%" },
-        splitLine: { lineStyle: { type: "dashed", color: "#e2e8f0" } },
-      },
-      series: [
-        {
-          name: isEn ? "Score %" : "得分率",
-          type: "line",
-          smooth: true,
-          symbolSize: 8,
-          data: values,
-          lineStyle: { color: "#059669", width: 2.5 },
-          itemStyle: { color: "#059669" },
-          areaStyle: {
-            color: {
-              type: "linear",
-              x: 0,
-              y: 0,
-              x2: 0,
-              y2: 1,
-              colorStops: [
-                { offset: 0, color: "rgba(16, 185, 129, 0.28)" },
-                { offset: 1, color: "rgba(16, 185, 129, 0.02)" },
-              ],
-            },
-          },
-          ...(classMedian !== undefined
-            ? {
-                markLine: {
-                  silent: true,
-                  symbol: "none",
-                  lineStyle: { type: "dashed", color: "#0d9488", width: 1.5 },
-                  label: {
-                    formatter: `${isEn ? "Class Median" : "班级中位数"} ${classMedian}%`,
-                    color: "#0f766e",
-                    fontSize: 10,
-                  },
-                  data: [{ yAxis: classMedian }],
-                },
-              }
-            : {}),
-        },
-      ],
-    };
-  }, [points, getTitle, formatDate, classMedian, isEn]);
+  const option = useMemo<EChartsCoreOption>(
+    () => buildScoreTrendLineOption(points, getTitle, formatDate, classMedian, isEn, theme),
+    [points, getTitle, formatDate, classMedian, isEn, theme],
+  );
 
   return (
     <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-2">
@@ -611,13 +732,13 @@ function KpiCard({
   sub: string;
 }) {
   return (
-    <div className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-4 shadow-2xs">
+    <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
       <div className="flex items-center justify-between">
-        <span className="text-xs font-medium text-slate-500">{label}</span>
+        <span className="text-xs font-medium text-[var(--ink-muted)]">{label}</span>
         {icon}
       </div>
-      <p className="mt-2 text-2xl font-bold text-slate-900 tabular-nums">{value}</p>
-      <p className="mt-0.5 text-xs text-slate-400 tabular-nums">{sub}</p>
+      <p className="mt-2 text-2xl font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
+      <p className="mt-0.5 text-xs text-[var(--ink-muted)] tabular-nums">{sub}</p>
     </div>
   );
 }

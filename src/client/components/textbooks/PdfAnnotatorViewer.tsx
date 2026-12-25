@@ -887,8 +887,11 @@ export default function PdfAnnotatorViewer({
                       data-testid="pdf-selection-toolbar"
                       onMouseDown={(ev) => ev.preventDefault()}
                       style={{
-                        top: `calc(${pendingSelection.toolbarTopPct}% - 44px)`,
-                        left: `${pendingSelection.toolbarLeftPct}%`,
+                        top:
+                          pendingSelection.toolbarTopPct < 12
+                            ? `calc(${pendingSelection.toolbarTopPct}% + 24px)`
+                            : `calc(${pendingSelection.toolbarTopPct}% - 44px)`,
+                        left: `${Math.min(84, Math.max(16, pendingSelection.toolbarLeftPct))}%`,
                       }}
                       className="absolute z-20 flex max-w-[92vw] -translate-x-1/2 flex-wrap items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 shadow-lg backdrop-blur-xs"
                     >
@@ -1117,7 +1120,7 @@ export default function PdfAnnotatorViewer({
                       key={c}
                       type="button"
                       onClick={() => setColor(c)}
-                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold transition ${
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-primary)] transition ${
                         COLOR_STYLES[c].bg
                       } ${
                         color === c
