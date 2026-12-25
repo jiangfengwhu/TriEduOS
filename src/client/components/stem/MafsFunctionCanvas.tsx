@@ -1,34 +1,16 @@
 import "mafs/core.css";
 import { Coordinates, Mafs, Plot, Point, Theme, useMovablePoint, Vector } from "mafs";
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useI18n } from "../../i18n/context";
 import { compileSafeMathExpression } from "../../lib/math-expression";
+import type { MafsCanvasConfig, StemLocale } from "./stemWorkbenchUtils";
 
-export interface MafsCanvasConfig {
-  title?: string;
-  viewBox?: { x?: [number, number]; y?: [number, number] };
-  functions?: Array<{
-    expr: string;
-    color?: string;
-    label?: string;
-  }>;
-  parametric?: Array<{
-    x: string;
-    y: string;
-    domain?: [number, number];
-    color?: string;
-  }>;
-  movablePoint?: {
-    initial?: [number, number];
-    label?: string;
-    showTangentOnFirst?: boolean;
-  };
-  vectors?: Array<{
-    tail?: [number, number];
-    tip: [number, number];
-    color?: string;
-  }>;
-  height?: number;
+export type { MafsCanvasConfig };
+
+export interface MafsFunctionCanvasProps {
+  config: MafsCanvasConfig;
+  locale?: StemLocale;
+  onPointChange?: (snapshot: { x: number; y: number; firstY: number }) => void;
 }
 
 const COLOR_MAP: Record<string, string> = {
@@ -46,11 +28,20 @@ function resolveColor(c?: string, fallback = Theme.blue): string {
   return COLOR_MAP[c.toLowerCase()] ?? c;
 }
 
-export default function MafsFunctionCanvas({ config }: { config: MafsCanvasConfig }) {
-  const { locale } = useI18n();
-  const isEn = locale === "en";
+export default function MafsFunctionCanvas({
+  config,
+  locale: localeProp,
+  onPointChange,
+}: MafsFunctionCanvasProps) {
+  const { locale: contextLocale } = useI18n();
+  const isEn = (localeProp ?? contextLocale) === "en";
   const initialPt = config.movablePoint?.initial ?? [1, 1];
   const movable = useMovablePoint(initialPt, { color: Theme.pink });
+  const onPointChangeRef = useRef(onPointChange);
+
+  useEffect(() => {
+    onPointChangeRef.current = onPointChange;
+  }, [onPointChange]);
 
   const compiledFunctions = useMemo(() => {
     const list =
@@ -95,6 +86,10 @@ export default function MafsFunctionCanvas({ config }: { config: MafsCanvasConfi
     if (!first) return Number.NaN;
     return first.evalFn({ x: mx, a: my, b: mx, c: 0, k: my });
   }, [compiledFunctions, mx, my]);
+
+  useEffect(() => {
+    onPointChangeRef.current?.({ x: mx, y: my, firstY });
+  }, [mx, my, firstY]);
 
   const height = Math.min(460, Math.max(220, config.height ?? 300));
 

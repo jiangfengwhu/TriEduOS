@@ -7,8 +7,11 @@ import {
   ClipboardCheck,
   Clock,
   Download,
+  Eye,
   Flag,
+  Layers,
   Paperclip,
+  Pencil,
   Play,
   RotateCcw,
   Save,
@@ -19,7 +22,16 @@ import {
   Upload,
   XCircle,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import {
@@ -49,6 +61,13 @@ import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { SplitWorkbenchSkeleton } from "../ui/Skeleton";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
+import {
+  insertTextAtCursor,
+  normalizeMathFormulaLocale,
+  resolveGradedReadOnlyDisplay,
+} from "../stem/stemWorkbenchUtils";
+
+const LazyStemWorkbenchDrawer = lazy(() => import("../stem/StemWorkbenchDrawer"));
 
 const MAX_STUDENT_UPLOAD_BYTES = 10 * 1024 * 1024;
 const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif)$/i;
@@ -138,6 +157,11 @@ export function StudentAssignmentsPanel({
   const [activeFormulaQuestionId, setActiveFormulaQuestionId] = useState<string | null>(null);
   const [showWrittenFormula, setShowWrittenFormula] = useState(false);
   const [writtenFormulaDraft, setWrittenFormulaDraft] = useState("");
+  const [writtenViewMode, setWrittenViewMode] = useState<"edit" | "preview">("edit");
+  const [stemDrawerOpen, setStemDrawerOpen] = useState(false);
+  const writtenTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const writtenSelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const normalizedLocale = normalizeMathFormulaLocale(locale);
 
   const filtered = useMemo(
     () =>
@@ -191,6 +215,12 @@ export function StudentAssignmentsPanel({
       setFlaggedIds(hydrated.flaggedIds);
       setDraftRestored(hydrated.restored);
       setDraftSavedAt(hydrated.draftSavedAt);
+      setWrittenViewMode("edit");
+      setStemDrawerOpen(false);
+      writtenSelectionRef.current = {
+        start: hydrated.answerText.length,
+        end: hydrated.answerText.length,
+      };
       setAutoSubmitFailedId((prev) => (prev === asg.id ? prev : null));
       setNotice(null);
       setError(null);
@@ -665,6 +695,41 @@ export function StudentAssignmentsPanel({
     executeAutoSubmit,
     isTimedQuiz,
   ]);
+
+  function syncWrittenSelection(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    writtenSelectionRef.current = {
+      start: el.selectionStart ?? el.value.length,
+      end: el.selectionEnd ?? el.value.length,
+    };
+  }
+
+  function insertIntoWrittenAnswer(
+    snippet: string,
+    options: { block?: boolean; padInlineSpace?: boolean } = {},
+  ) {
+    if (!effectiveSelected) return;
+    const baseText =
+      selectedId === effectiveSelected.id ? answerText : effectiveSelected.submissionContent || "";
+    if (selectedId !== effectiveSelected.id) {
+      hydrateDraftFromAssignment(effectiveSelected);
+    }
+    const { start, end } = writtenSelectionRef.current;
+    const { nextValue, nextCursor } = insertTextAtCursor(baseText, snippet, start, end, options);
+    setAnswerText(nextValue);
+    writtenSelectionRef.current = { start: nextCursor, end: nextCursor };
+    if (writtenViewMode !== "edit") {
+      setWrittenViewMode("edit");
+    }
+    if (typeof window !== "undefined") {
+      window.requestAnimationFrame(() => {
+        const el = writtenTextareaRef.current;
+        if (!el) return;
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      });
+    }
+  }
 
   async function handleHomeworkPhotoConfirmed(result: ProcessedPhotoResult) {
     setPhotoModalOpen(false);
@@ -1539,12 +1604,29 @@ export function StudentAssignmentsPanel({
                               );
                             })}
                           </div>
+                        ) : effectiveSelected.submissionStatus === "graded" ? (
+                          (() => {
+                            const gradedDisplay = resolveGradedReadOnlyDisplay(
+                              currentAnswer,
+                              normalizedLocale,
+                            );
+                            return (
+                              <div className="mt-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+                                {gradedDisplay.isEmpty ? (
+                                  <span className="italic text-[var(--ink-muted)]">
+                                    {gradedDisplay.emptyLabel}
+                                  </span>
+                                ) : (
+                                  <RichContentRenderer content={gradedDisplay.content} compact />
+                                )}
+                              </div>
+                            );
+                          })()
                         ) : (
                           <div className="mt-2 space-y-2">
                             <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
-                                disabled={effectiveSelected.submissionStatus === "graded"}
                                 value={currentAnswer}
                                 onChange={(e) => {
                                   if (selectedId !== effectiveSelected.id) {
@@ -1553,41 +1635,39 @@ export function StudentAssignmentsPanel({
                                   setQuizAnswers((prev) => ({ ...prev, [q.id]: e.target.value }));
                                 }}
                                 placeholder={t.student.quizAnswerPlaceholder}
-                                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
+                                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                               />
-                              {effectiveSelected.submissionStatus !== "graded" && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setActiveFormulaQuestionId((prev) =>
-                                      prev === q.id ? null : q.id,
-                                    )
-                                  }
-                                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition ${
-                                    activeFormulaQuestionId === q.id
-                                      ? "border-emerald-400 bg-emerald-50 text-emerald-700"
-                                      : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-700"
-                                  }`}
-                                  title={locale === "en" ? "Visual formula input" : "可视化公式输入"}
-                                >
-                                  <Sigma className="h-3.5 w-3.5" />
-                                  <span>{locale === "en" ? "Formula" : "公式"}</span>
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setActiveFormulaQuestionId((prev) =>
+                                    prev === q.id ? null : q.id,
+                                  )
+                                }
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2.5 py-2 text-[11px] font-semibold transition ${
+                                  activeFormulaQuestionId === q.id
+                                    ? "border-emerald-400 bg-emerald-50 text-emerald-700"
+                                    : "border-slate-200 bg-white text-slate-600 hover:border-emerald-300 hover:text-emerald-700"
+                                }`}
+                                title={locale === "en" ? "Visual formula input" : "可视化公式输入"}
+                              >
+                                <Sigma className="h-3.5 w-3.5" />
+                                <span>{locale === "en" ? "Formula" : "公式"}</span>
+                              </button>
                             </div>
-                            {activeFormulaQuestionId === q.id &&
-                              effectiveSelected.submissionStatus !== "graded" && (
-                                <LazyMathFormulaInput
-                                  value={currentAnswer}
-                                  onChange={(latex) => {
-                                    if (selectedId !== effectiveSelected.id) {
-                                      hydrateDraftFromAssignment(effectiveSelected);
-                                    }
-                                    setQuizAnswers((prev) => ({ ...prev, [q.id]: latex }));
-                                  }}
-                                  compact
-                                />
-                              )}
+                            {activeFormulaQuestionId === q.id && (
+                              <LazyMathFormulaInput
+                                value={currentAnswer}
+                                locale={normalizedLocale}
+                                onChange={(latex) => {
+                                  if (selectedId !== effectiveSelected.id) {
+                                    hydrateDraftFromAssignment(effectiveSelected);
+                                  }
+                                  setQuizAnswers((prev) => ({ ...prev, [q.id]: latex }));
+                                }}
+                                compact
+                              />
+                            )}
                           </div>
                         )}
 
@@ -1609,58 +1689,146 @@ export function StudentAssignmentsPanel({
 
               {/* Written Response */}
               <div className="mt-4">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="block text-xs font-semibold text-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-[var(--ink-primary)]">
                     {t.student.answerTextLabel}
                   </label>
                   {effectiveSelected.submissionStatus !== "graded" && (
-                    <button
-                      type="button"
-                      onClick={() => setShowWrittenFormula((v) => !v)}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition ${
-                        showWrittenFormula
-                          ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                          : "border-slate-200 bg-white text-slate-600 hover:border-emerald-200 hover:text-emerald-700"
-                      }`}
-                    >
-                      <Sigma className="h-3 w-3" />
-                      <span>{locale === "en" ? "Insert Formula" : "插入公式"}</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <div
+                        className="inline-flex rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5"
+                        role="tablist"
+                        aria-label={locale === "en" ? "Answer view mode" : "作答视图切换"}
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={writtenViewMode === "edit"}
+                          onClick={() => setWrittenViewMode("edit")}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                            writtenViewMode === "edit"
+                              ? "bg-[var(--surface-card)] text-emerald-700 shadow-2xs"
+                              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <Pencil className="h-3 w-3" />
+                          <span>{locale === "en" ? "Edit" : "编辑"}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={writtenViewMode === "preview"}
+                          onClick={() => setWrittenViewMode("preview")}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                            writtenViewMode === "preview"
+                              ? "bg-[var(--surface-card)] text-emerald-700 shadow-2xs"
+                              : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
+                          }`}
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>{locale === "en" ? "Preview" : "预览"}</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowWrittenFormula((v) => !v)}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${
+                          showWrittenFormula
+                            ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                            : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-emerald-300 hover:text-emerald-700"
+                        }`}
+                      >
+                        <Sigma className="h-3 w-3" />
+                        <span>{locale === "en" ? "Insert Formula" : "插入公式"}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setStemDrawerOpen(true)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--tone-info-ink)] transition hover:opacity-90"
+                      >
+                        <Layers className="h-3 w-3" />
+                        <span>{locale === "en" ? "STEM Canvas" : "STEM 画板"}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
                 {showWrittenFormula && effectiveSelected.submissionStatus !== "graded" && (
                   <div className="mt-2">
                     <LazyMathFormulaInput
                       value={writtenFormulaDraft}
+                      locale={normalizedLocale}
                       onChange={setWrittenFormulaDraft}
                       onInsert={(wrapped) => {
-                        if (selectedId !== effectiveSelected.id) {
-                          hydrateDraftFromAssignment(effectiveSelected);
-                        }
-                        setAnswerText((prev) => (prev ? `${prev} ${wrapped}` : wrapped));
+                        insertIntoWrittenAnswer(wrapped, { padInlineSpace: true });
                         setWrittenFormulaDraft("");
                       }}
                       compact
                     />
                   </div>
                 )}
-                <textarea
-                  rows={4}
-                  disabled={effectiveSelected.submissionStatus === "graded"}
-                  value={
+                {(() => {
+                  const currentWrittenValue =
                     selectedId === effectiveSelected.id
                       ? answerText
-                      : effectiveSelected.submissionContent
+                      : effectiveSelected.submissionContent || "";
+
+                  if (effectiveSelected.submissionStatus === "graded") {
+                    const gradedWritten = resolveGradedReadOnlyDisplay(
+                      currentWrittenValue,
+                      normalizedLocale,
+                    );
+                    return (
+                      <div className="mt-1.5 min-h-[88px] rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-3 text-sm text-[var(--ink-primary)]">
+                        {gradedWritten.isEmpty ? (
+                          <p className="text-xs italic text-[var(--ink-muted)]">
+                            {gradedWritten.emptyLabel}
+                          </p>
+                        ) : (
+                          <RichContentRenderer content={gradedWritten.content} />
+                        )}
+                      </div>
+                    );
                   }
-                  onChange={(e) => {
-                    if (selectedId !== effectiveSelected.id) {
-                      hydrateDraftFromAssignment(effectiveSelected);
-                    }
-                    setAnswerText(e.target.value);
-                  }}
-                  placeholder={t.student.answerTextPlaceholder}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
-                />
+
+                  if (writtenViewMode === "preview") {
+                    return (
+                      <div className="mt-1.5 min-h-[116px] rounded-xl border border-emerald-200 bg-[var(--surface-card)] px-3.5 py-3 text-sm text-[var(--ink-primary)]">
+                        {currentWrittenValue.trim() ? (
+                          <RichContentRenderer content={currentWrittenValue} />
+                        ) : (
+                          <p className="text-xs italic text-[var(--ink-muted)]">
+                            {locale === "en"
+                              ? "Nothing to preview yet. Switch to Edit or insert a formula / STEM canvas."
+                              : "暂无可预览内容，请切回“编辑”输入文字、公式或插入 STEM 画板。"}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <textarea
+                      ref={writtenTextareaRef}
+                      rows={5}
+                      value={currentWrittenValue}
+                      onSelect={(e) => syncWrittenSelection(e.currentTarget)}
+                      onClick={(e) => syncWrittenSelection(e.currentTarget)}
+                      onKeyUp={(e) => syncWrittenSelection(e.currentTarget)}
+                      onBlur={(e) => syncWrittenSelection(e.currentTarget)}
+                      onChange={(e) => {
+                        if (selectedId !== effectiveSelected.id) {
+                          hydrateDraftFromAssignment(effectiveSelected);
+                        }
+                        syncWrittenSelection(e.currentTarget);
+                        setAnswerText(e.target.value);
+                      }}
+                      placeholder={t.student.answerTextPlaceholder}
+                      className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    />
+                  );
+                })()}
               </div>
 
               {/* File & Photo Attachment Dropzone */}
@@ -1842,6 +2010,31 @@ export function StudentAssignmentsPanel({
         onClose={() => setPhotoModalOpen(false)}
         onConfirm={handleHomeworkPhotoConfirmed}
       />
+      {stemDrawerOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 backdrop-blur-[2px]">
+              <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-5 py-3.5 text-xs font-medium text-[var(--ink-primary)] shadow-lg">
+                {locale === "en"
+                  ? "Loading interactive STEM workbench..."
+                  : "正在按需加载交互式 STEM 画板…"}
+              </div>
+            </div>
+          }
+        >
+          <LazyStemWorkbenchDrawer
+            open={stemDrawerOpen}
+            locale={normalizedLocale}
+            onClose={() => setStemDrawerOpen(false)}
+            onInsertBlock={(markdownBlock) =>
+              insertIntoWrittenAnswer(markdownBlock, { block: true })
+            }
+            onInsertSummary={(summaryMarkdown) =>
+              insertIntoWrittenAnswer(summaryMarkdown, { block: true })
+            }
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

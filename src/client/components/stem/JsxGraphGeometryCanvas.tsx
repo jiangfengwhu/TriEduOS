@@ -4,28 +4,34 @@
  * Strictly calls JXG.JSXGraph.freeBoard(board) in React 19 StrictMode cleanup to prevent
  * duplicate boards or memory leaks across mount/unmount cycles.
  */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../i18n/context";
+import type {
+  JsxGraphCanvasConfig,
+  JsxGraphElementSpec,
+  StemLocale,
+} from "./stemWorkbenchUtils";
 
-export interface JsxGraphElementSpec {
-  type: "point" | "line" | "segment" | "circle" | "polygon" | "angle" | "midpoint" | "perpendicular";
-  id?: string;
-  parents: Array<number | string>;
-  attrs?: Record<string, unknown>;
+export type { JsxGraphCanvasConfig, JsxGraphElementSpec };
+
+export interface JsxGraphGeometryCanvasProps {
+  config: JsxGraphCanvasConfig;
+  locale?: StemLocale;
+  onBoardSnapshot?: (snapshot: { points: Array<{ name: string; x: number; y: number }> }) => void;
 }
 
-export interface JsxGraphCanvasConfig {
-  title?: string;
-  preset?: "triangle-circumcircle" | "circle-tangent" | "parabola-focus";
-  boundingbox?: [number, number, number, number];
-  axis?: boolean;
-  grid?: boolean;
-  height?: number;
-  elements?: JsxGraphElementSpec[];
+interface JxgPointLike {
+  elType?: string;
+  name?: string;
+  X?: () => number;
+  Y?: () => number;
+  visProp?: { visible?: boolean };
 }
 
 interface JxgBoard {
   create: (type: string, parents: unknown[], attrs?: Record<string, unknown>) => unknown;
+  on?: (event: string, handler: () => void) => void;
+  objectsList?: JxgPointLike[];
 }
 
 interface JxgModule {
@@ -35,18 +41,51 @@ interface JxgModule {
   };
 }
 
-export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCanvasConfig }) {
-  const { locale } = useI18n();
-  const isEn = locale === "en";
+export default function JsxGraphGeometryCanvas({
+  config,
+  locale: localeProp,
+  onBoardSnapshot,
+}: JsxGraphGeometryCanvasProps) {
+  const { locale: contextLocale } = useI18n();
+  const isEn = (localeProp ?? contextLocale) === "en";
   const rawId = useId();
   const boardDomId = `jxg-board-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
   const [error, setError] = useState<string | null>(null);
   const height = Math.min(460, Math.max(240, config.height ?? 320));
+  const onBoardSnapshotRef = useRef(onBoardSnapshot);
+
+  useEffect(() => {
+    onBoardSnapshotRef.current = onBoardSnapshot;
+  }, [onBoardSnapshot]);
+
+  const configKey = useMemo(() => JSON.stringify(config), [config]);
 
   useEffect(() => {
     let cancelled = false;
     let board: JxgBoard | null = null;
     let jxgRef: JxgModule | null = null;
+    const parsedConfig = JSON.parse(configKey) as JsxGraphCanvasConfig;
+
+    function emitPointSnapshot(activeBoard: JxgBoard) {
+      if (!onBoardSnapshotRef.current || !Array.isArray(activeBoard.objectsList)) return;
+      const points: Array<{ name: string; x: number; y: number }> = [];
+      for (const obj of activeBoard.objectsList) {
+        if (
+          obj.elType === "point" &&
+          obj.name &&
+          obj.visProp?.visible !== false &&
+          typeof obj.X === "function" &&
+          typeof obj.Y === "function"
+        ) {
+          const x = obj.X();
+          const y = obj.Y();
+          if (Number.isFinite(x) && Number.isFinite(y)) {
+            points.push({ name: obj.name, x, y });
+          }
+        }
+      }
+      onBoardSnapshotRef.current({ points });
+    }
 
     async function mountBoard() {
       try {
@@ -62,9 +101,9 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
 
         jxgRef = JXG;
         board = JXG.JSXGraph.initBoard(boardDomId, {
-          boundingbox: config.boundingbox ?? [-5, 5, 5, -5],
-          axis: config.axis ?? true,
-          grid: config.grid ?? true,
+          boundingbox: parsedConfig.boundingbox ?? [-5, 5, 5, -5],
+          axis: parsedConfig.axis ?? true,
+          grid: parsedConfig.grid ?? true,
           showCopyright: false,
           showNavigation: true,
           keepaspectratio: true,
@@ -72,15 +111,15 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
 
         const refs = new Map<string, unknown>();
 
-        if (config.elements && config.elements.length > 0) {
-          for (const el of config.elements) {
+        if (parsedConfig.elements && parsedConfig.elements.length > 0) {
+          for (const el of parsedConfig.elements) {
             const resolvedParents = el.parents.map((p) =>
               typeof p === "string" && refs.has(p) ? refs.get(p) : p,
             );
             const created = board.create(el.type, resolvedParents, el.attrs ?? {});
             if (el.id) refs.set(el.id, created);
           }
-        } else if (config.preset === "circle-tangent") {
+        } else if (parsedConfig.preset === "circle-tangent") {
           const O = board.create("point", [0, 0], { name: "O", fixed: true, color: "#4f46e5" });
           const R = board.create("point", [2.5, 0], { name: "R", color: "#0ea5e9" });
           const c = board.create("circle", [O, R], { strokeColor: "#4f46e5", strokeWidth: 2 });
@@ -91,7 +130,7 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
             strokeWidth: 2,
             name: isEn ? "Tangent" : "切线",
           });
-        } else if (config.preset === "parabola-focus") {
+        } else if (parsedConfig.preset === "parabola-focus") {
           const F = board.create("point", [0, 1.5], {
             name: isEn ? "F (Focus)" : "F(焦点)",
             color: "#e11d48",
@@ -122,6 +161,10 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
           const M = board.create("midpoint", [A, B], { name: "M", color: "#0ea5e9", size: 2 });
           board.create("segment", [C, M], { strokeColor: "#0ea5e9", dash: 1 });
         }
+
+        const mountedBoard = board;
+        emitPointSnapshot(mountedBoard);
+        mountedBoard.on?.("up", () => emitPointSnapshot(mountedBoard));
         setError(null);
       } catch (err) {
         if (!cancelled) {
@@ -147,7 +190,7 @@ export default function JsxGraphGeometryCanvas({ config }: { config: JsxGraphCan
         container.innerHTML = "";
       }
     };
-  }, [boardDomId, config, isEn]);
+  }, [boardDomId, configKey, isEn]);
 
   return (
     <div className="my-3 overflow-hidden rounded-xl border border-[var(--tone-success-border)] bg-[var(--surface-card)] shadow-2xs">
