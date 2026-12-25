@@ -79,6 +79,7 @@ import { localizeSubjectName } from "../../lib/subject";
 import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { CardListSkeleton } from "../ui/Skeleton";
@@ -2462,6 +2463,29 @@ export function MistakeNotebookPanel({
             className="mt-4 grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/30 p-4 sm:grid-cols-2"
           >
             <div className="sm:col-span-2">
+              {!(imagePreviewUrl || imageKey) && (
+                <div className="mb-2">
+                  <FileUploadDropzone
+                    category="mistake-photos"
+                    scopeId="self"
+                    compact
+                    label={locale === "en" ? "Drop or choose mistake photo" : "拖拽或选择错题照片上传"}
+                    onError={(msg) => setError(msg)}
+                    onUploaded={({ object, file }) => {
+                      setImageKey(object.key);
+                      setError(null);
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === "string") {
+                          setImagePreviewUrl(reader.result);
+                          void runPhotoRecognition("create", reader.result, object.key);
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </div>
+              )}
               {(imagePreviewUrl || imageKey) && (
                 <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white p-2.5">
                   <img
@@ -3080,6 +3104,35 @@ export function MistakeNotebookPanel({
                   value={editForm.notes}
                   onChange={(e) => setEditForm((p) => ({ ...p, notes: e.target.value }))}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <FileUploadDropzone
+                  category="mistake-photos"
+                  scopeId="self"
+                  compact
+                  disabled={savingEdit}
+                  label={
+                    editForm.imageKey
+                      ? locale === "en"
+                        ? "Drop or choose to replace mistake photo"
+                        : "拖拽或选择更换错题照片"
+                      : locale === "en"
+                        ? "Drop or choose mistake photo"
+                        : "拖拽或选择错题照片"
+                  }
+                  onError={(msg) => setEditVisionError(msg)}
+                  onUploaded={({ object, file }) => {
+                    setEditForm((prev) => ({ ...prev, imageKey: object.key }));
+                    setEditVisionError(null);
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === "string") {
+                        setEditImagePreviewUrl(reader.result);
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
                 />
               </div>
               <div className="flex items-center justify-between sm:col-span-2">

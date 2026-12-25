@@ -556,3 +556,46 @@ func TestStorageService_MagicByteAndWhitelistSecurity(t *testing.T) {
 		t.Fatalf("expected verified ContentType application/pdf, got %q", obj.ContentType)
 	}
 }
+
+func TestStorageService_FileTooLargeReturns413(t *testing.T) {
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+	svc := NewStorageService(store, nil, nil)
+	ctx := context.Background()
+
+	student := &auth.AuthUser{ID: "stu_1", Role: "student", SchoolID: "sch_a"}
+	teacher := &auth.AuthUser{ID: "tch_1", Role: "teacher", SchoolID: "sch_a"}
+
+	// Build a valid PDF header followed by padding exceeding DefaultMaxUploadBytes (10 MB)
+	oversizedDefault := make([]byte, storage.DefaultMaxUploadBytes+1)
+	copy(oversizedDefault, []byte("%PDF-1.7\n"))
+	for i := 9; i < len(oversizedDefault); i++ {
+		oversizedDefault[i] = 'a'
+	}
+
+	_, err = svc.UploadMultipart(ctx, student, "homework", student.ID, "big.pdf", "application/pdf", oversizedDefault)
+	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
+
+	_, err = svc.UploadMultipartStream(ctx, student, "homework", student.ID, "big.pdf", "application/pdf", bytes.NewReader(oversizedDefault))
+	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
+
+	// textbook-docs allows up to 25 MB, so 10 MB + 1 byte must succeed for teacher
+	if _, err := svc.UploadMultipart(ctx, teacher, "textbook-docs", "tb_1", "handout.pdf", "application/pdf", oversizedDefault); err != nil {
+		t.Fatalf("expected 10MB+1B textbook-docs upload to succeed, got: %v", err)
+	}
+
+	// Exceeding MaxTextbookDocUploadBytes (25 MB) must return 413 FILE_TOO_LARGE
+	oversizedTextbook := make([]byte, storage.MaxTextbookDocUploadBytes+1)
+	copy(oversizedTextbook, []byte("%PDF-1.7\n"))
+	for i := 9; i < len(oversizedTextbook); i++ {
+		oversizedTextbook[i] = 'b'
+	}
+
+	_, err = svc.UploadMultipart(ctx, teacher, "textbook-docs", "tb_1", "huge.pdf", "application/pdf", oversizedTextbook)
+	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
+
+	_, err = svc.UploadMultipartStream(ctx, teacher, "textbook-docs", "tb_1", "huge.pdf", "application/pdf", bytes.NewReader(oversizedTextbook))
+	assertAPIStatus(t, err, 413, "FILE_TOO_LARGE")
+}

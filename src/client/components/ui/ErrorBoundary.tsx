@@ -1,6 +1,96 @@
 import { AlertTriangle, Check, Copy, RotateCcw } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { reportError } from "../../lib/errorReporter";
+import { reportError, sanitizeErrorText, sanitizeUrl } from "../../lib/errorReporter";
+
+const MAX_DIAGNOSTIC_STACK_LENGTH = 800;
+
+export interface ErrorDiagnosticInput {
+  errorName?: string;
+  errorMessage?: string;
+  stack?: string;
+  componentStack?: string;
+  route?: string;
+  occurredAt?: string;
+  eventId?: string;
+  requestId?: string;
+}
+
+const EXTRA_SENSITIVE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/\b(cookie|set-cookie|authorization)\s*[:=]\s*[^\s;,\n]+/gi, "$1=[REDACTED]"],
+  [/\b(session_id|sessionid|sid|csrf|xsrf|access_token|refresh_token)\s*[:=]\s*[^\s;,\n&]+/gi, "$1=[REDACTED]"],
+];
+
+function redactDiagnosticText(raw: string): string {
+  let out = sanitizeErrorText(raw);
+  for (const [pattern, replacement] of EXTRA_SENSITIVE_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen).trimEnd()}\n... [truncated]`;
+}
+
+/**
+ * Produces a plain-text, PII/credential-redacted diagnostic summary suitable
+ * for copying to the clipboard and sharing with school IT administrators.
+ */
+export function buildSanitizedDiagnosticSummary(input: ErrorDiagnosticInput): string {
+  const lines: string[] = ["TriEduOS Diagnostic Summary"];
+  lines.push(`Time: ${input.occurredAt || new Date().toISOString()}`);
+  if (input.route) {
+    lines.push(`Route: ${sanitizeUrl(input.route)}`);
+  }
+  if (input.eventId) {
+    lines.push(`EventId: ${input.eventId}`);
+  }
+  if (input.requestId) {
+    lines.push(`RequestId: ${input.requestId}`);
+  }
+  const safeName = redactDiagnosticText(input.errorName || "Error").trim() || "Error";
+  const safeMessage = redactDiagnosticText(input.errorMessage || "Unexpected render error").trim();
+  lines.push(`Error: ${safeName}: ${safeMessage}`);
+
+  const rawStack = (input.componentStack || input.stack || "").trim();
+  if (rawStack) {
+    const safeStack = truncateText(redactDiagnosticText(rawStack), MAX_DIAGNOSTIC_STACK_LENGTH);
+    lines.push("Stack:");
+    lines.push(safeStack);
+  }
+  return lines.join("\n");
+}
+
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy execCommand fallback
+    }
+  }
+  if (typeof document !== "undefined" && document.body) {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    textarea.style.pointerEvents = "none";
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      const ok = typeof document.execCommand === "function" && document.execCommand("copy");
+      return Boolean(ok);
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+  return false;
+}
 
 export function haveResetKeysChanged(
   prevKeys?: ReadonlyArray<unknown>,
@@ -30,6 +120,7 @@ interface ErrorBoundaryState {
   hasError: boolean;
   eventId?: string;
   requestId?: string;
+  diagnosticSummary?: string;
   copied?: boolean;
 }
 
@@ -48,8 +139,25 @@ function extractRequestId(error: unknown): string | undefined {
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   override state: ErrorBoundaryState = { hasError: false };
 
-  static getDerivedStateFromError(): ErrorBoundaryState {
-    return { hasError: true };
+  static getDerivedStateFromError(error?: Error): ErrorBoundaryState {
+    const occurredAt = new Date().toISOString();
+    const route =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    return {
+      hasError: true,
+      eventId: undefined,
+      requestId: undefined,
+      diagnosticSummary: buildSanitizedDiagnosticSummary({
+        errorName: error?.name,
+        errorMessage: error?.message,
+        stack: error?.stack,
+        route,
+        occurredAt,
+      }),
+      copied: false,
+    };
   }
 
   override componentDidCatch(error: Error, info: ErrorInfo) {
@@ -63,7 +171,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       componentStack: info.componentStack ?? undefined,
       requestId,
     });
-    this.setState({ eventId, requestId, copied: false });
+    const route =
+      typeof window !== "undefined"
+        ? `${window.location.pathname}${window.location.search}`
+        : "/";
+    const diagnosticSummary = buildSanitizedDiagnosticSummary({
+      errorName: error?.name,
+      errorMessage: error?.message,
+      stack: error?.stack,
+      componentStack: info.componentStack ?? undefined,
+      route,
+      occurredAt: new Date().toISOString(),
+      eventId: eventId ?? undefined,
+      requestId,
+    });
+    this.setState({ eventId: eventId ?? undefined, requestId, diagnosticSummary, copied: false });
   }
 
   override componentDidUpdate(prevProps: ErrorBoundaryProps) {
@@ -72,21 +194,29 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
   }
 
-  private handleCopyTrace = () => {
-    const parts: string[] = [];
-    if (this.state.eventId) parts.push(`eventId=${this.state.eventId}`);
-    if (this.state.requestId) parts.push(`requestId=${this.state.requestId}`);
-    const text = parts.join(" ");
+  private handleCopyDiagnostics = () => {
+    const text =
+      this.state.diagnosticSummary ||
+      buildSanitizedDiagnosticSummary({
+        eventId: this.state.eventId,
+        requestId: this.state.requestId,
+      });
     if (!text) return;
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).then(() => {
+    void copyTextWithFallback(text).then((ok) => {
+      if (ok) {
         this.setState({ copied: true });
-      }).catch(() => {});
-    }
+      }
+    });
   };
 
   private handleReset = () => {
-    this.setState({ hasError: false, eventId: undefined, requestId: undefined, copied: false });
+    this.setState({
+      hasError: false,
+      eventId: undefined,
+      requestId: undefined,
+      diagnosticSummary: undefined,
+      copied: false,
+    });
     if (this.props.onReset) {
       this.props.onReset();
     } else if (typeof window !== "undefined") {
@@ -112,8 +242,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         this.props.retryLabel ?? (isZh ? "重新加载" : "Reload Workspace");
       const traceLabel = isZh ? "错误追踪号" : "Error Reference";
       const copyLabel = this.state.copied
-        ? isZh ? "已复制" : "Copied"
-        : isZh ? "复制追踪号" : "Copy ID";
+        ? isZh ? "已复制诊断信息" : "Diagnostics Copied"
+        : isZh ? "复制诊断信息" : "Copy Diagnostics";
 
       return (
         <div className="flex min-h-[320px] flex-col items-center justify-center rounded-2xl border border-[var(--tone-danger-border)] bg-[var(--surface-card)] p-8 text-center shadow-sm">
@@ -123,7 +253,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           <h2 className="mt-4 text-lg font-bold text-[var(--ink-primary)]">{title}</h2>
           <p className="mt-2 max-w-md text-sm text-[var(--ink-secondary)]">{description}</p>
           {(this.state.eventId || this.state.requestId) && (
-            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+            <div className="mt-4 flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
               <span className="font-medium">{traceLabel}:</span>
               {this.state.eventId && (
                 <code className="font-mono text-[var(--ink-primary)]">{this.state.eventId}</code>
@@ -131,24 +261,30 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               {this.state.requestId && (
                 <code className="font-mono text-[var(--ink-primary)]">req:{this.state.requestId}</code>
               )}
-              <button
-                type="button"
-                onClick={this.handleCopyTrace}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)]"
-              >
-                {this.state.copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                <span>{copyLabel}</span>
-              </button>
             </div>
           )}
-          <button
-            type="button"
-            onClick={this.handleReset}
-            className="k12-btn-primary mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition"
-          >
-            <RotateCcw className="h-4 w-4" />
-            <span>{retryLabel}</span>
-          </button>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={this.handleReset}
+              className="k12-btn-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            >
+              <RotateCcw className="h-4 w-4" />
+              <span>{retryLabel}</span>
+            </button>
+            <button
+              type="button"
+              onClick={this.handleCopyDiagnostics}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2.5 text-sm font-medium text-[var(--ink-primary)] transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+            >
+              {this.state.copied ? (
+                <Check className="h-4 w-4 text-[var(--tone-success-ink)]" />
+              ) : (
+                <Copy className="h-4 w-4" />
+              )}
+              <span>{copyLabel}</span>
+            </button>
+          </div>
         </div>
       );
     }

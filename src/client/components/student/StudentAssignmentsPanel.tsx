@@ -19,7 +19,6 @@ import {
   Sigma,
   Sparkles,
   Trash2,
-  Upload,
   XCircle,
 } from "lucide-react";
 import {
@@ -30,7 +29,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
 } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
@@ -58,6 +56,7 @@ import {
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { SplitWorkbenchSkeleton } from "../ui/Skeleton";
@@ -143,9 +142,6 @@ export function StudentAssignmentsPanel({
     Record<string, ReturnedOriginalSnapshot>
   >({});
 
-  const [isDragging, setIsDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
@@ -471,16 +467,7 @@ export function StudentAssignmentsPanel({
       setError(getLocalizedErrorMessage(err, t));
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      if (cameraInputRef.current) cameraInputRef.current.value = "";
     }
-  }
-
-  function handleDropFile(e: DragEvent<HTMLDivElement>) {
-    e.preventDefault();
-    setIsDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    void handleUploadFile(file);
   }
 
   function handleRemoveAttachment() {
@@ -1845,15 +1832,6 @@ export function StudentAssignmentsPanel({
                       <button
                         type="button"
                         disabled={uploading}
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-300 hover:text-emerald-700 disabled:opacity-50"
-                      >
-                        <Upload className="h-3 w-3" />
-                        {t.student.selectFileBtn}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={uploading}
                         onClick={() => setPhotoModalOpen(true)}
                         className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
                       >
@@ -1862,42 +1840,23 @@ export function StudentAssignmentsPanel({
                       </button>
                     </div>
                   </div>
-                  <div
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragging(true);
+                  <FileUploadDropzone
+                    category="homework"
+                    scopeId={effectiveSelected.id}
+                    label={t.student.uploadFileDropHint}
+                    disabled={uploading}
+                    onUploadingChange={setUploading}
+                    onError={(msg) => setError(msg)}
+                    onUploaded={({ object, file }) => {
+                      if (selectedId !== effectiveSelected.id) {
+                        hydrateDraftFromAssignment(effectiveSelected);
+                      }
+                      setAttachmentKey(object.key);
+                      setAttachmentSize(object.size ?? file.size);
+                      setAttachmentTouched(true);
+                      setError(null);
                     }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={handleDropFile}
-                    onClick={() => fileInputRef.current?.click()}
-                    className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed p-4 text-center transition ${
-                      isDragging
-                        ? "border-emerald-500 bg-emerald-50/70"
-                        : "border-slate-300 bg-white hover:border-emerald-400 hover:bg-emerald-50/30"
-                    }`}
-                  >
-                    <Upload className="h-5 w-5 text-emerald-600" />
-                    <p className="mt-1.5 text-xs font-medium text-slate-700">
-                      {uploading ? t.student.uploadingAttach : t.student.uploadFileDropHint}
-                    </p>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.md,.doc,.docx,.ppt,.pptx,.csv,.json"
-                      disabled={uploading}
-                      onChange={(e) => void handleUploadFile(e.target.files?.[0])}
-                      className="hidden"
-                    />
-                    <input
-                      ref={cameraInputRef}
-                      type="file"
-                      accept="image/*"
-                      capture="environment"
-                      disabled={uploading}
-                      onChange={(e) => void handleUploadFile(e.target.files?.[0])}
-                      className="hidden"
-                    />
-                  </div>
+                  />
                 </div>
               )}
 

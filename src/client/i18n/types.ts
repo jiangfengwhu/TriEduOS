@@ -181,6 +181,7 @@ export interface TranslationDictionary {
     passwordMinLengthHint: string;
     reauthTitle: string;
     reauthSubtitle: string;
+    reauthRestoredBanner: string;
     reauthEmailLabel: string;
     reauthSubmit: string;
     reauthSubmitting: string;
@@ -1345,5 +1346,25 @@ export interface TranslationDictionary {
     aiSettingsShortcut: string;
     hitlTechnicalDetails: string;
     hitlDefaultCancelReason: string;
+  };
+  upload: {
+    dropzoneHint: string;
+    dropzoneCompactHint: string;
+    dragActiveHint: string;
+    uploadingLabel: string;
+    cancelBtn: string;
+    retryBtn: string;
+    replaceBtn: string;
+    cancelledNotice: string;
+    emptyFileError: string;
+    fileTooLargeError: string;
+    unsupportedTypeError: string;
+    formatsLimitHint: string;
+    progressAriaLabel: string;
+  };
+  network: {
+    offlineBanner: string;
+    reconnectedBanner: string;
+    dismissBtn: string;
   };
 }

@@ -19,7 +19,6 @@ import {
   Sparkles,
   Star,
   Trash2,
-  Upload,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -55,7 +54,6 @@ import {
   registerAndParseDocumentApi,
   submitPracticeAnswers,
   updateStudentChapterProgress,
-  uploadStorageFile,
   upsertTextbookBinding,
 } from "../../lib/api";
 import { maybePreparseFileInBrowser } from "../../lib/client-doc-parser";
@@ -63,6 +61,7 @@ import { getLocalizedErrorMessage } from "../../lib/errors";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
 
@@ -205,7 +204,6 @@ export function TextbookLibraryPanel({
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [activeReaderDocId, setActiveReaderDocId] = useState<string | null>(null);
-  const byodFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -331,30 +329,20 @@ export function TextbookLibraryPanel({
     return () => controller.abort();
   }, [selectedTextbookId, loadTextbookDocs]);
 
-  async function handleUploadByodDoc(file: File | null | undefined) {
-    if (!file || !detail) return;
-    if (file.size > 25 * 1024 * 1024) {
-      setFeedback({
-        type: "err",
-        text: isEn ? "File exceeds 25 MB limit" : "文件超过 25 MB 上限",
-      });
-      return;
-    }
+  async function handleByodDocUploaded(uploaded: {
+    object: { key: string; filename: string; contentType: string; size: number };
+    file: File;
+  }) {
+    if (!detail) return;
     setUploadingDoc(true);
     setFeedback(null);
     try {
       let preparsed = null;
       try {
-        preparsed = await maybePreparseFileInBrowser(file);
+        preparsed = await maybePreparseFileInBrowser(uploaded.file);
       } catch {
         preparsed = null;
       }
-
-      const uploaded = await uploadStorageFile({
-        file,
-        category: "textbook-docs",
-        scopeId: detail.textbook.id,
-      });
 
       const parsed = await registerAndParseDocumentApi({
         r2Key: uploaded.object.key,
@@ -389,7 +377,6 @@ export function TextbookLibraryPanel({
       setFeedback({ type: "err", text: getLocalizedErrorMessage(err, t) });
     } finally {
       setUploadingDoc(false);
-      if (byodFileInputRef.current) byodFileInputRef.current.value = "";
     }
   }
 
@@ -1371,36 +1358,24 @@ export function TextbookLibraryPanel({
                       </span>
                     </div>
                     {role === "teacher" && (
-                      <div>
-                        <input
-                          ref={byodFileInputRef}
-                          type="file"
-                          accept=".pdf,.docx,.pptx,.md,.txt"
+                      <div className="w-full sm:w-auto sm:min-w-[280px]">
+                        <FileUploadDropzone
+                          category="textbook-docs"
+                          scopeId={detail.textbook.id}
+                          compact
                           disabled={uploadingDoc}
-                          onChange={(e) => void handleUploadByodDoc(e.target.files?.[0])}
-                          className="hidden"
-                        />
-                        <button
-                          type="button"
-                          disabled={uploadingDoc}
-                          onClick={() => byodFileInputRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
-                        >
-                          {uploadingDoc ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Upload className="h-3.5 w-3.5" />
-                          )}
-                          <span>
-                            {uploadingDoc
+                          label={
+                            uploadingDoc
                               ? isEn
                                 ? "Parsing..."
                                 : "上传并解析中…"
                               : isEn
                                 ? "Upload Handout (PDF/DOCX/PPTX)"
-                                : "上传校本讲义（PDF/DOCX/PPTX）"}
-                          </span>
-                        </button>
+                                : "上传校本讲义（PDF/DOCX/PPTX）"
+                          }
+                          onError={(msg) => setFeedback(msg ? { type: "err", text: msg } : null)}
+                          onUploaded={handleByodDocUploaded}
+                        />
                       </div>
                     )}
                   </div>

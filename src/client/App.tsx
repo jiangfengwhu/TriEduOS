@@ -1,3 +1,4 @@
+import { CheckCircle2, Wifi, WifiOff, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type {
   AIProvidersResponse,
@@ -13,6 +14,7 @@ import { ConfirmProvider } from "./components/ui/ConfirmDialog";
 import { ErrorBoundary } from "./components/ui/ErrorBoundary";
 import { InlineErrorAlert } from "./components/ui/InlineErrorAlert";
 import { WorkspaceSkeleton } from "./components/ui/Skeleton";
+import { useNetworkStatus } from "./hooks/useNetworkStatus";
 import { I18nProvider, useI18n } from "./i18n/context";
 import {
   createDefaultAISettings,
@@ -100,6 +102,8 @@ function TriEduOSAppInner() {
   const [authChecking, setAuthChecking] = useState<boolean>(true);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
   const [reauthRequired, setReauthRequired] = useState<boolean>(false);
+  const [sessionRestoredNotice, setSessionRestoredNotice] = useState<boolean>(false);
+  const { isOnline, justReconnected } = useNetworkStatus();
   const [activeTab, setActiveTab] = useState<string>("overview");
   const [selectedChildId, setSelectedChildId] = useState<string | undefined>(undefined);
   const [dashboard, setDashboard] = useState<WorkspaceDashboardResponse | null>(null);
@@ -461,10 +465,20 @@ function TriEduOSAppInner() {
     setError(null);
     // Keep same-account workspace mounted without clearing dashboard or activeTab
     if (authUser && user.id === authUser.id) {
+      setSessionRestoredNotice(true);
       return;
     }
+    setSessionRestoredNotice(false);
     handleAuthenticated(user);
   }
+
+  useEffect(() => {
+    if (!sessionRestoredNotice) return;
+    const timer = window.setTimeout(() => {
+      setSessionRestoredNotice(false);
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [sessionRestoredNotice]);
 
   async function handleSwitchDemoRole(nextRole: WorkspaceRole) {
     setError(null);
@@ -497,6 +511,7 @@ function TriEduOSAppInner() {
       setActiveTab("overview");
       setSessionExpired(false);
       setReauthRequired(false);
+      setSessionRestoredNotice(false);
       setAIModalOpen(false);
       setChangePasswordOpen(false);
       setUnreadMessageCount(0);
@@ -525,11 +540,35 @@ function TriEduOSAppInner() {
     }
   }
 
+  const networkBanner =
+    !isOnline || justReconnected ? (
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid={isOnline ? "network-reconnected-banner" : "network-offline-banner"}
+        className={`flex items-center justify-center gap-2 border-b px-4 py-2 text-xs font-medium ${
+          isOnline
+            ? "border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
+            : "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+        }`}
+      >
+        {isOnline ? (
+          <Wifi className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <WifiOff className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span>{isOnline ? t.network.reconnectedBanner : t.network.offlineBanner}</span>
+      </div>
+    ) : null;
+
   if (authChecking) {
     return (
-      <div className="min-h-screen bg-[var(--surface-canvas)] p-6">
-        <div className="mx-auto max-w-6xl">
-          <WorkspaceSkeleton />
+      <div className="min-h-screen bg-[var(--surface-canvas)]">
+        {networkBanner}
+        <div className="p-6">
+          <div className="mx-auto max-w-6xl">
+            <WorkspaceSkeleton />
+          </div>
         </div>
       </div>
     );
@@ -538,6 +577,7 @@ function TriEduOSAppInner() {
   if (!authUser) {
     return (
       <ErrorBoundary>
+        {networkBanner}
         <Suspense
           fallback={
             <div className="min-h-screen bg-[var(--surface-canvas)] p-6">
@@ -568,6 +608,7 @@ function TriEduOSAppInner() {
       onSelectChild={(studentId) => setSelectedChildId(studentId)}
       onOpenAISettings={() => setAIModalOpen(true)}
     >
+      {networkBanner}
       <AppShell
         authUser={authUser}
         role={role}
@@ -586,6 +627,28 @@ function TriEduOSAppInner() {
         onUnreadNotificationCountChange={setUnreadNotificationCount}
         onNavigateNotification={handleNavigateNotification}
       >
+      {sessionRestoredNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="session-restored-banner"
+          className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-4 py-2.5 text-xs font-medium text-[var(--tone-success-ink)]"
+        >
+          <span className="inline-flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{t.auth.reauthRestoredBanner}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSessionRestoredNotice(false)}
+            aria-label={t.network.dismissBtn}
+            className="rounded-lg p-1 text-current opacity-80 transition hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {error && dashboard && (
         <InlineErrorAlert
           message={error}

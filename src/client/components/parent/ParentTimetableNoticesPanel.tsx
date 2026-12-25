@@ -5,7 +5,6 @@ import {
   Download,
   FilePlus2,
   Megaphone,
-  Paperclip,
   Pin,
   X,
 } from "lucide-react";
@@ -24,15 +23,14 @@ import {
   cancelParentLeaveRequestApi,
   createParentLeaveRequestApi,
   fetchParentLeaveRequests,
-  uploadStorageFile,
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
-import { LEAVE_ATTACHMENT_ACCEPT, validateAttachmentFile } from "../../lib/messaging-utils";
 import { safeScrollIntoView } from "../../lib/motion";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
+import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { CardListSkeleton } from "../ui/Skeleton";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
@@ -77,7 +75,6 @@ export function ParentTimetableNoticesPanel({
   const confirm = useConfirm();
   const l9 = t.loop9;
   const leaveModalTitleId = useId();
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const leaveSectionRef = useRef<HTMLElement | null>(null);
   const leavesSeqRef = useRef(0);
   const leavesAbortRef = useRef<AbortController | null>(null);
@@ -103,7 +100,6 @@ export function ParentTimetableNoticesPanel({
   const [reason, setReason] = useState("");
   const [attachmentKey, setAttachmentKey] = useState<string | null>(null);
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
-  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [submittingLeave, setSubmittingLeave] = useState(false);
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [leaveError, setLeaveError] = useState<string | null>(null);
@@ -207,29 +203,6 @@ export function ParentTimetableNoticesPanel({
     safeScrollIntoView(leaveSectionRef.current, { behavior: "smooth", block: "start" });
     onConsumeAutoOpenLeaveModal?.();
   }, [autoOpenLeaveModal, studentId, onConsumeAutoOpenLeaveModal]);
-
-  async function handleUploadLeaveAttachment(file: File) {
-    const validation = validateAttachmentFile(file, "leave");
-    if (!validation.valid) {
-      setLeaveError(l9.leaveAttachmentUnsupported);
-      return;
-    }
-    setUploadingAttachment(true);
-    setLeaveError(null);
-    try {
-      const uploaded = await uploadStorageFile({
-        file,
-        category: "leave-attachments",
-        scopeId: currentUserId || studentId || "parent",
-      });
-      setAttachmentKey(uploaded.object.key);
-      setAttachmentName(file.name);
-    } catch (err) {
-      setLeaveError(getLocalizedErrorMessage(err, t));
-    } finally {
-      setUploadingAttachment(false);
-    }
-  }
 
   async function handleSubmitLeave(e: SubmitEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -808,17 +781,6 @@ export function ParentTimetableNoticesPanel({
             <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
               {l9.leaveAttachmentLabel}
             </label>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept={LEAVE_ATTACHMENT_ACCEPT}
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void handleUploadLeaveAttachment(f);
-                e.target.value = "";
-              }}
-            />
             {attachmentKey ? (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-3 py-2 text-xs">
                 <span className="truncate font-medium text-[var(--tone-warning-ink)]">{attachmentName}</span>
@@ -834,15 +796,19 @@ export function ParentTimetableNoticesPanel({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                disabled={uploadingAttachment}
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-60"
-              >
-                <Paperclip className="h-3.5 w-3.5" />
-                <span>{uploadingAttachment ? l9.leaveUploading : l9.leaveUploadBtn}</span>
-              </button>
+              <FileUploadDropzone
+                category="leave-attachments"
+                scopeId={currentUserId || studentId || "parent"}
+                compact
+                disabled={submittingLeave}
+                label={l9.leaveUploadBtn}
+                onError={(msg) => setLeaveError(msg)}
+                onUploaded={({ object, file }) => {
+                  setAttachmentKey(object.key);
+                  setAttachmentName(file.name);
+                  setLeaveError(null);
+                }}
+              />
             )}
           </div>
 
@@ -862,7 +828,7 @@ export function ParentTimetableNoticesPanel({
             </button>
             <button
               type="submit"
-              disabled={submittingLeave || uploadingAttachment || !reason.trim()}
+              disabled={submittingLeave || !reason.trim()}
               className="rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
             >
               {submittingLeave ? l9.leaveSubmitting : l9.leaveSubmitBtn}
