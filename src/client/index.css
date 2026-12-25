@@ -771,6 +771,29 @@
   background-color: rgba(255, 255, 255, 0.08);
 }
 
+@keyframes auth-carousel-progress {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+.auth-carousel-stat-tile {
+  background-color: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.auth-carousel-progress-fill {
+  transform-origin: left center;
+  animation: auth-carousel-progress var(--carousel-duration, 5000ms) linear forwards;
+}
+
+.auth-carousel-progress-fill[data-paused="true"] {
+  animation-play-state: paused;
+}
+
 /* Matte Slate-Ink / Mineral Indigo Primary CTA (WCAG AA >= 4.5:1 against #ffffff) */
 .auth-indigo-btn {
   background-color: #1e293b;
@@ -1231,6 +1254,11 @@
   .magic-border-beam {
     animation: none !important;
     background: linear-gradient(135deg, rgba(244, 244, 245, 0.24), rgba(148, 163, 184, 0.12)) !important;
+  }
+
+  .auth-carousel-progress-fill {
+    animation: none !important;
+    transform: scaleX(1) !important;
   }
 
   button:not(:disabled):not(.btn-3d-emerald):active,

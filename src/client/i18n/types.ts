@@ -201,6 +201,23 @@ export interface TranslationDictionary {
     previewParentTag: string;
     previewParentMetric: string;
     previewParentDetail: string;
+    carouselAriaLabel: string;
+    carouselPausedLabel: string;
+    carouselTeacherHeading: string;
+    carouselTeacherStat1Label: string;
+    carouselTeacherStat1Value: string;
+    carouselTeacherStat2Label: string;
+    carouselTeacherStat2Value: string;
+    carouselStudentHeading: string;
+    carouselStudentStat1Label: string;
+    carouselStudentStat1Value: string;
+    carouselStudentStat2Label: string;
+    carouselStudentStat2Value: string;
+    carouselParentHeading: string;
+    carouselParentStat1Label: string;
+    carouselParentStat1Value: string;
+    carouselParentStat2Label: string;
+    carouselParentStat2Value: string;
   };
   confirm: {
     cancel: string;
