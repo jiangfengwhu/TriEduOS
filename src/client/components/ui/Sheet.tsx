@@ -43,11 +43,11 @@ export function Sheet({
     return (
       <VaulDrawer.Root open={open} onOpenChange={onOpenChange}>
         <VaulDrawer.Portal>
-          <VaulDrawer.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs" />
+          <VaulDrawer.Overlay className="k12-backdrop-enter fixed inset-0 z-50 bg-black/45 backdrop-blur-xs" />
           <VaulDrawer.Content
             aria-label={title ? undefined : ariaLabel}
             className={cn(
-              "fixed inset-x-0 bottom-0 z-50 mt-24 flex max-h-[88vh] flex-col rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-[var(--shadow-elevated)] outline-none",
+              "fixed inset-x-0 bottom-0 z-50 mt-24 flex max-h-[88vh] flex-col rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset",
               className,
             )}
           >

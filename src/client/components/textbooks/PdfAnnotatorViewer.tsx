@@ -29,7 +29,7 @@ import type {
 } from "../../../shared/types";
 import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
-import { safeScrollIntoView } from "../../lib/motion";
+import { safeScrollIntoView, useOverlayA11y } from "../../lib/motion";
 import {
   buildStorageDownloadUrl,
   createDocumentAnnotationApi,
@@ -151,6 +151,8 @@ export default function PdfAnnotatorViewer({
 }: PdfAnnotatorViewerProps) {
   const isEn = locale === "en";
   const agent = useOptionalGlobalAgentActions();
+  const viewerPanelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({ open: true, onClose, panelRef: viewerPanelRef });
 
   const [detail, setDetail] = useState<TextbookDocumentDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -549,9 +551,16 @@ export default function PdfAnnotatorViewer({
       role="dialog"
       aria-modal="true"
       aria-label={detail?.document.filename || (isEn ? "Document Reader" : "教材讲义在线阅读与批注")}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
+      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-2 backdrop-blur-xs sm:p-5"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
-      <div className="relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl">
+      <div
+        ref={viewerPanelRef}
+        tabIndex={-1}
+        className="k12-modal-enter relative flex h-[92vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      >
         {/* Top Toolbar */}
         <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2.5 sm:px-4 sm:py-3">
           <div className="flex min-w-0 items-center gap-2">

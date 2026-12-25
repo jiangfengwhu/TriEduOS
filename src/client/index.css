@@ -80,8 +80,8 @@
   --ease-spring-snappy: cubic-bezier(0.34, 1.56, 0.64, 1);
   --duration-instant: 90ms;
   --duration-fast: 160ms;
-  --duration-normal: 220ms;
-  --duration-drawer: 260ms;
+  --duration-normal: 190ms;
+  --duration-drawer: 200ms;
 }
 
 :root {
@@ -90,8 +90,8 @@
   --ease-spring-snappy: cubic-bezier(0.34, 1.56, 0.64, 1);
   --duration-instant: 90ms;
   --duration-fast: 160ms;
-  --duration-normal: 220ms;
-  --duration-drawer: 260ms;
+  --duration-normal: 190ms;
+  --duration-drawer: 200ms;
 }
 
 :root,
@@ -570,16 +570,59 @@
   }
 }
 
+@keyframes k12-backdrop-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes k12-modal-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes k12-drawer-out-right {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+}
+
 .k12-backdrop-enter {
   animation: k12-backdrop-in var(--duration-fast) var(--ease-out-expo) both;
+}
+
+.k12-backdrop-exit {
+  animation: k12-backdrop-out var(--duration-fast) var(--ease-out-expo) both;
 }
 
 .k12-modal-enter {
   animation: k12-modal-in var(--duration-normal) var(--ease-out-expo) both;
 }
 
+.k12-modal-exit {
+  animation: k12-modal-out var(--duration-fast) var(--ease-out-expo) both;
+}
+
 .k12-drawer-enter-right {
   animation: k12-drawer-in-right var(--duration-drawer) var(--ease-out-expo) both;
+}
+
+.k12-drawer-exit-right {
+  animation: k12-drawer-out-right var(--duration-fast) var(--ease-out-expo) both;
 }
 
 .k12-drawer-enter-left {
@@ -1320,12 +1363,20 @@
   }
 
   .k12-backdrop-enter,
+  .k12-backdrop-exit,
   .k12-modal-enter,
+  .k12-modal-exit,
   .k12-drawer-enter-right,
+  .k12-drawer-exit-right,
   .k12-drawer-enter-left,
   .k12-popover-enter,
   .k12-tab-enter,
-  .k12-content-enter {
+  .k12-content-enter,
+  .goal-celebrate-ring,
+  .animate-pulse,
+  .animate-spin,
+  .animate-bounce,
+  .animate-ping {
     animation: none !important;
   }
 
@@ -1348,7 +1399,8 @@
     transform: scaleX(1) !important;
   }
 
-  button:not(:disabled):not(.btn-3d-emerald):active,
+  button:not(:disabled):active,
+  .btn-3d-emerald:active:not(:disabled),
   .k12-btn-primary:active:not(:disabled) {
     transform: none !important;
   }
@@ -1356,8 +1408,11 @@
 
 @media print {
   .k12-backdrop-enter,
+  .k12-backdrop-exit,
   .k12-modal-enter,
+  .k12-modal-exit,
   .k12-drawer-enter-right,
+  .k12-drawer-exit-right,
   .k12-drawer-enter-left,
   .k12-popover-enter,
   .k12-tab-enter,

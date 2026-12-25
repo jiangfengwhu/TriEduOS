@@ -1861,8 +1861,8 @@ export function LessonPrepStudio({
       {previewDocId && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-              <div className="flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-medium text-slate-700 shadow-xl">
+            <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+              <div className="k12-modal-enter flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-medium text-slate-700 shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
                 <span>{locale === "en" ? "Loading document reader..." : "正在加载课件阅读器..."}</span>
               </div>

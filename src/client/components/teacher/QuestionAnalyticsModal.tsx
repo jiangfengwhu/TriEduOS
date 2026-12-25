@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, BarChart3, CheckCircle2, Sparkles, X } from "lucide-react";
 import { fetchAssignmentQuestionAnalyticsApi } from "../../lib/api";
+import { useOverlayA11y } from "../../lib/motion";
 import type {
   AssignmentQuestionAnalyticsResponse,
   Locale,
@@ -23,6 +24,8 @@ export function QuestionAnalyticsModal({
   onCreateRemediationLesson,
 }: QuestionAnalyticsModalProps) {
   const zh = locale === "zh-CN";
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({ open: Boolean(open && assignmentId), onClose, panelRef });
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<AssignmentQuestionAnalyticsResponse | null>(null);
@@ -71,8 +74,20 @@ export function QuestionAnalyticsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={zh ? "逐题分析与薄弱题诊断" : "Per-Question Analytics"}
+      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        className="k12-modal-enter flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2.5">

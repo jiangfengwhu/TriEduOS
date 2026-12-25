@@ -1,11 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   prefersReducedMotion,
+  resolveChartOptionForMotion,
   resolveScrollBehavior,
   safeScrollIntoView,
   safeScrollTo,
+  subscribePrefersReducedMotion,
+  usePrefersReducedMotion,
 } from "../src/client/lib/motion";
 
 function walkClientFiles(dir: string): string[] {
@@ -103,6 +108,96 @@ describe("Accessible Motion & Smooth Scroll Guards (src/client/lib/motion.ts)", 
     expect(target.scrollTop).toBe(640);
     expect(() => safeScrollTo(null, { top: 100, behavior: "smooth" })).not.toThrow();
   });
+
+  it("subscribes to matchMedia change events and unsubscribes cleanly (including SSR and legacy listener fallback)", () => {
+    // SSR / no window
+    const noopUnsub = subscribePrefersReducedMotion(() => {});
+    expect(() => noopUnsub()).not.toThrow();
+
+    // Modern addEventListener / removeEventListener
+    const modernListeners: Array<(ev: MediaQueryListEvent) => void> = [];
+    const addEventListener = vi.fn((_evt: string, cb: (ev: MediaQueryListEvent) => void) => {
+      modernListeners.push(cb);
+    });
+    const removeEventListener = vi.fn();
+    vi.stubGlobal("window", {
+      matchMedia: vi.fn().mockReturnValue({
+        matches: false,
+        media: "(prefers-reduced-motion: reduce)",
+        addEventListener,
+        removeEventListener,
+      }),
+    });
+
+    const received: boolean[] = [];
+    const unsubModern = subscribePrefersReducedMotion((val) => received.push(val));
+    expect(addEventListener).toHaveBeenCalledWith("change", expect.any(Function));
+    modernListeners[0]?.({ matches: true } as MediaQueryListEvent);
+    modernListeners[0]?.({ matches: false } as MediaQueryListEvent);
+    expect(received).toEqual([true, false]);
+    unsubModern();
+    expect(removeEventListener).toHaveBeenCalledWith("change", expect.any(Function));
+
+    // Legacy addListener / removeListener
+    const legacyListeners: Array<(ev: MediaQueryListEvent) => void> = [];
+    const addListener = vi.fn((cb: (ev: MediaQueryListEvent) => void) => {
+      legacyListeners.push(cb);
+    });
+    const removeListener = vi.fn();
+    vi.stubGlobal("window", {
+      matchMedia: vi.fn().mockReturnValue({
+        matches: false,
+        media: "(prefers-reduced-motion: reduce)",
+        addListener,
+        removeListener,
+      }),
+    });
+
+    const legacyReceived: boolean[] = [];
+    const unsubLegacy = subscribePrefersReducedMotion((val) => legacyReceived.push(val));
+    expect(addListener).toHaveBeenCalledTimes(1);
+    legacyListeners[0]?.({ matches: true } as MediaQueryListEvent);
+    expect(legacyReceived).toEqual([true]);
+    unsubLegacy();
+    expect(removeListener).toHaveBeenCalledTimes(1);
+  });
+
+  it("evaluates usePrefersReducedMotion safely in SSR and reflects matchMedia preference", () => {
+    function Probe() {
+      const reduced = usePrefersReducedMotion();
+      return createElement("span", { "data-reduced": String(reduced) }, String(reduced));
+    }
+
+    // No window -> false
+    expect(renderToStaticMarkup(createElement(Probe))).toContain('data-reduced="false"');
+
+    // matchMedia(true) -> true
+    mockMatchMedia(true);
+    expect(renderToStaticMarkup(createElement(Probe))).toContain('data-reduced="true"');
+
+    // matchMedia(false) -> false
+    mockMatchMedia(false);
+    expect(renderToStaticMarkup(createElement(Probe))).toContain('data-reduced="false"');
+  });
+
+  it("disables ECharts animations in resolveChartOptionForMotion only when reduced motion is enabled", () => {
+    const baseOption = {
+      title: { text: "Mastery Trend" },
+      series: [{ type: "line", data: [70, 82, 91] }],
+    };
+
+    const normal = resolveChartOptionForMotion(baseOption, false);
+    expect(normal).toBe(baseOption);
+    expect("animation" in normal).toBe(false);
+
+    const reduced = resolveChartOptionForMotion(baseOption, true) as Record<string, unknown>;
+    expect(reduced).not.toBe(baseOption);
+    expect(reduced.animation).toBe(false);
+    expect(reduced.animationDuration).toBe(0);
+    expect(reduced.animationDurationUpdate).toBe(0);
+    expect(reduced.title).toEqual(baseOption.title);
+    expect("animation" in baseOption).toBe(false);
+  });
 });
 
 describe("Physical Micro-Interaction Tokens, Keyframes & Reduced-Motion CSS Guards", () => {
@@ -161,10 +256,17 @@ describe("Physical Micro-Interaction Tokens, Keyframes & Reduced-Motion CSS Guar
     expect(reducedBlock).toContain("transition-duration: 0.01ms !important;");
     expect(reducedBlock).toContain("scroll-behavior: auto !important;");
     expect(reducedBlock).toContain(".k12-modal-enter");
+    expect(reducedBlock).toContain(".k12-modal-exit");
+    expect(reducedBlock).toContain(".k12-backdrop-exit");
     expect(reducedBlock).toContain(".k12-drawer-enter-left");
     expect(reducedBlock).toContain(".k12-drawer-enter-right");
+    expect(reducedBlock).toContain(".k12-drawer-exit-right");
     expect(reducedBlock).toContain(".k12-popover-enter");
     expect(reducedBlock).toContain(".k12-tab-enter");
+    expect(reducedBlock).toContain(".animate-pulse");
+    expect(reducedBlock).toContain(".animate-spin");
+    expect(reducedBlock).toContain(".btn-3d-emerald:active:not(:disabled)");
+    expect(reducedBlock).not.toContain("not(.btn-3d-emerald)");
   });
 });
 
@@ -232,6 +334,58 @@ describe("Client Smooth-Scroll & Focus-Ring Regression Guards", () => {
     ]) {
       const src = fs.readFileSync(path.resolve(process.cwd(), workspace), "utf8");
       expect(src).toContain("k12-tab-enter");
+    }
+  });
+
+  it("wires reduced-motion chart guard into EChartsBox", () => {
+    const chartSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/charts/EChartsBox.tsx"),
+      "utf8",
+    );
+    expect(chartSrc).toContain("usePrefersReducedMotion");
+    expect(chartSrc).toContain("resolveChartOptionForMotion");
+  });
+
+  it("wires k12 entrance transitions, dialog semantics, and overlay a11y into all upgraded custom overlays", () => {
+    const customDrawers = [
+      "src/client/components/stem/StemWorkbenchDrawer.tsx",
+      "src/client/components/teacher/StudentProfile360Drawer.tsx",
+      "src/client/components/teacher/AdminErrorDiagnosticsPanel.tsx",
+    ];
+    for (const relPath of customDrawers) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      expect(src).toContain("k12-backdrop-enter");
+      expect(src).toContain("k12-drawer-enter-right");
+      expect(src).toContain('role="dialog"');
+      expect(src).toContain('aria-modal="true"');
+      expect(src).toContain("useOverlayA11y");
+    }
+
+    const customModals = [
+      "src/client/components/messaging/ImageLightbox.tsx",
+      "src/client/components/ui/PhotoCaptureModal.tsx",
+      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
+      "src/client/components/student/MistakeNotebookPanel.tsx",
+      "src/client/components/teacher/AnnouncementsPanel.tsx",
+      "src/client/components/teacher/CommentBankModal.tsx",
+      "src/client/components/teacher/QuestionAnalyticsModal.tsx",
+      "src/client/components/teacher/QuestionBankPickerModal.tsx",
+    ];
+    for (const relPath of customModals) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      expect(src).toContain("k12-backdrop-enter");
+      expect(src).toContain("k12-modal-enter");
+      expect(src).toContain('role="dialog"');
+      expect(src).toContain('aria-modal="true"');
+      expect(src).toContain("useOverlayA11y");
+    }
+
+    for (const relPath of [
+      "src/client/components/ui/Sheet.tsx",
+      "src/client/components/ui/Command.tsx",
+    ]) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      expect(src).not.toMatch(/(?<!focus-visible:|focus:)\boutline-none\b/);
     }
   });
 });

@@ -16,6 +16,7 @@ import {
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { EChartsCoreOption } from "echarts/core";
+import { resolveChartOptionForMotion, usePrefersReducedMotion } from "../../lib/motion";
 
 echarts.use([
   BarChart,
@@ -46,6 +47,7 @@ export function EChartsBox({
 }: EChartsBoxProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const instanceRef = useRef<echarts.ECharts | null>(null);
+  const reducedMotion = usePrefersReducedMotion();
 
   useEffect(() => {
     const el = containerRef.current;
@@ -68,9 +70,12 @@ export function EChartsBox({
 
   useEffect(() => {
     if (instanceRef.current) {
-      instanceRef.current.setOption(option, { notMerge: true });
+      instanceRef.current.setOption(
+        resolveChartOptionForMotion(option, reducedMotion),
+        { notMerge: true },
+      );
     }
-  }, [option]);
+  }, [option, reducedMotion]);
 
   return (
     <div

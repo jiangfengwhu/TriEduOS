@@ -9,8 +9,9 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useOverlayA11y } from "../../lib/motion";
 import {
   formatStemParameterSummary,
   serializeStemCanvasBlock,
@@ -212,16 +213,8 @@ export default function StemWorkbenchDrawer({
     y: 0,
   });
 
-  useEffect(() => {
-    if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
+  useOverlayA11y({ open, onClose, panelRef: drawerPanelRef });
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -443,7 +436,7 @@ export default function StemWorkbenchDrawer({
 
   const drawerContent = (
     <div
-      className="fixed inset-0 z-[100] flex h-[100dvh] w-screen items-end justify-end bg-slate-900/45 backdrop-blur-[2px] md:items-stretch"
+      className="k12-backdrop-enter fixed inset-0 z-[100] flex h-[100dvh] w-screen items-end justify-end bg-slate-900/45 backdrop-blur-[2px] md:items-stretch"
       role="dialog"
       aria-modal="true"
       aria-label={isEn ? "Interactive STEM Canvas Workbench" : "交互式 STEM 学科画板"}
@@ -451,7 +444,11 @@ export default function StemWorkbenchDrawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xl md:h-[100dvh] md:max-h-[100dvh] md:max-w-2xl md:rounded-l-2xl md:rounded-tr-none md:border-l md:border-t-0">
+      <div
+        ref={drawerPanelRef}
+        tabIndex={-1}
+        className="k12-drawer-enter-right flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset md:h-[100dvh] md:max-h-[100dvh] md:max-w-2xl md:rounded-l-2xl md:rounded-tr-none md:border-l md:border-t-0"
+      >
         {/* Sticky Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
