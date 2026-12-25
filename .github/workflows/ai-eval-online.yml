@@ -1,0 +1,74 @@
+name: K12 AI Teaching Eval (Online Sampling)
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: "Online LLM provider (openai, gemini, anthropic, custom)"
+        required: true
+        default: "openai"
+        type: choice
+        options:
+          - openai
+          - gemini
+          - anthropic
+          - custom
+      model:
+        description: "Optional model name override"
+        required: false
+        default: ""
+        type: string
+      max_samples:
+        description: "Maximum number of golden samples to evaluate"
+        required: false
+        default: "12"
+        type: string
+      min_pass_rate:
+        description: "Minimum pass rate threshold (0.0 - 1.0)"
+        required: false
+        default: "0.80"
+        type: string
+
+jobs:
+  online-eval:
+    name: Online K12 AI Sampling Eval (${{ inputs.provider }})
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Run Online K12 AI Sampling Evaluation
+        env:
+          TRIEDUOS_EVAL_ONLINE: "1"
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_BASE_URL: ${{ secrets.OPENAI_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CUSTOM_AI_API_KEY: ${{ secrets.CUSTOM_AI_API_KEY }}
+          CUSTOM_AI_BASE_URL: ${{ secrets.CUSTOM_AI_BASE_URL }}
+        run: |
+          cd server
+          go run ./cmd/ai-eval \
+            -mode=online \
+            -provider="${{ inputs.provider }}" \
+            -model="${{ inputs.model }}" \
+            -max-samples="${{ inputs.max_samples }}" \
+            -min-pass-rate="${{ inputs.min_pass_rate }}" \
+            -json-out=../k12-ai-eval-online-report.json \
+            -summary-out="$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Online K12 AI Eval Report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k12-ai-eval-online-report-${{ inputs.provider }}
+          retention-days: 14
+          if-no-files-found: ignore
+          path: k12-ai-eval-online-report.json
