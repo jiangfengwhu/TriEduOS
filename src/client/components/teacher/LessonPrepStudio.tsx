@@ -754,13 +754,19 @@ export function LessonPrepStudio({
                 </div>
               </div>
             )}
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-600">
                   {t.teacher.selectClassLabel}
                 </label>
                 <select
                   value={classId}
+                  title={
+                    (() => {
+                      const found = classes.find((c) => c.id === classId);
+                      return found ? pick(found.className, found.classNameEn) : t.teacher.selectClassLabel;
+                    })()
+                  }
                   onChange={(e) => {
                     const nextId = e.target.value;
                     setClassId(nextId);
@@ -787,6 +793,7 @@ export function LessonPrepStudio({
                 </label>
                 <select
                   value={gradeLevel}
+                  title={`${formatGradeLevel(gradeLevel, locale)} · ${t.stages[inferStage(gradeLevel)]}`}
                   onChange={(e) => setGradeLevel(Number(e.target.value))}
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
                 >

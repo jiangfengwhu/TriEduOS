@@ -396,7 +396,7 @@ export function AppShell({
         </ul>
       </nav>
 
-      {/* Mobile Drawer Footer Utilities (Appearance + Account Security + Sign Out) */}
+      {/* Mobile Drawer Footer Utilities (Appearance + Language + Account Security + Sign Out) */}
       <div className="space-y-2 border-t border-[var(--surface-border)] pt-3 lg:hidden">
         <div className="flex items-center justify-between px-1">
           <span className="text-xs font-medium text-[var(--ink-muted)]">{t.theme.label}</span>
@@ -423,6 +423,43 @@ export function AppShell({
                 </button>
               );
             })}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between px-1 sm:hidden">
+          <span className="inline-flex items-center gap-1 text-xs font-medium text-[var(--ink-muted)]">
+            <Globe className="h-3.5 w-3.5" />
+            {t.common.languageGroup}
+          </span>
+          <div
+            role="group"
+            aria-label={t.common.languageGroup}
+            className="inline-flex items-center rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium"
+          >
+            <button
+              type="button"
+              aria-pressed={locale === "zh-CN"}
+              onClick={() => setLocale("zh-CN")}
+              className={`rounded-full px-2.5 py-1 transition ${
+                locale === "zh-CN"
+                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                  : "text-[var(--ink-secondary)]"
+              }`}
+            >
+              {t.locale.zhCN}
+            </button>
+            <button
+              type="button"
+              aria-pressed={locale === "en"}
+              onClick={() => setLocale("en")}
+              className={`rounded-full px-2.5 py-1 transition ${
+                locale === "en"
+                  ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                  : "text-[var(--ink-secondary)]"
+              }`}
+            >
+              {t.locale.en}
+            </button>
           </div>
         </div>
 
@@ -544,29 +581,36 @@ export function AppShell({
             </div>
           )}
 
-          {/* Right Controls: Scoped AI Button (Teacher only) + Theme + Locale + Security + Sign Out */}
+          {/* Right Controls: Global AI Trigger + Scoped AI Settings (Teacher) + Theme + Locale + Notifications + Security + Sign Out */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {agent && (
+              <GlobalAgentFloatingTrigger
+                buttonRef={agentTriggerRef}
+                isOnAiTutorPage={role === "student" && activeTab === "ai-tutor"}
+              />
+            )}
+
             {role === "teacher" && (
               <button
                 type="button"
                 onClick={onOpenAIModal}
                 title={t.ai.friendlyEngineName}
                 aria-label={t.ai.friendlyEngineName}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:px-3"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 text-xs font-medium whitespace-nowrap text-[var(--ink-secondary)] shadow-2xs transition hover:border-[var(--role-border)] hover:bg-[var(--role-soft)] sm:h-auto sm:px-3 sm:py-1.5"
               >
                 {providerIsReady && <span className="h-2 w-2 rounded-full bg-emerald-500" />}
                 <Sparkles className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                <span className="hidden sm:inline">{t.ai.friendlyEngineName}</span>
+                <span className="hidden md:inline">{t.ai.friendlyEngineName}</span>
               </button>
             )}
 
-            {/* Mobile Top-Bar Compact Theme Cycle Button */}
+            {/* Tablet Top-Bar Compact Theme Cycle Button (Mobile < sm uses drawer) */}
             <button
               type="button"
               onClick={cycleTheme}
               title={`${t.common.switchTheme}: ${currentThemeOption.title}`}
               aria-label={`${t.common.switchTheme}: ${currentThemeOption.title}`}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] lg:hidden"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] sm:inline-flex lg:hidden"
             >
               <CurrentThemeIcon className={`h-4 w-4 ${currentThemeOption.activeClass}`} />
             </button>
@@ -599,11 +643,11 @@ export function AppShell({
               })}
             </div>
 
-            {/* Compact Single-Line Language Switcher */}
+            {/* Compact Single-Line Language Switcher (Mobile < sm uses drawer) */}
             <div
               role="group"
               aria-label={t.common.languageGroup}
-              className="inline-flex shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap"
+              className="hidden shrink-0 items-center rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-0.5 text-xs font-medium whitespace-nowrap sm:inline-flex"
             >
               <Globe className="mx-1.5 hidden h-3.5 w-3.5 text-[var(--ink-muted)] sm:block" />
               <button
@@ -736,24 +780,19 @@ export function AppShell({
         </aside>
 
         {/* Workspace Content */}
-        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 outline-none">
+        <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 pb-16 outline-none sm:pb-12">
           {children}
         </main>
       </div>
 
-      {/* Persistent Global Agent Floating Entry & Lazy Drawer (All 3 Roles) */}
-      {agent && (
-        <>
-          <GlobalAgentFloatingTrigger buttonRef={agentTriggerRef} />
-          {agent.drawerOpen && (
-            <Suspense fallback={null}>
-              <LazyGlobalAgentDrawer
-                triggerRef={agentTriggerRef}
-                studentCourses={dashboard?.courses ?? []}
-              />
-            </Suspense>
-          )}
-        </>
+      {/* Lazy Global Agent Drawer (Triggered from Top Bar or Cmd/Ctrl+K) */}
+      {agent && agent.drawerOpen && (
+        <Suspense fallback={null}>
+          <LazyGlobalAgentDrawer
+            triggerRef={agentTriggerRef}
+            studentCourses={dashboard?.courses ?? []}
+          />
+        </Suspense>
       )}
     </div>
   );

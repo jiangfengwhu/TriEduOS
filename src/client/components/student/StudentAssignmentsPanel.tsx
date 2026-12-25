@@ -3,6 +3,7 @@ import {
   BookMarked,
   Camera,
   CheckCircle2,
+  ChevronDown,
   ClipboardCheck,
   Clock,
   Download,
@@ -16,6 +17,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  XCircle,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import type { QuizAnswerItem, StudentAssignmentDetail } from "../../../shared/types";
@@ -28,6 +30,18 @@ import {
   unsubmitStudentAssignment,
   uploadStorageFile,
 } from "../../lib/api";
+import {
+  buildAutoSubmitPayload,
+  buildServerFlaggedMap,
+  buildServerQuizAnswerMap,
+  computeClockOffsetMs,
+  computeDeadlineMs,
+  computeRemainingSeconds,
+  isAssignmentDraftDirty,
+  isNonRetryableAutoSubmitError,
+  resolveDraftHydration,
+  type LocalDraftPayload,
+} from "../../lib/assignment-draft-timer";
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -45,12 +59,10 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function buildQuizAnswerMap(asg: StudentAssignmentDetail): Record<string, string> {
-  const qMap: Record<string, string> = {};
-  for (const qa of asg.quizAnswers ?? []) {
-    qMap[qa.questionId] = qa.answer;
-  }
-  return qMap;
+interface ReturnedOriginalSnapshot {
+  content: string;
+  quizAnswers: Record<string, string>;
+  attachmentKey: string | null;
 }
 
 interface StudentAssignmentsPanelProps {
@@ -69,13 +81,6 @@ interface StudentAssignmentsPanelProps {
 }
 
 type StatusFilter = "all" | "pending" | "submitted" | "graded";
-
-interface LocalDraftPayload {
-  answerText: string;
-  quizAnswers: Record<string, string>;
-  attachmentKey: string | null;
-  savedAt: string;
-}
 
 function draftStorageKey(userId: string, assignmentId: string): string {
   return `triedu:draft:${userId}:${assignmentId}`;
@@ -103,11 +108,20 @@ export function StudentAssignmentsPanel({
   const [attachmentTouched, setAttachmentTouched] = useState(false);
   const [photoModalOpen, setPhotoModalOpen] = useState(false);
 
-  // Timed quiz state (server-anchored startedAt + remainingSeconds countdown)
+  // Timed quiz state (server-anchored startedAt, deadlineAt & clockOffsetMs countdown)
   const [startedAtMap, setStartedAtMap] = useState<Record<string, string>>({});
+  const [deadlineAtMap, setDeadlineAtMap] = useState<Record<string, string>>({});
+  const [clockOffsetMs, setClockOffsetMs] = useState<number>(0);
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const [startingQuiz, setStartingQuiz] = useState(false);
+  const [autoSubmitFailedId, setAutoSubmitFailedId] = useState<string | null>(null);
   const autoSubmittedRef = useRef<Record<string, boolean>>({});
+  const submittingRef = useRef(false);
+
+  // Session-level original answer snapshots for returned assignments
+  const [returnedSnapshots, setReturnedSnapshots] = useState<
+    Record<string, ReturnedOriginalSnapshot>
+  >({});
 
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -160,62 +174,42 @@ export function StudentAssignmentsPanel({
   const hydrateDraftFromAssignment = useCallback(
     (asg: StudentAssignmentDetail) => {
       setSelectedId(asg.id);
-      let restored = false;
+      let rawDraft: string | null = null;
       if (asg.submissionStatus !== "graded" && typeof window !== "undefined") {
         try {
-          const raw = window.localStorage.getItem(draftStorageKey(currentUserId, asg.id));
-          if (raw) {
-            const parsed = JSON.parse(raw) as Partial<LocalDraftPayload>;
-            const hasDraftText =
-              typeof parsed.answerText === "string" &&
-              parsed.answerText !== (asg.submissionContent || "");
-            const hasDraftQuiz =
-              parsed.quizAnswers &&
-              typeof parsed.quizAnswers === "object" &&
-              Object.keys(parsed.quizAnswers).length > 0;
-            if (hasDraftText || hasDraftQuiz) {
-              setAnswerText(typeof parsed.answerText === "string" ? parsed.answerText : asg.submissionContent || "");
-              setQuizAnswers(
-                parsed.quizAnswers && typeof parsed.quizAnswers === "object"
-                  ? parsed.quizAnswers
-                  : buildQuizAnswerMap(asg),
-              );
-              setAttachmentKey(
-                parsed.attachmentKey !== undefined
-                  ? parsed.attachmentKey
-                  : (asg.submissionAttachmentKey ?? null),
-              );
-              setAttachmentSize(null);
-              setAttachmentTouched(false);
-              setDraftRestored(true);
-              setDraftSavedAt(typeof parsed.savedAt === "string" ? parsed.savedAt : null);
-              setNotice(null);
-              setError(null);
-              restored = true;
-            }
-          }
+          rawDraft = window.localStorage.getItem(draftStorageKey(currentUserId, asg.id));
         } catch {
-          // ignore corrupted or unavailable localStorage
+          rawDraft = null;
         }
       }
-      if (!restored) {
-        setAnswerText(asg.submissionContent || "");
-        setQuizAnswers(buildQuizAnswerMap(asg));
-        setAttachmentKey(asg.submissionAttachmentKey ?? null);
-        setAttachmentSize(null);
-        setAttachmentTouched(false);
-        setDraftRestored(false);
-        setDraftSavedAt(null);
-        setNotice(null);
-        setError(null);
-      }
-      const nextFlagged: Record<string, boolean> = {};
-      for (const fid of asg.flaggedQuestionIds ?? []) {
-        nextFlagged[fid] = true;
-      }
-      setFlaggedIds(nextFlagged);
+      const hydrated = resolveDraftHydration(asg, rawDraft);
+      setAnswerText(hydrated.answerText);
+      setQuizAnswers(hydrated.quizAnswers);
+      setAttachmentKey(hydrated.attachmentKey);
+      setAttachmentSize(null);
+      setAttachmentTouched(hydrated.attachmentTouched);
+      setFlaggedIds(hydrated.flaggedIds);
+      setDraftRestored(hydrated.restored);
+      setDraftSavedAt(hydrated.draftSavedAt);
+      setAutoSubmitFailedId((prev) => (prev === asg.id ? prev : null));
+      setNotice(null);
+      setError(null);
+
       if (asg.startedAt) {
         setStartedAtMap((prev) => ({ ...prev, [asg.id]: asg.startedAt! }));
+      }
+      if (asg.submissionStatus === "returned") {
+        setReturnedSnapshots((prev) => {
+          if (prev[asg.id]) return prev;
+          return {
+            ...prev,
+            [asg.id]: {
+              content: asg.submissionContent || "",
+              quizAnswers: buildServerQuizAnswerMap(asg),
+              attachmentKey: asg.submissionAttachmentKey ?? null,
+            },
+          };
+        });
       }
     },
     [currentUserId],
@@ -223,18 +217,14 @@ export function StudentAssignmentsPanel({
 
   const isDirty = useMemo(() => {
     if (!effectiveSelected || selectedId !== effectiveSelected.id) return false;
-    if (effectiveSelected.submissionStatus === "graded") return false;
-    if (answerText !== (effectiveSelected.submissionContent || "")) return true;
-    if (attachmentTouched && attachmentKey !== (effectiveSelected.submissionAttachmentKey ?? null)) {
-      return true;
-    }
-    const savedQuiz = buildQuizAnswerMap(effectiveSelected);
-    for (const q of effectiveSelected.questions) {
-      if ((quizAnswers[q.id] ?? "") !== (savedQuiz[q.id] ?? "")) {
-        return true;
-      }
-    }
-    return false;
+    return isAssignmentDraftDirty({
+      assignment: effectiveSelected,
+      answerText,
+      quizAnswers,
+      attachmentKey,
+      attachmentTouched,
+      flaggedIds,
+    });
   }, [
     effectiveSelected,
     selectedId,
@@ -242,7 +232,67 @@ export function StudentAssignmentsPanel({
     attachmentTouched,
     attachmentKey,
     quizAnswers,
+    flaggedIds,
   ]);
+
+  const latestSubmissionStateRef = useRef({
+    currentUserId,
+    effectiveSelected,
+    selectedId,
+    isDirty,
+    answerText,
+    quizAnswers,
+    flaggedIds,
+    attachmentKey,
+    attachmentTouched,
+  });
+
+  useEffect(() => {
+    latestSubmissionStateRef.current = {
+      currentUserId,
+      effectiveSelected,
+      selectedId,
+      isDirty,
+      answerText,
+      quizAnswers,
+      flaggedIds,
+      attachmentKey,
+      attachmentTouched,
+    };
+  }, [
+    currentUserId,
+    effectiveSelected,
+    selectedId,
+    isDirty,
+    answerText,
+    quizAnswers,
+    flaggedIds,
+    attachmentKey,
+    attachmentTouched,
+  ]);
+
+  const flushLocalDraftNow = useCallback(() => {
+    const state = latestSubmissionStateRef.current;
+    if (!state.effectiveSelected || state.selectedId !== state.effectiveSelected.id) return;
+    if (state.effectiveSelected.submissionStatus === "graded") return;
+    if (!state.isDirty || typeof window === "undefined") return;
+    try {
+      const payload: LocalDraftPayload = {
+        answerText: state.answerText,
+        quizAnswers: state.quizAnswers,
+        attachmentKey: state.attachmentKey,
+        flaggedIds: state.flaggedIds,
+        savedAt: new Date().toISOString(),
+      };
+      window.localStorage.setItem(
+        draftStorageKey(state.currentUserId, state.effectiveSelected.id),
+        JSON.stringify(payload),
+      );
+      setDraftSavedAt(payload.savedAt);
+    } catch {
+      // Silently degrade on QuotaExceededError or private browsing
+    }
+  }, []);
 
   // 500ms debounced anti-loss draft auto-save to localStorage
   useEffect(() => {
@@ -251,21 +301,7 @@ export function StudentAssignmentsPanel({
     if (!isDirty) return;
 
     const timer = window.setTimeout(() => {
-      try {
-        const payload: LocalDraftPayload = {
-          answerText,
-          quizAnswers,
-          attachmentKey,
-          savedAt: new Date().toISOString(),
-        };
-        window.localStorage.setItem(
-          draftStorageKey(currentUserId, effectiveSelected.id),
-          JSON.stringify(payload),
-        );
-        setDraftSavedAt(payload.savedAt);
-      } catch {
-        // Silently degrade on QuotaExceededError or private browsing
-      }
+      flushLocalDraftNow();
     }, 500);
 
     return () => window.clearTimeout(timer);
@@ -275,9 +311,55 @@ export function StudentAssignmentsPanel({
     isDirty,
     answerText,
     quizAnswers,
+    flaggedIds,
     attachmentKey,
-    currentUserId,
+    attachmentTouched,
+    flushLocalDraftNow,
   ]);
+
+  // Synchronous flush on pagehide / visibilitychange (hidden) and beforeunload guard when dirty
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+
+    const handlePageHide = () => {
+      flushLocalDraftNow();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        flushLocalDraftNow();
+      }
+    };
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      const state = latestSubmissionStateRef.current;
+      if (
+        state.effectiveSelected &&
+        state.effectiveSelected.submissionStatus !== "graded" &&
+        state.isDirty
+      ) {
+        flushLocalDraftNow();
+        e.preventDefault();
+        e.returnValue = "";
+      }
+    };
+
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => {
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      window.removeEventListener("beforeunload", handleBeforeUnload);
+    };
+  }, [flushLocalDraftNow]);
+
+  // Sync server clock offset from assignment list/detail serverNow (supports refresh continuation)
+  useEffect(() => {
+    if (!effectiveSelected?.serverNow) return;
+    const offset = computeClockOffsetMs(effectiveSelected.serverNow);
+    if (offset !== null) {
+      setClockOffsetMs(offset);
+    }
+  }, [effectiveSelected?.id, effectiveSelected?.serverNow]);
 
   // Handle deep-link from Overview / other panels
   useEffect(() => {
@@ -382,7 +464,7 @@ export function StudentAssignmentsPanel({
   }
 
   async function handleSubmit() {
-    if (!effectiveSelected || submitting) return;
+    if (!effectiveSelected || submitting || submittingRef.current) return;
     setNotice(null);
     setError(null);
 
@@ -421,6 +503,8 @@ export function StudentAssignmentsPanel({
     }
 
     const flaggedList = Object.keys(flaggedIds).filter((k) => flaggedIds[k]);
+    submittingRef.current = true;
+    autoSubmittedRef.current[effectiveSelected.id] = true;
     setSubmitting(true);
     try {
       await submitStudentAssignment(effectiveSelected.id, {
@@ -433,11 +517,14 @@ export function StudentAssignmentsPanel({
       });
       clearLocalDraft(effectiveSelected.id);
       setAttachmentTouched(false);
+      setAutoSubmitFailedId(null);
       setNotice(t.student.submitSuccess);
       await onRefresh();
     } catch (err) {
+      autoSubmittedRef.current[effectiveSelected.id] = false;
       setError(getLocalizedErrorMessage(err, t));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   }
@@ -450,9 +537,19 @@ export function StudentAssignmentsPanel({
       const res = await startStudentAssignment(effectiveSelected.id);
       setStartedAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.startedAt }));
       if (res.deadlineAt) {
-        const serverNowMs = new Date(res.serverNow).getTime();
-        const deadlineMs = new Date(res.deadlineAt).getTime();
-        setRemainingSec(Math.max(0, Math.floor((deadlineMs - serverNowMs) / 1000)));
+        setDeadlineAtMap((prev) => ({ ...prev, [effectiveSelected.id]: res.deadlineAt! }));
+      }
+      const nextOffset = computeClockOffsetMs(res.serverNow);
+      if (nextOffset !== null) {
+        setClockOffsetMs(nextOffset);
+      }
+      const deadlineMs = computeDeadlineMs(
+        res.startedAt,
+        effectiveSelected.timeLimitMinutes ?? 0,
+        res.deadlineAt,
+      );
+      if (deadlineMs !== null) {
+        setRemainingSec(computeRemainingSeconds(deadlineMs, nextOffset ?? clockOffsetMs));
       }
       await onRefresh();
     } catch (err) {
@@ -466,6 +563,7 @@ export function StudentAssignmentsPanel({
   const activeStartedAt = effectiveSelected
     ? (startedAtMap[effectiveSelected.id] ?? effectiveSelected.startedAt ?? null)
     : null;
+  const activeDeadlineAt = effectiveSelected ? (deadlineAtMap[effectiveSelected.id] ?? null) : null;
   const isTimedQuiz = Boolean(
     effectiveSelected &&
       effectiveSelected.timeLimitMinutes &&
@@ -476,52 +574,96 @@ export function StudentAssignmentsPanel({
   );
   const quizLockedBeforeStart = Boolean(isTimedQuiz && !activeStartedAt);
 
+  const executeAutoSubmit = useCallback(
+    async (assignmentId: string) => {
+      if (submittingRef.current) return;
+      const state = latestSubmissionStateRef.current;
+      const target = state.effectiveSelected;
+      if (!target || target.id !== assignmentId) return;
+      if (
+        target.submissionStatus === "graded" ||
+        target.submissionStatus === "submitted" ||
+        target.submissionStatus === "late"
+      ) {
+        return;
+      }
+
+      submittingRef.current = true;
+      autoSubmittedRef.current[assignmentId] = true;
+      setSubmitting(true);
+      setError(null);
+      try {
+        const payload = buildAutoSubmitPayload({
+          assignment: target,
+          answerText:
+            state.selectedId === assignmentId ? state.answerText : target.submissionContent || "",
+          quizAnswers: state.quizAnswers,
+          flaggedIds: state.flaggedIds,
+          attachmentKey: state.attachmentKey,
+          attachmentTouched: state.attachmentTouched,
+        });
+        await submitStudentAssignment(assignmentId, payload);
+        clearLocalDraft(assignmentId);
+        setAttachmentTouched(false);
+        setAutoSubmitFailedId(null);
+        setNotice(
+          locale === "en"
+            ? "Time expired — quiz auto-submitted."
+            : "限时测验倒计时结束，系统已自动交卷。",
+        );
+        await onRefresh();
+      } catch (err) {
+        if (isNonRetryableAutoSubmitError(err)) {
+          setAutoSubmitFailedId(null);
+          await onRefresh();
+        } else {
+          autoSubmittedRef.current[assignmentId] = false;
+          setAutoSubmitFailedId(assignmentId);
+          setError(
+            locale === "en"
+              ? `Auto-submit failed (${getLocalizedErrorMessage(err, t)}). Your local draft is preserved — click "Retry Submit" to submit again.`
+              : `自动交卷失败（${getLocalizedErrorMessage(err, t)}），本地草稿已保留，请点击“重新交卷”重试。`,
+          );
+        }
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+    },
+    [clearLocalDraft, locale, onRefresh, t],
+  );
+
+  const activeAssignmentId = effectiveSelected?.id ?? null;
+  const activeTimeLimitMinutes = effectiveSelected?.timeLimitMinutes ?? null;
+
   useEffect(() => {
-    if (!isTimedQuiz || !activeStartedAt || !effectiveSelected?.timeLimitMinutes) {
+    if (!isTimedQuiz || !activeStartedAt || !activeAssignmentId || !activeTimeLimitMinutes) {
       setRemainingSec(null);
       return;
     }
-    const deadlineMs =
-      new Date(activeStartedAt).getTime() + effectiveSelected.timeLimitMinutes * 60 * 1000;
+    const deadlineMs = computeDeadlineMs(activeStartedAt, activeTimeLimitMinutes, activeDeadlineAt);
+    if (deadlineMs === null) {
+      setRemainingSec(null);
+      return;
+    }
     const tick = () => {
-      const rem = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      const rem = computeRemainingSeconds(deadlineMs, clockOffsetMs);
       setRemainingSec(rem);
-      if (rem === 0 && !autoSubmittedRef.current[effectiveSelected.id]) {
-        autoSubmittedRef.current[effectiveSelected.id] = true;
-        void submitStudentAssignment(effectiveSelected.id, {
-          content: answerText.trim() || "(Timed Quiz Auto-Submitted)",
-          quizAnswers: effectiveSelected.questions
-            .map((q) => ({ questionId: q.id, answer: (quizAnswers[q.id] ?? "").trim() }))
-            .filter((item) => item.answer.length > 0),
-          flaggedQuestionIds: Object.keys(flaggedIds).filter((k) => flaggedIds[k]),
-        })
-          .then(() => {
-            clearLocalDraft(effectiveSelected.id);
-            setNotice(
-              locale === "en"
-                ? "Time expired — quiz auto-submitted."
-                : "限时测验倒计时结束，系统已自动交卷。",
-            );
-            return onRefresh();
-          })
-          .catch(() => {
-            // ignore auto-submit errors if already submitted
-          });
+      if (rem === 0 && !autoSubmittedRef.current[activeAssignmentId] && !submittingRef.current) {
+        void executeAutoSubmit(activeAssignmentId);
       }
     };
     tick();
     const interval = window.setInterval(tick, 1000);
     return () => window.clearInterval(interval);
   }, [
+    activeAssignmentId,
+    activeDeadlineAt,
     activeStartedAt,
-    answerText,
-    clearLocalDraft,
-    effectiveSelected,
-    flaggedIds,
+    activeTimeLimitMinutes,
+    clockOffsetMs,
+    executeAutoSubmit,
     isTimedQuiz,
-    locale,
-    onRefresh,
-    quizAnswers,
   ]);
 
   async function handleHomeworkPhotoConfirmed(result: ProcessedPhotoResult) {
@@ -573,10 +715,17 @@ export function StudentAssignmentsPanel({
         submissionId,
         questionId,
       });
+      const created = res.createdCount ?? res.importedCount ?? 0;
       if (res.alreadyImported) {
         setNotice(t.student.importDuplicateNotice);
-      } else if (res.createdCount > 1) {
-        setNotice(t.student.importSplitNotice.replace("{count}", String(res.createdCount)));
+      } else if (created === 0 && (res.skippedCorrectCount ?? 0) > 0) {
+        setNotice(
+          locale === "en"
+            ? "All objective questions were answered correctly — no mistakes to import."
+            : "本次测验的客观题已全部答对，无需导入错题本。",
+        );
+      } else if (created > 1) {
+        setNotice(t.student.importSplitNotice.replace("{count}", String(created)));
       } else {
         setNotice(t.student.addedToMistakesNotice);
       }
@@ -767,6 +916,65 @@ export function StudentAssignmentsPanel({
                       {effectiveSelected.returnReason}
                     </p>
                   )}
+                  {returnedSnapshots[effectiveSelected.id] &&
+                    (returnedSnapshots[effectiveSelected.id].content.trim().length > 0 ||
+                      Object.keys(returnedSnapshots[effectiveSelected.id].quizAnswers).length > 0 ||
+                      Boolean(returnedSnapshots[effectiveSelected.id].attachmentKey)) && (
+                      <details className="mt-2.5 rounded-lg border border-orange-200/80 bg-white/85 px-3 py-2 text-xs text-slate-700">
+                        <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-orange-900">
+                          <span>
+                            {locale === "en"
+                              ? "View original answer before this session"
+                              : "查看本次打开前原答案"}
+                          </span>
+                          <ChevronDown className="h-3.5 w-3.5 text-orange-600" />
+                        </summary>
+                        <div className="mt-2 space-y-2 border-t border-orange-100 pt-2">
+                          {effectiveSelected.questions.length > 0 &&
+                            Object.keys(returnedSnapshots[effectiveSelected.id].quizAnswers)
+                              .length > 0 && (
+                              <div className="space-y-1">
+                                {effectiveSelected.questions.map((q, qIdx) => {
+                                  const origAns =
+                                    returnedSnapshots[effectiveSelected.id].quizAnswers[q.id];
+                                  if (!origAns) return null;
+                                  return (
+                                    <div
+                                      key={`orig-${q.id}`}
+                                      className="rounded-md bg-orange-50/60 px-2.5 py-1.5 text-[11px]"
+                                    >
+                                      <span className="font-semibold text-slate-700">
+                                        {locale === "en" ? `Q${qIdx + 1}: ` : `第 ${qIdx + 1} 题：`}
+                                      </span>
+                                      <span className="whitespace-pre-wrap text-slate-800">
+                                        {origAns}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          {returnedSnapshots[effectiveSelected.id].content.trim().length > 0 && (
+                            <div>
+                              <p className="text-[11px] font-semibold text-slate-600">
+                                {locale === "en" ? "Original written response:" : "原书面作答："}
+                              </p>
+                              <p className="mt-1 whitespace-pre-wrap rounded-md bg-slate-50 p-2 text-slate-800">
+                                {returnedSnapshots[effectiveSelected.id].content}
+                              </p>
+                            </div>
+                          )}
+                          {returnedSnapshots[effectiveSelected.id].attachmentKey && (
+                            <p className="text-[11px] text-slate-600">
+                              <span className="font-semibold">
+                                {locale === "en" ? "Original attachment: " : "原提交附件："}
+                              </span>
+                              {returnedSnapshots[effectiveSelected.id].attachmentKey!.split("/").pop()}
+                            </p>
+                          )}
+                        </div>
+                      </details>
+                    )}
                 </div>
               )}
 
@@ -781,8 +989,11 @@ export function StudentAssignmentsPanel({
                     onClick={() => {
                       clearLocalDraft(effectiveSelected.id);
                       setAnswerText(effectiveSelected.submissionContent || "");
-                      setQuizAnswers(buildQuizAnswerMap(effectiveSelected));
+                      setQuizAnswers(buildServerQuizAnswerMap(effectiveSelected));
                       setAttachmentKey(effectiveSelected.submissionAttachmentKey ?? null);
+                      setAttachmentSize(null);
+                      setAttachmentTouched(false);
+                      setFlaggedIds(buildServerFlaggedMap(effectiveSelected.flaggedQuestionIds));
                     }}
                     className="rounded-lg border border-sky-200 bg-white px-2 py-0.5 text-[11px] font-medium text-sky-700 hover:bg-sky-100"
                   >
@@ -875,36 +1086,66 @@ export function StudentAssignmentsPanel({
                 </div>
               )}
 
-              {/* Graded Score, Teacher Feedback & AI Feedback */}
-              {effectiveSelected.submissionStatus === "graded" && (
-                <div className="mt-4 space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+              {/* Graded & Returned Score, Teacher Feedback & AI Feedback */}
+              {(effectiveSelected.submissionStatus === "graded" ||
+                (effectiveSelected.submissionStatus === "returned" &&
+                  (typeof effectiveSelected.score === "number" ||
+                    Boolean(effectiveSelected.feedback) ||
+                    Boolean(effectiveSelected.aiFeedback)))) && (
+                <div
+                  className={`mt-4 space-y-3 rounded-xl border p-4 ${
+                    effectiveSelected.submissionStatus === "graded"
+                      ? "border-emerald-200 bg-emerald-50/50"
+                      : "border-orange-200 bg-orange-50/40"
+                  }`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-sm font-bold text-emerald-900 tabular-nums">
-                      {t.common.score}: {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
-                    </span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {(effectiveSelected.importedMistakeCount ?? 0) > 0 && (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
-                          <CheckCircle2 className="h-3.5 w-3.5" />
-                          {t.student.alreadyImportedBadge}
-                        </span>
-                      )}
-                      {effectiveSelected.submissionId && (
-                        <button
-                          type="button"
-                          disabled={importingKey === effectiveSelected.submissionId}
-                          onClick={() => void handleImportMistake(effectiveSelected.submissionId!)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
-                        >
-                          <BookMarked className="h-3.5 w-3.5" />
-                          <span>
-                            {importingKey === effectiveSelected.submissionId
-                              ? t.student.importingMistake
-                              : t.student.addToMistakesBtn}
+                    {typeof effectiveSelected.score === "number" ||
+                    effectiveSelected.submissionStatus === "graded" ? (
+                      <span
+                        className={`text-sm font-bold tabular-nums ${
+                          effectiveSelected.submissionStatus === "graded"
+                            ? "text-emerald-900"
+                            : "text-orange-900"
+                        }`}
+                      >
+                        {effectiveSelected.submissionStatus === "returned"
+                          ? locale === "en"
+                            ? "Previous Score"
+                            : "上次得分"
+                          : t.common.score}
+                        : {effectiveSelected.score ?? 0} / {effectiveSelected.maxScore}
+                      </span>
+                    ) : (
+                      <span className="text-sm font-bold text-orange-900">
+                        {locale === "en" ? "Teacher & AI Review Context" : "上次批改反馈"}
+                      </span>
+                    )}
+                    {effectiveSelected.submissionStatus === "graded" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(effectiveSelected.importedMistakeCount ?? 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-semibold text-emerald-800">
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            {t.student.alreadyImportedBadge}
                           </span>
-                        </button>
-                      )}
-                    </div>
+                        )}
+                        {effectiveSelected.submissionId && (
+                          <button
+                            type="button"
+                            disabled={importingKey === effectiveSelected.submissionId}
+                            onClick={() => void handleImportMistake(effectiveSelected.submissionId!)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                          >
+                            <BookMarked className="h-3.5 w-3.5" />
+                            <span>
+                              {importingKey === effectiveSelected.submissionId
+                                ? t.student.importingMistake
+                                : t.student.addToMistakesBtn}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {effectiveSelected.feedback && (
@@ -954,7 +1195,9 @@ export function StudentAssignmentsPanel({
                     </div>
                   )}
 
-                  <p className="text-xs text-emerald-700">{t.student.alreadyGradedNotice}</p>
+                  {effectiveSelected.submissionStatus === "graded" && (
+                    <p className="text-xs text-emerald-700">{t.student.alreadyGradedNotice}</p>
+                  )}
                 </div>
               )}
 
@@ -1042,6 +1285,23 @@ export function StudentAssignmentsPanel({
                           : "开始限时答题"}
                     </button>
                   )}
+                  {!quizLockedBeforeStart && autoSubmitFailedId === effectiveSelected.id && (
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => void executeAutoSubmit(effectiveSelected.id)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      {submitting
+                        ? locale === "en"
+                          ? "Retrying..."
+                          : "正在重试..."
+                        : locale === "en"
+                          ? "Retry Submit"
+                          : "重新交卷"}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -1057,6 +1317,10 @@ export function StudentAssignmentsPanel({
                       {effectiveSelected.questions.map((q, idx) => {
                         const ans = (quizAnswers[q.id] ?? "").trim();
                         const isFlagged = Boolean(flaggedIds[q.id]);
+                        const qGrade =
+                          effectiveSelected.submissionStatus === "graded"
+                            ? effectiveSelected.questionGrades?.find((g) => g.questionId === q.id)
+                            : undefined;
                         return (
                           <button
                             key={`nav-${q.id}`}
@@ -1067,28 +1331,40 @@ export function StudentAssignmentsPanel({
                                 ?.scrollIntoView({ behavior: "smooth", block: "center" });
                             }}
                             className={`relative flex h-7 w-7 items-center justify-center rounded-lg border text-xs font-bold transition ${
-                              isFlagged
-                                ? "border-amber-400 bg-amber-100 text-amber-900"
-                                : ans
+                              qGrade?.isObjective
+                                ? qGrade.isCorrect
                                   ? "border-emerald-400 bg-emerald-100 text-emerald-800"
-                                  : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
+                                  : "border-rose-400 bg-rose-100 text-rose-800"
+                                : isFlagged
+                                  ? "border-amber-400 bg-amber-100 text-amber-900"
+                                  : ans
+                                    ? "border-emerald-400 bg-emerald-100 text-emerald-800"
+                                    : "border-slate-200 bg-white text-slate-600 hover:border-indigo-300"
                             }`}
                             title={
-                              isFlagged
-                                ? locale === "en"
-                                  ? "Flagged for review"
-                                  : "已标记待复查"
-                                : ans
+                              qGrade?.isObjective
+                                ? qGrade.isCorrect
                                   ? locale === "en"
-                                    ? "Answered"
-                                    : "已作答"
+                                    ? "Correct"
+                                    : "回答正确"
                                   : locale === "en"
-                                    ? "Unanswered"
-                                    : "未作答"
+                                    ? "Incorrect"
+                                    : "回答错误"
+                                : isFlagged
+                                  ? locale === "en"
+                                    ? "Flagged for review"
+                                    : "已标记待复查"
+                                  : ans
+                                    ? locale === "en"
+                                      ? "Answered"
+                                      : "已作答"
+                                    : locale === "en"
+                                      ? "Unanswered"
+                                      : "未作答"
                             }
                           >
                             {idx + 1}
-                            {isFlagged && (
+                            {isFlagged && effectiveSelected.submissionStatus !== "graded" && (
                               <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-amber-500" />
                             )}
                           </button>
@@ -1107,6 +1383,14 @@ export function StudentAssignmentsPanel({
                         : (effectiveSelected.quizAnswers.find((a) => a.questionId === q.id)
                             ?.answer ?? "");
                     const isFlagged = Boolean(flaggedIds[q.id]);
+                    const qGrade =
+                      effectiveSelected.submissionStatus === "graded"
+                        ? effectiveSelected.questionGrades?.find((g) => g.questionId === q.id)
+                        : undefined;
+                    const referenceAnswer =
+                      effectiveSelected.submissionStatus === "graded"
+                        ? (q.answerKey || qGrade?.answerKey || "").trim()
+                        : "";
                     const hasOptions =
                       q.type === "multiple-choice" && Array.isArray(q.options) && q.options.length > 0;
                     const selectedMulti = currentAnswer
@@ -1119,9 +1403,13 @@ export function StudentAssignmentsPanel({
                         id={`student-q-${q.id}`}
                         key={q.id}
                         className={`rounded-xl border p-3.5 transition ${
-                          isFlagged
-                            ? "border-amber-300 bg-amber-50/35"
-                            : "border-slate-200 bg-slate-50/60"
+                          qGrade?.isObjective
+                            ? qGrade.isCorrect
+                              ? "border-emerald-200 bg-emerald-50/30"
+                              : "border-rose-200 bg-rose-50/30"
+                            : isFlagged
+                              ? "border-amber-300 bg-amber-50/35"
+                              : "border-slate-200 bg-slate-50/60"
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2 text-xs font-semibold text-slate-800">
@@ -1129,7 +1417,29 @@ export function StudentAssignmentsPanel({
                             <span className="shrink-0">{idx + 1}.</span>
                             <RichContentRenderer content={q.prompt} compact />
                           </div>
-                          <div className="flex shrink-0 items-center gap-2">
+                          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
+                            {qGrade?.isObjective && (
+                              <span
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                                  qGrade.isCorrect
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-rose-100 text-rose-800"
+                                }`}
+                              >
+                                {qGrade.isCorrect ? (
+                                  <CheckCircle2 className="h-3 w-3" />
+                                ) : (
+                                  <XCircle className="h-3 w-3" />
+                                )}
+                                {qGrade.isCorrect
+                                  ? locale === "en"
+                                    ? "Correct"
+                                    : "回答正确"
+                                  : locale === "en"
+                                    ? "Incorrect"
+                                    : "回答错误"}
+                              </span>
+                            )}
                             {effectiveSelected.submissionStatus !== "graded" && (
                               <button
                                 type="button"
@@ -1153,7 +1463,9 @@ export function StudentAssignmentsPanel({
                               </button>
                             )}
                             <span className="text-emerald-700 tabular-nums">
-                              {q.points} {t.teacher.asgPointsUnit}
+                              {qGrade?.isObjective && typeof qGrade.earnedPoints === "number"
+                                ? `${qGrade.earnedPoints}/${qGrade.maxPoints} ${t.teacher.asgPointsUnit}`
+                                : `${q.points} ${t.teacher.asgPointsUnit}`}
                             </span>
                             {effectiveSelected.submissionStatus === "graded" &&
                               effectiveSelected.submissionId &&
@@ -1276,6 +1588,17 @@ export function StudentAssignmentsPanel({
                                   compact
                                 />
                               )}
+                          </div>
+                        )}
+
+                        {effectiveSelected.submissionStatus === "graded" && referenceAnswer && (
+                          <div className="mt-2.5 rounded-lg border border-emerald-200/80 bg-white/90 px-3 py-2 text-xs">
+                            <span className="font-semibold text-emerald-800">
+                              {locale === "en" ? "Reference Answer: " : "参考答案："}
+                            </span>
+                            <div className="mt-1 text-slate-700">
+                              <RichContentRenderer content={referenceAnswer} compact />
+                            </div>
                           </div>
                         )}
                       </div>

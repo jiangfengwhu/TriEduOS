@@ -1,4 +1,14 @@
-import { ArrowUpRight, Plus, Settings2, Trash2, UserCheck, Users, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
+  Plus,
+  Settings2,
+  Trash2,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentFocusedEntity,
@@ -65,6 +75,7 @@ export function ParentWorkspace({
   const [hubError, setHubError] = useState<string | null>(null);
   const [showBindDrawer, setShowBindDrawer] = useState(false);
   const [showManageDrawer, setShowManageDrawer] = useState(false);
+  const [mobileKpiExpanded, setMobileKpiExpanded] = useState(false);
   const [relDrafts, setRelDrafts] = useState<Record<string, "mother" | "father" | "guardian">>({});
   const [manageBusyId, setManageBusyId] = useState<string | null>(null);
   const [manageNotice, setManageNotice] = useState<string | null>(null);
@@ -358,11 +369,11 @@ export function ParentWorkspace({
     <div className="space-y-3.5 sm:space-y-5">
       {/* Warm High-Contrast Editorial Hero Banner */}
       {isOverview ? (
-        <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <section className="parent-warm-hero print-hidden rounded-2xl border border-[var(--parent-accent-bg)] p-4 text-white shadow-sm sm:p-5 md:p-6">
+          <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight text-white sm:text-2xl">
+                <h1 className="text-lg font-bold tracking-tight text-white sm:text-xl md:text-2xl">
                   {t.parent.welcomeTitle}
                 </h1>
                 {activeChildName && (
@@ -385,8 +396,53 @@ export function ParentWorkspace({
                 {t.parent.welcomeSubtitle}
               </p>
             </div>
+            <button
+              type="button"
+              data-testid="parent-mobile-kpi-toggle"
+              aria-expanded={mobileKpiExpanded}
+              onClick={() => setMobileKpiExpanded((prev) => !prev)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-white/20 bg-white/10 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/20 md:hidden"
+            >
+              <span>
+                {mobileKpiExpanded
+                  ? locale === "en"
+                    ? "Collapse"
+                    : "收起指标"
+                  : locale === "en"
+                    ? "Details"
+                    : "展开全部"}
+              </span>
+              {mobileKpiExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
-          <div className="mt-3 grid grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3">
+
+          {/* Compact Single-Row KPI Summary Bar on Mobile (< md) when collapsed */}
+          {!mobileKpiExpanded && (
+            <div className="mt-3 flex flex-nowrap items-center gap-1.5 overflow-x-auto text-[11px] font-medium tabular-nums md:hidden">
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                {t.parent.statAttendanceRate}:{" "}
+                <strong className="text-white">{attendanceDisplay}</strong>
+              </span>
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                {t.parent.statCompletedTasks}:{" "}
+                <strong className="text-white">{completedDisplay}</strong>
+              </span>
+              <span className="shrink-0 whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+                {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
+              </span>
+            </div>
+          )}
+
+          {/* Full 4-Card KPI Grid (Always visible on md+, toggleable on mobile) */}
+          <div
+            className={`mt-3 grid-cols-2 gap-2 sm:mt-4 sm:grid-cols-4 sm:gap-3 md:mt-5 md:grid ${
+              mobileKpiExpanded ? "grid" : "hidden"
+            }`}
+          >
             <ParentStat
               label={t.parent.statAttendanceRate}
               value={attendanceDisplay}
@@ -418,9 +474,9 @@ export function ParentWorkspace({
           </div>
         </section>
       ) : (
-        <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-[var(--parent-accent-bg)] px-4 py-3 text-white shadow-xs sm:px-5 sm:py-3.5">
+        <section className="parent-warm-hero print-hidden flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--parent-accent-bg)] px-4 py-2.5 text-white shadow-xs sm:px-5 sm:py-3">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-base font-bold tracking-tight text-white sm:text-lg">
+            <h1 className="text-sm font-bold tracking-tight text-white sm:text-base md:text-lg">
               {t.parent.welcomeTitle}
             </h1>
             {activeChildName && (
@@ -438,12 +494,12 @@ export function ParentWorkspace({
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
-            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium tabular-nums sm:text-xs">
+            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
               {t.parent.statAttendanceRate}:{" "}
               <strong className="text-white">{attendanceDisplay}</strong>
             </span>
-            <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[var(--parent-accent-ink)]">
+            <span className="whitespace-nowrap rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[var(--parent-accent-ink)] sm:py-1">
               {t.parent.statAvgScore}: <strong className="text-white">{avgScoreDisplay}</strong>
             </span>
           </div>
@@ -452,14 +508,14 @@ export function ParentWorkspace({
 
       {/* Merged Single-Row Multi-Child Switcher + Bind Drawer Trigger + Attendance Pills */}
       {linkedChildren.length > 0 && (
-        <section className="parent-editorial-card print-hidden rounded-2xl p-2.5 sm:px-4 sm:py-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-secondary)]">
-                <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
-              </span>
-              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0">
+        <section className="parent-editorial-card print-hidden rounded-2xl p-3 sm:px-4 sm:py-3">
+          <div className="flex flex-col gap-2.5 md:flex-row md:items-center md:justify-between">
+            <div className="relative min-w-0 flex-1">
+              <div className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 pr-4 sm:flex-wrap sm:overflow-visible sm:pb-0 sm:pr-0">
+                <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-[var(--ink-secondary)]">
+                  <Users className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                  <span className="hidden sm:inline">{t.parent.linkedChildrenTitle}</span>
+                </span>
                 {linkedChildren.map((child) => {
                   const isActive = child.studentId === activeChildId;
                   const childUnread = unreadByChild?.[child.studentId] ?? 0;
@@ -468,13 +524,13 @@ export function ParentWorkspace({
                       key={child.studentId}
                       type="button"
                       onClick={() => onSelectChild(child.studentId)}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                         isActive
                           ? "border-[var(--parent-accent-bg)] bg-[var(--parent-accent-bg)] text-white shadow-2xs"
                           : "border-[var(--surface-border)] bg-[var(--parent-soft-pill)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                       }`}
                     >
-                      <UserCheck className="h-3.5 w-3.5" />
+                      <UserCheck className="h-3.5 w-3.5 shrink-0" />
                       <span>{pick(child.displayName, child.displayNameEn)}</span>
                       <span
                         className={`text-[11px] font-normal ${
@@ -497,16 +553,16 @@ export function ParentWorkspace({
                     setShowBindDrawer((prev) => !prev);
                     setShowManageDrawer(false);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-amber-50"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-dashed border-[var(--role-primary)] bg-[var(--parent-card-sub)] px-2.5 py-1.5 text-xs font-semibold text-[var(--parent-soft-pill-ink)] transition hover:border-[var(--role-primary)] hover:bg-[var(--role-soft)]"
                 >
                   {showBindDrawer ? (
                     <>
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-3.5 w-3.5 shrink-0" />
                       <span>{t.parent.closeBindDrawerBtn}</span>
                     </>
                   ) : (
                     <>
-                      <Plus className="h-3.5 w-3.5" />
+                      <Plus className="h-3.5 w-3.5 shrink-0" />
                       <span>{t.parent.bindAnotherChildBtn}</span>
                     </>
                   )}
@@ -520,14 +576,18 @@ export function ParentWorkspace({
                     setManageError(null);
                     setManageNotice(null);
                   }}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)]"
                 >
-                  <Settings2 className="h-3.5 w-3.5" />
+                  <Settings2 className="h-3.5 w-3.5 shrink-0" />
                   <span>
                     {showManageDrawer ? t.ai.close : t.loop9.manageChildrenBtn}
                   </span>
                 </button>
               </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[var(--surface-card)] to-transparent sm:hidden"
+              />
             </div>
 
             {/* Compact Attendance Summary Pills */}

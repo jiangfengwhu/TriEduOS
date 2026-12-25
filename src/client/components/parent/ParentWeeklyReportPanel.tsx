@@ -23,8 +23,8 @@ import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { useI18n } from "../../i18n/context";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import { generateParentWeeklyReportApi, listParentWeeklyReports } from "../../lib/api";
-import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { formatIsoDateOnly, getWeeklyPresetMatch } from "../../lib/ui-semantics";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { AgentQuickLaunchCard } from "../agent/AgentQuickLaunchCard";
 import { CardListSkeleton } from "../ui/Skeleton";
@@ -271,6 +271,10 @@ export function ParentWeeklyReportPanel({
     }
   }
 
+  const thisWeekRange = useMemo(() => getThisWeekRange(), []);
+  const lastWeekRange = useMemo(() => getLastWeekRange(), []);
+  const activePreset = getWeeklyPresetMatch(weekStart, weekEnd, thisWeekRange, lastWeekRange);
+
   if (!studentId) {
     return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
@@ -328,23 +332,33 @@ export function ParentWeeklyReportPanel({
             <div className="flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--parent-card-sub)] p-1">
               <button
                 type="button"
+                aria-pressed={activePreset === "thisWeek"}
                 onClick={() => {
                   const range = getThisWeekRange();
                   setWeekStart(range.start);
                   setWeekEnd(range.end);
                 }}
-                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-white"
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  activePreset === "thisWeek"
+                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-card)]"
+                }`}
               >
                 {t.parent.weeklyPresetThisWeek}
               </button>
               <button
                 type="button"
+                aria-pressed={activePreset === "lastWeek"}
                 onClick={() => {
                   const range = getLastWeekRange();
                   setWeekStart(range.start);
                   setWeekEnd(range.end);
                 }}
-                className="rounded-lg px-2.5 py-1 text-xs font-medium text-[var(--parent-soft-pill-ink)] transition hover:bg-white"
+                className={`whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  activePreset === "lastWeek"
+                    ? "bg-[var(--role-primary)] text-white shadow-2xs"
+                    : "text-[var(--parent-soft-pill-ink)] hover:bg-[var(--surface-card)]"
+                }`}
               >
                 {t.parent.weeklyPresetLastWeek}
               </button>
@@ -435,12 +449,14 @@ export function ParentWeeklyReportPanel({
                     }`}
                   >
                     <p className="line-clamp-1 text-xs font-semibold text-[var(--ink-primary)]">{rep.title}</p>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-secondary)] tabular-nums">
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="h-3 w-3" />
-                        {rep.weekStart} ~ {rep.weekEnd}
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-[var(--ink-secondary)] tabular-nums">
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap tabular-nums">
+                        <Calendar className="h-3 w-3 shrink-0" />
+                        {formatIsoDateOnly(rep.weekStart)} ~ {formatIsoDateOnly(rep.weekEnd)}
                       </span>
-                      <span>{formatLocalDate(rep.createdAt, locale)}</span>
+                      <span className="shrink-0 whitespace-nowrap tabular-nums">
+                        {formatIsoDateOnly(rep.createdAt)}
+                      </span>
                     </div>
                   </button>
                 );
@@ -468,8 +484,15 @@ export function ParentWeeklyReportPanel({
                       {activeReport.title}
                     </h3>
                     <p className="mt-1 text-xs text-[var(--ink-secondary)] tabular-nums">
-                      {t.parent.weeklyReportPeriodLabel}: {activeReport.weekStart} ~{" "}
-                      {activeReport.weekEnd} · {formatLocalDate(activeReport.createdAt, locale)}
+                      {t.parent.weeklyReportPeriodLabel}:{" "}
+                      <span className="whitespace-nowrap">
+                        {formatIsoDateOnly(activeReport.weekStart)} ~{" "}
+                        {formatIsoDateOnly(activeReport.weekEnd)}
+                      </span>{" "}
+                      ·{" "}
+                      <span className="whitespace-nowrap">
+                        {formatIsoDateOnly(activeReport.createdAt)}
+                      </span>
                     </p>
                   </div>
 

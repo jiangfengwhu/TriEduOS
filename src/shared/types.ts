@@ -925,6 +925,16 @@ export interface QuizAnswerItem {
   answer: string;
 }
 
+export interface QuestionGradeSummary {
+  questionId: string;
+  isObjective: boolean;
+  isCorrect?: boolean;
+  earnedPoints?: number;
+  maxPoints: number;
+  studentAnswer: string;
+  answerKey?: string;
+}
+
 export interface StudentAssignmentDetail extends AssignmentItem {
   classId: string;
   className: string;
@@ -951,6 +961,8 @@ export interface StudentAssignmentDetail extends AssignmentItem {
   flaggedQuestionIds?: string[];
   isOverdue: boolean;
   importedMistakeCount?: number;
+  serverNow?: string;
+  questionGrades?: QuestionGradeSummary[];
 }
 
 export interface StudentSubmitAssignmentRequest {
@@ -1118,9 +1130,12 @@ export interface ImportMistakeFromSubmissionRequest {
 }
 
 export interface ImportMistakeResponse {
-  mistake: MistakeNotebookItem;
+  mistake: MistakeNotebookItem | null;
   mistakes: MistakeNotebookItem[];
   createdCount: number;
+  importedCount?: number;
+  skippedCount?: number;
+  skippedCorrectCount?: number;
   alreadyImported: boolean;
 }
 
