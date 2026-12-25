@@ -66,17 +66,21 @@ CREATE INDEX IF NOT EXISTS idx_teacher_comment_templates_teacher
 -- 5. Extend assignments.assignment_type CHECK constraint to support full assessment categories
 DO $$
 DECLARE
-  c_name TEXT;
+  rec RECORD;
 BEGIN
-  FOR c_name IN
-    SELECT con.conname
+  FOR rec IN
+    SELECT con.oid, con.conname
     FROM pg_constraint con
     JOIN pg_class rel ON rel.oid = con.conrelid
-    WHERE rel.relname = 'assignments'
+    JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+    WHERE nsp.nspname = current_schema()
+      AND con.connamespace = nsp.oid
+      AND rel.relname = 'assignments'
       AND con.contype = 'c'
-      AND pg_get_constraintdef(con.oid) LIKE '%assignment_type%'
   LOOP
-    EXECUTE format('ALTER TABLE assignments DROP CONSTRAINT IF EXISTS %I', c_name);
+    IF pg_get_constraintdef(rec.oid) LIKE '%assignment_type%' THEN
+      EXECUTE format('ALTER TABLE assignments DROP CONSTRAINT IF EXISTS %I', rec.conname);
+    END IF;
   END LOOP;
 END $$;
 
