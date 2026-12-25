@@ -1,8 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import {
+  AUTH_CAROUSEL_INTERVAL_MS,
+  AUTH_SHOWCASE_ORDER,
+  AuthScreen,
+  shouldShowRoleSelector,
+} from "../src/client/components/AuthScreen";
 import { resolveSonnerTheme } from "../src/client/components/ui/SonnerToaster";
+import { I18nProvider } from "../src/client/i18n/context";
 import { cn } from "../src/client/lib/utils";
+import { ThemeProvider } from "../src/client/theme/context";
 
 describe("UI & Motion Foundation Contracts", () => {
   it("merges Tailwind v4 utility classes deterministically via cn()", () => {
@@ -65,9 +75,10 @@ describe("UI & Motion Foundation Contracts", () => {
       css.indexOf("@media print"),
     );
     expect(reducedBlock).toContain(".magic-border-beam");
+    expect(reducedBlock).toContain(".auth-carousel-progress-fill");
   });
 
-  it("preserves AuthScreen matte Obsidian Bento stage and existing auth/smoke contracts", () => {
+  it("preserves AuthScreen matte Obsidian showcase carousel and existing auth/smoke contracts", () => {
     const authSrc = fs.readFileSync(
       path.resolve(process.cwd(), "src/client/components/AuthScreen.tsx"),
       "utf8",
@@ -81,12 +92,67 @@ describe("UI & Motion Foundation Contracts", () => {
     expect(authSrc).toContain("previewStudentTitle");
     expect(authSrc).toContain("previewParentTitle");
     expect(authSrc).toContain("BorderBeam");
+    expect(authSrc).toContain("AnimatePresence");
+    expect(authSrc).toContain("useReducedMotion");
     expect(authSrc).toContain("SegmentedControl");
     expect(authSrc).toContain('data-testid="auth-trirole-anchor"');
+    expect(authSrc).toContain('data-testid="auth-role-carousel"');
     expect(authSrc).toContain('data-testid="forgot-password-degraded-banner"');
     expect(authSrc).toContain("demoTeacherBtn");
     expect(authSrc).toContain("demoStudentBtn");
     expect(authSrc).toContain("demoParentBtn");
     expect(authSrc).toContain("demoLoginEnabled");
+    expect(AUTH_SHOWCASE_ORDER).toEqual(["teacher", "student", "parent"]);
+    expect(AUTH_CAROUSEL_INTERVAL_MS).toBeGreaterThanOrEqual(4500);
+    expect(AUTH_CAROUSEL_INTERVAL_MS).toBeLessThanOrEqual(5500);
+  });
+
+  it("hides tri-role selector in login/forgot/reset modes and renders it exclusively in register mode", () => {
+    expect(shouldShowRoleSelector("login")).toBe(false);
+    expect(shouldShowRoleSelector("forgot")).toBe(false);
+    expect(shouldShowRoleSelector("reset")).toBe(false);
+    expect(shouldShowRoleSelector("register")).toBe(true);
+
+    const renderMode = (initialMode: "login" | "register" | "forgot" | "reset") =>
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(
+            ThemeProvider,
+            null,
+            createElement(AuthScreen, {
+              onAuthenticated: () => {},
+              initialMode,
+            }),
+          ),
+        ),
+      );
+
+    const loginHtml = renderMode("login");
+    expect(loginHtml).not.toContain('data-testid="register-role-selector"');
+    expect(loginHtml).not.toContain('role="radiogroup"');
+    // Demo mode quick-entry buttons stay intact for trirole-smoke
+    expect(loginHtml).toContain("演示教师");
+    expect(loginHtml).toContain("演示学生");
+    expect(loginHtml).toContain("演示家长");
+    // Left Obsidian auto-rotating role showcase structure renders 01 / 02 / 03
+    expect(loginHtml).toContain('data-testid="auth-role-carousel"');
+    expect(loginHtml).toContain('aria-roledescription="carousel"');
+    expect(loginHtml).toContain("01");
+    expect(loginHtml).toContain("02");
+    expect(loginHtml).toContain("03");
+
+    const forgotHtml = renderMode("forgot");
+    expect(forgotHtml).not.toContain('data-testid="register-role-selector"');
+    expect(forgotHtml).not.toContain('role="radiogroup"');
+
+    const registerHtml = renderMode("register");
+    expect(registerHtml).toContain('data-testid="register-role-selector"');
+    expect(registerHtml).toContain('role="radiogroup"');
+    expect(registerHtml).toContain('role="radio"');
+    expect(registerHtml).toContain("教师端");
+    expect(registerHtml).toContain("学生端");
+    expect(registerHtml).toContain("家长端");
   });
 });

@@ -22,7 +22,8 @@ import {
   User,
   UserPlus,
 } from "lucide-react";
-import { useEffect, useId, useState, type SubmitEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type SubmitEvent } from "react";
 import type { AuthUser, WorkspaceRole } from "../../shared/types";
 import { useI18n } from "../i18n/context";
 import {
@@ -55,9 +56,17 @@ interface AuthScreenProps {
   onAuthenticated: (user: AuthUser) => void;
   sessionExpired?: boolean;
   onDismissSessionExpired?: () => void;
+  initialMode?: AuthViewMode;
 }
 
-type AuthViewMode = "login" | "register" | "forgot" | "reset";
+export type AuthViewMode = "login" | "register" | "forgot" | "reset";
+
+export const AUTH_CAROUSEL_INTERVAL_MS = 5000;
+export const AUTH_SHOWCASE_ORDER: readonly WorkspaceRole[] = ["teacher", "student", "parent"];
+
+export function shouldShowRoleSelector(mode: AuthViewMode): boolean {
+  return mode === "register";
+}
 
 function getInitialResetToken(): string {
   if (typeof window === "undefined") return "";
@@ -68,18 +77,23 @@ export function AuthScreen({
   onAuthenticated,
   sessionExpired = false,
   onDismissSessionExpired,
+  initialMode,
 }: AuthScreenProps) {
   const { locale, setLocale, t } = useI18n();
   const { theme, setTheme } = useTheme();
+  const shouldReduceMotion = useReducedMotion();
 
   const initialResetToken = getInitialResetToken();
-  const [mode, setMode] = useState<AuthViewMode>(initialResetToken ? "reset" : "login");
+  const [mode, setMode] = useState<AuthViewMode>(
+    initialMode ?? (initialResetToken ? "reset" : "login"),
+  );
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState<WorkspaceRole>("teacher");
-  const [previewRole, setPreviewRole] = useState<WorkspaceRole | null>(null);
+  const [activeSlideIndex, setActiveSlideIndex] = useState(0);
+  const [isCarouselPaused, setIsCarouselPaused] = useState(false);
   const [registerConfirmPassword, setRegisterConfirmPassword] = useState("");
 
   // Password recovery state
@@ -105,13 +119,43 @@ export function AuthScreen({
   const newPasswordId = useId();
   const confirmPasswordId = useId();
 
-  const activeVisualRole: WorkspaceRole = previewRole ?? role;
+  const activeShowcaseRole: WorkspaceRole = AUTH_SHOWCASE_ORDER[activeSlideIndex];
+  const activeFormRole: WorkspaceRole = mode === "register" ? role : "teacher";
+
+  const remainingMsRef = useRef(AUTH_CAROUSEL_INTERVAL_MS);
+  const slideStartedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    remainingMsRef.current = AUTH_CAROUSEL_INTERVAL_MS;
+  }, [activeSlideIndex]);
+
+  useEffect(() => {
+    if (shouldReduceMotion || isCarouselPaused) {
+      if (slideStartedAtRef.current !== null) {
+        const elapsed = Date.now() - slideStartedAtRef.current;
+        remainingMsRef.current = Math.max(250, remainingMsRef.current - elapsed);
+        slideStartedAtRef.current = null;
+      }
+      return;
+    }
+
+    slideStartedAtRef.current = Date.now();
+    const timerId = window.setTimeout(() => {
+      slideStartedAtRef.current = null;
+      remainingMsRef.current = AUTH_CAROUSEL_INTERVAL_MS;
+      setActiveSlideIndex((prev) => (prev + 1) % AUTH_SHOWCASE_ORDER.length);
+    }, remainingMsRef.current);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [activeSlideIndex, isCarouselPaused, shouldReduceMotion]);
 
   useEffect(() => {
     if (typeof document !== "undefined") {
-      document.documentElement.dataset.role = activeVisualRole;
+      document.documentElement.dataset.role = activeFormRole;
     }
-  }, [activeVisualRole]);
+  }, [activeFormRole]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -297,6 +341,98 @@ export function AuthScreen({
     },
   ];
 
+  const showcaseSlides: Array<{
+    indexLabel: string;
+    role: WorkspaceRole;
+    beamTone: "indigo" | "emerald" | "amber";
+    dotClass: string;
+    iconClass: string;
+    pillClass: string;
+    kpiClass: string;
+    progressBarClass: string;
+    icon: typeof Sparkles;
+    title: string;
+    tag: string;
+    detail: string;
+    kpi: string;
+    visualHeading: string;
+    metricLabel: string;
+    stat1Label: string;
+    stat1Value: string;
+    stat2Label: string;
+    stat2Value: string;
+  }> = [
+    {
+      indexLabel: "01",
+      role: "teacher",
+      beamTone: "indigo",
+      dotClass: "bg-zinc-200",
+      iconClass: "text-zinc-200",
+      pillClass: "auth-obsidian-pill-indigo",
+      kpiClass: "text-zinc-100",
+      progressBarClass: "bg-zinc-200",
+      icon: Sparkles,
+      title: t.auth.previewTeacherTitle,
+      tag: t.auth.previewTeacherTag,
+      detail: t.auth.previewTeacherDetail,
+      kpi: "98%",
+      visualHeading: t.auth.carouselTeacherHeading,
+      metricLabel: t.auth.previewTeacherMetric,
+      stat1Label: t.auth.carouselTeacherStat1Label,
+      stat1Value: t.auth.carouselTeacherStat1Value,
+      stat2Label: t.auth.carouselTeacherStat2Label,
+      stat2Value: t.auth.carouselTeacherStat2Value,
+    },
+    {
+      indexLabel: "02",
+      role: "student",
+      beamTone: "emerald",
+      dotClass: "bg-emerald-400",
+      iconClass: "text-emerald-300",
+      pillClass: "auth-obsidian-pill-emerald",
+      kpiClass: "text-emerald-300",
+      progressBarClass: "bg-emerald-300",
+      icon: Lightbulb,
+      title: t.auth.previewStudentTitle,
+      tag: t.auth.previewStudentTag,
+      detail: t.auth.previewStudentDetail,
+      kpi: "14 / 16",
+      visualHeading: t.auth.carouselStudentHeading,
+      metricLabel: t.auth.previewStudentMetric,
+      stat1Label: t.auth.carouselStudentStat1Label,
+      stat1Value: t.auth.carouselStudentStat1Value,
+      stat2Label: t.auth.carouselStudentStat2Label,
+      stat2Value: t.auth.carouselStudentStat2Value,
+    },
+    {
+      indexLabel: "03",
+      role: "parent",
+      beamTone: "amber",
+      dotClass: "bg-amber-300",
+      iconClass: "text-amber-300",
+      pillClass: "auth-obsidian-pill-amber",
+      kpiClass: "text-amber-300",
+      progressBarClass: "bg-amber-300",
+      icon: BarChart3,
+      title: t.auth.previewParentTitle,
+      tag: t.auth.previewParentTag,
+      detail: t.auth.previewParentDetail,
+      kpi: "+18%",
+      visualHeading: t.auth.carouselParentHeading,
+      metricLabel: t.auth.previewParentMetric,
+      stat1Label: t.auth.carouselParentStat1Label,
+      stat1Value: t.auth.carouselParentStat1Value,
+      stat2Label: t.auth.carouselParentStat2Label,
+      stat2Value: t.auth.carouselParentStat2Value,
+    },
+  ];
+
+  const activeSlide = showcaseSlides[activeSlideIndex];
+  const ActiveSlideIcon = activeSlide.icon;
+  const carouselDurationStyle = {
+    "--carousel-duration": `${AUTH_CAROUSEL_INTERVAL_MS}ms`,
+  } as CSSProperties;
+
   const renderUtilityControls = (compact = false) => (
     <div className="flex shrink-0 items-center gap-2">
       {/* 2-State Day / Dark Appearance Toggle */}
@@ -398,13 +534,13 @@ export function AuthScreen({
   );
 
   return (
-    <div className="grid min-h-screen w-full grid-cols-1 overflow-x-clip bg-[var(--surface-canvas)] text-[var(--ink-primary)] lg:grid-cols-12">
+    <div className="grid min-h-screen w-full grid-cols-1 grid-rows-[auto_1fr] overflow-x-clip bg-[var(--surface-canvas)] text-[var(--ink-primary)] lg:grid-cols-12 lg:grid-rows-1">
       {/* =====================================================================
        * Mobile Compact Obsidian Brand Header (< lg)
        * Keeps login form immediately visible above the fold on 390x844
        * =================================================================== */}
       <header
-        data-active-role={activeVisualRole}
+        data-active-role={activeFormRole}
         className="auth-obsidian-stage sticky top-0 z-30 border-b border-[var(--surface-hairline)] lg:hidden"
       >
         <div className="auth-obsidian-aurora" aria-hidden="true" />
@@ -432,10 +568,10 @@ export function AuthScreen({
       </header>
 
       {/* =====================================================================
-       * Desktop Left Panel: Matte Obsidian (#09090B) & Aligned 1+2 Bento Preview
+       * Desktop Left Panel: Matte Obsidian (#09090B) & Auto-Rotating Role Showcase
        * =================================================================== */}
       <aside
-        data-active-role={activeVisualRole}
+        data-active-role={activeShowcaseRole}
         className="auth-obsidian-stage relative hidden flex-col border-r border-[var(--auth-obsidian-border)] px-10 py-8 lg:col-span-6 lg:flex xl:col-span-7 xl:px-14 xl:py-10"
       >
         {/* Subtle Top Spotlight + Micro-Grid + Dot Texture */}
@@ -479,7 +615,7 @@ export function AuthScreen({
             </Badge>
           </div>
 
-          {/* Vertically Centered Brand Narrative + Integrated 1+2 Architectural Bento Preview */}
+          {/* Vertically Centered Brand Narrative + Architectural Auto-Rotating Showcase Card */}
           <div className="my-auto py-4">
             <BlurFade delay={0.04} yOffset={6}>
               <h1 className="max-w-lg text-[30px] leading-[1.18] font-semibold tracking-tight text-zinc-50 xl:text-[34px]">
@@ -494,22 +630,32 @@ export function AuthScreen({
               </p>
             </BlurFade>
 
-            {/* Unified 1+2 Architectural Bento Frame */}
+            {/* Architectural Auto-Rotating Role Showcase Frame */}
             <BlurFade delay={0.1} yOffset={8}>
-              <div
+              <section
                 data-testid="auth-trirole-anchor"
-                data-active-role={activeVisualRole}
-                className="auth-bento-shell mt-5 overflow-hidden rounded-2xl"
+                data-active-role={activeShowcaseRole}
+                data-slide-index={activeSlideIndex}
+                data-carousel-paused={isCarouselPaused ? "true" : "false"}
+                role="region"
+                aria-roledescription="carousel"
+                aria-label={t.auth.carouselAriaLabel}
+                tabIndex={0}
+                onMouseEnter={() => setIsCarouselPaused(true)}
+                onMouseLeave={() => setIsCarouselPaused(false)}
+                onFocus={() => setIsCarouselPaused(true)}
+                onBlur={() => setIsCarouselPaused(false)}
+                className="auth-bento-shell relative mt-6 overflow-hidden rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
               >
+                <BorderBeam tone={activeSlide.beamTone} duration={9} />
+
                 {/* Minimal Architectural Header Strip */}
-                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-4 py-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-5 py-3">
                   <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
                     <span
                       className={cn(
-                        "h-1.5 w-1.5 rounded-full transition-colors",
-                        activeVisualRole === "teacher" && "bg-zinc-200",
-                        activeVisualRole === "student" && "bg-emerald-400",
-                        activeVisualRole === "parent" && "bg-amber-300",
+                        "h-1.5 w-1.5 rounded-full transition-colors duration-300",
+                        activeSlide.dotClass,
                       )}
                       aria-hidden="true"
                     />
@@ -517,182 +663,241 @@ export function AuthScreen({
                     <span className="text-[var(--auth-obsidian-muted)]" aria-hidden="true">
                       /
                     </span>
-                    <span className="text-zinc-200">{t.roles[activeVisualRole]}</span>
+                    <span className="text-zinc-200">{t.roles[activeShowcaseRole]}</span>
                   </div>
-                  <span className="font-mono text-[10px] tracking-wider text-[var(--auth-obsidian-muted)] uppercase tabular-nums">
-                    K12 · OS
-                  </span>
+                  <div className="flex items-center gap-2.5 font-mono text-[10px] tracking-wider text-[var(--auth-obsidian-muted)] uppercase tabular-nums">
+                    <span>
+                      {isCarouselPaused && !shouldReduceMotion
+                        ? t.auth.carouselPausedLabel
+                        : "K12 · OS"}
+                    </span>
+                    <span className="text-zinc-300">{activeSlide.indexLabel} / 03</span>
+                  </div>
                 </div>
 
-                {/* Strictly Aligned 1 + 2 Bento Grid */}
-                <div className="grid grid-cols-1 gap-2.5 p-3 sm:grid-cols-2">
-                  {/* Primary Module (Full Width): Teacher AI Lesson Prep */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setRole("teacher")}
-                    onMouseEnter={() => setPreviewRole("teacher")}
-                    onMouseLeave={() => setPreviewRole(null)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setRole("teacher");
+                {/* Auto-Rotating Role Showcase Body */}
+                <div
+                  data-testid="auth-role-carousel"
+                  className="relative min-h-[258px] p-5"
+                >
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={activeSlide.role}
+                      data-testid={`auth-carousel-slide-${activeSlide.role}`}
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={shouldReduceMotion ? undefined : { opacity: 0, y: -8 }}
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0 }
+                          : { duration: 0.34, ease: [0.16, 1, 0.3, 1] }
                       }
-                    }}
-                    className={cn(
-                      "auth-obsidian-card cursor-pointer rounded-xl p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 sm:col-span-2",
-                      activeVisualRole === "teacher" && "auth-obsidian-card-active",
-                    )}
-                  >
-                    {activeVisualRole === "teacher" && <BorderBeam tone="indigo" duration={9} />}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-zinc-200">
-                          <Sparkles className="h-4 w-4" />
+                      className="flex h-full flex-col justify-between gap-4"
+                    >
+                      {/* Slide Header & Core Narrative */}
+                      <div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <div
+                              className={cn(
+                                "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/[0.08] bg-zinc-100/[0.04]",
+                                activeSlide.iconClass,
+                              )}
+                            >
+                              <ActiveSlideIcon className="h-4.5 w-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-[11px] font-semibold text-[var(--auth-obsidian-muted)] tabular-nums">
+                                  {activeSlide.indexLabel}
+                                </span>
+                                <h2 className="text-[14px] font-semibold tracking-tight text-zinc-100">
+                                  {activeSlide.title}
+                                </h2>
+                              </div>
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <span
+                                  className={cn(
+                                    "rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                                    activeSlide.pillClass,
+                                  )}
+                                >
+                                  {activeSlide.tag}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "shrink-0 font-mono text-sm font-semibold tabular-nums",
+                              activeSlide.kpiClass,
+                            )}
+                          >
+                            {activeSlide.kpi}
+                          </span>
                         </div>
-                        <div className="min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-[13px] font-semibold text-zinc-100">
-                              {t.auth.previewTeacherTitle}
+
+                        <p className="mt-3 text-xs leading-relaxed text-[var(--auth-obsidian-secondary)]">
+                          {activeSlide.detail}
+                        </p>
+                      </div>
+
+                      {/* Architectural Visual Telemetry Band (Uniform Height Across Slides) */}
+                      <div className="auth-obsidian-card flex h-[74px] flex-col justify-between rounded-xl px-4 py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="truncate text-[11px] font-medium text-zinc-200">
+                            {activeSlide.visualHeading}
+                          </span>
+                          <span className="shrink-0 text-[11px] font-medium text-[var(--auth-obsidian-secondary)] tabular-nums">
+                            {activeSlide.metricLabel}
+                          </span>
+                        </div>
+
+                        {activeSlide.role === "teacher" && (
+                          <div className="flex items-center gap-2">
+                            <div className="auth-obsidian-progress-track h-1.5 flex-1 overflow-hidden rounded-full">
+                              <div className="h-full w-[86%] rounded-full bg-zinc-200" />
+                            </div>
+                            <div className="auth-obsidian-progress-track h-1.5 w-20 overflow-hidden rounded-full">
+                              <div className="h-full w-[72%] rounded-full bg-zinc-400" />
+                            </div>
+                            <div className="auth-obsidian-progress-track h-1.5 w-14 overflow-hidden rounded-full">
+                              <div className="h-full w-[94%] rounded-full bg-zinc-300" />
+                            </div>
+                          </div>
+                        )}
+
+                        {activeSlide.role === "student" && (
+                          <div className="flex items-center justify-between gap-3">
+                            <svg
+                              viewBox="0 0 220 26"
+                              fill="none"
+                              aria-hidden="true"
+                              className="h-6 w-full text-emerald-300/85"
+                            >
+                              <path
+                                d="M12 19 L52 7 L96 15 L142 6 L184 14 L208 8 M52 7 L78 21 L142 6"
+                                stroke="currentColor"
+                                strokeOpacity="0.35"
+                                strokeWidth="1.2"
+                              />
+                              <circle cx="12" cy="19" r="2.5" fill="currentColor" fillOpacity="0.7" />
+                              <circle cx="52" cy="7" r="3" fill="currentColor" />
+                              <circle cx="78" cy="21" r="2" fill="currentColor" fillOpacity="0.45" />
+                              <circle cx="96" cy="15" r="2.6" fill="currentColor" fillOpacity="0.85" />
+                              <circle cx="142" cy="6" r="3" fill="currentColor" />
+                              <circle cx="184" cy="14" r="2.4" fill="currentColor" fillOpacity="0.8" />
+                              <circle cx="208" cy="8" r="2.2" fill="currentColor" fillOpacity="0.65" />
+                            </svg>
+                          </div>
+                        )}
+
+                        {activeSlide.role === "parent" && (
+                          <div className="flex items-end justify-between gap-4">
+                            <svg
+                              viewBox="0 0 180 26"
+                              fill="none"
+                              aria-hidden="true"
+                              className="h-6 flex-1 text-amber-300/85"
+                            >
+                              <path
+                                d="M4 21 C 32 19, 46 16, 74 14 C 102 12, 126 9, 176 5"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                              />
+                              <circle cx="74" cy="14" r="2.4" fill="currentColor" fillOpacity="0.7" />
+                              <circle cx="128" cy="9" r="2.4" fill="currentColor" fillOpacity="0.85" />
+                              <circle cx="176" cy="5" r="3" fill="currentColor" />
+                            </svg>
+                            <div className="flex h-5 shrink-0 items-end gap-1" aria-hidden="true">
+                              <span className="h-2 w-1.5 rounded-xs bg-amber-300/30" />
+                              <span className="h-3 w-1.5 rounded-xs bg-amber-300/45" />
+                              <span className="h-3.5 w-1.5 rounded-xs bg-amber-300/60" />
+                              <span className="h-4 w-1.5 rounded-xs bg-amber-300/80" />
+                              <span className="h-5 w-1.5 rounded-xs bg-amber-300" />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Two-Column Structured Micro-Telemetry Tiles */}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
+                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                            {activeSlide.stat1Label}
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                            {activeSlide.stat1Value}
+                          </div>
+                        </div>
+                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
+                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                            {activeSlide.stat2Label}
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                            {activeSlide.stat2Value}
+                          </div>
+                        </div>
+                      </div>
+                    </motion.div>
+                  </AnimatePresence>
+                </div>
+
+                {/* Bottom Ultra-Thin Auto-Progress Strip & 01 / 02 / 03 Role Index */}
+                <div className="border-t border-[var(--auth-obsidian-border)] px-5 py-3">
+                  <div className="grid grid-cols-3 gap-3">
+                    {showcaseSlides.map((slide, idx) => {
+                      const isActive = idx === activeSlideIndex;
+                      const isCompleted = idx < activeSlideIndex;
+                      return (
+                        <div key={slide.role} className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span
+                              className={cn(
+                                "font-mono font-semibold tabular-nums transition-colors duration-200",
+                                isActive ? "text-zinc-100" : "text-[var(--auth-obsidian-muted)]",
+                              )}
+                            >
+                              {slide.indexLabel}
                             </span>
-                            <span className="auth-obsidian-pill-indigo rounded-full border px-2 py-0.5 text-[10px] font-medium">
-                              {t.auth.previewTeacherTag}
+                            <span
+                              className={cn(
+                                "truncate transition-colors duration-200",
+                                isActive
+                                  ? "text-zinc-300"
+                                  : "text-[var(--auth-obsidian-muted)]",
+                              )}
+                            >
+                              {t.roles[slide.role]}
                             </span>
                           </div>
-                          <p className="mt-1 text-xs leading-relaxed text-[var(--auth-obsidian-secondary)]">
-                            {t.auth.previewTeacherDetail}
-                          </p>
+                          <div className="auth-obsidian-progress-track h-[2px] w-full overflow-hidden rounded-full">
+                            {isActive ? (
+                              <div
+                                key={`progress-${activeSlideIndex}`}
+                                style={carouselDurationStyle}
+                                data-paused={isCarouselPaused || shouldReduceMotion ? "true" : "false"}
+                                className={cn(
+                                  "auth-carousel-progress-fill h-full w-full rounded-full",
+                                  slide.progressBarClass,
+                                )}
+                              />
+                            ) : (
+                              <div
+                                className={cn(
+                                  "h-full rounded-full transition-all duration-300",
+                                  isCompleted ? "w-full bg-zinc-500/45" : "w-0",
+                                )}
+                              />
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <span className="shrink-0 font-mono text-xs font-semibold text-zinc-200 tabular-nums">
-                        98%
-                      </span>
-                    </div>
-                    <div className="mt-3.5 flex items-center gap-3">
-                      <div className="auth-obsidian-progress-track h-1 flex-1 overflow-hidden rounded-full">
-                        <div className="h-full w-4/5 rounded-full bg-zinc-300" />
-                      </div>
-                      <span className="shrink-0 text-[11px] font-medium text-[var(--auth-obsidian-secondary)] tabular-nums">
-                        {t.auth.previewTeacherMetric}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Secondary Module Left: Student Knowledge Star Map */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setRole("student")}
-                    onMouseEnter={() => setPreviewRole("student")}
-                    onMouseLeave={() => setPreviewRole(null)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setRole("student");
-                      }
-                    }}
-                    className={cn(
-                      "auth-obsidian-card flex cursor-pointer flex-col justify-between rounded-xl p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300",
-                      activeVisualRole === "student" && "auth-obsidian-card-active",
-                    )}
-                  >
-                    {activeVisualRole === "student" && <BorderBeam tone="emerald" duration={9} />}
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-emerald-300">
-                          <Lightbulb className="h-3.5 w-3.5" />
-                        </div>
-                        <span className="font-mono text-[11px] font-semibold text-emerald-300 tabular-nums">
-                          14 / 16
-                        </span>
-                      </div>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-semibold text-zinc-100">
-                          {t.auth.previewStudentTitle}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
-                        {t.auth.previewStudentDetail}
-                      </p>
-                    </div>
-                    <div className="mt-3 flex items-end justify-between gap-2 border-t border-[var(--auth-obsidian-border)] pt-2.5">
-                      <span className="truncate text-[11px] font-medium text-emerald-300/90 tabular-nums">
-                        {t.auth.previewStudentMetric}
-                      </span>
-                      <svg
-                        viewBox="0 0 72 32"
-                        fill="none"
-                        aria-hidden="true"
-                        className="h-6 w-14 shrink-0 text-emerald-300/80"
-                      >
-                        <path
-                          d="M8 24 L26 10 L46 18 L64 8 M26 10 L38 26 L64 22"
-                          stroke="currentColor"
-                          strokeOpacity="0.4"
-                          strokeWidth="1.2"
-                        />
-                        <circle cx="8" cy="24" r="2.2" fill="currentColor" fillOpacity="0.8" />
-                        <circle cx="26" cy="10" r="2.8" fill="currentColor" />
-                        <circle cx="46" cy="18" r="2.4" fill="currentColor" fillOpacity="0.85" />
-                        <circle cx="64" cy="8" r="2.2" fill="currentColor" fillOpacity="0.85" />
-                        <circle cx="38" cy="26" r="1.8" fill="currentColor" fillOpacity="0.5" />
-                        <circle cx="64" cy="22" r="1.8" fill="currentColor" fillOpacity="0.5" />
-                      </svg>
-                    </div>
-                  </div>
-
-                  {/* Secondary Module Right: Parent Growth Weekly Report */}
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setRole("parent")}
-                    onMouseEnter={() => setPreviewRole("parent")}
-                    onMouseLeave={() => setPreviewRole(null)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        setRole("parent");
-                      }
-                    }}
-                    className={cn(
-                      "auth-obsidian-card flex cursor-pointer flex-col justify-between rounded-xl p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300",
-                      activeVisualRole === "parent" && "auth-obsidian-card-active",
-                    )}
-                  >
-                    {activeVisualRole === "parent" && <BorderBeam tone="amber" duration={9} />}
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-100/[0.08] bg-zinc-100/[0.04] text-amber-300">
-                          <BarChart3 className="h-3.5 w-3.5" />
-                        </div>
-                        <span className="font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
-                          +18%
-                        </span>
-                      </div>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        <span className="text-[13px] font-semibold text-zinc-100">
-                          {t.auth.previewParentTitle}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] leading-relaxed text-[var(--auth-obsidian-secondary)]">
-                        {t.auth.previewParentDetail}
-                      </p>
-                    </div>
-                    <div className="mt-3 flex items-end justify-between gap-2 border-t border-[var(--auth-obsidian-border)] pt-2.5">
-                      <span className="truncate text-[11px] font-medium text-amber-300/90 tabular-nums">
-                        {t.auth.previewParentMetric}
-                      </span>
-                      <div className="flex h-6 shrink-0 items-end gap-1" aria-hidden="true">
-                        <span className="h-2.5 w-1.5 rounded-sm bg-amber-300/30" />
-                        <span className="h-3.5 w-1.5 rounded-sm bg-amber-300/45" />
-                        <span className="h-3 w-1.5 rounded-sm bg-amber-300/55" />
-                        <span className="h-4.5 w-1.5 rounded-sm bg-amber-300/75" />
-                        <span className="h-6 w-1.5 rounded-sm bg-amber-300" />
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
                 </div>
-              </div>
+              </section>
             </BlurFade>
           </div>
 
@@ -759,26 +964,6 @@ export function AuthScreen({
                     </p>
                   </div>
 
-                  {/* Tri-Role Segmented Switcher (Teacher / Student / Parent) */}
-                  <div className="mb-4">
-                    <span className="mb-1.5 block text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
-                      {mode === "register"
-                        ? t.auth.selectRoleLabel
-                        : t.auth.rolePerspectiveLabel}
-                    </span>
-                    <SegmentedControl
-                      value={role}
-                      onValueChange={setRole}
-                      options={roleSegmentOptions}
-                      ariaLabel={
-                        mode === "register"
-                          ? t.auth.selectRoleLabel
-                          : t.auth.rolePerspectiveLabel
-                      }
-                      size="sm"
-                    />
-                  </div>
-
                   {/* Sign In / Register Tab Switcher */}
                   <div
                     role="tablist"
@@ -835,6 +1020,37 @@ export function AuthScreen({
 
                   {/* Login / Register Form */}
                   <form onSubmit={handleSubmit} className="space-y-3.5">
+                    <AnimatePresence initial={false}>
+                      {shouldShowRoleSelector(mode) && (
+                        <motion.div
+                          key="register-role-selector"
+                          data-testid="register-role-selector"
+                          initial={shouldReduceMotion ? false : { opacity: 0, height: 0, y: -4 }}
+                          animate={{ opacity: 1, height: "auto", y: 0 }}
+                          exit={shouldReduceMotion ? undefined : { opacity: 0, height: 0, y: -4 }}
+                          transition={
+                            shouldReduceMotion
+                              ? { duration: 0 }
+                              : { duration: 0.22, ease: [0.16, 1, 0.3, 1] }
+                          }
+                          className="overflow-hidden"
+                        >
+                          <div className="pb-0.5">
+                            <span className="mb-1.5 block text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
+                              {t.auth.selectRoleLabel}
+                            </span>
+                            <SegmentedControl
+                              value={role}
+                              onValueChange={setRole}
+                              options={roleSegmentOptions}
+                              ariaLabel={t.auth.selectRoleLabel}
+                              size="sm"
+                            />
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
                     {mode === "register" && (
                       <div>
                         <Label htmlFor={displayNameId} className="mb-1.5">
@@ -987,10 +1203,6 @@ export function AuthScreen({
                               key={targetRole}
                               type="button"
                               disabled={demoLoading !== null}
-                              onMouseEnter={() => setPreviewRole(targetRole)}
-                              onMouseLeave={() => setPreviewRole(null)}
-                              onFocus={() => setPreviewRole(targetRole)}
-                              onBlur={() => setPreviewRole(null)}
                               onClick={() => void handleDemoLogin(targetRole)}
                               className="group flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-left transition duration-150 hover:border-[var(--role-primary)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-60"
                             >
