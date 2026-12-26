@@ -1511,10 +1511,10 @@ export function TeacherWorkspace({
             <button
               type="button"
               onClick={() => setClassesSubtab("roster")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 classesSubtab === "roster"
                   ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <Users className="h-3.5 w-3.5" />
@@ -1525,10 +1525,10 @@ export function TeacherWorkspace({
               onClick={() => setClassesSubtab("attendance")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 classesSubtab === "attendance"
                   ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <Calendar className="h-3.5 w-3.5" />
@@ -1539,10 +1539,10 @@ export function TeacherWorkspace({
               onClick={() => setClassesSubtab("timetable")}
               onMouseEnter={() => void loadAttendanceTimetablePanel()}
               onFocus={() => void loadAttendanceTimetablePanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 classesSubtab === "timetable"
                   ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <CalendarClock className="h-3.5 w-3.5" />
@@ -1660,20 +1660,20 @@ export function TeacherWorkspace({
               )}
 
               {/* Managed Classes Grid with Expandable Student Roster & Parent Link Codes */}
-              <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+              <section className="k12-card-surface min-w-0 rounded-2xl p-5">
                 <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <h2 className="text-base font-semibold text-slate-900">
+                    <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                       {t.teacher.classesTitle}
                     </h2>
                     {lifecycleNotice && (
-                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+                      <p className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-[var(--tone-success-ink)]">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         <span>{lifecycleNotice}</span>
                       </p>
                     )}
                     {lifecycleError && (
-                      <p className="mt-1 text-xs font-medium text-rose-600">{lifecycleError}</p>
+                      <p className="mt-1 text-xs font-medium text-[var(--tone-danger-ink)]">{lifecycleError}</p>
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -1698,7 +1698,7 @@ export function TeacherWorkspace({
                     <div
                       role="tablist"
                       aria-label={locale === "zh-CN" ? "班级状态筛选" : "Class status filter"}
-                      className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 text-xs"
+                      className="inline-flex rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-xs"
                     >
                       <button
                         type="button"
@@ -1707,8 +1707,8 @@ export function TeacherWorkspace({
                         onClick={() => setClassStatusFilter("active")}
                         className={`rounded-lg px-3 py-1.5 font-medium transition ${
                           classStatusFilter === "active"
-                            ? "bg-white text-slate-900 shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         {locale === "zh-CN" ? `活跃班级 (${dashboard.classes.length})` : `Active (${dashboard.classes.length})`}
@@ -1720,8 +1720,8 @@ export function TeacherWorkspace({
                         onClick={() => setClassStatusFilter("archived")}
                         className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium transition ${
                           classStatusFilter === "archived"
-                            ? "bg-white text-slate-900 shadow-2xs"
-                            : "text-slate-600 hover:text-slate-900"
+                            ? "bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
+                            : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                         }`}
                       >
                         <Archive className="h-3.5 w-3.5" />
@@ -1735,7 +1735,7 @@ export function TeacherWorkspace({
                 {classStatusFilter === "archived" && loadingArchivedClasses ? (
                   <CardListSkeleton count={2} className="py-2" />
                 ) : displayedClasses.length === 0 ? (
-                  <p className="text-sm text-slate-500">
+                  <p className="text-sm text-[var(--ink-secondary)]">
                     {classStatusFilter === "archived"
                       ? locale === "zh-CN"
                         ? "暂无已归档班级。"
@@ -1743,7 +1743,7 @@ export function TeacherWorkspace({
                       : t.teacher.noClassesYet}
                   </p>
                 ) : (
-                  <div className="grid gap-4 lg:grid-cols-2">
+                  <div className="grid gap-4 xl:grid-cols-2">
                     {displayedClasses.map((cls) => {
                       const isArchived = Boolean(cls.archivedAt);
                       const canManage = canManageClassLifecycle(
@@ -1770,10 +1770,10 @@ export function TeacherWorkspace({
                       return (
                         <div
                           key={cls.id}
-                          className={`min-w-0 space-y-2.5 rounded-xl border p-4 ${
+                          className={`min-w-0 space-y-2.5 rounded-xl border p-4 transition ${
                             isArchived
-                              ? "border-amber-200/80 bg-amber-50/30"
-                              : "border-slate-200/80 bg-slate-50/70"
+                              ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                              : "border-[var(--surface-border)] bg-[var(--surface-muted)]/60"
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -1783,12 +1783,12 @@ export function TeacherWorkspace({
                                   {stageLabel(cls.stage)} · {formatGradeLevel(cls.gradeLevel, locale)}
                                 </span>
                                 {cls.subject && (
-                                  <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-xs text-slate-700">
+                                  <span className="rounded-full bg-[var(--surface-card)] px-2 py-0.5 text-xs text-[var(--ink-secondary)]">
                                     {cls.subject}
                                   </span>
                                 )}
                                 {cls.myRole && (
-                                  <span className="rounded-full border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                  <span className="rounded-full border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
                                     {roleBadgeLabel(cls.myRole, locale)}
                                   </span>
                                 )}
@@ -1798,12 +1798,12 @@ export function TeacherWorkspace({
                                   </span>
                                 )}
                               </div>
-                              <p className="mt-1.5 font-semibold text-slate-900">
+                              <p className="mt-1.5 font-semibold text-[var(--ink-primary)]">
                                 {pick(cls.className, cls.classNameEn)}
                               </p>
-                              <p className="text-xs text-slate-500">{cls.academicYear}</p>
+                              <p className="text-xs text-[var(--ink-muted)]">{cls.academicYear}</p>
                             </div>
-                            <span className="shrink-0 text-sm font-semibold text-slate-700 tabular-nums">
+                            <span className="shrink-0 text-sm font-semibold text-[var(--ink-secondary)] tabular-nums">
                               {cls.studentCount} {t.common.studentsUnit}
                             </span>
                           </div>
@@ -1848,9 +1848,9 @@ export function TeacherWorkspace({
                             <button
                               type="button"
                               onClick={() => setCollabClassTarget(cls)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                             >
-                              <UserCog className="h-3.5 w-3.5 text-slate-500" />
+                              <UserCog className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                               <span>{locale === "zh-CN" ? "协作者" : "Collaborators"}</span>
                             </button>
                             {!isArchived && canManage && (
@@ -1858,9 +1858,9 @@ export function TeacherWorkspace({
                                 <button
                                   type="button"
                                   onClick={() => setEditClassTarget(cls)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-700 hover:bg-slate-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                 >
-                                  <Pencil className="h-3.5 w-3.5 text-slate-500" />
+                                  <Pencil className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
                                   <span>{locale === "zh-CN" ? "编辑" : "Edit"}</span>
                                 </button>
                                 <button
@@ -1875,7 +1875,7 @@ export function TeacherWorkspace({
                                   type="button"
                                   disabled={archivingClassId === cls.id}
                                   onClick={() => void handleArchiveClass(cls)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-medium text-slate-600 hover:border-amber-300 hover:bg-amber-50 hover:text-amber-800 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 font-medium text-[var(--ink-secondary)] transition hover:border-[var(--tone-warning-border)] hover:bg-[var(--tone-warning-bg)] hover:text-[var(--tone-warning-ink)] disabled:opacity-50"
                                 >
                                   <Archive className="h-3.5 w-3.5" />
                                   <span>
@@ -1893,10 +1893,10 @@ export function TeacherWorkspace({
                           </div>
 
                           {!isArchived && cls.inviteCode && (
-                            <div className="space-y-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-3 py-2 text-xs">
+                            <div className="space-y-2 border-t border-[var(--surface-border-subtle)] pt-2.5 text-xs">
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-2">
-                                  <span className="text-slate-500">{t.teacher.inviteCodeLabel}:</span>
+                                  <span className="text-[var(--ink-muted)]">{t.teacher.inviteCodeLabel}:</span>
                                   <code className="rounded bg-[var(--role-soft)] px-2 py-0.5 font-mono font-bold text-[var(--role-soft-ink)]">
                                     {cls.inviteCode}
                                   </code>
@@ -1907,7 +1907,7 @@ export function TeacherWorkspace({
                                     onClick={() =>
                                       handleCopyText(cls.inviteCode!, `class-${cls.id}`)
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                   >
                                     <Copy className="h-3 w-3" />
                                     <span>
@@ -1924,7 +1924,7 @@ export function TeacherWorkspace({
                                         `link-${cls.id}`,
                                       )
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                   >
                                     <Link2 className="h-3 w-3" />
                                     <span>
@@ -1950,7 +1950,7 @@ export function TeacherWorkspace({
                                   <button
                                     type="button"
                                     onClick={() => void handleToggleInviteSettings(cls.id)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-slate-600 hover:bg-slate-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                                     title={t.loop7.inviteSettingsBtn}
                                   >
                                     <Settings2 className="h-3 w-3" />
@@ -2497,10 +2497,10 @@ export function TeacherWorkspace({
               onClick={() => setGradingSubtab("assignments")}
               onMouseEnter={() => void loadAssignmentsGradingPanel()}
               onFocus={() => void loadAssignmentsGradingPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 gradingSubtab === "assignments"
                   ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <ClipboardCheck className="h-3.5 w-3.5" />
@@ -2511,10 +2511,10 @@ export function TeacherWorkspace({
               onClick={() => setGradingSubtab("gradebook")}
               onMouseEnter={() => void loadGradebookPanel()}
               onFocus={() => void loadGradebookPanel()}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 gradingSubtab === "gradebook"
                   ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                  : "text-slate-600 hover:bg-slate-100"
+                  : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
               <BarChart3 className="h-3.5 w-3.5" />
@@ -2575,10 +2575,10 @@ export function TeacherWorkspace({
                 onClick={() => setAdminSubtab("announcements")}
                 onMouseEnter={() => void loadAnnouncementsPanel()}
                 onFocus={() => void loadAnnouncementsPanel()}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   adminSubtab === "announcements"
                     ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <Settings2 className="h-3.5 w-3.5" />
@@ -2590,10 +2590,10 @@ export function TeacherWorkspace({
                 onClick={() => setAdminSubtab("diagnostics")}
                 onMouseEnter={() => void loadAdminErrorDiagnosticsPanel()}
                 onFocus={() => void loadAdminErrorDiagnosticsPanel()}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   adminSubtab === "diagnostics"
                     ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <ShieldAlert className="h-3.5 w-3.5" />
@@ -2605,10 +2605,10 @@ export function TeacherWorkspace({
                 onClick={() => setAdminSubtab("ai-governance")}
                 onMouseEnter={() => void loadAdminAIGovernancePanel()}
                 onFocus={() => void loadAdminAIGovernancePanel()}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   adminSubtab === "ai-governance"
                     ? "bg-[var(--role-primary)] text-white shadow-2xs"
-                    : "text-slate-600 hover:bg-slate-100"
+                    : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 }`}
               >
                 <Gauge className="h-3.5 w-3.5" />

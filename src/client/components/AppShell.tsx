@@ -63,6 +63,8 @@ export interface NavItem {
   label: string;
   icon: ReactNode;
   badgeCount?: number;
+  section?: string;
+  sectionLabel?: string;
 }
 
 interface AppShellProps {
@@ -363,45 +365,154 @@ export function AppShell({
   const navItems: NavItem[] =
     role === "teacher"
       ? [
-          { id: "overview", label: t.nav.teacher.overview, icon: <LayoutDashboard className="h-4 w-4 shrink-0" /> },
-          { id: "textbooks", label: t.nav.teacher.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
-          { id: "lesson-prep", label: t.nav.teacher.lessonPrep, icon: <BookOpen className="h-4 w-4 shrink-0" /> },
-          { id: "classes", label: t.nav.teacher.classes, icon: <Users className="h-4 w-4 shrink-0" /> },
-          { id: "grading", label: t.nav.teacher.grading, icon: <ClipboardCheck className="h-4 w-4 shrink-0" /> },
-          { id: "admin", label: t.nav.teacher.admin, icon: <Megaphone className="h-4 w-4 shrink-0" /> },
+          {
+            id: "overview",
+            label: t.nav.teacher.overview,
+            icon: <LayoutDashboard className="h-4 w-4 shrink-0" />,
+            section: "teacher-core",
+            sectionLabel: t.nav.sections.teacherCore,
+          },
+          {
+            id: "lesson-prep",
+            label: t.nav.teacher.lessonPrep,
+            icon: <BookOpen className="h-4 w-4 shrink-0" />,
+            section: "teacher-core",
+            sectionLabel: t.nav.sections.teacherCore,
+          },
+          {
+            id: "grading",
+            label: t.nav.teacher.grading,
+            icon: <ClipboardCheck className="h-4 w-4 shrink-0" />,
+            section: "teacher-core",
+            sectionLabel: t.nav.sections.teacherCore,
+          },
+          {
+            id: "classes",
+            label: t.nav.teacher.classes,
+            icon: <Users className="h-4 w-4 shrink-0" />,
+            section: "teacher-resources",
+            sectionLabel: t.nav.sections.teacherResources,
+          },
+          {
+            id: "textbooks",
+            label: t.nav.teacher.textbooks,
+            icon: <Library className="h-4 w-4 shrink-0" />,
+            section: "teacher-resources",
+            sectionLabel: t.nav.sections.teacherResources,
+          },
           {
             id: "messages",
             label: t.nav.teacher.messages,
             icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
             badgeCount: unreadMessageCount > 0 ? unreadMessageCount : undefined,
+            section: "teacher-resources",
+            sectionLabel: t.nav.sections.teacherResources,
+          },
+          {
+            id: "admin",
+            label: t.nav.teacher.admin,
+            icon: <Megaphone className="h-4 w-4 shrink-0" />,
+            section: "teacher-system",
+            sectionLabel: t.nav.sections.teacherSystem,
           },
         ]
       : role === "student"
         ? [
-            { id: "overview", label: t.nav.student.overview, icon: <Calendar className="h-4 w-4 shrink-0" /> },
-            { id: "textbooks", label: t.nav.student.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
-            { id: "homework", label: t.nav.student.homework, icon: <ClipboardCheck className="h-4 w-4 shrink-0" /> },
-            { id: "mistakes", label: t.nav.student.mistakes, icon: <BookOpen className="h-4 w-4 shrink-0" /> },
-            { id: "ai-tutor", label: t.nav.student.aiTutor, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
-            { id: "progress", label: t.nav.student.progress, icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
+            {
+              id: "overview",
+              label: t.nav.student.overview,
+              icon: <Calendar className="h-4 w-4 shrink-0" />,
+              section: "student-core",
+              sectionLabel: t.nav.sections.studentCore,
+            },
+            {
+              id: "homework",
+              label: t.nav.student.homework,
+              icon: <ClipboardCheck className="h-4 w-4 shrink-0" />,
+              section: "student-core",
+              sectionLabel: t.nav.sections.studentCore,
+            },
+            {
+              id: "mistakes",
+              label: t.nav.student.mistakes,
+              icon: <BookOpen className="h-4 w-4 shrink-0" />,
+              section: "student-core",
+              sectionLabel: t.nav.sections.studentCore,
+            },
+            {
+              id: "textbooks",
+              label: t.nav.student.textbooks,
+              icon: <Library className="h-4 w-4 shrink-0" />,
+              section: "student-growth",
+              sectionLabel: t.nav.sections.studentGrowth,
+            },
+            {
+              id: "ai-tutor",
+              label: t.nav.student.aiTutor,
+              icon: <Sparkles className="h-4 w-4 shrink-0" />,
+              section: "student-growth",
+              sectionLabel: t.nav.sections.studentGrowth,
+            },
+            {
+              id: "progress",
+              label: t.nav.student.progress,
+              icon: <TrendingUp className="h-4 w-4 shrink-0" />,
+              section: "student-growth",
+              sectionLabel: t.nav.sections.studentGrowth,
+            },
           ]
         : [
-            { id: "overview", label: t.nav.parent.overview, icon: <TrendingUp className="h-4 w-4 shrink-0" /> },
-            { id: "textbooks", label: t.nav.parent.textbooks, icon: <Library className="h-4 w-4 shrink-0" /> },
-            { id: "weekly-reports", label: t.nav.parent.weeklyReports, icon: <Sparkles className="h-4 w-4 shrink-0" /> },
+            {
+              id: "overview",
+              label: t.nav.parent.overview,
+              icon: <TrendingUp className="h-4 w-4 shrink-0" />,
+              section: "parent-core",
+              sectionLabel: t.nav.sections.parentCore,
+            },
+            {
+              id: "weekly-reports",
+              label: t.nav.parent.weeklyReports,
+              icon: <Sparkles className="h-4 w-4 shrink-0" />,
+              section: "parent-core",
+              sectionLabel: t.nav.sections.parentCore,
+            },
             {
               id: "attendance",
               label: t.nav.parent.attendanceNotices,
               icon: <Calendar className="h-4 w-4 shrink-0" />,
               badgeCount: unreadAttendanceCount > 0 ? unreadAttendanceCount : undefined,
+              section: "parent-core",
+              sectionLabel: t.nav.sections.parentCore,
             },
             {
               id: "communication",
               label: t.nav.parent.communication,
               icon: <MessageSquareHeart className="h-4 w-4 shrink-0" />,
               badgeCount: unreadMessageCount > 0 ? unreadMessageCount : undefined,
+              section: "parent-core",
+              sectionLabel: t.nav.sections.parentCore,
+            },
+            {
+              id: "textbooks",
+              label: t.nav.parent.textbooks,
+              icon: <Library className="h-4 w-4 shrink-0" />,
+              section: "parent-reference",
+              sectionLabel: t.nav.sections.parentReference,
             },
           ];
+
+  const navSections = navItems.reduce<
+    Array<{ key: string; label?: string; items: NavItem[] }>
+  >((acc, item) => {
+    const key = item.section ?? "default";
+    const existing = acc.find((group) => group.key === key);
+    if (existing) {
+      existing.items.push(item);
+    } else {
+      acc.push({ key, label: item.sectionLabel, items: [item] });
+    }
+    return acc;
+  }, []);
 
   const roleAccent: Record<WorkspaceRole, string> = {
     teacher: "bg-[var(--role-primary)] text-white",
@@ -484,43 +595,60 @@ export function AppShell({
 
         <Separator className="my-2.5" />
 
-        {/* Role Navigation */}
-        <nav aria-label={t.roles[role]}>
-          <ul className="space-y-0.5">
-            {navItems.map((item) => {
-              const active = activeTab === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => {
-                      onChangeTab(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-sm font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
-                      active
-                        ? navActiveAccent[role]
-                        : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    }`}
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      {item.icon}
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
-                      <span
-                        data-testid={`nav-badge-${item.id}`}
-                        className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
+        {/* Role Navigation (IA-grouped: high-frequency workflows vs resources/management) */}
+        <nav aria-label={t.roles[role]} className="space-y-3">
+          {navSections.map((group, groupIdx) => (
+            <div
+              key={group.key}
+              data-testid={`nav-section-${group.key}`}
+              className={
+                groupIdx > 0
+                  ? "border-t border-[var(--surface-border-subtle)] pt-2.5"
+                  : undefined
+              }
+            >
+              {group.label && (
+                <p className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-[var(--ink-muted)] uppercase">
+                  {group.label}
+                </p>
+              )}
+              <ul className="space-y-0.5">
+                {group.items.map((item) => {
+                  const active = activeTab === item.id;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        aria-current={active ? "page" : undefined}
+                        onClick={() => {
+                          onChangeTab(item.id);
+                          setMobileMenuOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left text-[13px] font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                          active
+                            ? navActiveAccent[role]
+                            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        }`}
                       >
-                        {item.badgeCount > 99 ? "99+" : item.badgeCount}
-                      </span>
-                    )}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          {item.icon}
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {typeof item.badgeCount === "number" && item.badgeCount > 0 && (
+                          <span
+                            data-testid={`nav-badge-${item.id}`}
+                            className="inline-flex min-w-[20px] shrink-0 items-center justify-center rounded-full border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tone-danger-ink)] tabular-nums"
+                          >
+                            {item.badgeCount > 99 ? "99+" : item.badgeCount}
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </nav>
       </div>
 
@@ -1122,7 +1250,7 @@ export function AppShell({
       )}
 
       {/* Main Layout */}
-      <div className="mx-auto flex max-w-7xl flex-col gap-6 px-4 py-5 sm:px-6 sm:py-6 lg:flex-row">
+      <div className="mx-auto flex max-w-[1440px] flex-col gap-5 px-4 py-4 sm:px-6 sm:py-5 lg:flex-row lg:gap-6">
         {/* Mobile Overlay Drawer / Desktop Static Sidebar */}
         <aside
           ref={drawerRef}
@@ -1135,7 +1263,7 @@ export function AppShell({
             mobileMenuOpen
               ? "k12-drawer-enter-left fixed inset-y-0 left-0 z-50 block w-72 max-w-[85vw] overflow-y-auto bg-[var(--surface-canvas)] p-4 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] lg:animate-none"
               : "hidden"
-          } shrink-0 lg:static lg:z-auto lg:block lg:w-72 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
+          } shrink-0 lg:static lg:z-auto lg:block lg:w-60 xl:w-64 lg:overflow-visible lg:bg-transparent lg:p-0 lg:shadow-none`}
         >
           <div className="mb-3 flex items-center justify-between lg:hidden">
             <span className="text-sm font-bold text-[var(--ink-primary)]">{t.brand.name}</span>
@@ -1148,7 +1276,7 @@ export function AppShell({
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="lg:sticky lg:top-24">{sidebarContent}</div>
+          <div className="lg:sticky lg:top-20">{sidebarContent}</div>
         </aside>
 
         {/* Workspace Content */}
@@ -1157,28 +1285,30 @@ export function AppShell({
           tabIndex={-1}
           className="min-w-0 flex-1 pb-24 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]"
         >
-          <WorkspaceBreadcrumbs
-            role={role}
-            activeTab={activeTab}
-            activeTabLabel={
-              navItems.find((item) => item.id === activeTab)?.label ??
-              navItems[0]?.label ??
-              activeTab
-            }
-            contextLabel={
-              activeEntityLabel ??
-              (role === "parent" && selectedChildId && dashboard?.linkedChildren
-                ? (() => {
-                    const matched = dashboard.linkedChildren.find(
-                      (c) => c.studentId === selectedChildId,
-                    );
-                    return matched ? pick(matched.displayName, matched.displayNameEn) : null;
-                  })()
-                : null)
-            }
-            onClearContext={activeEntityLabel ? onClearEntityFocus : undefined}
-            onNavigateTab={onChangeTab}
-          />
+          {(activeTab !== "overview" || Boolean(activeEntityLabel)) && (
+            <WorkspaceBreadcrumbs
+              role={role}
+              activeTab={activeTab}
+              activeTabLabel={
+                navItems.find((item) => item.id === activeTab)?.label ??
+                navItems[0]?.label ??
+                activeTab
+              }
+              contextLabel={
+                activeEntityLabel ??
+                (role === "parent" && selectedChildId && dashboard?.linkedChildren
+                  ? (() => {
+                      const matched = dashboard.linkedChildren.find(
+                        (c) => c.studentId === selectedChildId,
+                      );
+                      return matched ? pick(matched.displayName, matched.displayNameEn) : null;
+                    })()
+                  : null)
+              }
+              onClearContext={activeEntityLabel ? onClearEntityFocus : undefined}
+              onNavigateTab={onChangeTab}
+            />
+          )}
           {children}
         </main>
       </div>

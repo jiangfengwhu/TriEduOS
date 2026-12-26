@@ -39,6 +39,15 @@ export const en: TranslationDictionary = {
     high: "High School",
   },
   nav: {
+    sections: {
+      teacherCore: "Core Teaching",
+      teacherResources: "Classes & Resources",
+      teacherSystem: "School Admin",
+      studentCore: "Daily Learning",
+      studentGrowth: "Knowledge & Growth",
+      parentCore: "Daily Companion",
+      parentReference: "Reference",
+    },
     teacher: {
       overview: "Overview",
       textbooks: "Textbooks & Curriculum",
