@@ -72,7 +72,8 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.POST("/teacher/messages/threads/:studentId/:parentId", teacherOrAdmin, h.sendTeacherThreadMessage)
 	api.POST("/teacher/messages/batch", teacherOrAdmin, h.batchSendRateLimitMiddleware(), h.sendTeacherBatchMessages)
 
-	// Parent Child Overview, Hub & Weekly Reports
+	// Parent Child Overview, Hub, Unified Feed & Weekly Reports
+	api.GET("/parent/feed", parentOnly, h.getUnifiedParentFeed)
 	api.GET("/parent/children/:studentId/overview", parentOnly, h.getChildOverview)
 	api.GET("/parent/children/:studentId/hub", parentOnly, h.getChildHub)
 	api.GET("/parent/children/:studentId/reports", parentOnly, h.listWeeklyReports)
@@ -384,6 +385,13 @@ func (h *CommunicationHandler) getChildOverview(c *gin.Context) {
 func (h *CommunicationHandler) getChildHub(c *gin.Context) {
 	user := h.currentUser(c)
 	res, err := h.svc.GetChildHub(c.Request.Context(), user, c.Param("studentId"))
+	h.writeJSON(c, http.StatusOK, res, err)
+}
+
+// getUnifiedParentFeed 返回当前家长全部已绑定子女的聚合动态流与今日待办。
+func (h *CommunicationHandler) getUnifiedParentFeed(c *gin.Context) {
+	user := h.currentUser(c)
+	res, err := h.svc.GetUnifiedParentFeed(c.Request.Context(), user)
 	h.writeJSON(c, http.StatusOK, res, err)
 }
 

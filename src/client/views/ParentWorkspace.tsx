@@ -15,6 +15,7 @@ import type {
   ClientAISettings,
   ParentChildAssignmentItem,
   ParentChildHubResponse,
+  ParentUnifiedFeedResponse,
   WorkspaceDashboardResponse,
 } from "../../shared/types";
 import { useOptionalGlobalAgentActions } from "../agent/GlobalAgentProvider";
@@ -57,7 +58,14 @@ import { safeScrollIntoView } from "../lib/motion";
 import type { NotificationNavigationTarget } from "../lib/notification-router";
 import { buildHomeworkTutoringContext } from "../lib/parent-hub";
 import { isAbortError } from "../lib/useAsyncResource";
-import { consumeOrFetchParentChildHub } from "../lib/workspace-prefetch";
+import {
+  consumeOrFetchParentChildHub,
+  fetchOrRefreshParentUnifiedFeed,
+  getCachedParentChildHub,
+  getCachedParentUnifiedFeed,
+  setCachedParentChildHub,
+  setCachedParentUnifiedFeed,
+} from "../lib/workspace-prefetch";
 
 interface ParentWorkspaceProps {
   activeTab: string;
@@ -97,9 +105,28 @@ export function ParentWorkspace({
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
   const agent = useOptionalGlobalAgentActions();
-  const [hub, setHub] = useState<ParentChildHubResponse | null>(null);
+  const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
+  const hasMultipleChildren = linkedChildren.length >= 2;
+  const activeChildId =
+    (selectedChildId && selectedChildId !== "all" ? selectedChildId : undefined) ||
+    dashboard.childSummary?.studentId ||
+    linkedChildren[0]?.studentId;
+  const [allChildrenMode, setAllChildrenMode] = useState(
+    () => hasMultipleChildren && selectedChildId === "all",
+  );
+  const isAllChildrenView = hasMultipleChildren && (allChildrenMode || selectedChildId === "all");
+  const prevSelectedChildIdRef = useRef<string | undefined>(selectedChildId);
+
+  const [hub, setHub] = useState<ParentChildHubResponse | null>(() =>
+    activeChildId ? getCachedParentChildHub(dashboard.currentUser.id, activeChildId) : null,
+  );
   const [loadingHub, setLoadingHub] = useState(false);
   const [hubError, setHubError] = useState<string | null>(null);
+  const [unifiedFeed, setUnifiedFeed] = useState<ParentUnifiedFeedResponse | null>(() =>
+    getCachedParentUnifiedFeed(dashboard.currentUser.id),
+  );
+  const [loadingUnifiedFeed, setLoadingUnifiedFeed] = useState(false);
+  const [unifiedFeedError, setUnifiedFeedError] = useState<string | null>(null);
   const [showBindDrawer, setShowBindDrawer] = useState(false);
   const [showManageDrawer, setShowManageDrawer] = useState(false);
   const [relDrafts, setRelDrafts] = useState<Record<string, "mother" | "father" | "guardian">>({});
@@ -110,10 +137,22 @@ export function ParentWorkspace({
   const [aiAdvisorInitialPrompt, setAiAdvisorInitialPrompt] = useState<string | null>(null);
   const [autoOpenLeaveModal, setAutoOpenLeaveModal] = useState(false);
   const reqSeqRef = useRef(0);
+  const feedReqSeqRef = useRef(0);
 
-  const linkedChildren = useMemo(() => dashboard.linkedChildren ?? [], [dashboard.linkedChildren]);
-  const activeChildId =
-    selectedChildId || dashboard.childSummary?.studentId || linkedChildren[0]?.studentId;
+  // 当外部切换指定子女或子女数少于 2 时，自动退出「全部孩子」聚合模式
+  useEffect(() => {
+    if (!hasMultipleChildren && allChildrenMode) {
+      setAllChildrenMode(false);
+    }
+    if (prevSelectedChildIdRef.current !== selectedChildId) {
+      prevSelectedChildIdRef.current = selectedChildId;
+      if (selectedChildId === "all" && hasMultipleChildren) {
+        setAllChildrenMode(true);
+      } else if (selectedChildId && selectedChildId !== "all") {
+        setAllChildrenMode(false);
+      }
+    }
+  }, [selectedChildId, hasMultipleChildren, allChildrenMode]);
 
   const loadChildHub = useCallback(
     async (studentId: string, signal?: AbortSignal, forceRefresh = false) => {
@@ -128,6 +167,7 @@ export function ParentWorkspace({
           { forceRefresh },
         );
         if (signal?.aborted || seq !== reqSeqRef.current) return;
+        setCachedParentChildHub(dashboard.currentUser.id, studentId, data);
         setHub(data);
       } catch (err) {
         if (isAbortError(err) || signal?.aborted || seq !== reqSeqRef.current) return;
@@ -141,17 +181,59 @@ export function ParentWorkspace({
     [dashboard.currentUser.id, t],
   );
 
+  const loadUnifiedFeed = useCallback(
+    async (signal?: AbortSignal, forceRefresh = false) => {
+      const seq = ++feedReqSeqRef.current;
+      setLoadingUnifiedFeed(true);
+      setUnifiedFeedError(null);
+      try {
+        const data = await fetchOrRefreshParentUnifiedFeed(
+          dashboard.currentUser.id,
+          signal,
+          { forceRefresh },
+        );
+        if (signal?.aborted || seq !== feedReqSeqRef.current) return;
+        setCachedParentUnifiedFeed(dashboard.currentUser.id, data);
+        setUnifiedFeed(data);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted || seq !== feedReqSeqRef.current) return;
+        setUnifiedFeedError(getLocalizedErrorMessage(err, t, t.parent.hubLoadError));
+      } finally {
+        if (!signal?.aborted && seq === feedReqSeqRef.current) {
+          setLoadingUnifiedFeed(false);
+        }
+      }
+    },
+    [dashboard.currentUser.id, t],
+  );
+
   useEffect(() => {
-    // Immediately clear previous child's hub snapshot so stale sibling data never flashes
-    setHub(null);
+    // 优先复用对应子女的 Hub 缓存快照并后台静默刷新，避免无条件 setHub(null) 导致整页空白闪烁
     setHubError(null);
     if (!activeChildId) {
+      setHub(null);
       return;
+    }
+    const cached = getCachedParentChildHub(dashboard.currentUser.id, activeChildId);
+    if (cached) {
+      setHub(cached);
     }
     const controller = new AbortController();
     void loadChildHub(activeChildId, controller.signal);
     return () => controller.abort();
-  }, [activeChildId, loadChildHub]);
+  }, [activeChildId, dashboard.currentUser.id, loadChildHub]);
+
+  useEffect(() => {
+    if (!isAllChildrenView || activeTab !== "overview") return;
+    setUnifiedFeedError(null);
+    const cached = getCachedParentUnifiedFeed(dashboard.currentUser.id);
+    if (cached) {
+      setUnifiedFeed(cached);
+    }
+    const controller = new AbortController();
+    void loadUnifiedFeed(controller.signal);
+    return () => controller.abort();
+  }, [isAllChildrenView, activeTab, dashboard.currentUser.id, loadUnifiedFeed]);
 
   useEffect(() => {
     if (!externalDrawerAction) return;
@@ -223,32 +305,77 @@ export function ParentWorkspace({
     }
   }
 
-  function handleContactTeacher(draft: ParentMessagingDraft) {
+  function handleContactTeacher(draft: ParentMessagingDraft & { studentId?: string }) {
+    if (draft.studentId && draft.studentId !== activeChildId) {
+      setAllChildrenMode(false);
+      onSelectChild(draft.studentId);
+    } else if (isAllChildrenView) {
+      setAllChildrenMode(false);
+    }
     setMessagingDraft(draft);
     onChangeTab?.("communication");
   }
 
+  const handleSelectSpecificChild = useCallback(
+    (studentId: string) => {
+      setAllChildrenMode(false);
+      onSelectChild(studentId);
+    },
+    [onSelectChild],
+  );
+
+  const handleSelectAllChildren = useCallback(() => {
+    if (!hasMultipleChildren) return;
+    setAllChildrenMode(true);
+    if (activeTab !== "overview") {
+      onChangeTab?.("overview");
+    }
+  }, [hasMultipleChildren, activeTab, onChangeTab]);
+
   const handleAnnouncementAcknowledged = useCallback(
     (announcementId: string, acknowledgedAt: string) => {
-      setHub((prev) =>
-        prev
-          ? {
-              ...prev,
-              announcements: prev.announcements.map((a) =>
-                a.id === announcementId
-                  ? { ...a, acknowledgedByMe: true, acknowledgedAt }
-                  : a,
-              ),
-              timeline: prev.timeline.map((ev) =>
-                ev.announcementId === announcementId
-                  ? { ...ev, acknowledgedByMe: true, acknowledgedAt }
-                  : ev,
-              ),
-            }
-          : prev,
-      );
+      setHub((prev) => {
+        if (!prev) return prev;
+        const next: ParentChildHubResponse = {
+          ...prev,
+          announcements: prev.announcements.map((a) =>
+            a.id === announcementId
+              ? { ...a, acknowledgedByMe: true, acknowledgedAt }
+              : a,
+          ),
+          timeline: prev.timeline.map((ev) =>
+            ev.announcementId === announcementId
+              ? { ...ev, acknowledgedByMe: true, acknowledgedAt }
+              : ev,
+          ),
+        };
+        setCachedParentChildHub(dashboard.currentUser.id, next.child.studentId, next);
+        return next;
+      });
+      setUnifiedFeed((prev) => {
+        if (!prev) return prev;
+        const next: ParentUnifiedFeedResponse = {
+          ...prev,
+          announcements: prev.announcements.map((a) =>
+            a.id === announcementId
+              ? { ...a, acknowledgedByMe: true, acknowledgedAt }
+              : a,
+          ),
+          timeline: prev.timeline.map((ev) =>
+            ev.announcementId === announcementId
+              ? { ...ev, acknowledgedByMe: true, acknowledgedAt }
+              : ev,
+          ),
+          summary: {
+            ...prev.summary,
+            unreadAnnouncements: Math.max(0, prev.summary.unreadAnnouncements - 1),
+          },
+        };
+        setCachedParentUnifiedFeed(dashboard.currentUser.id, next);
+        return next;
+      });
     },
-    [],
+    [dashboard.currentUser.id],
   );
 
   const weakKnowledgePoints = useMemo(() => {
@@ -573,13 +700,15 @@ export function ParentWorkspace({
               </p>
               <div className="mt-1 flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-semibold tracking-tight text-[var(--ink-primary)] sm:text-xl">
-                  {activeChildName
-                    ? locale === "en"
-                      ? `${activeChildName}'s Weekly Growth Journal`
-                      : `${activeChildName}的本周成长手账`
-                    : t.parent.welcomeTitle}
+                  {isAllChildrenView
+                    ? t.parent.allChildrenJournalTitle
+                    : activeChildName
+                      ? locale === "en"
+                        ? `${activeChildName}'s Weekly Growth Journal`
+                        : `${activeChildName}的本周成长手账`
+                      : t.parent.welcomeTitle}
                 </h1>
-                {activeChildName && activeChildClass && (
+                {!isAllChildrenView && activeChildName && activeChildClass && (
                   <span
                     data-testid="parent-hero-child-badge"
                     className="hidden items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--role-soft-ink)] sm:inline-flex"
@@ -590,7 +719,7 @@ export function ParentWorkspace({
                 )}
               </div>
               <p className="mt-1 hidden max-w-2xl text-xs leading-relaxed text-[var(--ink-secondary)] sm:block">
-                {positiveSummaryCopy}
+                {isAllChildrenView ? t.parent.allChildrenSubtitle : positiveSummaryCopy}
               </p>
             </div>
 
@@ -605,6 +734,58 @@ export function ParentWorkspace({
               <span>{locale === "en" ? "Textbooks" : "教材标准"}</span>
             </button>
           </div>
+
+          {/* 多孩家庭顶部快速切换栏：首项提供「全部孩子」聚合入口 */}
+          {hasMultipleChildren && (
+            <div
+              data-testid="parent-overview-child-switcher"
+              className="mt-3 flex flex-wrap items-center gap-1.5"
+            >
+              <button
+                type="button"
+                data-testid="parent-switch-all-children-btn"
+                aria-pressed={isAllChildrenView}
+                onClick={handleSelectAllChildren}
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                  isAllChildrenView
+                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                    : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                }`}
+              >
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                <span>{t.parent.allChildrenTab}</span>
+                <span className="rounded-full bg-[var(--surface-card)] px-1.5 py-0.2 text-[10px] font-bold text-[var(--ink-secondary)] tabular-nums">
+                  {linkedChildren.length}
+                </span>
+              </button>
+              {linkedChildren.map((child) => {
+                const isActive = !isAllChildrenView && child.studentId === activeChildId;
+                const childUnread = unreadByChild?.[child.studentId] ?? 0;
+                return (
+                  <button
+                    key={child.studentId}
+                    type="button"
+                    data-testid={`parent-overview-child-btn-${child.studentId}`}
+                    aria-pressed={isActive}
+                    onClick={() => handleSelectSpecificChild(child.studentId)}
+                    className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
+                      isActive
+                        ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                        : "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    }`}
+                  >
+                    <UserCheck className="h-3 w-3 shrink-0" />
+                    <span>{pick(child.displayName, child.displayNameEn)}</span>
+                    {childUnread > 0 && (
+                      <span className="inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--badge-unread-bg)] px-1 py-0.2 text-[10px] font-bold text-[var(--badge-unread-ink)] tabular-nums">
+                        {childUnread}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Soft Warm-Mineral Single-Row Progress Summary Strip */}
           <div
@@ -621,7 +802,9 @@ export function ParentWorkspace({
                 {locale === "en" ? "Attendance" : "近一周出勤"}
               </span>
               <span className="mt-0.5 block text-[15px] font-semibold text-[var(--ink-primary)] tabular-nums sm:text-base">
-                {attendanceDisplay}
+                {isAllChildrenView && unifiedFeed
+                  ? `${unifiedFeed.summary.attendanceRate}%`
+                  : attendanceDisplay}
               </span>
             </button>
 
@@ -632,10 +815,18 @@ export function ParentWorkspace({
               className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
             >
               <span className="block truncate text-[11px] text-[var(--ink-muted)]">
-                {locale === "en" ? "Homework" : "作业完成"}
+                {isAllChildrenView
+                  ? locale === "en"
+                    ? "Pending Tasks"
+                    : "全部待办"
+                  : locale === "en"
+                    ? "Homework"
+                    : "作业完成"}
               </span>
               <span className="mt-0.5 block text-[15px] font-semibold text-[var(--ink-primary)] tabular-nums sm:text-base">
-                {completedDisplay}
+                {isAllChildrenView && unifiedFeed
+                  ? String(unifiedFeed.summary.pendingAssignments + unifiedFeed.summary.returnedAssignments)
+                  : completedDisplay}
               </span>
             </button>
 
@@ -646,10 +837,18 @@ export function ParentWorkspace({
               className="rounded-lg px-2 py-0.5 text-left transition hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:px-3"
             >
               <span className="block truncate text-[11px] text-[var(--ink-muted)]">
-                {locale === "en" ? "Avg Score" : "测验均分"}
+                {isAllChildrenView
+                  ? locale === "en"
+                    ? "Unread Notices"
+                    : "未读公告"
+                  : locale === "en"
+                    ? "Avg Score"
+                    : "测验均分"}
               </span>
               <span className="mt-0.5 block text-[15px] font-semibold text-[var(--role-accent-fg)] tabular-nums sm:text-base">
-                {avgScoreDisplay}
+                {isAllChildrenView && unifiedFeed
+                  ? String(unifiedFeed.summary.unreadAnnouncements)
+                  : avgScoreDisplay}
               </span>
             </button>
           </div>
@@ -704,6 +903,15 @@ export function ParentWorkspace({
                 <>
                   <div className="hidden h-4 w-px bg-[var(--surface-border)] sm:block" />
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="parent-subpage-all-children-btn"
+                      onClick={handleSelectAllChildren}
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-0.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    >
+                      <Users className="h-3 w-3 shrink-0" />
+                      <span>{t.parent.allChildrenTab}</span>
+                    </button>
                     {linkedChildren.map((child) => {
                       const isActive = child.studentId === activeChildId;
                       const childUnread = unreadByChild?.[child.studentId] ?? 0;
@@ -712,8 +920,8 @@ export function ParentWorkspace({
                           key={child.studentId}
                           type="button"
                           data-testid={isActive ? "parent-hero-child-badge" : undefined}
-                          onClick={() => onSelectChild(child.studentId)}
-                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold transition ${
+                          onClick={() => handleSelectSpecificChild(child.studentId)}
+                          className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                             isActive
                               ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                               : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -826,7 +1034,16 @@ export function ParentWorkspace({
           loading={loadingHub}
           hubError={hubError}
           hasLinkedChild={Boolean(activeChildId)}
-          onRetry={activeChildId ? () => void loadChildHub(activeChildId) : undefined}
+          isTransitioning={Boolean(
+            !isAllChildrenView && hub && activeChildId && hub.child.studentId !== activeChildId && loadingHub,
+          )}
+          unifiedMode={isAllChildrenView}
+          unifiedFeed={unifiedFeed}
+          unifiedLoading={loadingUnifiedFeed}
+          unifiedError={unifiedFeedError}
+          onRetryUnified={() => void loadUnifiedFeed(undefined, true)}
+          onSelectChildFromFeed={handleSelectSpecificChild}
+          onRetry={activeChildId ? () => void loadChildHub(activeChildId, undefined, true) : undefined}
           onChildLinked={handleChildLinked}
           onContactTeacher={handleContactTeacher}
           onOpenWeeklyReports={() => onChangeTab?.("weekly-reports")}

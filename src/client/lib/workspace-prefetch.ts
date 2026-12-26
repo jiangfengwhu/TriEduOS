@@ -1,5 +1,9 @@
-import type { ParentChildHubResponse, StudentHubResponse } from "../../shared/types";
-import { fetchParentChildHub, fetchStudentHub } from "./api";
+import type {
+  ParentChildHubResponse,
+  ParentUnifiedFeedResponse,
+  StudentHubResponse,
+} from "../../shared/types";
+import { fetchParentChildHub, fetchParentUnifiedFeed, fetchStudentHub } from "./api";
 import { clearInFlightRequests, runInFlightDedup } from "./polling";
 
 interface PrefetchEntry<T> {
@@ -10,8 +14,16 @@ interface PrefetchEntry<T> {
 }
 
 const PREFETCH_TTL_MS = 15_000;
+const SNAPSHOT_TTL_MS = 5 * 60_000;
 const studentHubCache = new Map<string, PrefetchEntry<StudentHubResponse>>();
 const parentHubCache = new Map<string, PrefetchEntry<ParentChildHubResponse>>();
+// 按 userId::studentId 缓存最近加载的单孩 Hub 快照，支持无闪烁平滑切换子女视图
+const parentHubSnapshotCache = new Map<string, { data: ParentChildHubResponse; cachedAt: number }>();
+// 按 userId 缓存跨子女聚合动态流快照
+const parentUnifiedFeedSnapshotCache = new Map<
+  string,
+  { data: ParentUnifiedFeedResponse; cachedAt: number }
+>();
 
 function createAbortError(): Error {
   const err = new Error("Aborted");
@@ -152,6 +164,7 @@ export function prefetchParentChildHub(
         entry.settledAt = Date.now();
         entry.promise = undefined;
       }
+      setCachedParentChildHub(userId, studentId, data);
       return data;
     })
     .catch((err) => {
@@ -205,7 +218,82 @@ export function consumeOrFetchParentChildHub(
   }
 
   return awaitWithSignal(
-    runInFlightDedup(`parent-hub:${cacheKey}`, () => fetcher(studentId, signal)),
+    runInFlightDedup(`parent-hub:${cacheKey}`, () => fetcher(studentId, signal)).then((data) => {
+      setCachedParentChildHub(userId, studentId, data);
+      return data;
+    }),
+    signal,
+  );
+}
+
+/** 读取指定家长与子女最近缓存的 Hub 快照（过期自动清理） */
+export function getCachedParentChildHub(
+  userId: string,
+  studentId: string,
+): ParentChildHubResponse | null {
+  const cacheKey = `${userId}::${studentId}`;
+  const entry = parentHubSnapshotCache.get(cacheKey);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > SNAPSHOT_TTL_MS) {
+    parentHubSnapshotCache.delete(cacheKey);
+    return null;
+  }
+  return entry.data;
+}
+
+/** 写入指定家长与子女的 Hub 快照缓存 */
+export function setCachedParentChildHub(
+  userId: string,
+  studentId: string,
+  data: ParentChildHubResponse,
+): void {
+  parentHubSnapshotCache.set(`${userId}::${studentId}`, {
+    data,
+    cachedAt: Date.now(),
+  });
+}
+
+/** 读取指定家长最近缓存的跨子女聚合动态流快照 */
+export function getCachedParentUnifiedFeed(userId: string): ParentUnifiedFeedResponse | null {
+  const entry = parentUnifiedFeedSnapshotCache.get(userId);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > SNAPSHOT_TTL_MS) {
+    parentUnifiedFeedSnapshotCache.delete(userId);
+    return null;
+  }
+  return entry.data;
+}
+
+/** 写入指定家长的跨子女聚合动态流快照缓存 */
+export function setCachedParentUnifiedFeed(
+  userId: string,
+  data: ParentUnifiedFeedResponse,
+): void {
+  parentUnifiedFeedSnapshotCache.set(userId, {
+    data,
+    cachedAt: Date.now(),
+  });
+}
+
+/** 拉取或刷新当前家长的跨子女聚合动态流（带并发去重与快照更新） */
+export function fetchOrRefreshParentUnifiedFeed(
+  userId: string,
+  signal?: AbortSignal,
+  options?: {
+    forceRefresh?: boolean;
+    fetcher?: (signal?: AbortSignal) => Promise<ParentUnifiedFeedResponse>;
+  },
+): Promise<ParentUnifiedFeedResponse> {
+  const fetcher = options?.fetcher ?? fetchParentUnifiedFeed;
+  const dedupKey = `parent-unified-feed:${userId}`;
+  if (options?.forceRefresh) {
+    clearInFlightRequests(dedupKey);
+  }
+  return awaitWithSignal(
+    runInFlightDedup(dedupKey, () => fetcher(signal)).then((data) => {
+      setCachedParentUnifiedFeed(userId, data);
+      return data;
+    }),
     signal,
   );
 }
@@ -233,8 +321,11 @@ export function invalidateParentChildHubPrefetch(userId?: string, studentId?: st
       entry.controller?.abort();
     }
     parentHubCache.clear();
+    parentHubSnapshotCache.clear();
+    parentUnifiedFeedSnapshotCache.clear();
     clearInFlightRequests("prefetch:parent-hub:");
     clearInFlightRequests("parent-hub:");
+    clearInFlightRequests("parent-unified-feed:");
     return;
   }
   const prefix = studentId ? `${userId}::${studentId}` : `${userId}::`;
@@ -244,8 +335,15 @@ export function invalidateParentChildHubPrefetch(userId?: string, studentId?: st
       parentHubCache.delete(key);
     }
   }
+  for (const key of parentHubSnapshotCache.keys()) {
+    if (studentId ? key === prefix : key.startsWith(prefix)) {
+      parentHubSnapshotCache.delete(key);
+    }
+  }
+  parentUnifiedFeedSnapshotCache.delete(userId);
   clearInFlightRequests(`prefetch:parent-hub:${prefix}`);
   clearInFlightRequests(`parent-hub:${prefix}`);
+  clearInFlightRequests(`parent-unified-feed:${userId}`);
 }
 
 export function clearWorkspacePrefetch(): void {
