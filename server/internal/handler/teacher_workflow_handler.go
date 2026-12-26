@@ -189,12 +189,52 @@ func (h *TeacherWorkflowHandler) getClassGradebookWeights(c *gin.Context) {
 
 func (h *TeacherWorkflowHandler) updateClassGradebookWeights(c *gin.Context) {
 	user := h.currentUser(c)
+	ctx := c.Request.Context()
+	classID := c.Param("classId")
 	var in service.UpdateGradebookWeightsInput
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	res, err := h.svc.UpdateClassGradebookWeights(c.Request.Context(), user, c.Param("classId"), in)
-	h.writeJSON(c, http.StatusOK, res, err)
+	var beforeSnap map[string]any
+	if h.auditSvc != nil {
+		if beforeRec, beforeErr := h.svc.GetClassGradebookWeights(ctx, user, classID); beforeErr == nil && beforeRec != nil {
+			beforeSnap = map[string]any{
+				"configured":            beforeRec.Configured,
+				"weights":               beforeRec.Weights,
+				"missingCategoryPolicy": beforeRec.MissingCategoryPolicy,
+			}
+		}
+	}
+	res, err := h.svc.UpdateClassGradebookWeights(ctx, user, classID, in)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if h.auditSvc != nil && user != nil {
+		afterSnap := map[string]any{
+			"weights":               in.Weights,
+			"missingCategoryPolicy": in.MissingCategoryPolicy,
+		}
+		if res != nil {
+			afterSnap["configured"] = res.Configured
+			afterSnap["weights"] = res.Weights
+			afterSnap["missingCategoryPolicy"] = res.MissingCategoryPolicy
+		}
+		if err := h.auditSvc.Record(ctx, service.AuditRecordInput{
+			SchoolID:       user.SchoolID,
+			ActorID:        user.ID,
+			ActorRole:      user.Role,
+			Action:         "gradebook_weights.update",
+			ResourceType:   "class_gradebook_weights",
+			ResourceID:     classID,
+			BeforeSnapshot: beforeSnap,
+			AfterSnapshot:  afterSnap,
+		}); err != nil {
+			h.writeError(c, err)
+			return
+		}
+	}
+	c.JSON(http.StatusOK, res)
 }
 
 func (h *TeacherWorkflowHandler) getAssignmentQuestionAnalytics(c *gin.Context) {

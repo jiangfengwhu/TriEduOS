@@ -22,8 +22,9 @@ const (
 // AIMeteringService provides non-blocking async persistence for ai.UsageEvent records,
 // school-isolated admin cost analytics, and school/role quota policy management.
 type AIMeteringService struct {
-	store repository.AIMeteringStore
-	now   func() time.Time
+	store    repository.AIMeteringStore
+	auditSvc *AuditService
+	now      func() time.Time
 
 	queue   chan ai.UsageEvent
 	stopCh  chan struct{}
@@ -35,6 +36,47 @@ type AIMeteringService struct {
 	onQuotaPolicyChanged     func(schoolID string)
 	onPlatformTokensRecorded func(schoolID, role string, date time.Time, delta int64)
 	onDailyUsageInvalidate   func(schoolID string)
+}
+
+// SetAuditService attaches an optional AuditService for recording quota policy changes.
+func (s *AIMeteringService) SetAuditService(auditSvc *AuditService) {
+	if s == nil {
+		return
+	}
+	s.auditSvc = auditSvc
+}
+
+func quotaPolicyAuditSnapshot(policy *repository.AIQuotaPolicy) map[string]any {
+	if policy == nil {
+		return map[string]any{
+			"configured": false,
+		}
+	}
+	return map[string]any{
+		"configured":    true,
+		"role":          policy.Role,
+		"dailyLimit":    policy.DailyTokenLimit,
+		"rpmLimit":      policy.RPMLimit,
+		"maxConcurrent": policy.MaxConcurrent,
+		"enabled":       policy.Enabled,
+	}
+}
+
+func (s *AIMeteringService) findQuotaPolicyBefore(ctx context.Context, schoolID, role string) *repository.AIQuotaPolicy {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	policies, err := s.store.ListQuotaPolicies(ctx, schoolID)
+	if err != nil {
+		return nil
+	}
+	for i := range policies {
+		if policies[i].Role == role {
+			cp := policies[i]
+			return &cp
+		}
+	}
+	return nil
 }
 
 // SetGovernanceCallbacks wires real-time cache invalidation and incremental token callbacks
@@ -328,6 +370,11 @@ func (s *AIMeteringService) UpsertQuotaPolicy(
 		enabled = *req.Enabled
 	}
 
+	var beforePolicy *repository.AIQuotaPolicy
+	if s.auditSvc != nil {
+		beforePolicy = s.findQuotaPolicyBefore(ctx, schoolID, role)
+	}
+
 	policy, err := s.store.UpsertQuotaPolicy(ctx, repository.UpsertAIQuotaPolicyInput{
 		SchoolID:        schoolID,
 		Role:            role,
@@ -341,6 +388,20 @@ func (s *AIMeteringService) UpsertQuotaPolicy(
 		return nil, err
 	}
 	s.notifyPolicyChanged(schoolID)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        admin.ID,
+			ActorRole:      admin.Role,
+			Action:         "ai_quota.upsert",
+			ResourceType:   "ai_quota_policy",
+			ResourceID:     schoolID + ":" + role,
+			BeforeSnapshot: quotaPolicyAuditSnapshot(beforePolicy),
+			AfterSnapshot:  quotaPolicyAuditSnapshot(policy),
+		}); err != nil {
+			return nil, err
+		}
+	}
 	return policy, nil
 }
 
@@ -362,9 +423,30 @@ func (s *AIMeteringService) DeleteQuotaPolicy(
 	default:
 		return apierror.BadRequest("INVALID_ROLE", "配额策略角色仅支持 *、teacher、student、parent、admin")
 	}
+	var beforePolicy *repository.AIQuotaPolicy
+	if s.auditSvc != nil {
+		beforePolicy = s.findQuotaPolicyBefore(ctx, schoolID, rl)
+	}
 	if err := s.store.DeleteQuotaPolicy(ctx, schoolID, rl); err != nil {
 		return err
 	}
 	s.notifyPolicyChanged(schoolID)
+	if s.auditSvc != nil {
+		if err := s.auditSvc.Record(ctx, AuditRecordInput{
+			SchoolID:       schoolID,
+			ActorID:        admin.ID,
+			ActorRole:      admin.Role,
+			Action:         "ai_quota.delete",
+			ResourceType:   "ai_quota_policy",
+			ResourceID:     schoolID + ":" + rl,
+			BeforeSnapshot: quotaPolicyAuditSnapshot(beforePolicy),
+			AfterSnapshot: map[string]any{
+				"deleted": true,
+				"role":    rl,
+			},
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }

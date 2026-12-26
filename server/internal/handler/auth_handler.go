@@ -291,9 +291,20 @@ func (h *AuthHandler) SwitchAccount(c *gin.Context) {
 	if !h.bindJSON(c, &body, false) {
 		return
 	}
+	ctx := c.Request.Context()
+	var fromUser *auth.AuthUser
+	if activeToken := h.authenticator.ExtractToken(c.Request); activeToken != "" {
+		if resolved, authErr := h.authenticator.AuthenticateToken(ctx, activeToken); authErr == nil && resolved != nil {
+			fromUser = resolved
+		}
+	}
 	entries := h.readVaultWithCurrentSession(c)
-	targetUser, targetToken, err := h.authSvc.ResolveSwitchAccount(c.Request.Context(), entries, body.UserID)
+	targetUser, targetToken, err := h.authSvc.ResolveSwitchAccount(ctx, entries, body.UserID)
 	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	if err := h.authSvc.RecordAccountSwitch(ctx, fromUser, targetUser); err != nil {
 		h.writeError(c, err)
 		return
 	}
@@ -303,7 +314,7 @@ func (h *AuthHandler) SwitchAccount(c *gin.Context) {
 		auth.BuildSessionCookie(h.authenticator.CookieName(), targetToken, c.Request),
 		auth.BuildAccountVaultCookie(nextVault, c.Request),
 	)
-	accountsResp, _ := h.authSvc.ListSavedAccounts(c.Request.Context(), nextVault, targetToken)
+	accountsResp, _ := h.authSvc.ListSavedAccounts(ctx, nextVault, targetToken)
 	var accounts []service.SavedAccountSummary
 	if accountsResp != nil {
 		accounts = accountsResp.Accounts

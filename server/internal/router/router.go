@@ -197,6 +197,7 @@ func New(deps Dependencies) *gin.Engine {
 		aiMeteringStore = aiRepo
 	}
 	aiMeteringSvc := service.NewAIMeteringService(aiMeteringStore)
+	aiMeteringSvc.SetAuditService(auditSvc)
 	if !aiRegistry.HasUsageHook() {
 		aiRegistry.SetUsageHook(aiMeteringSvc.UsageHook())
 	}
