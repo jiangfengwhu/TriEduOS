@@ -94,6 +94,67 @@ export function resolveInitialLessonPrepClass(
   return { classId: resolvedId, activeClass };
 }
 
+const VALID_ASSIGNMENT_QUESTION_TYPES = new Set<AssignmentQuestion["type"]>([
+  "short-answer",
+  "multiple-choice",
+  "problem-solving",
+  "single_choice",
+  "multiple_choice",
+  "true_false",
+  "short_answer",
+  "essay",
+]);
+
+function normalizeLessonExerciseQuestionType(raw?: string): AssignmentQuestion["type"] | null {
+  const trimmed = (raw ?? "").trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed === "single-choice") return "single_choice";
+  if (trimmed === "true-false") return "true_false";
+  if (VALID_ASSIGNMENT_QUESTION_TYPES.has(trimmed as AssignmentQuestion["type"])) {
+    return trimmed as AssignmentQuestion["type"];
+  }
+  return null;
+}
+
+export function convertLessonPlanExercisesToQuestions(
+  sourceExercises: ReadonlyArray<LessonPlanExercise>,
+  idSuffix = Date.now().toString(36).slice(-4),
+): AssignmentQuestion[] {
+  const ptsEach = sourceExercises.length > 0 ? Math.max(5, Math.floor(100 / sourceExercises.length)) : 20;
+  return sourceExercises
+    .filter((ex) => ex.prompt.trim().length > 0)
+    .map((ex, idx) => {
+      const normalizedType = normalizeLessonExerciseQuestionType(ex.type);
+      const trimmedOptions = Array.isArray(ex.options)
+        ? ex.options.map((opt) => String(opt).trim()).filter((opt) => opt.length > 0)
+        : [];
+      const trimmedAnswerKey = typeof ex.answerKey === "string" ? ex.answerKey.trim() : "";
+
+      const question: AssignmentQuestion = {
+        id: `lpq_${idx + 1}_${idSuffix}`,
+        prompt: ex.hint ? `${ex.prompt}\n（提示：${ex.hint}）` : ex.prompt,
+        points: ptsEach,
+        type: normalizedType ?? "short-answer",
+      };
+
+      if (normalizedType) {
+        if (trimmedOptions.length > 0) {
+          question.options = trimmedOptions;
+        }
+        if (trimmedAnswerKey) {
+          question.answerKey = trimmedAnswerKey;
+        }
+        if (typeof ex.allowMultiple === "boolean") {
+          question.allowMultiple = ex.allowMultiple;
+        } else if (normalizedType === "multiple_choice") {
+          question.allowMultiple = true;
+        }
+      }
+
+      return question;
+    });
+}
+
 const LazyPdfAnnotatorViewer = lazy(() => import("../textbooks/PdfAnnotatorViewer"));
 
 interface LessonPrepStudioProps {
@@ -1096,15 +1157,7 @@ export function LessonPrepStudio({
         ? planSource.exercises
         : planSource.exercises.filter((ex) => ex.level === layerFilter);
     const sourceExercises = matched.length > 0 ? matched : planSource.exercises;
-    const ptsEach = sourceExercises.length > 0 ? Math.max(5, Math.floor(100 / sourceExercises.length)) : 20;
-    const questions: AssignmentQuestion[] = sourceExercises
-      .filter((ex) => ex.prompt.trim().length > 0)
-      .map((ex, idx) => ({
-        id: `lpq_${idx + 1}_${Date.now().toString(36).slice(-4)}`,
-        prompt: ex.hint ? `${ex.prompt}\n（提示：${ex.hint}）` : ex.prompt,
-        points: ptsEach,
-        type: "short-answer",
-      }));
+    const questions = convertLessonPlanExercisesToQuestions(sourceExercises);
 
     const tierSuffix =
       layerFilter === "foundation"

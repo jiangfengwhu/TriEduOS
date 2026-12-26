@@ -43,6 +43,7 @@ type AssignmentService struct {
 	commRepo           *repository.CommunicationRepository
 	store              storage.Store
 	auditSvc           *AuditService
+	mistakeIngestor    MistakeIngestor
 	attachmentFinder   attachmentBindingFinder
 	hubHooks           *studentHubHooks
 	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
@@ -60,6 +61,14 @@ func (s *AssignmentService) SetErrorRecorder(recorder observability.ErrorRecorde
 	s.recorderMu.Lock()
 	s.errorRecorder = recorder
 	s.recorderMu.Unlock()
+}
+
+// SetMistakeIngestor attaches the unified mistake auto-ingest service.
+func (s *AssignmentService) SetMistakeIngestor(ingestor MistakeIngestor) {
+	if s == nil {
+		return
+	}
+	s.mistakeIngestor = ingestor
 }
 
 func (s *AssignmentService) getErrorRecorder() observability.ErrorRecorder {
@@ -1805,10 +1814,10 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 		return nil, apierror.Internal("Failed to submit assignment")
 	}
 
-	// Idempotent, non-blocking BKT mastery write-back for auto-graded objective questions
-	if shouldRecordBKT && evalRes.AutoSummary != nil && evalRes.AutoSummary.Possible > 0 {
-		passed := (evalRes.AutoSummary.Earned / evalRes.AutoSummary.Possible) >= 0.7
-		var courseSubject string
+	// Resolve course subject once if needed for BKT write-back or mistake auto-ingest.
+	var courseSubject string
+	if (shouldRecordBKT && evalRes.AutoSummary != nil && evalRes.AutoSummary.Possible > 0) ||
+		(evalRes.HasObjective && s.mistakeIngestor != nil) {
 		if strings.TrimSpace(rec.CourseID) != "" {
 			_ = s.repo.Pool().QueryRow(
 				ctx,
@@ -1816,6 +1825,11 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 				rec.CourseID,
 			).Scan(&courseSubject)
 		}
+	}
+
+	// Idempotent, non-blocking BKT mastery write-back for auto-graded objective questions
+	if shouldRecordBKT && evalRes.AutoSummary != nil && evalRes.AutoSummary.Possible > 0 {
+		passed := (evalRes.AutoSummary.Earned / evalRes.AutoSummary.Possible) >= 0.7
 		kps := ExtractKnowledgePointsFromJSON(rec.KnowledgePtsJSON)
 		if len(kps) == 0 && strings.TrimSpace(rec.TitleZh) != "" {
 			kps = []string{strings.TrimSpace(rec.TitleZh)}
@@ -1832,6 +1846,48 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 			})
 		}
 		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "quiz_auto_grade")
+	}
+
+	// Idempotent, non-blocking mistake auto-ingest for wrong objective questions.
+	if evalRes.HasObjective && s.mistakeIngestor != nil {
+		wrongItems := make([]AutoIngestMistakeItem, 0)
+		kp := resolveSubmissionKnowledgePoint("", rec.KnowledgePtsJSON, rec.TitleZh)
+		classID := rec.ClassID
+		courseID := rec.CourseID
+		asgID := assignmentID
+		submissionID := subID
+		for _, q := range questions {
+			if !IsObjectiveAssignmentQuestion(q) {
+				continue
+			}
+			sAns := ansByQID[q.ID]
+			if GradeObjectiveAssignmentQuestion(sAns, q) {
+				continue
+			}
+			wrongItems = append(wrongItems, AutoIngestMistakeItem{
+				ClassID:        &classID,
+				CourseID:       &courseID,
+				AssignmentID:   &asgID,
+				SubmissionID:   &submissionID,
+				TextbookID:     rec.TextbookID,
+				ChapterID:      rec.ChapterID,
+				SourceType:     "submission",
+				Subject:        courseSubject,
+				KnowledgePoint: kp,
+				QuestionText:   q.Prompt,
+				StudentAnswer:  sAns,
+				CorrectAnswer:  q.AnswerKey,
+				ErrorReason:    "客观题自动批改答错",
+				Difficulty:     "medium",
+			})
+		}
+		if len(wrongItems) > 0 {
+			AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
+				StudentUserID: student.ID,
+				SchoolID:      student.SchoolID,
+				Items:         wrongItems,
+			}, "submit_assignment")
+		}
 	}
 
 	flaggedOut := in.FlaggedQuestionIDs
@@ -1913,22 +1969,25 @@ type GradeSubmissionInput struct {
 
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
 	var (
-		assignmentID, studentID, classID, titleZh, questionsJSON, knowledgePtsJSON string
-		studentSchoolID, courseSubject                                             string
-		maxScore, revisionCount                                                    int
-		prevScore                                                                  *float64
-		prevFeedback                                                               *string
-		prevRubricJSON                                                             *string
-		prevQuestionScoresJSON                                                     *string
-		prevStatus                                                                 string
+		assignmentID, studentID, classID, courseID, titleZh, questionsJSON, knowledgePtsJSON string
+		studentSchoolID, courseSubject, subContent, subAnswersJSON                           string
+		maxScore, revisionCount                                                              int
+		textbookID, chapterID                                                                *string
+		prevScore                                                                            *float64
+		prevFeedback                                                                         *string
+		prevAIFeedbackJSON                                                                   *string
+		prevRubricJSON                                                                       *string
+		prevQuestionScoresJSON                                                               *string
+		prevStatus                                                                           string
 	)
 	err := s.repo.Pool().QueryRow(
 		ctx,
-		`SELECT s.assignment_id, s.student_user_id, u.school_id, a.class_id, a.title_zh, a.max_score,
-		        a.questions_json, a.knowledge_points_json,
+		`SELECT s.assignment_id, s.student_user_id, u.school_id, a.class_id, a.course_id, a.title_zh, a.max_score,
+		        a.questions_json, COALESCE(a.knowledge_points_json, '[]'), a.textbook_id, a.chapter_id,
 		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
+		        COALESCE(s.content, ''), COALESCE(s.answers_json, '[]'),
 		        COALESCE(s.revision_count, 0),
-		        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json, s.status
+		        s.score, s.feedback, s.ai_feedback_json, s.rubric_scores_json, s.question_scores_json, s.status
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 JOIN users u ON u.id = s.student_user_id
@@ -1936,10 +1995,10 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
 	).Scan(
-		&assignmentID, &studentID, &studentSchoolID, &classID, &titleZh, &maxScore,
-		&questionsJSON, &knowledgePtsJSON,
-		&courseSubject, &revisionCount,
-		&prevScore, &prevFeedback, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
+		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
+		&questionsJSON, &knowledgePtsJSON, &textbookID, &chapterID,
+		&courseSubject, &subContent, &subAnswersJSON, &revisionCount,
+		&prevScore, &prevFeedback, &prevAIFeedbackJSON, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -2091,6 +2150,76 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 			})
 		}
 		RecordKnowledgeObservationsBestEffort(ctx, s.repo.Pool(), obs, "teacher_grade")
+	}
+
+	// Idempotent, non-blocking mistake auto-ingest for lost-point questions or low-score submissions.
+	if s.mistakeIngestor != nil && studentID != "" {
+		effectiveQScores := normQScores
+		if in.QuestionScores == nil && prevQuestionScoresJSON != nil && strings.TrimSpace(*prevQuestionScoresJSON) != "" {
+			_ = json.Unmarshal([]byte(*prevQuestionScoresJSON), &effectiveQScores)
+		}
+		effectiveFeedback := fbText
+		if in.Feedback == nil && prevFeedback != nil {
+			effectiveFeedback = strings.TrimSpace(*prevFeedback)
+		}
+
+		// Skip auto-ingest if full score was achieved and no per-question scores indicate lost points.
+		skipFullScoreNoBreakdown := maxScore > 0 && finalScore >= float64(maxScore) && len(effectiveQScores) == 0
+		if !skipFullScoreNoBreakdown {
+			var answers []map[string]any
+			_ = json.Unmarshal([]byte(subAnswersJSON), &answers)
+			ansByQ := make(map[string]string, len(answers))
+			for _, a := range answers {
+				if qid, ok := a["questionId"].(string); ok {
+					ans, _ := a["answer"].(string)
+					ansByQ[qid] = ans
+				}
+			}
+			commentByQID := make(map[string]string, len(effectiveQScores))
+			for _, item := range effectiveQScores {
+				if qid := strings.TrimSpace(item.QuestionID); qid != "" && strings.TrimSpace(item.Comment) != "" {
+					commentByQID[qid] = strings.TrimSpace(item.Comment)
+				}
+			}
+
+			cands, _ := SelectMistakeImportCandidates(questions, ansByQ, "", titleZh, subContent, effectiveQScores)
+			if len(cands) > 0 {
+				targetSchoolID := studentSchoolID
+				if targetSchoolID == "" {
+					targetSchoolID = teacher.SchoolID
+				}
+				kp := resolveSubmissionKnowledgePoint("", knowledgePtsJSON, titleZh)
+				cid := classID
+				crsID := courseID
+				asgID := assignmentID
+				subIDCopy := submissionID
+				items := make([]AutoIngestMistakeItem, 0, len(cands))
+				for _, c := range cands {
+					errReason := resolveSubmissionMistakeErrorReason("", commentByQID[c.QuestionID], effectiveFeedback, prevAIFeedbackJSON)
+					items = append(items, AutoIngestMistakeItem{
+						ClassID:        &cid,
+						CourseID:       &crsID,
+						AssignmentID:   &asgID,
+						SubmissionID:   &subIDCopy,
+						TextbookID:     textbookID,
+						ChapterID:      chapterID,
+						SourceType:     "submission",
+						Subject:        courseSubject,
+						KnowledgePoint: kp,
+						QuestionText:   c.QuestionText,
+						StudentAnswer:  c.StudentAnswer,
+						CorrectAnswer:  c.CorrectAnswer,
+						ErrorReason:    errReason,
+						Difficulty:     "medium",
+					})
+				}
+				AutoIngestMistakesBestEffort(ctx, s.mistakeIngestor, AutoIngestMistakesInput{
+					StudentUserID: studentID,
+					SchoolID:      targetSchoolID,
+					Items:         items,
+				}, "grade_submission")
+			}
+		}
 	}
 
 	// Notify student & linked parents

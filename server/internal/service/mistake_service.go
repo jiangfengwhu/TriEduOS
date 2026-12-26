@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math"
 	"strings"
 	"time"
@@ -686,8 +687,317 @@ type ImportMistakeFromSubmissionInput struct {
 	Difficulty      string `json:"difficulty"`
 }
 
+const defaultSubmissionMistakeErrorReason = "作业/测验错题整理"
+
+// AutoIngestMistakeItem describes a single mistake candidate to auto-ingest into student_mistakes.
+type AutoIngestMistakeItem struct {
+	ClassID        *string
+	CourseID       *string
+	AssignmentID   *string
+	SubmissionID   *string
+	TextbookID     *string
+	ChapterID      *string
+	SourceType     string // "manual" | "submission" | "oer" | "practice"
+	Subject        string
+	KnowledgePoint string
+	QuestionText   string
+	StudentAnswer  string
+	CorrectAnswer  string
+	ErrorReason    string
+	Difficulty     string // "easy" | "medium" | "hard"
+}
+
+// AutoIngestMistakesInput is the unified batch payload for server-side mistake auto-ingestion.
+type AutoIngestMistakesInput struct {
+	StudentUserID string
+	SchoolID      string
+	Items         []AutoIngestMistakeItem
+}
+
+// AutoIngestMistakesResult summarizes how many mistakes were created, enriched, or deduplicated.
+type AutoIngestMistakesResult struct {
+	CreatedCount int
+	UpdatedCount int
+	SkippedCount int
+	CreatedIDs   []string
+}
+
+// MistakeIngestor is the minimal interface injected into AssignmentService and TextbookService.
+type MistakeIngestor interface {
+	AutoIngestMistakes(ctx context.Context, in AutoIngestMistakesInput) (AutoIngestMistakesResult, error)
+}
+
+// AutoIngestMistakesBestEffort invokes MistakeIngestor in a non-blocking, best-effort manner.
+// Failures are logged as structured warnings and never block the primary transaction/request flow.
+func AutoIngestMistakesBestEffort(ctx context.Context, ingestor MistakeIngestor, in AutoIngestMistakesInput, sourceTag string) {
+	if ingestor == nil || len(in.Items) == 0 || strings.TrimSpace(in.StudentUserID) == "" {
+		return
+	}
+	if _, err := ingestor.AutoIngestMistakes(ctx, in); err != nil {
+		slog.Warn(
+			"best-effort mistake auto-ingest failed",
+			"source", sourceTag,
+			"studentUserId", in.StudentUserID,
+			"itemCount", len(in.Items),
+			"error", err,
+		)
+	}
+}
+
+func normalizeMistakeSourceType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "manual", "submission", "oer", "practice":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "manual"
+	}
+}
+
+func normalizeMistakeDifficulty(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "easy", "medium", "hard":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "medium"
+	}
+}
+
+func resolveSubmissionKnowledgePoint(explicit, knowledgePtsJSON, fallbackTitle string) string {
+	if kp := strings.TrimSpace(explicit); kp != "" {
+		return kp
+	}
+	for _, kp := range ExtractKnowledgePointsFromJSON(knowledgePtsJSON) {
+		if trimmed := strings.TrimSpace(kp); trimmed != "" {
+			return trimmed
+		}
+	}
+	if title := strings.TrimSpace(fallbackTitle); title != "" {
+		return title
+	}
+	return "综合"
+}
+
+func extractAIFeedbackErrorSummary(aiFeedbackJSON *string) string {
+	if aiFeedbackJSON == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(*aiFeedbackJSON)
+	if raw == "" || raw == "null" || raw == "{}" {
+		return ""
+	}
+	var parsed struct {
+		Weaknesses    []string `json:"weaknesses"`
+		KnowledgeGaps []string `json:"knowledgeGaps"`
+		Feedback      string   `json:"feedback"`
+	}
+	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
+		return ""
+	}
+	var parts []string
+	for _, w := range parsed.Weaknesses {
+		if t := strings.TrimSpace(w); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	if len(parts) == 0 {
+		for _, g := range parsed.KnowledgeGaps {
+			if t := strings.TrimSpace(g); t != "" {
+				parts = append(parts, t)
+			}
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, "；")
+	}
+	return strings.TrimSpace(parsed.Feedback)
+}
+
+func resolveSubmissionMistakeErrorReason(explicit, questionComment, teacherFeedback string, aiFeedbackJSON *string) string {
+	if v := strings.TrimSpace(explicit); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(questionComment); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(teacherFeedback); v != "" {
+		return v
+	}
+	if v := extractAIFeedbackErrorSummary(aiFeedbackJSON); v != "" {
+		return v
+	}
+	return defaultSubmissionMistakeErrorReason
+}
+
+func shouldEnrichExistingMistakeErrorReason(existingReason, incomingReason string, existingFSRSReps int) bool {
+	if existingFSRSReps > 0 {
+		return false
+	}
+	inc := strings.TrimSpace(incomingReason)
+	if inc == "" || inc == defaultSubmissionMistakeErrorReason {
+		return false
+	}
+	cur := strings.TrimSpace(existingReason)
+	return cur == "" || cur == defaultSubmissionMistakeErrorReason
+}
+
+// AutoIngestMistakes idempotently inserts wrong questions into student_mistakes with FSRS initial state
+// and due_at = NOW(). Existing mistakes are deduplicated without ever overwriting student notes or
+// existing FSRS review progress (fsrs_reps > 0).
+func (s *MistakeService) AutoIngestMistakes(ctx context.Context, in AutoIngestMistakesInput) (AutoIngestMistakesResult, error) {
+	var res AutoIngestMistakesResult
+	if s == nil || s.repo == nil || s.repo.Pool() == nil {
+		return res, nil
+	}
+	studentID := strings.TrimSpace(in.StudentUserID)
+	schoolID := strings.TrimSpace(in.SchoolID)
+	if studentID == "" || schoolID == "" || len(in.Items) == 0 {
+		return res, nil
+	}
+
+	pool := s.repo.Pool()
+	now := time.Now().UTC()
+	seenInBatch := make(map[string]struct{}, len(in.Items))
+
+	for _, item := range in.Items {
+		qText := strings.TrimSpace(item.QuestionText)
+		if qText == "" {
+			continue
+		}
+		sourceType := normalizeMistakeSourceType(item.SourceType)
+		subject := strings.TrimSpace(item.Subject)
+		if subject == "" {
+			subject = "综合"
+		}
+		kp := strings.TrimSpace(item.KnowledgePoint)
+		if kp == "" {
+			kp = subject
+		}
+		diff := normalizeMistakeDifficulty(item.Difficulty)
+		studentAns := strings.TrimSpace(item.StudentAnswer)
+		correctAns := strings.TrimSpace(item.CorrectAnswer)
+		errReason := strings.TrimSpace(item.ErrorReason)
+
+		subID := ""
+		if item.SubmissionID != nil {
+			subID = strings.TrimSpace(*item.SubmissionID)
+		}
+
+		var batchKey string
+		if subID != "" {
+			batchKey = "sub:" + subID + "\x00" + qText
+		} else {
+			batchKey = "src:" + sourceType + "\x00" + qText
+		}
+		if _, dup := seenInBatch[batchKey]; dup {
+			res.SkippedCount++
+			continue
+		}
+		seenInBatch[batchKey] = struct{}{}
+
+		var (
+			existingID            string
+			existingErrorReason   string
+			existingCorrectAnswer string
+			existingFSRSReps      int
+			lookupErr             error
+		)
+		if subID != "" {
+			lookupErr = pool.QueryRow(
+				ctx,
+				`SELECT id, error_reason, correct_answer, fsrs_reps
+				 FROM student_mistakes
+				 WHERE student_user_id = $1
+				   AND submission_id = $2
+				   AND md5(question_text) = md5($3)
+				   AND question_text = $3
+				 LIMIT 1`,
+				studentID, subID, qText,
+			).Scan(&existingID, &existingErrorReason, &existingCorrectAnswer, &existingFSRSReps)
+		} else {
+			lookupErr = pool.QueryRow(
+				ctx,
+				`SELECT id, error_reason, correct_answer, fsrs_reps
+				 FROM student_mistakes
+				 WHERE student_user_id = $1
+				   AND source_type = $2
+				   AND md5(question_text) = md5($3)
+				   AND question_text = $3
+				 LIMIT 1`,
+				studentID, sourceType, qText,
+			).Scan(&existingID, &existingErrorReason, &existingCorrectAnswer, &existingFSRSReps)
+		}
+
+		if lookupErr == nil && existingID != "" {
+			// Strictly preserve student notes and any FSRS review progress (fsrs_reps > 0).
+			enrichReason := shouldEnrichExistingMistakeErrorReason(existingErrorReason, errReason, existingFSRSReps)
+			enrichCorrect := existingFSRSReps == 0 && strings.TrimSpace(existingCorrectAnswer) == "" && correctAns != ""
+			if enrichReason || enrichCorrect {
+				nextReason := existingErrorReason
+				if enrichReason {
+					nextReason = errReason
+				}
+				nextCorrect := existingCorrectAnswer
+				if enrichCorrect {
+					nextCorrect = correctAns
+				}
+				if _, updErr := pool.Exec(
+					ctx,
+					`UPDATE student_mistakes
+					 SET error_reason = $1,
+					     correct_answer = $2,
+					     updated_at = $3
+					 WHERE id = $4 AND fsrs_reps = 0`,
+					nextReason, nextCorrect, now, existingID,
+				); updErr != nil {
+					return res, updErr
+				}
+				res.UpdatedCount++
+			} else {
+				res.SkippedCount++
+			}
+			continue
+		}
+		if lookupErr != nil && !errors.Is(lookupErr, pgx.ErrNoRows) {
+			return res, lookupErr
+		}
+
+		id := auth.NewID("mst", 10)
+		_, insErr := pool.Exec(
+			ctx,
+			`INSERT INTO student_mistakes (
+			   id, school_id, student_user_id, class_id, course_id, assignment_id, submission_id,
+			   subject, knowledge_point, question_text, student_answer, correct_answer, error_reason,
+			   difficulty, mastery_status, notes, source_type, practice_count,
+			   textbook_id, chapter_id, due_at,
+			   fsrs_state, fsrs_stability, fsrs_difficulty, fsrs_reps, fsrs_lapses,
+			   fsrs_scheduled_days, fsrs_learning_steps,
+			   created_at, updated_at
+			 ) VALUES (
+			   $1, $2, $3, $4, $5, $6, $7,
+			   $8, $9, $10, $11, $12, $13,
+			   $14, 'unmastered', '', $15, 0,
+			   $16, $17, $18,
+			   0, 0, 0, 0, 0,
+			   0, 0,
+			   $18, $18
+			 )`,
+			id, schoolID, studentID, item.ClassID, item.CourseID, item.AssignmentID, item.SubmissionID,
+			subject, kp, qText, studentAns, correctAns, errReason,
+			diff, sourceType, item.TextbookID, item.ChapterID, now,
+		)
+		if insErr != nil {
+			return res, insErr
+		}
+		res.CreatedCount++
+		res.CreatedIDs = append(res.CreatedIDs, id)
+	}
+
+	return res, nil
+}
+
 // MistakeImportCandidate represents one question or submission entry to be imported into the mistake notebook.
 type MistakeImportCandidate struct {
+	QuestionID    string
 	QuestionText  string
 	StudentAnswer string
 	CorrectAnswer string
@@ -711,6 +1021,7 @@ func SelectMistakeImportCandidates(
 		for _, q := range questions {
 			if q.ID == qid {
 				return []MistakeImportCandidate{{
+					QuestionID:    q.ID,
 					QuestionText:  q.Prompt,
 					StudentAnswer: ansByQ[q.ID],
 					CorrectAnswer: q.AnswerKey,
@@ -751,6 +1062,7 @@ func SelectMistakeImportCandidates(
 				}
 			}
 			cands = append(cands, MistakeImportCandidate{
+				QuestionID:    q.ID,
 				QuestionText:  q.Prompt,
 				StudentAnswer: sAns,
 				CorrectAnswer: q.AnswerKey,
@@ -769,34 +1081,40 @@ func SelectMistakeImportCandidates(
 func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth.AuthUser, in ImportMistakeFromSubmissionInput) (map[string]any, error) {
 	pool := s.repo.Pool()
 	var (
-		subID, asgID, classID, courseID, titleZh, content, ansJSON, qsJSON string
-		qScoresJSON                                                        *string
-		subjectZh                                                          *string
-		tbID, chID                                                         *string
+		subID, asgID, classID, courseID, titleZh, content, ansJSON, qsJSON, knowledgePtsJSON string
+		qScoresJSON                                                                          *string
+		teacherFeedback                                                                      *string
+		aiFeedbackJSON                                                                       *string
+		subjectZh                                                                            *string
+		tbID, chID                                                                           *string
 	)
 	var err error
 	if strings.TrimSpace(in.SubmissionID) != "" {
 		err = pool.QueryRow(
 			ctx,
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
-			        a.questions_json, s.question_scores_json, sc.name_zh, a.textbook_id, a.chapter_id
+			        a.questions_json, COALESCE(a.knowledge_points_json, '[]'),
+			        s.question_scores_json, s.feedback, s.ai_feedback_json,
+			        sc.name_zh, a.textbook_id, a.chapter_id
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 			 WHERE s.id = $1 AND s.student_user_id = $2 LIMIT 1`,
 			strings.TrimSpace(in.SubmissionID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &qScoresJSON, &subjectZh, &tbID, &chID)
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
 	} else if strings.TrimSpace(in.AssignmentID) != "" {
 		err = pool.QueryRow(
 			ctx,
 			`SELECT s.id, s.assignment_id, a.class_id, a.course_id, a.title_zh, s.content, s.answers_json,
-			        a.questions_json, s.question_scores_json, sc.name_zh, a.textbook_id, a.chapter_id
+			        a.questions_json, COALESCE(a.knowledge_points_json, '[]'),
+			        s.question_scores_json, s.feedback, s.ai_feedback_json,
+			        sc.name_zh, a.textbook_id, a.chapter_id
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 LIMIT 1`,
 			strings.TrimSpace(in.AssignmentID), student.ID,
-		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &qScoresJSON, &subjectZh, &tbID, &chID)
+		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
 	} else {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "submissionId or assignmentId is required")
 	}
@@ -811,13 +1129,10 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 	if subjectZh != nil && *subjectZh != "" {
 		subject = *subjectZh
 	}
-	kpDefault := strings.TrimSpace(in.KnowledgePoint)
-	if kpDefault == "" {
-		kpDefault = titleZh
-	}
-	errReason := strings.TrimSpace(in.ErrorReason)
-	if errReason == "" {
-		errReason = "作业/测验错题整理"
+	kpDefault := resolveSubmissionKnowledgePoint(in.KnowledgePoint, knowledgePtsJSON, titleZh)
+	teacherFBText := ""
+	if teacherFeedback != nil {
+		teacherFBText = strings.TrimSpace(*teacherFeedback)
 	}
 
 	var questions []AssignmentQuestion
@@ -835,13 +1150,16 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 	if qScoresJSON != nil && strings.TrimSpace(*qScoresJSON) != "" {
 		_ = json.Unmarshal([]byte(*qScoresJSON), &qScores)
 	}
+	commentByQID := make(map[string]string, len(qScores))
+	for _, item := range qScores {
+		if qid := strings.TrimSpace(item.QuestionID); qid != "" && strings.TrimSpace(item.Comment) != "" {
+			commentByQID[qid] = strings.TrimSpace(item.Comment)
+		}
+	}
 
 	cands, skippedCorrect := SelectMistakeImportCandidates(questions, ansByQ, in.QuestionID, titleZh, content, qScores)
 
-	diff := strings.TrimSpace(in.Difficulty)
-	if diff != "easy" && diff != "medium" && diff != "hard" {
-		diff = "medium"
-	}
+	diff := normalizeMistakeDifficulty(in.Difficulty)
 
 	now := time.Now().UTC()
 	imported := make([]map[string]any, 0)
@@ -851,12 +1169,16 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 		var existingID string
 		if pool.QueryRow(
 			ctx,
-			`SELECT id FROM student_mistakes WHERE student_user_id = $1 AND submission_id = $2 AND question_text = $3 LIMIT 1`,
+			`SELECT id FROM student_mistakes
+			 WHERE student_user_id = $1 AND submission_id = $2
+			   AND md5(question_text) = md5($3) AND question_text = $3
+			 LIMIT 1`,
 			student.ID, subID, c.QuestionText,
 		).Scan(&existingID) == nil && existingID != "" {
 			skipped++
 			continue
 		}
+		errReason := resolveSubmissionMistakeErrorReason(in.ErrorReason, commentByQID[c.QuestionID], teacherFBText, aiFeedbackJSON)
 		id := auth.NewID("mst", 10)
 		if _, err := pool.Exec(
 			ctx,
@@ -938,6 +1260,12 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 		ansByQ[a.QuestionID] = a.Answer
 	}
 
+	type wrongPracticeQuestion struct {
+		question      PracticeQuestionItem
+		studentAnswer string
+		feedback      string
+	}
+	wrongQuestions := make([]wrongPracticeQuestion, 0)
 	gradedAnswers := make([]map[string]any, 0, len(questions))
 	totalEarned := 0
 	totalPossible := 0
@@ -978,6 +1306,13 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 			if graded.SafetyBlocked {
 				anySafetyBlocked = true
 			}
+		}
+		if !isCorrect {
+			wrongQuestions = append(wrongQuestions, wrongPracticeQuestion{
+				question:      q,
+				studentAnswer: studentAns,
+				feedback:      feedback,
+			})
 		}
 		totalEarned += earned
 		gradedAnswers = append(gradedAnswers, map[string]any{
@@ -1058,6 +1393,44 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 				}); obsErr == nil && obs != nil {
 					masteryUpdate = obs
 				}
+			}
+			// Auto-ingest wrong practice questions when not already linked to an existing mistake.
+			if len(wrongQuestions) > 0 {
+				targetKP := kp
+				if targetKP == "" {
+					targetKP = strings.TrimSpace(sess.Title)
+				}
+				schoolID := strings.TrimSpace(sess.SchoolID)
+				if schoolID == "" {
+					schoolID = student.SchoolID
+				}
+				items := make([]AutoIngestMistakeItem, 0, len(wrongQuestions))
+				for _, wq := range wrongQuestions {
+					reason := strings.TrimSpace(wq.question.Explanation)
+					if reason == "" {
+						reason = strings.TrimSpace(wq.feedback)
+					}
+					if reason == "" {
+						reason = "章节同步练答错"
+					}
+					items = append(items, AutoIngestMistakeItem{
+						TextbookID:     sess.TextbookID,
+						ChapterID:      sess.ChapterID,
+						SourceType:     "practice",
+						Subject:        sess.Subject,
+						KnowledgePoint: targetKP,
+						QuestionText:   wq.question.Prompt,
+						StudentAnswer:  wq.studentAnswer,
+						CorrectAnswer:  wq.question.ReferenceAnswer,
+						ErrorReason:    reason,
+						Difficulty:     "medium",
+					})
+				}
+				AutoIngestMistakesBestEffort(ctx, s, AutoIngestMistakesInput{
+					StudentUserID: student.ID,
+					SchoolID:      schoolID,
+					Items:         items,
+				}, "practice_session")
 			}
 		}
 	}

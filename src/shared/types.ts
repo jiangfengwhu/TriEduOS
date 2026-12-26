@@ -627,6 +627,10 @@ export interface LessonPlanExercise {
   level: "foundation" | "standard" | "challenge";
   prompt: string;
   hint?: string;
+  type?: AssignmentQuestion["type"];
+  options?: string[];
+  answerKey?: string;
+  allowMultiple?: boolean;
 }
 
 export interface LessonPlanLayerContent {
@@ -1439,7 +1443,7 @@ export interface MistakeNotebookItem {
   masteryStatus: MistakeMasteryStatus;
   notes: string;
   imageKey?: string | null;
-  sourceType: "manual" | "submission";
+  sourceType: "manual" | "submission" | "oer" | "practice";
   practiceCount: number;
   lastPracticedAt: string | null;
   dueAt?: string | null;

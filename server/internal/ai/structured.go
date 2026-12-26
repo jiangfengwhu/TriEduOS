@@ -222,9 +222,13 @@ type LessonPlanFlowStep struct {
 }
 
 type LessonPlanExercise struct {
-	Level  string `json:"level"` // "basic" | "standard" | "challenge"
-	Prompt string `json:"prompt"`
-	Hint   string `json:"hint,omitempty"`
+	Level         string   `json:"level"` // "basic" | "standard" | "challenge"
+	Prompt        string   `json:"prompt"`
+	Hint          string   `json:"hint,omitempty"`
+	Type          string   `json:"type,omitempty"`          // e.g. "single_choice" | "multiple_choice" | "true_false" | "short-answer"
+	Options       []string `json:"options,omitempty"`       // choice options for objective questions
+	AnswerKey     string   `json:"answerKey,omitempty"`     // reference answer for auto-grading
+	AllowMultiple bool     `json:"allowMultiple,omitempty"` // true for multi-select questions
 }
 
 type LessonPlanLayerContent struct {
@@ -434,7 +438,7 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 	if strings.TrimSpace(in.CoursewareContext) != "" {
 		lines = append(lines, "- Reference Courseware Excerpts:\n"+in.CoursewareContext)
 	}
-	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string"}],"layeredPlan":{"basic":{"objectives":["string"],"teachingFlowNotes":"string"},"standard":{"objectives":["string"],"teachingFlowNotes":"string"},"challenge":{"objectives":["string"],"teachingFlowNotes":"string"}},"notes":"string"}`)
+	lines = append(lines, `Schema: {"objectives":["string"],"keyPoints":["string"],"difficultPoints":["string"],"teachingFlow":[{"phase":"string","durationMinutes":number,"activity":"string","teacherAction":"string","studentAction":"string"}],"differentiatedExercises":[{"level":"basic"|"standard"|"challenge","prompt":"string","hint":"string","type":"single_choice"|"multiple_choice"|"true_false"|"short-answer","options":["string"],"answerKey":"string","allowMultiple":boolean}],"layeredPlan":{"basic":{"objectives":["string"],"teachingFlowNotes":"string"},"standard":{"objectives":["string"],"teachingFlowNotes":"string"},"challenge":{"objectives":["string"],"teachingFlowNotes":"string"}},"notes":"string"}`)
 
 	return runStructuredJSON(
 		ctx,
@@ -524,11 +528,24 @@ func GenerateStructuredLessonPlan(ctx context.Context, registry *Registry, in Ge
 					}
 					repairedPrompt, _ := ValidateAndRepairLaTeX(prompt)
 					repairedHint, _ := ValidateAndRepairLaTeX(strVal(m["hint"]))
-					exs = append(exs, LessonPlanExercise{
+					ex := LessonPlanExercise{
 						Level:  lvl,
 						Prompt: repairedPrompt,
 						Hint:   repairedHint,
-					})
+					}
+					if qType := strings.TrimSpace(strVal(m["type"])); qType != "" {
+						ex.Type = qType
+					}
+					if opts := repairLaTeXSlice(toStringSlice(m["options"], nil)); len(opts) > 0 {
+						ex.Options = opts
+					}
+					if ak := strings.TrimSpace(strVal(m["answerKey"])); ak != "" {
+						ex.AnswerKey = ak
+					}
+					if allowMulti, ok := m["allowMultiple"].(bool); ok && allowMulti {
+						ex.AllowMultiple = true
+					}
+					exs = append(exs, ex)
 				}
 				if len(exs) > 0 {
 					draft.DifferentiatedExercises = exs
