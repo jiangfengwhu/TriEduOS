@@ -1737,9 +1737,13 @@ export interface TranslationDictionary {
     groupsGenerateBtn: string;
     groupsShuffleBtn: string;
     groupsGroupTitle: string;
+    groupsMoveStudentAria: string;
+    groupsEmptyTitle: string;
+    groupsEmptyDesc: string;
     timerStart: string;
     timerPause: string;
     timerReset: string;
+    timerMinutesShort: string;
     timerCustomMinutes: string;
     timerFinished: string;
     behaviorTitle: string;
@@ -1758,6 +1762,9 @@ export interface TranslationDictionary {
     behaviorRuleLabelEn: string;
     behaviorRuleDelta: string;
     behaviorRuleCreateBtn: string;
+    behaviorRuleDeleteBtn: string;
+    behaviorRuleDeleteConfirmTitle: string;
+    behaviorRuleDeleteConfirmDesc: string;
     behaviorPointsUnit: string;
   };
   aiGovernance: {
