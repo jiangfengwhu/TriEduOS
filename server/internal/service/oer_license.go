@@ -1,7 +1,6 @@
 package service
 
 import (
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -256,13 +255,4 @@ func ParseTalScq5kRecord(raw map[string]any, index int) *NormalizedOERQuestion {
 		KnowledgePointRoutes: routes,
 		Locale:               locale,
 	}
-}
-
-// ParseRawJSONMap decodes a json.RawMessage into a map[string]any.
-func ParseRawJSONMap(raw json.RawMessage) map[string]any {
-	var m map[string]any
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil
-	}
-	return m
 }

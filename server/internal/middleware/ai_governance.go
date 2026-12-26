@@ -244,17 +244,6 @@ func (g *AIGovernor) InvalidateQuotaPolicy(schoolID string) {
 	g.cacheMu.Unlock()
 }
 
-// InvalidateAllQuotaPolicies 清空全部配额策略缓存。
-func (g *AIGovernor) InvalidateAllQuotaPolicies() {
-	if g == nil {
-		return
-	}
-	g.cacheMu.Lock()
-	g.policyCache = make(map[string]*quotaPolicyCacheEntry)
-	g.policyLRU = list.New()
-	g.cacheMu.Unlock()
-}
-
 // AddDailyPlatformTokens 在记录平台 Token 用量后同步递增对应学校/角色/当日缓存，避免配额拦截明显漂移。
 func (g *AIGovernor) AddDailyPlatformTokens(schoolID, role string, date time.Time, delta int64) {
 	if g == nil || delta <= 0 {

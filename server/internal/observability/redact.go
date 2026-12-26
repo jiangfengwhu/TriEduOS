@@ -14,7 +14,6 @@ const (
 	RedactedPlaceholder   = "[REDACTED]"
 	DefaultMaxMsgBytes    = 2048
 	DefaultMaxStackByte   = 8192
-	DefaultMaxMetaBytes   = 4096
 	defaultRedactMaxDepth = 4
 	maxRedactSliceItems   = 20
 	maxRedactMapEntries   = 40

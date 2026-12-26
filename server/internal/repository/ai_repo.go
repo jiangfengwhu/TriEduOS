@@ -705,10 +705,6 @@ func AssembleTutorContextWithBudget(sections []TutorContextSection, maxRunes int
 	return strings.Join(kept, "\n")
 }
 
-func (r *AIRepository) BuildTutorContextSummary(ctx context.Context, studentID string, sess TutorSessionItem) string {
-	return r.BuildTutorContextSummaryWithOptions(ctx, studentID, "", sess, nil)
-}
-
 func (r *AIRepository) BuildTutorContextSummaryWithOptions(
 	ctx context.Context,
 	studentID, schoolID string,
@@ -1008,106 +1004,6 @@ type BKTUpdateResult struct {
 	PKnowBefore float64 `json:"pKnowBefore"`
 	PKnowAfter  float64 `json:"pKnowAfter"`
 	MasteryBand string  `json:"masteryBand"`
-}
-
-func (r *AIRepository) UpdateBKTMasteryForKnowledgePoint(
-	ctx context.Context,
-	studentID, schoolID, knowledgePoint, subject string,
-	isCorrect bool,
-) (*BKTUpdateResult, error) {
-	if r.pool == nil {
-		return &BKTUpdateResult{Matched: false}, nil
-	}
-	kp := strings.TrimSpace(knowledgePoint)
-	var nodeID, nodeName string
-	if kp != "" {
-		err := r.pool.QueryRow(ctx,
-			`SELECT id, name_zh FROM knowledge_nodes
-			 WHERE name_zh = $1 OR name_en = $1 OR name_zh ILIKE $2
-			 ORDER BY CASE WHEN name_zh = $1 OR name_en = $1 THEN 0 ELSE 1 END
-			 LIMIT 1`,
-			kp, "%"+kp+"%",
-		).Scan(&nodeID, &nodeName)
-		if err != nil {
-			nodeID = ""
-		}
-	}
-	if nodeID == "" {
-		return &BKTUpdateResult{Matched: false}, nil
-	}
-
-	pKnow, pInit, pTransit, pGuess, pSlip := 0.25, 0.25, 0.15, 0.20, 0.10
-	attempts, correct := 0, 0
-	_ = r.pool.QueryRow(ctx,
-		`SELECT p_know, p_init, p_transit, p_guess, p_slip, attempts, correct_count
-		 FROM student_knowledge_mastery WHERE student_user_id = $1 AND node_id = $2 LIMIT 1`,
-		studentID, nodeID,
-	).Scan(&pKnow, &pInit, &pTransit, &pGuess, &pSlip, &attempts, &correct)
-
-	before := pKnow
-	var pLGivenObs float64
-	if isCorrect {
-		num := pKnow * (1.0 - pSlip)
-		den := num + (1.0-pKnow)*pGuess
-		if den > 0 {
-			pLGivenObs = num / den
-		} else {
-			pLGivenObs = pKnow
-		}
-		correct++
-	} else {
-		num := pKnow * pSlip
-		den := num + (1.0-pKnow)*(1.0-pGuess)
-		if den > 0 {
-			pLGivenObs = num / den
-		} else {
-			pLGivenObs = pKnow
-		}
-	}
-	pNext := pLGivenObs + (1.0-pLGivenObs)*pTransit
-	if pNext < 0.001 {
-		pNext = 0.001
-	}
-	if pNext > 0.999 {
-		pNext = 0.999
-	}
-	pNext = math.Round(pNext*100000) / 100000
-	attempts++
-
-	now := time.Now().UTC()
-	_, err := r.pool.Exec(ctx,
-		`INSERT INTO student_knowledge_mastery (
-		   id, school_id, student_user_id, node_id, p_know, p_init, p_transit, p_guess, p_slip,
-		   attempts, correct_count, last_event_at, updated_at
-		 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)
-		 ON CONFLICT (student_user_id, node_id) DO UPDATE SET
-		   p_know = EXCLUDED.p_know,
-		   attempts = EXCLUDED.attempts,
-		   correct_count = EXCLUDED.correct_count,
-		   last_event_at = EXCLUDED.last_event_at,
-		   updated_at = EXCLUDED.updated_at`,
-		"skm_"+ai.RandomHex(5), schoolID, studentID, nodeID,
-		pNext, pInit, pTransit, pGuess, pSlip,
-		attempts, correct, now,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	band := "weak"
-	if pNext >= 0.80 {
-		band = "mastered"
-	} else if pNext >= 0.55 {
-		band = "developing"
-	}
-	return &BKTUpdateResult{
-		Matched:     true,
-		NodeID:      nodeID,
-		NodeName:    nodeName,
-		PKnowBefore: before,
-		PKnowAfter:  pNext,
-		MasteryBand: band,
-	}, nil
 }
 
 // ==================== Parent AI Context & Weekly Report ====================

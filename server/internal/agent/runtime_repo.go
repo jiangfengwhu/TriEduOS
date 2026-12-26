@@ -687,18 +687,6 @@ func (r *runtimeRepo) writeAuditLogWith(ctx context.Context, q dbQuerier, in wri
 	return id, err
 }
 
-func (r *runtimeRepo) dispatchAgentNotification(
-	ctx context.Context,
-	schoolID, userID, role string,
-	studentID *string,
-	severity, title, body, targetEntityID string,
-) {
-	if r.pool == nil {
-		return
-	}
-	_ = r.dispatchAgentNotificationWith(ctx, r.pool, schoolID, userID, role, studentID, severity, title, body, targetEntityID)
-}
-
 func (r *runtimeRepo) dispatchAgentNotificationWith(
 	ctx context.Context,
 	q dbQuerier,

@@ -41,12 +41,6 @@ func NormalizeProviderID(raw string) (ProviderID, bool) {
 	}
 }
 
-// IsValidProviderID returns true when raw is a supported provider identifier.
-func IsValidProviderID(raw string) bool {
-	_, ok := NormalizeProviderID(raw)
-	return ok
-}
-
 type ProviderCapabilities struct {
 	Chat             bool `json:"chat"`
 	Streaming        bool `json:"streaming"`

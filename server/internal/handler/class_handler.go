@@ -26,13 +26,6 @@ func NewClassHandler(classSvc *service.ClassService, authenticator *auth.Authent
 	}
 }
 
-// SetJoinRateLimiter overrides the rate-limit middleware for POST /api/classes/join.
-func (h *ClassHandler) SetJoinRateLimiter(mw gin.HandlerFunc) {
-	if h != nil && mw != nil {
-		h.joinRateLimiter = mw
-	}
-}
-
 func (h *ClassHandler) RegisterRoutes(api *gin.RouterGroup) {
 	joinLimiter := h.joinRateLimiter
 	if joinLimiter == nil {

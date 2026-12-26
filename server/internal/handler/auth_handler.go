@@ -51,13 +51,6 @@ func (h *AuthHandler) SetDemoLoginEnabled(enabled bool) {
 	}
 }
 
-// SetRateLimiters overrides the default auth rate-limit middlewares (useful for tests).
-func (h *AuthHandler) SetRateLimiters(rl *middleware.AuthRateLimiters) {
-	if h != nil && rl != nil {
-		h.rateLimiters = rl
-	}
-}
-
 func (h *AuthHandler) RegisterRoutes(api *gin.RouterGroup) {
 	rl := h.rateLimiters
 	if rl == nil {

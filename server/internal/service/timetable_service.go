@@ -598,17 +598,6 @@ func (s *TimetableService) ListClassTimetableOverrides(
 	return s.ttRepo.ListDateOverridesByRange(ctx, "", classID, strings.TrimSpace(fromDate), strings.TrimSpace(toDate))
 }
 
-func (s *TimetableService) ListSchoolTimetableOverrides(
-	ctx context.Context,
-	user *auth.AuthUser,
-	classID, fromDate, toDate string,
-) ([]repository.TimetableDateOverride, error) {
-	if user == nil || (user.Role != "teacher" && user.Role != "admin") {
-		return nil, apierror.Forbidden("FORBIDDEN", "Only teachers and admins can view school timetable overrides")
-	}
-	return s.ttRepo.ListDateOverridesByRange(ctx, user.SchoolID, strings.TrimSpace(classID), strings.TrimSpace(fromDate), strings.TrimSpace(toDate))
-}
-
 func (s *TimetableService) CreateTimetableDateOverride(
 	ctx context.Context,
 	user *auth.AuthUser,

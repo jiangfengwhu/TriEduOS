@@ -134,10 +134,6 @@ func buildUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, h
 	}
 }
 
-func formatUpstreamHTTPError(errorLabel string, statusCode int, rawBody []byte, secrets ...string) error {
-	return buildUpstreamHTTPError(errorLabel, statusCode, rawBody, nil, secrets...)
-}
-
 func wrapTransportError(errorLabel string, err error, secrets []string) error {
 	var ctxErr error
 	if errors.Is(err, context.Canceled) {
@@ -175,15 +171,6 @@ func sendAIHTTPRequestWithPayload(ctx context.Context, req aiHTTPRequest, payloa
 		return nil, wrapTransportError(req.ErrorLabel, err, secrets)
 	}
 	return resp, nil
-}
-
-func sendAIHTTPRequest(ctx context.Context, req aiHTTPRequest) (*http.Response, error) {
-	secrets := collectRequestSecrets(req.Secret, req.ExtraSecrets)
-	payload, err := json.Marshal(req.Body)
-	if err != nil {
-		return nil, err
-	}
-	return sendAIHTTPRequestWithPayload(ctx, req, payload, secrets)
 }
 
 // doAIJSONRequest sends a non-streaming JSON POST request with bounded response reading,
