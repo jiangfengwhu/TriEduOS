@@ -203,9 +203,33 @@ func TestEnrichToolArgsFromContext(t *testing.T) {
 	pEnriched, _ := enrichToolArgsFromContext(compTool, map[string]any{}, &ai.AgentContextPayload{
 		Role:      "parent",
 		StudentID: "stu-child-1",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu-child-1", Label: "子女A"},
+		},
 	}, parent).(map[string]any)
 	if pEnriched["studentId"] != "stu-child-1" {
 		t.Fatalf("expected studentId=stu-child-1 from AgentContext, got %+v", pEnriched)
+	}
+
+	// Do not auto-fill studentId when sanitized AgentContext cleared invalid StudentID
+	pCleared, _ := enrichToolArgsFromContext(compTool, map[string]any{}, &ai.AgentContextPayload{
+		Role:      "parent",
+		StudentID: "",
+	}, parent).(map[string]any)
+	if _, exists := pCleared["studentId"]; exists {
+		t.Fatalf("expected no studentId auto-filled when sanitized StudentID is empty, got %+v", pCleared)
+	}
+
+	// Defense-in-depth: do not mix childA studentId with a conflicting childB focused student entity
+	pMismatch, _ := enrichToolArgsFromContext(compTool, map[string]any{}, &ai.AgentContextPayload{
+		Role:      "parent",
+		StudentID: "stu-child-a",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu-child-b", Label: "子女B"},
+		},
+	}, parent).(map[string]any)
+	if _, exists := pMismatch["studentId"]; exists {
+		t.Fatalf("expected studentId auto-fill blocked when focused student entity mismatches StudentID, got %+v", pMismatch)
 	}
 }
 

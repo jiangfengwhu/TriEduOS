@@ -217,12 +217,17 @@ export class AgentWorkspaceActionBus {
     this.queue = this.queue.filter((item) => item.scopeKey !== scopeKey);
   }
 
-  rebindScope(nextScopeKey: string): void {
+  rebindScope(nextScopeKey: string, now = Date.now()): number {
+    let deliveredCount = 0;
     for (const [sourceId, reg] of this.handlers.entries()) {
+      const updated =
+        reg.scopeKey !== nextScopeKey ? { ...reg, scopeKey: nextScopeKey } : reg;
       if (reg.scopeKey !== nextScopeKey) {
-        this.handlers.set(sourceId, { ...reg, scopeKey: nextScopeKey });
+        this.handlers.set(sourceId, updated);
       }
+      deliveredCount += this.flushForRegistration(updated, now);
     }
+    return deliveredCount;
   }
 
   clearAll(): void {
@@ -317,6 +322,63 @@ export function buildAgentScopeKey(
   const normalizedScope =
     role === "parent" ? (scopeId?.trim() || "no-child") : (scopeId?.trim() || "default");
   return `${userId}::${role}::${normalizedScope}`;
+}
+
+/**
+ * Resolves the target scope key for a workspace action.
+ * When a parent triggers a cross-child `prefillForm` or `navigate` action carrying a different
+ * `childStudentId`, compute the target child's scopeKey so the draft/action is queued for that
+ * child rather than being discarded during the child switch.
+ */
+export function resolveWorkspaceActionTargetScope(params: {
+  userId: string;
+  role: WorkspaceRole;
+  activeScopeKey: string;
+  selectedChildId?: string | null;
+  actionChildStudentId?: string | null;
+}): string {
+  const targetChildId = params.actionChildStudentId?.trim();
+  const currentChildId = params.selectedChildId?.trim() || "";
+  if (params.role === "parent" && targetChildId && targetChildId !== currentChildId) {
+    return buildAgentScopeKey(params.userId, params.role, targetChildId);
+  }
+  return params.activeScopeKey;
+}
+
+/**
+ * Validates whether a manually attached context entity belongs to the parent's currently
+ * selected child scope. Prevents stale async search responses or cross-child entities from
+ * polluting the active child's `__manual__` context layer.
+ */
+export function validateParentEntityAttachmentScope(params: {
+  role: WorkspaceRole;
+  selectedChildId?: string | null;
+  entity: AgentFocusedEntity;
+  locale?: "zh-CN" | "en";
+}): { ok: boolean; reason?: string } {
+  if (params.role !== "parent") {
+    return { ok: true };
+  }
+  const currentChildId = params.selectedChildId?.trim() || "";
+  if (!currentChildId) {
+    return { ok: true };
+  }
+  const metaChildId =
+    typeof params.entity.metadata?.childStudentId === "string"
+      ? params.entity.metadata.childStudentId.trim()
+      : "";
+  const effectiveEntityChildId =
+    metaChildId || (params.entity.type === "student" ? params.entity.id.trim() : "");
+  if (effectiveEntityChildId && effectiveEntityChildId !== currentChildId) {
+    return {
+      ok: false,
+      reason:
+        params.locale === "en"
+          ? "This item belongs to another child. Switch to that child first before attaching it to this conversation."
+          : "该内容属于其他子女，请先切换上方子女后再挂载到当前对话。",
+    };
+  }
+  return { ok: true };
 }
 
 export function getEntityKey(entity: Pick<AgentFocusedEntity, "type" | "id">): string {

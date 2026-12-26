@@ -459,6 +459,7 @@ interface AgentDrawerComposerProps {
   sending: boolean;
   latestActiveRunId: string | null;
   userRole: UserRole;
+  studentId?: string;
   attachedEntityKeys: ReadonlySet<string>;
   onSubmitted: () => void;
 }
@@ -469,6 +470,7 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
   sending,
   latestActiveRunId,
   userRole,
+  studentId,
   attachedEntityKeys,
   onSubmitted,
 }: AgentDrawerComposerProps) {
@@ -538,7 +540,11 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
     setMentionError(null);
 
     const timer = window.setTimeout(() => {
-      void searchGlobalEntities(trimmed, { limit: 5, signal: controller.signal })
+      void searchGlobalEntities(trimmed, {
+        limit: 5,
+        signal: controller.signal,
+        ...(studentId ? { studentId } : {}),
+      })
         .then((res) => {
           if (mentionSeqRef.current !== mySeq || controller.signal.aborted) return;
           setMentionGroups(res.groups ?? []);
@@ -564,7 +570,7 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeTrigger?.kind, activeTrigger?.query, isEn]);
+  }, [activeTrigger?.kind, activeTrigger?.query, isEn, studentId]);
 
   const restoreCaretAfterUpdate = useCallback((nextCaret: number) => {
     window.requestAnimationFrame(() => {
@@ -820,6 +826,7 @@ function GlobalAgentDrawerContent({
   const {
     role,
     userRole,
+    selectedChildId,
     drawerMode,
     runningCount,
     pendingActionCount,
@@ -1742,6 +1749,11 @@ function GlobalAgentDrawerContent({
         <AgentManualEntityPicker
           open={entityPickerOpen}
           locale={locale}
+          studentId={
+            role === "parent"
+              ? selectedChildId?.trim() || agentContext.studentId?.trim() || undefined
+              : undefined
+          }
           attachedEntityKeys={attachedEntityKeys}
           onAttachEntity={attachContextEntity}
           onClose={() => setEntityPickerOpen(false)}
@@ -2385,6 +2397,11 @@ function GlobalAgentDrawerContent({
                 sending={sending}
                 latestActiveRunId={latestActiveRun?.id ?? null}
                 userRole={userRole}
+                studentId={
+                  role === "parent"
+                    ? selectedChildId?.trim() || agentContext.studentId?.trim() || undefined
+                    : undefined
+                }
                 attachedEntityKeys={attachedEntityKeys}
                 onSubmitted={handleComposerSubmitted}
               />

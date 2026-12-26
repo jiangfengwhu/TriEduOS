@@ -8,6 +8,8 @@ import {
   mergeRunStepsBySeq,
   parseHitlEditedParams,
   resolveAgentNotificationTarget,
+  resolveWorkspaceActionTargetScope,
+  validateParentEntityAttachmentScope,
 } from "../src/client/lib/agent-store";
 import type {
   AgentPendingActionItem,
@@ -381,5 +383,93 @@ describe("Wave 3: Global Agent Store, Context Bridge & Isolation Logic", () => {
     expect(withManual.payload.entities).toHaveLength(1);
     expect(withManual.payload.entities?.[0]?.label).toBe("二次函数讲义.pdf（手动引用）");
     expect(withManual.payload.entities?.[0]?.metadata?.manualAttached).toBe(true);
+  });
+
+  it("computes target child scopeKey for cross-child parent actions and blocks cross-child manual entity attachment", () => {
+    const childAScope = buildAgentScopeKey("usr_p1", "parent", "stu_a");
+    const childBScope = buildAgentScopeKey("usr_p1", "parent", "stu_b");
+
+    // Cross-child parent action resolves to child B's scopeKey
+    expect(
+      resolveWorkspaceActionTargetScope({
+        userId: "usr_p1",
+        role: "parent",
+        activeScopeKey: childAScope,
+        selectedChildId: "stu_a",
+        actionChildStudentId: "stu_b",
+      }),
+    ).toBe(childBScope);
+
+    // Same-child or non-parent action stays on activeScopeKey
+    expect(
+      resolveWorkspaceActionTargetScope({
+        userId: "usr_p1",
+        role: "parent",
+        activeScopeKey: childAScope,
+        selectedChildId: "stu_a",
+        actionChildStudentId: "stu_a",
+      }),
+    ).toBe(childAScope);
+    expect(
+      resolveWorkspaceActionTargetScope({
+        userId: "usr_t1",
+        role: "teacher",
+        activeScopeKey: "usr_t1::teacher::default",
+        actionChildStudentId: "stu_b",
+      }),
+    ).toBe("usr_t1::teacher::default");
+
+    // Parent manual attachment blocks mismatched childStudentId and mismatched student entity id
+    const blockedAssignment = validateParentEntityAttachmentScope({
+      role: "parent",
+      selectedChildId: "stu_a",
+      locale: "zh-CN",
+      entity: {
+        type: "assignment",
+        id: "asg_b",
+        label: "乙同学数学作业",
+        metadata: { childStudentId: "stu_b" },
+      },
+    });
+    expect(blockedAssignment.ok).toBe(false);
+    expect(blockedAssignment.reason).toContain("其他子女");
+
+    const blockedStudent = validateParentEntityAttachmentScope({
+      role: "parent",
+      selectedChildId: "stu_a",
+      locale: "en",
+      entity: {
+        type: "student",
+        id: "stu_b",
+        label: "Child B",
+      },
+    });
+    expect(blockedStudent.ok).toBe(false);
+    expect(blockedStudent.reason).toContain("another child");
+
+    // Same-child entity and school-wide public announcement (no childStudentId) are allowed
+    expect(
+      validateParentEntityAttachmentScope({
+        role: "parent",
+        selectedChildId: "stu_a",
+        entity: {
+          type: "assignment",
+          id: "asg_a",
+          label: "甲同学数学作业",
+          metadata: { childStudentId: "stu_a" },
+        },
+      }).ok,
+    ).toBe(true);
+    expect(
+      validateParentEntityAttachmentScope({
+        role: "parent",
+        selectedChildId: "stu_a",
+        entity: {
+          type: "announcement",
+          id: "ann_public",
+          label: "全校放假通知",
+        },
+      }).ok,
+    ).toBe(true);
   });
 });

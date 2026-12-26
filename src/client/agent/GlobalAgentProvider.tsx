@@ -42,7 +42,9 @@ import {
   reconcileStreamingDraft,
   removeTransientContextLayer,
   resolveAgentNotificationTarget,
+  resolveWorkspaceActionTargetScope,
   shouldClearTransientOnTabChange,
+  validateParentEntityAttachmentScope,
   type AgentContextLayer,
   type AgentWorkspaceAction,
   type AgentWorkspaceActionHandler,
@@ -324,7 +326,7 @@ export interface GlobalAgentActionsContextValue {
 
   registerContextLayer: (sourceId: string, layer: AgentContextLayer) => void;
   unregisterContextLayer: (sourceId: string) => void;
-  attachContextEntity: (entity: AgentFocusedEntity) => void;
+  attachContextEntity: (entity: AgentFocusedEntity) => { ok: boolean; message?: string };
   detachContextKey: (key: string) => void;
   restoreAllContext: () => void;
   setFocusedEntityKey: (key: string | null) => void;
@@ -358,6 +360,7 @@ export interface GlobalAgentShellContextValue {
   scopeKey: string;
   role: WorkspaceRole;
   userRole: UserRole;
+  selectedChildId?: string;
   activeTab: string;
   drawerOpen: boolean;
   drawerMode: GlobalAgentDrawerMode;
@@ -460,6 +463,9 @@ export function GlobalAgentProvider({
   );
   const scopeKeyRef = useRef(scopeKey);
   scopeKeyRef.current = scopeKey;
+  const prevScopeKeyRef = useRef(scopeKey);
+  const authUserIdRef = useRef(authUser.id);
+  authUserIdRef.current = authUser.id;
 
   const userIdentityRef = useRef(`${authUser.id}::${role}`);
   const scopeCacheRef = useRef<Map<string, ScopeSnapshot>>(new Map());
@@ -1203,21 +1209,24 @@ export function GlobalAgentProvider({
   useEffect(() => {
     const nextIdentity = `${authUser.id}::${role}`;
     const identityChanged = userIdentityRef.current !== nextIdentity;
+    const prevScopeKey = prevScopeKeyRef.current;
+    prevScopeKeyRef.current = scopeKey;
 
-    // Always abort previous scope's active streams and clear queued workspace actions/drafts
-    // before switching so cross-user, cross-role, or cross-child leakage is impossible.
+    // Always abort previous scope's active streams before switching
     abortAllActiveConnections();
-    workspaceActionBusRef.current?.clearScope();
-    if (draftExpiryTimerRef.current !== null) {
-      clearTimeout(draftExpiryTimerRef.current);
-      draftExpiryTimerRef.current = null;
-    }
-    pendingWorkspaceDraftRef.current = null;
-    consumedDraftIdsRef.current.clear();
-    setPendingWorkspaceDraft(null);
-    setWorkspaceActionNotice(null);
 
     if (identityChanged) {
+      // Cross-account or cross-role switch: unconditionally wipe all queued actions, drafts, and caches
+      workspaceActionBusRef.current?.clearAll();
+      if (draftExpiryTimerRef.current !== null) {
+        clearTimeout(draftExpiryTimerRef.current);
+        draftExpiryTimerRef.current = null;
+      }
+      pendingWorkspaceDraftRef.current = null;
+      consumedDraftIdsRef.current.clear();
+      setPendingWorkspaceDraft(null);
+      setWorkspaceActionNotice(null);
+
       // Cancel pending draft write if the previous user is departing/removed; otherwise flush
       // to its own scoped key during normal multi-account switches before clearing memory fallback.
       const prevUserId = userIdentityRef.current.split("::")[0];
@@ -1231,7 +1240,6 @@ export function GlobalAgentProvider({
       scopeCacheRef.current.clear();
       bootstrappedScopesRef.current.clear();
       bootstrappingScopeRef.current = null;
-      workspaceActionBusRef.current?.clearAll();
       drawerOpenRef.current = false;
       setDrawerOpen(false);
       setDrawerMode("agent");
@@ -1247,8 +1255,33 @@ export function GlobalAgentProvider({
     } else {
       // Same user+role, different scopeId (e.g., parent switched child)
       draftWriterRef.current?.flush();
-      // Always clear transient focused-card context so sibling cards never leak across scopes
+      // Only clear the previous child's queued actions so target-child drafts queued for
+      // `scopeKey` survive the child switch and can be consumed immediately after rebindScope.
+      if (prevScopeKey !== scopeKey) {
+        workspaceActionBusRef.current?.clearScope(prevScopeKey);
+      }
+      if (
+        pendingWorkspaceDraftRef.current &&
+        pendingWorkspaceDraftRef.current.scopeKey !== scopeKey
+      ) {
+        if (draftExpiryTimerRef.current !== null) {
+          clearTimeout(draftExpiryTimerRef.current);
+          draftExpiryTimerRef.current = null;
+        }
+        pendingWorkspaceDraftRef.current = null;
+        consumedDraftIdsRef.current.clear();
+        setPendingWorkspaceDraft(null);
+        setWorkspaceActionNotice(null);
+      } else if (!pendingWorkspaceDraftRef.current) {
+        if (draftExpiryTimerRef.current !== null) {
+          clearTimeout(draftExpiryTimerRef.current);
+          draftExpiryTimerRef.current = null;
+        }
+        setWorkspaceActionNotice(null);
+      }
+      // Rebind existing handlers to the new scopeKey and flush any queued actions for `scopeKey`
       workspaceActionBusRef.current?.rebindScope(scopeKey);
+      // Always clear transient focused-card context so sibling cards never leak across scopes
       pendingFocusEntityTabRef.current = null;
       setContextLayers((prev) => {
         if (!("__transient__" in prev) && !("__manual__" in prev)) return prev;
@@ -1444,8 +1477,22 @@ export function GlobalAgentProvider({
   }, [activeTab, clearTransientContextLayer]);
 
   const attachContextEntity = useCallback(
-    (entity: AgentFocusedEntity) => {
-      if (!entity.id || !entity.label) return;
+    (entity: AgentFocusedEntity): { ok: boolean; message?: string } => {
+      if (!entity.id || !entity.label) {
+        return { ok: false };
+      }
+      const scopeCheck = validateParentEntityAttachmentScope({
+        role: roleRef.current,
+        selectedChildId: selectedChildIdRef.current,
+        entity,
+        locale: localeRef.current,
+      });
+      if (!scopeCheck.ok) {
+        if (scopeCheck.reason) {
+          setWorkspaceActionNotice(scopeCheck.reason);
+        }
+        return { ok: false, message: scopeCheck.reason };
+      }
       const normalized: AgentFocusedEntity = {
         ...entity,
         metadata: {
@@ -1468,6 +1515,7 @@ export function GlobalAgentProvider({
         return next;
       });
       clearDetachedEntityKey(key);
+      return { ok: true };
     },
     [clearDetachedEntityKey],
   );
@@ -2047,6 +2095,13 @@ export function GlobalAgentProvider({
           return { ok: true, message: action.label || prompt };
         }
         case "navigate": {
+          const targetScope = resolveWorkspaceActionTargetScope({
+            userId: authUserIdRef.current,
+            role: roleRef.current,
+            activeScopeKey: activeScope,
+            selectedChildId: selectedChildIdRef.current,
+            actionChildStudentId: action.childStudentId,
+          });
           if (
             roleRef.current === "parent" &&
             action.childStudentId &&
@@ -2057,7 +2112,7 @@ export function GlobalAgentProvider({
           if (action.targetTab) {
             onChangeTabRef.current(action.targetTab);
           }
-          const busRes = workspaceActionBusRef.current?.dispatch(activeScope, action);
+          const busRes = workspaceActionBusRef.current?.dispatch(targetScope, action);
           const delivered = Boolean(busRes?.delivered || action.targetTab);
           const msg =
             action.label ||
@@ -2115,6 +2170,13 @@ export function GlobalAgentProvider({
           return { ok: true, deliveryStatus: "queued", message: pendingMsg };
         }
         case "prefillForm": {
+          const targetScope = resolveWorkspaceActionTargetScope({
+            userId: authUserIdRef.current,
+            role: roleRef.current,
+            activeScopeKey: activeScope,
+            selectedChildId: selectedChildIdRef.current,
+            actionChildStudentId: action.childStudentId,
+          });
           if (
             roleRef.current === "parent" &&
             action.childStudentId &&
@@ -2129,7 +2191,7 @@ export function GlobalAgentProvider({
           const draftId = action.id?.trim() || `draft_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const draft: PendingWorkspaceDraft = {
             id: draftId,
-            scopeKey: activeScope,
+            scopeKey: targetScope,
             tab: targetTab,
             formKey: action.targetFormKey?.trim() || "generic",
             toolName: action.toolName,
@@ -2157,7 +2219,7 @@ export function GlobalAgentProvider({
             : `未能将草稿送达${action.label || "目标表单"}（目标表单未挂载或超时未消费）。`;
 
           const actionWithId: AgentWorkspaceAction = { ...action, id: draftId };
-          const busRes = workspaceActionBusRef.current?.dispatch(activeScope, actionWithId, {
+          const busRes = workspaceActionBusRef.current?.dispatch(targetScope, actionWithId, {
             onDelivered: () => {
               if (draftExpiryTimerRef.current !== null) {
                 clearTimeout(draftExpiryTimerRef.current);
@@ -2168,7 +2230,7 @@ export function GlobalAgentProvider({
                 pendingWorkspaceDraftRef.current = null;
                 setPendingWorkspaceDraft(null);
               }
-              if (scopeKeyRef.current === activeScope) {
+              if (scopeKeyRef.current === targetScope) {
                 setWorkspaceActionNotice(confirmedMsg);
               }
             },
@@ -2177,7 +2239,7 @@ export function GlobalAgentProvider({
                 pendingWorkspaceDraftRef.current = null;
                 setPendingWorkspaceDraft(null);
               }
-              if (scopeKeyRef.current === activeScope) {
+              if (scopeKeyRef.current === targetScope) {
                 setWorkspaceActionNotice(expiredMsg);
               }
             },
@@ -2195,7 +2257,7 @@ export function GlobalAgentProvider({
             if (pendingWorkspaceDraftRef.current?.id === draftId) {
               pendingWorkspaceDraftRef.current = null;
               setPendingWorkspaceDraft(null);
-              if (scopeKeyRef.current === activeScope) {
+              if (scopeKeyRef.current === targetScope) {
                 setWorkspaceActionNotice(expiredMsg);
               }
             }
@@ -2281,10 +2343,17 @@ export function GlobalAgentProvider({
               ? (payload.draftValues as Record<string, unknown>)
               : undefined;
           if (tab || formKey || draftObj) {
+            const childStudentId =
+              typeof payload.childStudentId === "string" && payload.childStudentId.trim()
+                ? payload.childStudentId.trim()
+                : typeof payload.studentId === "string" && payload.studentId.trim()
+                  ? payload.studentId.trim()
+                  : undefined;
             const res = await dispatchWorkspaceAction({
               type: "prefillForm",
               targetTab: tab || undefined,
               targetFormKey: formKey || undefined,
+              childStudentId,
               draftValues: draftObj ?? payload,
               label: action.label,
             });
@@ -2699,6 +2768,7 @@ export function GlobalAgentProvider({
       scopeKey,
       role,
       userRole: authUser.role,
+      selectedChildId: role === "parent" ? selectedChildId : undefined,
       activeTab,
       drawerOpen,
       drawerMode,
@@ -2714,6 +2784,7 @@ export function GlobalAgentProvider({
       scopeKey,
       role,
       authUser.role,
+      selectedChildId,
       activeTab,
       drawerOpen,
       drawerMode,

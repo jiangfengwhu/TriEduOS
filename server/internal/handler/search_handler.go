@@ -34,7 +34,7 @@ func (h *SearchHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/search", h.authenticator.RequireAuth("teacher", "student", "parent", "admin"), h.Search)
 }
 
-// Search 处理 GET /api/search?q=<keyword>&limit=<n>&types=<comma-separated> 请求。
+// Search 处理 GET /api/search?q=<keyword>&limit=<n>&types=<comma-separated>&studentId=<id> 请求。
 func (h *SearchHandler) Search(c *gin.Context) {
 	user := h.currentUser(c)
 	if user == nil {
@@ -54,6 +54,7 @@ func (h *SearchHandler) Search(c *gin.Context) {
 
 	rawLimit := parseIntQuery(c, "limit", repository.DefaultSearchLimit)
 	limit := repository.NormalizeSearchLimit(rawLimit)
+	studentID := strings.TrimSpace(c.Query("studentId"))
 
 	var entityTypes []repository.SearchEntityType
 	if rawTypes := strings.TrimSpace(c.Query("types")); rawTypes != "" {
@@ -98,9 +99,10 @@ func (h *SearchHandler) Search(c *gin.Context) {
 	}
 
 	resp, err := h.store.Search(c.Request.Context(), user, repository.SearchParams{
-		Query: rawQuery,
-		Limit: limit,
-		Types: entityTypes,
+		Query:     rawQuery,
+		Limit:     limit,
+		Types:     entityTypes,
+		StudentID: studentID,
 	})
 	h.writeJSON(c, http.StatusOK, resp, err)
 }

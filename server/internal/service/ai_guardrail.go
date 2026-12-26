@@ -403,8 +403,218 @@ func PrepareSanitizedAgentContext(
 			}
 			safe.Entities = filtered
 		}
+	} else if authRole == "parent" && authUser != nil {
+		sanitizeParentAgentContext(ctx, pool, authUser, authRole, safe)
 	}
 	return safe
+}
+
+func isParentRestrictedEntityType(entityType string) bool {
+	switch strings.ToLower(strings.TrimSpace(entityType)) {
+	case "student", "assignment", "announcement", "textbook", "document":
+		return true
+	default:
+		return false
+	}
+}
+
+// sanitizeParentAgentContext 核验家长上下文中的目标子女绑定关系及同校约束，
+// 并逐项过滤不属于该子女及其在读班级的 student/assignment/announcement/textbook 实体。
+func sanitizeParentAgentContext(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	authUser *auth.AuthUser,
+	authRole string,
+	safe *ai.AgentContextPayload,
+) {
+	if safe == nil || authUser == nil {
+		return
+	}
+	studentID := strings.TrimSpace(safe.StudentID)
+	schoolID := strings.TrimSpace(authUser.SchoolID)
+
+	clearRestrictedEntities := func(reason string) {
+		if len(safe.Entities) == 0 {
+			return
+		}
+		filtered := make([]ai.AgentFocusedEntity, 0, len(safe.Entities))
+		dropped := 0
+		for _, e := range safe.Entities {
+			if isParentRestrictedEntityType(e.Type) {
+				dropped++
+				continue
+			}
+			filtered = append(filtered, e)
+		}
+		if dropped > 0 {
+			logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_parent_entities", reason)
+		}
+		safe.Entities = filtered
+	}
+
+	if studentID == "" {
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		clearRestrictedEntities("missing_selected_child")
+		return
+	}
+
+	if pool == nil || schoolID == "" {
+		logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_parent_student_context", "parent_child_verification_unavailable")
+		safe.StudentID = ""
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		clearRestrictedEntities("parent_child_verification_unavailable")
+		return
+	}
+
+	var linked bool
+	err := pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM parent_student_links psl
+			JOIN users stu ON stu.id = psl.student_user_id
+			WHERE psl.parent_user_id = $1
+			  AND psl.student_user_id = $2
+			  AND stu.school_id = $3
+			  AND stu.role = 'student'
+		)`, authUser.ID, studentID, schoolID).Scan(&linked)
+	if err != nil || !linked {
+		logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_parent_student_context", "child_not_linked_or_cross_school")
+		safe.StudentID = ""
+		safe.StudentName = ""
+		safe.ClassID = ""
+		safe.ClassName = ""
+		clearRestrictedEntities("child_not_linked_or_cross_school")
+		return
+	}
+
+	// 若携带 classId，核验该班级属于目标子女的同校在读班级
+	if classID := strings.TrimSpace(safe.ClassID); classID != "" {
+		var classOK bool
+		cErr := pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM class_enrollments ce
+				JOIN grades_classes gc ON gc.id = ce.class_id
+				WHERE ce.student_user_id = $1
+				  AND ce.class_id = $2
+				  AND gc.school_id = $3
+			)`, studentID, classID, schoolID).Scan(&classOK)
+		if cErr != nil || !classOK {
+			logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_unauthorized_parent_class_context", "class_not_enrolled_by_child")
+			safe.ClassID = ""
+			safe.ClassName = ""
+		}
+	}
+
+	if len(safe.Entities) == 0 {
+		return
+	}
+
+	filtered := make([]ai.AgentFocusedEntity, 0, len(safe.Entities))
+	for _, e := range safe.Entities {
+		et := strings.ToLower(strings.TrimSpace(e.Type))
+		eid := strings.TrimSpace(e.ID)
+		if !isParentRestrictedEntityType(et) {
+			filtered = append(filtered, e)
+			continue
+		}
+		if eid == "" {
+			logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_cross_child_entity", et+":empty_id")
+			continue
+		}
+		if !verifyParentChildEntityAccess(ctx, pool, authUser, studentID, et, eid) {
+			logGuardrailAudit(ctx, authUser.ID, authRole, SafetyCategoryRoleSpoof, "strip_cross_child_entity", et)
+			continue
+		}
+		filtered = append(filtered, e)
+	}
+	safe.Entities = filtered
+}
+
+func verifyParentChildEntityAccess(
+	ctx context.Context,
+	pool *pgxpool.Pool,
+	parent *auth.AuthUser,
+	studentID string,
+	entityType string,
+	entityID string,
+) bool {
+	if pool == nil || parent == nil || studentID == "" || entityID == "" {
+		return false
+	}
+	schoolID := strings.TrimSpace(parent.SchoolID)
+	if schoolID == "" {
+		return false
+	}
+	switch entityType {
+	case "student":
+		return entityID == studentID
+	case "assignment":
+		var ok bool
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM assignments a
+				JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
+				JOIN grades_classes gc ON gc.id = a.class_id AND gc.school_id = $3
+				WHERE a.id = $1
+				  AND a.status != 'draft'
+				  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
+			)`, entityID, studentID, schoolID).Scan(&ok)
+		return err == nil && ok
+	case "announcement":
+		var ok bool
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM announcements an
+				WHERE an.id = $1
+				  AND an.school_id = $3
+				  AND an.audience IN ('all', 'parents')
+				  AND (
+				    an.class_id IS NULL
+				    OR EXISTS (
+				      SELECT 1
+				      FROM class_enrollments ce
+				      JOIN grades_classes gc ON gc.id = ce.class_id
+				      WHERE ce.class_id = an.class_id
+				        AND ce.student_user_id = $2
+				        AND gc.school_id = $3
+				    )
+				  )
+			)`, entityID, studentID, schoolID).Scan(&ok)
+		return err == nil && ok
+	case "textbook", "document":
+		var ok bool
+		err := pool.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM textbooks tb WHERE tb.id = $1
+			) OR EXISTS(
+				SELECT 1
+				FROM textbook_documents td
+				WHERE td.id = $1
+				  AND td.school_id = $4
+				  AND (
+				    td.uploader_user_id = $3
+				    OR (NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware')
+				    OR EXISTS (
+				      SELECT 1
+				      FROM class_enrollments ce
+				      JOIN grades_classes gc ON gc.id = ce.class_id
+				      WHERE ce.class_id = td.class_id
+				        AND ce.student_user_id = $2
+				        AND gc.school_id = $4
+				    )
+				  )
+			)`, entityID, studentID, parent.ID, schoolID).Scan(&ok)
+		return err == nil && ok
+	default:
+		return false
+	}
 }
 
 // CheckStudentActiveTimedQuizLock 校验学生当前是否处于已开考且仍在倒计时内的限时测验中。

@@ -485,3 +485,47 @@ func TestRuntimeSecurity_HITLResumeReconstructsPIIVocabularyAndMasksHistory(t *t
 	}
 }
 
+func TestRuntimeSecurity_PrepareSanitizedAgentContextStripsUnverifiedParentChildEntities(t *testing.T) {
+	rt := &RuntimeService{}
+	parent := &auth.AuthUser{
+		ID:          "par_sec_1",
+		Role:        "parent",
+		SchoolID:    "sch_alpha",
+		DisplayName: "林家长",
+	}
+	rawCtx := &ai.AgentContextPayload{
+		Role:        "parent",
+		ActiveTab:   "overview",
+		TabLabel:    "概览",
+		StudentID:   "stu_child_b_spoofed",
+		StudentName: "伪造子女B",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu_child_b_spoofed", Label: "异子女B"},
+			{Type: "assignment", ID: "asg_child_b", Label: "异子女B的数学作业"},
+			{Type: "announcement", ID: "ann_child_b", Label: "异子女B的班级通知"},
+			{Type: "textbook", ID: "td_child_b", Label: "异子女B的班级讲义"},
+		},
+	}
+
+	authRole, safeCtx := rt.prepareSanitizedAgentContext(context.Background(), parent, rawCtx)
+	if authRole != "parent" {
+		t.Fatalf("expected authoritative role parent, got %q", authRole)
+	}
+	if safeCtx == nil {
+		t.Fatalf("expected non-nil sanitized context")
+	}
+	if safeCtx.StudentID != "" || safeCtx.StudentName != "" {
+		t.Fatalf("expected unverified parent StudentID/StudentName cleared, got %q / %q", safeCtx.StudentID, safeCtx.StudentName)
+	}
+	if len(safeCtx.Entities) != 0 {
+		t.Fatalf("expected all restricted parent entities stripped when unverified, got %+v", safeCtx.Entities)
+	}
+
+	msg := service.BuildSanitizedAgentContextMessage(authRole, "zh-CN", safeCtx)
+	for _, leaked := range []string{"异子女B", "异子女B的数学作业", "异子女B的班级通知", "异子女B的班级讲义"} {
+		if strings.Contains(msg, leaked) {
+			t.Fatalf("expected stripped entity %q absent from BuildSanitizedAgentContextMessage, got: %s", leaked, msg)
+		}
+	}
+}
+

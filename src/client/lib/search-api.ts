@@ -55,6 +55,8 @@ export interface GlobalSearchOptions {
   limit?: number;
   /** 可选实体类型白名单筛选 */
   types?: GlobalSearchEntityType[];
+  /** 可选子女学生 ID（家长在助手作用域内收窄至当前子女） */
+  studentId?: string;
   /** 用于取消过期请求，防止输入竞态 */
   signal?: AbortSignal;
 }
@@ -88,6 +90,10 @@ export async function searchGlobalEntities(
   }
   if (options?.types && options.types.length > 0) {
     params.set("types", options.types.join(","));
+  }
+  const studentId = options?.studentId?.trim();
+  if (studentId) {
+    params.set("studentId", studentId);
   }
 
   return requestJson<GlobalSearchResponse>(`/search?${params.toString()}`, {

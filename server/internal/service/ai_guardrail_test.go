@@ -3,13 +3,20 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 )
 
 func TestResolveAuthoritativeChatRole(t *testing.T) {
@@ -610,6 +617,210 @@ func TestGradeSubjectiveAnswerSafely_BoundsValidationAndOutputSafety(t *testing.
 		}
 		if strings.Contains(res.Feedback, "制作炸弹") {
 			t.Fatalf("expected harmful model feedback replaced with safe refusal, got: %s", res.Feedback)
+		}
+	})
+}
+
+func TestPrepareSanitizedAgentContext_ParentFailClosedWithoutPool(t *testing.T) {
+	parent := &auth.AuthUser{ID: "par_ctx_1", Role: "parent", SchoolID: "sch_alpha"}
+	raw := &ai.AgentContextPayload{
+		Role:        "teacher",
+		ActiveTab:   "overview",
+		StudentID:   "stu_child_unverified",
+		StudentName: "未核验子女",
+		ClassID:     "cls_child_1",
+		ClassName:   "八年级(1)班",
+		Entities: []ai.AgentFocusedEntity{
+			{Type: "student", ID: "stu_child_unverified", Label: "未核验子女"},
+			{Type: "assignment", ID: "asg_child_b", Label: "异子女作业"},
+			{Type: "announcement", ID: "ann_child_b", Label: "异子女班级公告"},
+			{Type: "textbook", ID: "td_child_b", Label: "异子女讲义"},
+		},
+	}
+
+	safe := PrepareSanitizedAgentContext(context.Background(), nil, nil, parent, "parent", raw)
+	if safe == nil {
+		t.Fatalf("expected non-nil sanitized context")
+	}
+	if safe.Role != "parent" {
+		t.Fatalf("expected role forced to parent, got %q", safe.Role)
+	}
+	if safe.StudentID != "" || safe.StudentName != "" {
+		t.Fatalf("expected unverified parent StudentID/StudentName cleared fail-closed, got %q / %q", safe.StudentID, safe.StudentName)
+	}
+	if safe.ClassID != "" || safe.ClassName != "" {
+		t.Fatalf("expected unverified parent ClassID/ClassName cleared fail-closed, got %q / %q", safe.ClassID, safe.ClassName)
+	}
+	if len(safe.Entities) != 0 {
+		t.Fatalf("expected restricted parent entities stripped when verification unavailable, got %+v", safe.Entities)
+	}
+}
+
+func TestPrepareSanitizedAgentContext_Postgres_ParentMultiChildEntityFiltering(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping PostgreSQL parent guardrail integration test")
+	}
+
+	ctx := context.Background()
+	schemaName := fmt.Sprintf("guardrail_parent_%d", time.Now().UnixNano())
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("connect postgres: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA IF EXISTS %s CASCADE`, schemaName))
+		adminPool.Close()
+	})
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA %s`, schemaName)); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	if cfg.ConnConfig.RuntimeParams == nil {
+		cfg.ConnConfig.RuntimeParams = map[string]string{}
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schemaName + ",public"
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("open schema pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	migrationsDir := filepath.Join("..", "..", "migrations")
+	if _, err := db.RunMigrations(ctx, pool, migrationsDir); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	setupSQL := []string{
+		`INSERT INTO schools (id, name, name_en, code) VALUES
+		  ('sch_gp_other', '外校护栏测试', 'Other GP School', 'SCH-GP-OTHER')`,
+		`INSERT INTO users (id, school_id, email, role, display_name, display_name_en) VALUES
+		  ('usr_gp_teacher', 'sch_triedu_01', 'gp_t@triedu.cn', 'teacher', '护栏教师', 'GP Teacher'),
+		  ('usr_gp_parent', 'sch_triedu_01', 'gp_p@triedu.cn', 'parent', '护栏家长', 'GP Parent'),
+		  ('usr_gp_child_a', 'sch_triedu_01', 'gp_ca@triedu.cn', 'student', '护栏甲同学', 'GP Child A'),
+		  ('usr_gp_child_b', 'sch_triedu_01', 'gp_cb@triedu.cn', 'student', '护栏乙同学', 'GP Child B'),
+		  ('usr_gp_unlinked', 'sch_triedu_01', 'gp_u@triedu.cn', 'student', '未绑定同学', 'GP Unlinked'),
+		  ('usr_gp_other_stu', 'sch_gp_other', 'gp_o@other.cn', 'student', '外校同学', 'GP Other')`,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id) VALUES
+		  ('cls_gp_a', 'sch_triedu_01', 'middle', 8, '护栏甲班', 'GP Class A', '数学', '2025-2026', 'usr_gp_teacher'),
+		  ('cls_gp_b', 'sch_triedu_01', 'middle', 7, '护栏乙班', 'GP Class B', '数学', '2025-2026', 'usr_gp_teacher')`,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES
+		  ('enr_gp_a', 'cls_gp_a', 'usr_gp_child_a'),
+		  ('enr_gp_b', 'cls_gp_b', 'usr_gp_child_b')`,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES
+		  ('psl_gp_a', 'usr_gp_parent', 'usr_gp_child_a', 'father', 1),
+		  ('psl_gp_b', 'usr_gp_parent', 'usr_gp_child_b', 'father', 0),
+		  ('psl_gp_cross', 'usr_gp_parent', 'usr_gp_other_stu', 'father', 0)`,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage) VALUES
+		  ('crs_gp_a', 'sch_triedu_01', 'cls_gp_a', 'usr_gp_teacher', 'MATH-GPA', '护栏甲班数学', 'GP Class A Math', 'middle'),
+		  ('crs_gp_b', 'sch_triedu_01', 'cls_gp_b', 'usr_gp_teacher', 'MATH-GPB', '护栏乙班数学', 'GP Class B Math', 'middle')`,
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en, status, due_at) VALUES
+		  ('asg_gp_a', 'crs_gp_a', 'cls_gp_a', 'usr_gp_teacher', '甲班作业', 'A HW', '内容', 'Desc', 'published', NOW() + INTERVAL '2 days'),
+		  ('asg_gp_b', 'crs_gp_b', 'cls_gp_b', 'usr_gp_teacher', '乙班作业', 'B HW', '内容', 'Desc', 'published', NOW() + INTERVAL '2 days')`,
+		`INSERT INTO announcements (id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en, audience, priority) VALUES
+		  ('ann_gp_public', 'sch_triedu_01', NULL, 'usr_gp_teacher', '全校公告', 'Pub', '内容', 'Body', 'all', 'normal'),
+		  ('ann_gp_a', 'sch_triedu_01', 'cls_gp_a', 'usr_gp_teacher', '甲班公告', 'A Ann', '内容', 'Body', 'parents', 'normal'),
+		  ('ann_gp_b', 'sch_triedu_01', 'cls_gp_b', 'usr_gp_teacher', '乙班公告', 'B Ann', '内容', 'Body', 'parents', 'normal')`,
+		`INSERT INTO textbook_documents (id, school_id, uploader_user_id, class_id, r2_key, filename, mime_type, source_type, summary_text) VALUES
+		  ('td_gp_public', 'sch_triedu_01', 'usr_gp_teacher', NULL, 'r2/gp_pub.pdf', '公共教材.pdf', 'application/pdf', 'textbook', '公共教材'),
+		  ('td_gp_a', 'sch_triedu_01', 'usr_gp_teacher', 'cls_gp_a', 'r2/gp_a.pdf', '甲班讲义.pdf', 'application/pdf', 'courseware', '甲班讲义'),
+		  ('td_gp_b', 'sch_triedu_01', 'usr_gp_teacher', 'cls_gp_b', 'r2/gp_b.pdf', '乙班讲义.pdf', 'application/pdf', 'courseware', '乙班讲义')`,
+	}
+	for _, stmt := range setupSQL {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("seed guardrail SQL failed: %v\nSQL: %s", err, stmt)
+		}
+	}
+
+	parent := &auth.AuthUser{ID: "usr_gp_parent", Role: "parent", SchoolID: "sch_triedu_01"}
+
+	t.Run("strips childB entities and keeps childA + public entities", func(t *testing.T) {
+		raw := &ai.AgentContextPayload{
+			Role:        "parent",
+			ActiveTab:   "overview",
+			StudentID:   "usr_gp_child_a",
+			StudentName: "护栏甲同学",
+			ClassID:     "cls_gp_b",
+			ClassName:   "护栏乙班",
+			Entities: []ai.AgentFocusedEntity{
+				{Type: "student", ID: "usr_gp_child_a", Label: "护栏甲同学"},
+				{Type: "assignment", ID: "asg_gp_a", Label: "甲班作业"},
+				{Type: "assignment", ID: "asg_gp_b", Label: "乙班作业"},
+				{Type: "announcement", ID: "ann_gp_b", Label: "乙班公告"},
+				{Type: "textbook", ID: "td_gp_b", Label: "乙班讲义"},
+			},
+		}
+		safe := PrepareSanitizedAgentContext(ctx, pool, nil, parent, "parent", raw)
+		if safe.StudentID != "usr_gp_child_a" {
+			t.Fatalf("expected valid childA StudentID preserved, got %q", safe.StudentID)
+		}
+		if safe.ClassID != "" || safe.ClassName != "" {
+			t.Fatalf("expected childB ClassID/ClassName stripped, got %q / %q", safe.ClassID, safe.ClassName)
+		}
+		gotIDs := make([]string, 0, len(safe.Entities))
+		for _, e := range safe.Entities {
+			gotIDs = append(gotIDs, e.ID)
+		}
+		for _, want := range []string{"usr_gp_child_a", "asg_gp_a"} {
+			if !slices.Contains(gotIDs, want) {
+				t.Errorf("expected childA entity %q preserved, got %v", want, gotIDs)
+			}
+		}
+		for _, forbid := range []string{"asg_gp_b", "ann_gp_b", "td_gp_b"} {
+			if slices.Contains(gotIDs, forbid) {
+				t.Errorf("expected childB entity %q stripped, got %v", forbid, gotIDs)
+			}
+		}
+
+		// Verify public announcement & textbook and childA class announcement & textbook are preserved
+		raw2 := &ai.AgentContextPayload{
+			Role:      "parent",
+			StudentID: "usr_gp_child_a",
+			Entities: []ai.AgentFocusedEntity{
+				{Type: "announcement", ID: "ann_gp_public", Label: "全校公告"},
+				{Type: "announcement", ID: "ann_gp_a", Label: "甲班公告"},
+				{Type: "textbook", ID: "td_gp_public", Label: "公共教材"},
+				{Type: "textbook", ID: "td_gp_a", Label: "甲班讲义"},
+				{Type: "student", ID: "usr_gp_child_b", Label: "护栏乙同学"},
+			},
+		}
+		safe2 := PrepareSanitizedAgentContext(ctx, pool, nil, parent, "parent", raw2)
+		gotIDs2 := make([]string, 0, len(safe2.Entities))
+		for _, e := range safe2.Entities {
+			gotIDs2 = append(gotIDs2, e.ID)
+		}
+		for _, want := range []string{"ann_gp_public", "ann_gp_a", "td_gp_public", "td_gp_a"} {
+			if !slices.Contains(gotIDs2, want) {
+				t.Errorf("expected entity %q preserved, got %v", want, gotIDs2)
+			}
+		}
+		if slices.Contains(gotIDs2, "usr_gp_child_b") {
+			t.Errorf("expected childB student entity stripped, got %v", gotIDs2)
+		}
+	})
+
+	t.Run("unlinked or cross-school StudentID clears StudentID, StudentName, and restricted entities", func(t *testing.T) {
+		for _, badStudentID := range []string{"usr_gp_unlinked", "usr_gp_other_stu"} {
+			raw := &ai.AgentContextPayload{
+				Role:        "parent",
+				StudentID:   badStudentID,
+				StudentName: "非法目标",
+				Entities: []ai.AgentFocusedEntity{
+					{Type: "assignment", ID: "asg_gp_a", Label: "甲班作业"},
+					{Type: "student", ID: badStudentID, Label: "非法目标"},
+				},
+			}
+			safe := PrepareSanitizedAgentContext(ctx, pool, nil, parent, "parent", raw)
+			if safe.StudentID != "" || safe.StudentName != "" {
+				t.Fatalf("expected unauthorized StudentID %q cleared, got %q / %q", badStudentID, safe.StudentID, safe.StudentName)
+			}
+			if len(safe.Entities) != 0 {
+				t.Fatalf("expected restricted entities cleared for unauthorized StudentID %q, got %+v", badStudentID, safe.Entities)
+			}
 		}
 	})
 }

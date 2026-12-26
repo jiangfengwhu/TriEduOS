@@ -870,3 +870,138 @@ func TestSearchRepository_Postgres_TextbookAccessMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildSearchTextbooksSQL_ParentChildScope(t *testing.T) {
+	unscoped := buildSearchTextbooksSQL("parent")
+	if strings.Contains(unscoped, "psl.student_user_id = $5") {
+		t.Fatalf("expected unscoped parent textbooks SQL not to filter by $5, got:\n%s", unscoped)
+	}
+	scoped := buildSearchTextbooksSQL("parent", "stu_child_a")
+	if !strings.Contains(scoped, "psl.student_user_id = $5") {
+		t.Fatalf("expected scoped parent textbooks SQL to filter by psl.student_user_id = $5, got:\n%s", scoped)
+	}
+	if !strings.Contains(scoped, "NULLIF(BTRIM(td.class_id), '') IS NULL AND td.source_type <> 'courseware'") {
+		t.Fatalf("expected scoped parent textbooks SQL to retain public school textbooks, got:\n%s", scoped)
+	}
+}
+
+func TestSearchRepository_Postgres_ParentMultiChildScoping(t *testing.T) {
+	pool, _ := setupSearchPostgresTestPool(t)
+	ctx := context.Background()
+	repo := NewSearchRepository(pool)
+
+	const kw = "双子女作用域"
+	setupSQL := []string{
+		`INSERT INTO schools (id, name, name_en, code) VALUES
+		  ('sch_mc_other', '外校双子女测试学校', 'Other MC School', 'SCH-MC-OTHER')`,
+		`INSERT INTO users (id, school_id, email, role, display_name, display_name_en) VALUES
+		  ('usr_mc_teacher', 'sch_triedu_01', 'mc_t@triedu.cn', 'teacher', '作用域教师', 'MC Teacher'),
+		  ('usr_mc_parent', 'sch_triedu_01', 'mc_p@triedu.cn', 'parent', '多子女家长', 'MC Parent'),
+		  ('usr_mc_child_a', 'sch_triedu_01', 'mc_ca@triedu.cn', 'student', '双子女作用域甲同学', 'Child A'),
+		  ('usr_mc_child_b', 'sch_triedu_01', 'mc_cb@triedu.cn', 'student', '双子女作用域乙同学', 'Child B'),
+		  ('usr_mc_unlinked', 'sch_triedu_01', 'mc_u@triedu.cn', 'student', '双子女作用域未绑定同学', 'Unlinked Child'),
+		  ('usr_mc_other_stu', 'sch_mc_other', 'mc_os@other.cn', 'student', '双子女作用域外校同学', 'Other School Child')`,
+		`INSERT INTO grades_classes (id, school_id, stage, grade_level, class_name, class_name_en, subject, academic_year, homeroom_teacher_id) VALUES
+		  ('cls_mc_a', 'sch_triedu_01', 'middle', 8, '甲班', 'Class A', '数学', '2025-2026', 'usr_mc_teacher'),
+		  ('cls_mc_b', 'sch_triedu_01', 'middle', 7, '乙班', 'Class B', '数学', '2025-2026', 'usr_mc_teacher'),
+		  ('cls_mc_u', 'sch_triedu_01', 'middle', 9, '未绑定班', 'Class U', '数学', '2025-2026', 'usr_mc_teacher')`,
+		`INSERT INTO class_enrollments (id, class_id, student_user_id) VALUES
+		  ('enr_mc_a', 'cls_mc_a', 'usr_mc_child_a'),
+		  ('enr_mc_b', 'cls_mc_b', 'usr_mc_child_b'),
+		  ('enr_mc_u', 'cls_mc_u', 'usr_mc_unlinked')`,
+		`INSERT INTO parent_student_links (id, parent_user_id, student_user_id, relationship, is_primary) VALUES
+		  ('psl_mc_a', 'usr_mc_parent', 'usr_mc_child_a', 'mother', 1),
+		  ('psl_mc_b', 'usr_mc_parent', 'usr_mc_child_b', 'mother', 0),
+		  ('psl_mc_cross', 'usr_mc_parent', 'usr_mc_other_stu', 'mother', 0)`,
+		`INSERT INTO subjects_courses (id, school_id, class_id, teacher_user_id, code, name_zh, name_en, stage) VALUES
+		  ('crs_mc_a', 'sch_triedu_01', 'cls_mc_a', 'usr_mc_teacher', 'MATH-MCA', '甲班数学', 'Class A Math', 'middle'),
+		  ('crs_mc_b', 'sch_triedu_01', 'cls_mc_b', 'usr_mc_teacher', 'MATH-MCB', '乙班数学', 'Class B Math', 'middle'),
+		  ('crs_mc_u', 'sch_triedu_01', 'cls_mc_u', 'usr_mc_teacher', 'MATH-MCU', '未绑定班数学', 'Class U Math', 'middle')`,
+		`INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, description_zh, description_en, status, due_at) VALUES
+		  ('asg_mc_a', 'crs_mc_a', 'cls_mc_a', 'usr_mc_teacher', '双子女作用域甲班作业', 'Child A HW', '甲班作业内容', 'Child A HW desc', 'published', NOW() + INTERVAL '2 days'),
+		  ('asg_mc_b', 'crs_mc_b', 'cls_mc_b', 'usr_mc_teacher', '双子女作用域乙班作业', 'Child B HW', '乙班作业内容', 'Child B HW desc', 'published', NOW() + INTERVAL '2 days'),
+		  ('asg_mc_u', 'crs_mc_u', 'cls_mc_u', 'usr_mc_teacher', '双子女作用域未绑定作业', 'Unlinked HW', '未绑定内容', 'Unlinked desc', 'published', NOW() + INTERVAL '2 days')`,
+		`INSERT INTO announcements (id, school_id, class_id, author_user_id, title_zh, title_en, body_zh, body_en, audience, priority) VALUES
+		  ('ann_mc_public', 'sch_triedu_01', NULL, 'usr_mc_teacher', '双子女作用域全校公告', 'School Ann', '全校公告内容', 'School body', 'all', 'normal'),
+		  ('ann_mc_a', 'sch_triedu_01', 'cls_mc_a', 'usr_mc_teacher', '双子女作用域甲班公告', 'Class A Ann', '甲班公告内容', 'Class A body', 'parents', 'normal'),
+		  ('ann_mc_b', 'sch_triedu_01', 'cls_mc_b', 'usr_mc_teacher', '双子女作用域乙班公告', 'Class B Ann', '乙班公告内容', 'Class B body', 'parents', 'normal')`,
+		`INSERT INTO textbook_documents (id, school_id, uploader_user_id, class_id, r2_key, filename, mime_type, source_type, summary_text) VALUES
+		  ('td_mc_public', 'sch_triedu_01', 'usr_mc_teacher', NULL, 'r2/mc_pub.pdf', '双子女作用域公共教材.pdf', 'application/pdf', 'textbook', '公共教材'),
+		  ('td_mc_a', 'sch_triedu_01', 'usr_mc_teacher', 'cls_mc_a', 'r2/mc_a.pdf', '双子女作用域甲班讲义.pdf', 'application/pdf', 'courseware', '甲班讲义'),
+		  ('td_mc_b', 'sch_triedu_01', 'usr_mc_teacher', 'cls_mc_b', 'r2/mc_b.pdf', '双子女作用域乙班讲义.pdf', 'application/pdf', 'courseware', '乙班讲义')`,
+	}
+	for _, stmt := range setupSQL {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatalf("seed multi-child SQL failed: %v\nSQL: %s", err, stmt)
+		}
+	}
+
+	parent := &auth.AuthUser{ID: "usr_mc_parent", Role: "parent", SchoolID: "sch_triedu_01"}
+
+	collectIDs := func(resp *SearchResponse) []string {
+		ids := make([]string, 0, len(resp.Items))
+		for _, it := range resp.Items {
+			ids = append(ids, it.ID)
+		}
+		return ids
+	}
+
+	t.Run("scoped to childA returns only childA entities plus school-wide public announcements and textbooks", func(t *testing.T) {
+		resp, err := repo.Search(ctx, parent, SearchParams{
+			Query:     kw,
+			Limit:     20,
+			StudentID: "usr_mc_child_a",
+		})
+		if err != nil {
+			t.Fatalf("scoped Search failed: %v", err)
+		}
+		ids := collectIDs(resp)
+		for _, want := range []string{"usr_mc_child_a", "asg_mc_a", "ann_mc_a", "ann_mc_public", "td_mc_a", "td_mc_public"} {
+			if !slices.Contains(ids, want) {
+				t.Errorf("expected %q in childA scoped search results, got %v", want, ids)
+			}
+		}
+		for _, forbid := range []string{"usr_mc_child_b", "usr_mc_unlinked", "asg_mc_b", "asg_mc_u", "ann_mc_b", "td_mc_b"} {
+			if slices.Contains(ids, forbid) {
+				t.Errorf("must NOT return %q when scoped to childA, got %v", forbid, ids)
+			}
+		}
+	})
+
+	t.Run("unlinked or cross-school studentId silently returns empty results", func(t *testing.T) {
+		for _, badChildID := range []string{"usr_mc_unlinked", "usr_mc_other_stu", "usr_nonexistent"} {
+			resp, err := repo.Search(ctx, parent, SearchParams{
+				Query:     kw,
+				Limit:     20,
+				StudentID: badChildID,
+			})
+			if err != nil {
+				t.Fatalf("expected silent empty result without error for %q, got %v", badChildID, err)
+			}
+			if resp.Total != 0 || len(resp.Items) != 0 || len(resp.Groups) != 0 {
+				t.Fatalf("expected empty response for unauthorized studentId %q, got %+v", badChildID, resp)
+			}
+		}
+	})
+
+	t.Run("omitting studentId preserves cross-child global search for CommandCenterDialog", func(t *testing.T) {
+		resp, err := repo.Search(ctx, parent, SearchParams{
+			Query: kw,
+			Limit: 20,
+		})
+		if err != nil {
+			t.Fatalf("unscoped Search failed: %v", err)
+		}
+		ids := collectIDs(resp)
+		for _, want := range []string{"usr_mc_child_a", "usr_mc_child_b", "asg_mc_a", "asg_mc_b", "ann_mc_a", "ann_mc_b", "ann_mc_public", "td_mc_a", "td_mc_b", "td_mc_public"} {
+			if !slices.Contains(ids, want) {
+				t.Errorf("expected %q in unscoped parent global search, got %v", want, ids)
+			}
+		}
+		for _, forbid := range []string{"usr_mc_unlinked", "asg_mc_u"} {
+			if slices.Contains(ids, forbid) {
+				t.Errorf("must NOT return unlinked entity %q, got %v", forbid, ids)
+			}
+		}
+	})
+}
