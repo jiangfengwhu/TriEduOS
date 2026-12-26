@@ -887,6 +887,27 @@ func (r *CommunicationRepository) GetAnnouncementReceipts(ctx context.Context, a
 	}, nil
 }
 
+const communicationBulkBatchSize = 500
+
+type remindMessageColumns struct {
+	ids          []string
+	recipientIDs []string
+}
+
+func buildRemindMessageColumns(parentIDs []string) remindMessageColumns {
+	n := len(parentIDs)
+	ids := make([]string, n)
+	recipientIDs := make([]string, n)
+	for i, pid := range parentIDs {
+		ids[i] = auth.NewID("msg", 10)
+		recipientIDs[i] = pid
+	}
+	return remindMessageColumns{
+		ids:          ids,
+		recipientIDs: recipientIDs,
+	}
+}
+
 func (r *CommunicationRepository) InsertRemindMessages(
 	ctx context.Context,
 	schoolID string,
@@ -901,19 +922,26 @@ func (r *CommunicationRepository) InsertRemindMessages(
 		return "", err
 	}
 	now := time.Now().UTC()
+	if len(parentIDs) == 0 && !updateLastReminded {
+		return FormatISO(now), nil
+	}
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return "", apierror.Internal("Failed to begin remind transaction")
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	for _, pid := range parentIDs {
+	for start := 0; start < len(parentIDs); start += communicationBulkBatchSize {
+		end := min(start+communicationBulkBatchSize, len(parentIDs))
+		cols := buildRemindMessageColumns(parentIDs[start:end])
 		_, err := tx.Exec(
 			ctx,
 			`INSERT INTO home_school_messages
 			   (id, school_id, class_id, sender_user_id, recipient_user_id, student_user_id, subject, body, created_at)
-			 VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8)`,
-			auth.NewID("msg", 10), schoolID, classID, senderID, pid, subject, body, now,
+			 SELECT
+			   t.id, $1::text, $2::text, $3::text, t.recipient_user_id, NULL, $4::text, $5::text, $6::timestamptz
+			 FROM UNNEST($7::text[], $8::text[]) AS t(id, recipient_user_id)`,
+			schoolID, classID, senderID, subject, body, now, cols.ids, cols.recipientIDs,
 		)
 		if err != nil {
 			return "", apierror.Internal("Failed to insert remind message")
@@ -2007,6 +2035,149 @@ func (r *CommunicationRepository) ListMessageBatchItems(ctx context.Context, bat
 	return items, nil
 }
 
+// BatchMessageInsert describes a single home-school message row to be persisted via BulkInsertBatchMessages.
+type BatchMessageInsert struct {
+	ID              string
+	ClassID         *string
+	StudentUserID   *string
+	RecipientUserID string
+	Subject         string
+	Body            string
+}
+
+type batchMessageColumns struct {
+	ids          []string
+	classIDs     []*string
+	recipientIDs []string
+	studentIDs   []*string
+	subjects     []string
+	bodies       []string
+}
+
+func buildBatchMessageColumns(items []BatchMessageInsert) batchMessageColumns {
+	n := len(items)
+	cols := batchMessageColumns{
+		ids:          make([]string, n),
+		classIDs:     make([]*string, n),
+		recipientIDs: make([]string, n),
+		studentIDs:   make([]*string, n),
+		subjects:     make([]string, n),
+		bodies:       make([]string, n),
+	}
+	for i, m := range items {
+		id := m.ID
+		if id == "" {
+			id = auth.NewID("msg", 12)
+		}
+		cols.ids[i] = id
+		cols.classIDs[i] = m.ClassID
+		cols.recipientIDs[i] = m.RecipientUserID
+		cols.studentIDs[i] = m.StudentUserID
+		cols.subjects[i] = m.Subject
+		cols.bodies[i] = m.Body
+	}
+	return cols
+}
+
+// BulkInsertBatchMessages persists a batch of home-school messages in chunked UNNEST statements
+// without re-querying the users table per recipient. Returns the persisted message IDs in input order.
+func (r *CommunicationRepository) BulkInsertBatchMessages(
+	ctx context.Context,
+	sender *auth.AuthUser,
+	items []BatchMessageInsert,
+	attachKey, attachName, attachMime *string,
+	attachSize *int64,
+) ([]string, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if sender == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	if len(items) == 0 {
+		return make([]string, 0), nil
+	}
+
+	now := time.Now().UTC()
+	insertedIDs := make([]string, 0, len(items))
+	for start := 0; start < len(items); start += communicationBulkBatchSize {
+		end := min(start+communicationBulkBatchSize, len(items))
+		cols := buildBatchMessageColumns(items[start:end])
+		if _, err := r.pool.Exec(
+			ctx,
+			`INSERT INTO home_school_messages (
+			   id, school_id, class_id, sender_user_id, recipient_user_id,
+			   student_user_id, subject, body, read_at, created_at,
+			   attachment_key, attachment_name, attachment_mime, attachment_size
+			 )
+			 SELECT
+			   t.id, $1::text, t.class_id, $2::text, t.recipient_user_id,
+			   t.student_user_id, t.subject, t.body, NULL, $3::timestamptz,
+			   $4::text, $5::text, $6::text, $7::integer
+			 FROM UNNEST(
+			   $8::text[], $9::text[], $10::text[], $11::text[], $12::text[], $13::text[]
+			 ) AS t(id, class_id, recipient_user_id, student_user_id, subject, body)`,
+			sender.SchoolID, sender.ID, now,
+			attachKey, attachName, attachMime, attachSize,
+			cols.ids, cols.classIDs, cols.recipientIDs, cols.studentIDs, cols.subjects, cols.bodies,
+		); err != nil {
+			return nil, apierror.Internal("Failed to send batch messages")
+		}
+		insertedIDs = append(insertedIDs, cols.ids...)
+	}
+	return insertedIDs, nil
+}
+
+type batchItemColumns struct {
+	ids           []string
+	seqs          []int
+	studentIDs    []string
+	parentIDs     []string
+	classIDs      []*string
+	statuses      []string
+	messageIDs    []*string
+	errorCodes    []*string
+	errorMessages []*string
+}
+
+func buildBatchItemColumns(items []MessageBatchItemRecord) batchItemColumns {
+	n := len(items)
+	cols := batchItemColumns{
+		ids:           make([]string, n),
+		seqs:          make([]int, n),
+		studentIDs:    make([]string, n),
+		parentIDs:     make([]string, n),
+		classIDs:      make([]*string, n),
+		statuses:      make([]string, n),
+		messageIDs:    make([]*string, n),
+		errorCodes:    make([]*string, n),
+		errorMessages: make([]*string, n),
+	}
+	for i, it := range items {
+		itemID := it.ID
+		if itemID == "" {
+			itemID = auth.NewID("mbi", 12)
+		}
+		var errCodePtr, errMsgPtr *string
+		if v := strings.TrimSpace(it.ErrorCode); v != "" {
+			errCodePtr = &v
+		}
+		if v := strings.TrimSpace(it.ErrorMessage); v != "" {
+			errMsgPtr = &v
+		}
+		cols.ids[i] = itemID
+		cols.seqs[i] = it.Seq
+		cols.studentIDs[i] = it.StudentUserID
+		cols.parentIDs[i] = it.ParentUserID
+		cols.classIDs[i] = it.ClassID
+		cols.statuses[i] = it.Status
+		cols.messageIDs[i] = it.MessageID
+		cols.errorCodes[i] = errCodePtr
+		cols.errorMessages[i] = errMsgPtr
+	}
+	return cols
+}
+
 func (r *CommunicationRepository) FinalizeMessageBatch(
 	ctx context.Context,
 	batchID string,
@@ -2024,29 +2195,29 @@ func (r *CommunicationRepository) FinalizeMessageBatch(
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	now := time.Now().UTC()
-	for _, it := range items {
-		itemID := it.ID
-		if itemID == "" {
-			itemID = auth.NewID("mbi", 12)
-		}
-		var errCodePtr, errMsgPtr *string
-		if strings.TrimSpace(it.ErrorCode) != "" {
-			v := strings.TrimSpace(it.ErrorCode)
-			errCodePtr = &v
-		}
-		if strings.TrimSpace(it.ErrorMessage) != "" {
-			v := strings.TrimSpace(it.ErrorMessage)
-			errMsgPtr = &v
-		}
+	for start := 0; start < len(items); start += communicationBulkBatchSize {
+		end := min(start+communicationBulkBatchSize, len(items))
+		cols := buildBatchItemColumns(items[start:end])
 		if _, err := tx.Exec(
 			ctx,
 			`INSERT INTO teacher_message_batch_items (
 			   id, batch_id, seq, student_user_id, parent_user_id, class_id,
 			   status, message_id, error_code, error_message, created_at
-			 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+			 )
+			 SELECT
+			   t.id, $1::text, t.seq, t.student_user_id, t.parent_user_id, t.class_id,
+			   t.status, t.message_id, t.error_code, t.error_message, $2::timestamptz
+			 FROM UNNEST(
+			   $3::text[], $4::integer[], $5::text[], $6::text[], $7::text[],
+			   $8::text[], $9::text[], $10::text[], $11::text[]
+			 ) AS t(
+			   id, seq, student_user_id, parent_user_id, class_id,
+			   status, message_id, error_code, error_message
+			 )
 			 ON CONFLICT (batch_id, seq) DO NOTHING`,
-			itemID, batchID, it.Seq, it.StudentUserID, it.ParentUserID, it.ClassID,
-			it.Status, it.MessageID, errCodePtr, errMsgPtr, now,
+			batchID, now,
+			cols.ids, cols.seqs, cols.studentIDs, cols.parentIDs, cols.classIDs,
+			cols.statuses, cols.messageIDs, cols.errorCodes, cols.errorMessages,
 		); err != nil {
 			return "", apierror.Internal("Failed to persist batch delivery item")
 		}

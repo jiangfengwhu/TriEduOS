@@ -1,8 +1,15 @@
 package repository
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 )
 
 func TestTeacherThreadsResponseJSONContract(t *testing.T) {
@@ -192,3 +199,378 @@ func TestParentThreadsResponseJSONContract(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildBatchMessageColumns(t *testing.T) {
+	t.Run("empty input produces empty column slices", func(t *testing.T) {
+		cols := buildBatchMessageColumns(nil)
+		if len(cols.ids) != 0 || len(cols.recipientIDs) != 0 || len(cols.classIDs) != 0 {
+			t.Fatalf("expected empty columns, got %+v", cols)
+		}
+	})
+
+	t.Run("preserves custom IDs, generates missing IDs, and keeps nullable fields", func(t *testing.T) {
+		cls := "cls_mid_8a"
+		stu := "usr_stu_1"
+		cols := buildBatchMessageColumns([]BatchMessageInsert{
+			{
+				ID:              "msg_custom_01",
+				ClassID:         &cls,
+				StudentUserID:   &stu,
+				RecipientUserID: "usr_parent_1",
+				Subject:         "主题1",
+				Body:            "正文1",
+			},
+			{
+				RecipientUserID: "usr_parent_2",
+				Subject:         "主题2",
+				Body:            "正文2",
+			},
+		})
+		if len(cols.ids) != 2 {
+			t.Fatalf("expected 2 rows, got %d", len(cols.ids))
+		}
+		if cols.ids[0] != "msg_custom_01" {
+			t.Fatalf("expected preserved custom ID, got %q", cols.ids[0])
+		}
+		if !strings.HasPrefix(cols.ids[1], "msg_") {
+			t.Fatalf("expected generated msg_ ID, got %q", cols.ids[1])
+		}
+		if cols.classIDs[0] == nil || *cols.classIDs[0] != cls || cols.classIDs[1] != nil {
+			t.Fatalf("unexpected classIDs: %+v", cols.classIDs)
+		}
+		if cols.studentIDs[0] == nil || *cols.studentIDs[0] != stu || cols.studentIDs[1] != nil {
+			t.Fatalf("unexpected studentIDs: %+v", cols.studentIDs)
+		}
+		if cols.recipientIDs[0] != "usr_parent_1" || cols.recipientIDs[1] != "usr_parent_2" {
+			t.Fatalf("unexpected recipientIDs: %+v", cols.recipientIDs)
+		}
+	})
+}
+
+func TestBuildBatchItemColumns(t *testing.T) {
+	msgID := "msg_123"
+	clsID := "cls_1"
+	cols := buildBatchItemColumns([]MessageBatchItemRecord{
+		{
+			ID:            "mbi_fixed",
+			Seq:           0,
+			StudentUserID: "stu_1",
+			ParentUserID:  "par_1",
+			ClassID:       &clsID,
+			Status:        "sent",
+			MessageID:     &msgID,
+			ErrorCode:     "   ",
+			ErrorMessage:  "",
+		},
+		{
+			Seq:           1,
+			StudentUserID: "stu_2",
+			ParentUserID:  "par_2",
+			Status:        "failed",
+			ErrorCode:     " FORBIDDEN_RECIPIENT ",
+			ErrorMessage:  " 无权发送 ",
+		},
+	})
+	if len(cols.ids) != 2 {
+		t.Fatalf("expected 2 items, got %d", len(cols.ids))
+	}
+	if cols.ids[0] != "mbi_fixed" || !strings.HasPrefix(cols.ids[1], "mbi_") {
+		t.Fatalf("unexpected item IDs: %+v", cols.ids)
+	}
+	if cols.errorCodes[0] != nil || cols.errorMessages[0] != nil {
+		t.Fatalf("expected nil error pointers for blank strings, got code=%v msg=%v", cols.errorCodes[0], cols.errorMessages[0])
+	}
+	if cols.errorCodes[1] == nil || *cols.errorCodes[1] != "FORBIDDEN_RECIPIENT" {
+		t.Fatalf("expected trimmed error code, got %v", cols.errorCodes[1])
+	}
+	if cols.errorMessages[1] == nil || *cols.errorMessages[1] != "无权发送" {
+		t.Fatalf("expected trimmed error message, got %v", cols.errorMessages[1])
+	}
+}
+
+func TestBuildRemindMessageColumns(t *testing.T) {
+	cols := buildRemindMessageColumns([]string{"par_1", "par_2", "par_3"})
+	if len(cols.ids) != 3 || len(cols.recipientIDs) != 3 {
+		t.Fatalf("expected 3 remind columns, got ids=%d recipients=%d", len(cols.ids), len(cols.recipientIDs))
+	}
+	seen := make(map[string]struct{}, 3)
+	for i, id := range cols.ids {
+		if !strings.HasPrefix(id, "msg_") {
+			t.Fatalf("expected msg_ prefix, got %q", id)
+		}
+		if _, dup := seen[id]; dup {
+			t.Fatalf("duplicate generated message ID: %q", id)
+		}
+		seen[id] = struct{}{}
+		if cols.recipientIDs[i] != fmt.Sprintf("par_%d", i+1) {
+			t.Fatalf("recipient order mismatch at %d: %q", i, cols.recipientIDs[i])
+		}
+	}
+}
+
+func TestCommunicationRepositoryBulkMethods_NilPool(t *testing.T) {
+	repo := NewCommunicationRepository(nil)
+	ctx := context.Background()
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
+
+	assertUnavailable := func(name string, err error) {
+		t.Helper()
+		var ae *apierror.AppError
+		if !errors.As(err, &ae) || ae.Status != 503 {
+			t.Fatalf("%s: expected 503 DB_UNAVAILABLE, got %v", name, err)
+		}
+	}
+
+	_, err := repo.BulkInsertBatchMessages(ctx, teacher, nil, nil, nil, nil, nil)
+	assertUnavailable("BulkInsertBatchMessages", err)
+
+	_, err = repo.FinalizeMessageBatch(ctx, "mbat_1", "completed", 0, 0, nil)
+	assertUnavailable("FinalizeMessageBatch", err)
+
+	_, err = repo.InsertRemindMessages(ctx, "sch_triedu_01", nil, "usr_teacher_01", "ann_1", []string{"p1"}, "s", "b", false)
+	assertUnavailable("InsertRemindMessages", err)
+}
+
+func TestBulkInsertBatchMessages_QueryCountAndChunking(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+
+	commRepo := NewCommunicationRepository(pool)
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
+
+	// Empty list executes 0 SQL queries
+	tracer.Reset()
+	emptyIDs, err := commRepo.BulkInsertBatchMessages(ctx, teacher, nil, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("BulkInsertBatchMessages(empty) failed: %v", err)
+	}
+	if len(emptyIDs) != 0 || tracer.Count() != 0 {
+		t.Fatalf("expected 0 IDs and 0 queries for empty batch, got ids=%d queries=%d", len(emptyIDs), tracer.Count())
+	}
+
+	// 200 messages -> strictly 1 SQL query
+	cls := "cls_mid_8a"
+	attKey := "messages/batch_report.pdf"
+	attName := "batch_report.pdf"
+	attMime := "application/pdf"
+	var attSize int64 = 2048
+	items200 := make([]BatchMessageInsert, 200)
+	for i := range 200 {
+		var cidPtr *string
+		if i%2 == 0 {
+			cidPtr = &cls
+		}
+		items200[i] = BatchMessageInsert{
+			ClassID:         cidPtr,
+			RecipientUserID: "usr_parent_01",
+			Subject:         fmt.Sprintf("批量通知 %d", i),
+			Body:            fmt.Sprintf("这是第 %d 条批量私信", i),
+		}
+	}
+
+	tracer.Reset()
+	ids200, err := commRepo.BulkInsertBatchMessages(ctx, teacher, items200, &attKey, &attName, &attMime, &attSize)
+	if err != nil {
+		t.Fatalf("BulkInsertBatchMessages(200) failed: %v", err)
+	}
+	if len(ids200) != 200 {
+		t.Fatalf("expected 200 returned IDs, got %d", len(ids200))
+	}
+	if got := tracer.Count(); got != 1 {
+		t.Fatalf("expected strictly 1 SQL query for BulkInsertBatchMessages(200), got %d", got)
+	}
+
+	var persisted200 int
+	if err := pool.QueryRow(
+		ctx,
+		`SELECT COUNT(*) FROM home_school_messages WHERE id = ANY($1) AND attachment_key = $2 AND attachment_size = $3 AND read_at IS NULL`,
+		ids200, attKey, attSize,
+	).Scan(&persisted200); err != nil {
+		t.Fatalf("count persisted 200 messages: %v", err)
+	}
+	if persisted200 != 200 {
+		t.Fatalf("expected 200 persisted messages with attachment metadata, got %d", persisted200)
+	}
+
+	// 520 messages -> strictly 2 SQL queries (500 + 20 chunking)
+	items520 := make([]BatchMessageInsert, 520)
+	for i := range 520 {
+		items520[i] = BatchMessageInsert{
+			RecipientUserID: "usr_parent_01",
+			Subject:         fmt.Sprintf("Chunk %d", i),
+			Body:            "Body",
+		}
+	}
+	tracer.Reset()
+	ids520, err := commRepo.BulkInsertBatchMessages(ctx, teacher, items520, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("BulkInsertBatchMessages(520) failed: %v", err)
+	}
+	if len(ids520) != 520 {
+		t.Fatalf("expected 520 returned IDs, got %d", len(ids520))
+	}
+	if got := tracer.Count(); got != 2 {
+		t.Fatalf("expected strictly 2 SQL queries for BulkInsertBatchMessages(520), got %d", got)
+	}
+}
+
+func TestFinalizeMessageBatch_BulkInsertAndQueryCount(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+
+	commRepo := NewCommunicationRepository(pool)
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
+
+	rec, created, err := commRepo.ReserveMessageBatch(
+		ctx, teacher, "idem-finalize-200", "主题", "正文", "zh-CN", nil, nil, nil, nil, 200,
+	)
+	if err != nil || !created {
+		t.Fatalf("ReserveMessageBatch failed: created=%v err=%v", created, err)
+	}
+
+	// Pre-insert 150 messages so message_id foreign key is satisfied
+	msgInputs := make([]BatchMessageInsert, 150)
+	for i := range 150 {
+		msgInputs[i] = BatchMessageInsert{
+			RecipientUserID: "usr_parent_01",
+			Subject:         "S",
+			Body:            "B",
+		}
+	}
+	msgIDs, err := commRepo.BulkInsertBatchMessages(ctx, teacher, msgInputs, nil, nil, nil, nil)
+	if err != nil {
+		t.Fatalf("BulkInsertBatchMessages(150): %v", err)
+	}
+
+	cls := "cls_mid_8a"
+	items := make([]MessageBatchItemRecord, 200)
+	for i := range 200 {
+		if i < 150 {
+			mid := msgIDs[i]
+			items[i] = MessageBatchItemRecord{
+				Seq:           i,
+				StudentUserID: fmt.Sprintf("stu_%03d", i),
+				ParentUserID:  "usr_parent_01",
+				ClassID:       &cls,
+				Status:        "sent",
+				MessageID:     &mid,
+			}
+		} else {
+			items[i] = MessageBatchItemRecord{
+				Seq:           i,
+				StudentUserID: fmt.Sprintf("stu_%03d", i),
+				ParentUserID:  "usr_parent_01",
+				Status:        "failed",
+				ErrorCode:     "PARENT_NOT_LINKED",
+				ErrorMessage:  "家长未与该学生绑定",
+			}
+		}
+	}
+
+	tracer.Reset()
+	completedAt, err := commRepo.FinalizeMessageBatch(ctx, rec.ID, "partial_failed", 150, 50, items)
+	if err != nil {
+		t.Fatalf("FinalizeMessageBatch(200) failed: %v", err)
+	}
+	if completedAt == "" {
+		t.Fatalf("expected non-empty completedAt")
+	}
+	// BEGIN + 1 UNNEST INSERT + 1 UPDATE + COMMIT = 4
+	if got := tracer.Count(); got > 4 {
+		t.Fatalf("expected <= 4 SQL statements for FinalizeMessageBatch(200), got %d", got)
+	}
+
+	// Verify persisted items and batch summary
+	persistedItems, err := commRepo.ListMessageBatchItems(ctx, rec.ID)
+	if err != nil {
+		t.Fatalf("ListMessageBatchItems failed: %v", err)
+	}
+	if len(persistedItems) != 200 {
+		t.Fatalf("expected 200 persisted batch items, got %d", len(persistedItems))
+	}
+	if persistedItems[0].Status != "sent" || persistedItems[0].MessageID == nil || *persistedItems[0].MessageID != msgIDs[0] || persistedItems[0].ErrorCode != "" {
+		t.Fatalf("unexpected sent item[0]: %+v", persistedItems[0])
+	}
+	if persistedItems[199].Status != "failed" || persistedItems[199].MessageID != nil || persistedItems[199].ErrorCode != "PARENT_NOT_LINKED" {
+		t.Fatalf("unexpected failed item[199]: %+v", persistedItems[199])
+	}
+
+	batchAfter, err := commRepo.GetMessageBatchByIdempotencyKey(ctx, teacher.ID, "idem-finalize-200")
+	if err != nil {
+		t.Fatalf("GetMessageBatchByIdempotencyKey failed: %v", err)
+	}
+	if batchAfter.Status != "partial_failed" || batchAfter.SentCount != 150 || batchAfter.FailedCount != 50 || batchAfter.CompletedAt == nil {
+		t.Fatalf("unexpected finalized batch record: %+v", batchAfter)
+	}
+
+	// Re-finalizing with duplicate (batch_id, seq) should succeed idempotently via ON CONFLICT DO NOTHING
+	if _, err := commRepo.FinalizeMessageBatch(ctx, rec.ID, "partial_failed", 150, 50, items[:5]); err != nil {
+		t.Fatalf("idempotent FinalizeMessageBatch replay failed: %v", err)
+	}
+}
+
+func TestInsertRemindMessages_BulkInsertAndQueryCount(t *testing.T) {
+	pool, tracer := openTracedTestPool(t)
+	ctx := context.Background()
+
+	commRepo := NewCommunicationRepository(pool)
+	teacher := &auth.AuthUser{ID: "usr_teacher_01", SchoolID: "sch_triedu_01", Role: "teacher"}
+	cls := "cls_mid_8a"
+	ann, err := commRepo.CreateAnnouncement(ctx, teacher, &cls, "催读测试公告", "Remind Test", "正文", "Body", "parents", "normal", nil, nil, nil)
+	if err != nil {
+		t.Fatalf("CreateAnnouncement failed: %v", err)
+	}
+
+	// Empty parentIDs with updateLastReminded=false -> 0 SQL queries
+	tracer.Reset()
+	if _, err := commRepo.InsertRemindMessages(ctx, teacher.SchoolID, &cls, teacher.ID, ann.ID, nil, "S", "B", false); err != nil {
+		t.Fatalf("InsertRemindMessages(empty) failed: %v", err)
+	}
+	if got := tracer.Count(); got != 0 {
+		t.Fatalf("expected 0 SQL queries for empty InsertRemindMessages, got %d", got)
+	}
+
+	// 200 remind targets with updateLastReminded=true -> <= 4 statements (BEGIN + UNNEST INSERT + UPDATE + COMMIT)
+	parentIDs := make([]string, 200)
+	for i := range 200 {
+		parentIDs[i] = "usr_parent_01"
+	}
+
+	tracer.Reset()
+	remindedAt, err := commRepo.InsertRemindMessages(ctx, teacher.SchoolID, &cls, teacher.ID, ann.ID, parentIDs, "[公告催读] 测试", "请尽快查看", true)
+	if err != nil {
+		t.Fatalf("InsertRemindMessages(200, update=true) failed: %v", err)
+	}
+	if remindedAt == "" {
+		t.Fatalf("expected non-empty remindedAt")
+	}
+	if got := tracer.Count(); got > 4 {
+		t.Fatalf("expected <= 4 SQL statements for InsertRemindMessages(200, update=true), got %d", got)
+	}
+
+	var cnt int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM home_school_messages WHERE sender_user_id = $1 AND subject = '[公告催读] 测试' AND student_user_id IS NULL`, teacher.ID).Scan(&cnt); err != nil {
+		t.Fatalf("count remind messages: %v", err)
+	}
+	if cnt != 200 {
+		t.Fatalf("expected 200 remind messages, got %d", cnt)
+	}
+
+	annRec, err := commRepo.GetAnnouncementByID(ctx, ann.ID)
+	if err != nil {
+		t.Fatalf("GetAnnouncementByID failed: %v", err)
+	}
+	if annRec.LastRemindedAt == nil {
+		t.Fatalf("expected announcements.last_reminded_at to be updated")
+	}
+
+	// 200 remind targets with updateLastReminded=false -> <= 3 statements (BEGIN + UNNEST INSERT + COMMIT)
+	tracer.Reset()
+	if _, err := commRepo.InsertRemindMessages(ctx, teacher.SchoolID, &cls, teacher.ID, ann.ID, parentIDs, "[公告催读] 定向", "请尽快查看", false); err != nil {
+		t.Fatalf("InsertRemindMessages(200, update=false) failed: %v", err)
+	}
+	if got := tracer.Count(); got > 3 {
+		t.Fatalf("expected <= 3 SQL statements for InsertRemindMessages(200, update=false), got %d", got)
+	}
+}
+
