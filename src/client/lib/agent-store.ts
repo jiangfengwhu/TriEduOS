@@ -323,10 +323,180 @@ export function getEntityKey(entity: Pick<AgentFocusedEntity, "type" | "id">): s
   return `${entity.type}:${entity.id}`;
 }
 
+export function hasEntityKeyInLayers(
+  layers: Record<string, AgentContextLayer>,
+  entityKey: string,
+): boolean {
+  for (const layer of Object.values(layers)) {
+    if (layer.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === entityKey)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveOpenDrawerLaunch(
+  role: WorkspaceRole,
+  options?: {
+    mode?: "agent" | "socratic";
+    prompt?: string;
+    autoSend?: boolean;
+    socraticContext?: { initialPrompt?: string };
+  },
+): {
+  targetMode: "agent" | "socratic" | undefined;
+  shouldSetSocraticContext: boolean;
+  resolvedPrompt: string | undefined;
+} {
+  const isStudent = role === "student";
+  let targetMode: "agent" | "socratic" | undefined = options?.mode;
+
+  if (options?.mode === "socratic" && !isStudent) {
+    targetMode = "agent";
+  }
+
+  let shouldSetSocraticContext = false;
+  if (options?.socraticContext) {
+    if (isStudent) {
+      shouldSetSocraticContext = true;
+      targetMode = "socratic";
+    } else {
+      targetMode = "agent";
+    }
+  }
+
+  const resolvedPrompt =
+    options?.prompt ??
+    (targetMode !== "socratic" ? options?.socraticContext?.initialPrompt : undefined);
+
+  return {
+    targetMode,
+    shouldSetSocraticContext,
+    resolvedPrompt,
+  };
+}
+
+export function removeTransientContextLayer(
+  layers: Record<string, AgentContextLayer>,
+  focusedEntityKey: string | null,
+): {
+  layers: Record<string, AgentContextLayer>;
+  focusedEntityKey: string | null;
+  removed: boolean;
+} {
+  if (!("__transient__" in layers)) {
+    return { layers, focusedEntityKey, removed: false };
+  }
+  const nextLayers = { ...layers };
+  delete nextLayers.__transient__;
+  const nextFocusedEntityKey =
+    focusedEntityKey && hasEntityKeyInLayers(nextLayers, focusedEntityKey)
+      ? focusedEntityKey
+      : null;
+  return {
+    layers: nextLayers,
+    focusedEntityKey: nextFocusedEntityKey,
+    removed: true,
+  };
+}
+
+export function shouldClearTransientOnTabChange(params: {
+  prevTab: string;
+  nextTab: string;
+  pendingFocusTab: string | null;
+}): {
+  shouldClear: boolean;
+  nextPendingFocusTab: string | null;
+} {
+  const { prevTab, nextTab, pendingFocusTab } = params;
+  if (prevTab === nextTab) {
+    return { shouldClear: false, nextPendingFocusTab: pendingFocusTab };
+  }
+  if (pendingFocusTab && pendingFocusTab === nextTab) {
+    return { shouldClear: false, nextPendingFocusTab: null };
+  }
+  return { shouldClear: true, nextPendingFocusTab: null };
+}
+
+export function applyDetachContextKey(params: {
+  key: string;
+  layers: Record<string, AgentContextLayer>;
+  detachedKeys: ReadonlySet<string>;
+  role: WorkspaceRole;
+  selectedChildId?: string;
+}): {
+  layers: Record<string, AgentContextLayer>;
+  detachedKeys: Set<string>;
+  layersChanged: boolean;
+  detachedChanged: boolean;
+} {
+  const { key, layers, detachedKeys, role, selectedChildId } = params;
+
+  let nextLayers = layers;
+  let layersChanged = false;
+
+  const manualLayer = layers.__manual__;
+  if (manualLayer?.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === key)) {
+    const remainingManual = manualLayer.entities.filter(
+      (ent) => !(ent.id && ent.label && getEntityKey(ent) === key),
+    );
+    const updatedLayers = { ...layers };
+    if (remainingManual.length === 0) {
+      delete updatedLayers.__manual__;
+    } else {
+      updatedLayers.__manual__ = {
+        ...manualLayer,
+        entities: remainingManual,
+      };
+    }
+    nextLayers = updatedLayers;
+    layersChanged = true;
+  }
+
+  let existsInLiveOrScope =
+    role === "parent" && Boolean(selectedChildId) && key === `student:${selectedChildId}`;
+
+  if (!existsInLiveOrScope) {
+    for (const [sourceId, layer] of Object.entries(nextLayers)) {
+      if (sourceId === "__manual__") continue;
+      if (layer.classId && key === `class:${layer.classId}`) {
+        existsInLiveOrScope = true;
+        break;
+      }
+      if (layer.studentId && key === `student:${layer.studentId}`) {
+        existsInLiveOrScope = true;
+        break;
+      }
+      if (layer.entities?.some((ent) => ent.id && ent.label && getEntityKey(ent) === key)) {
+        existsInLiveOrScope = true;
+        break;
+      }
+    }
+  }
+
+  let nextDetached: Set<string>;
+  let detachedChanged = false;
+  if (existsInLiveOrScope && !detachedKeys.has(key)) {
+    nextDetached = new Set(detachedKeys);
+    nextDetached.add(key);
+    detachedChanged = true;
+  } else {
+    nextDetached = new Set(detachedKeys);
+  }
+
+  return {
+    layers: nextLayers,
+    detachedKeys: nextDetached,
+    layersChanged,
+    detachedChanged,
+  };
+}
+
 /**
  * Merges base workspace context (role, activeTab, selectedChildId) with
  * declarative context layers registered via useAgentContextBridge, applying
- * user detachments and focused-entity selection.
+ * deterministic 3-stage precedence (__transient__ < live bridge layers < __manual__),
+ * user detachments, and focused-entity selection.
  */
 export function buildAgentContextPayload(params: {
   role: WorkspaceRole;
@@ -354,7 +524,19 @@ export function buildAgentContextPayload(params: {
 
   const entityMap = new Map<string, AgentFocusedEntity>();
 
-  for (const layer of Object.values(layers)) {
+  const orderedLayers: AgentContextLayer[] = [];
+  if (layers.__transient__) {
+    orderedLayers.push(layers.__transient__);
+  }
+  for (const [sourceId, layer] of Object.entries(layers)) {
+    if (sourceId === "__transient__" || sourceId === "__manual__") continue;
+    orderedLayers.push(layer);
+  }
+  if (layers.__manual__) {
+    orderedLayers.push(layers.__manual__);
+  }
+
+  for (const layer of orderedLayers) {
     if (layer.tabLabel) resolvedTabLabel = layer.tabLabel;
     if (layer.classId) classId = layer.classId;
     if (layer.className) className = layer.className;
