@@ -376,50 +376,81 @@ export function StudentOverviewPanel({
       )}
 
       {/* In-Place Contextual AI Today's Study Plan & Weak-Point Action Card */}
-      {!showColdStartJoinCard && (
-        <InlineContextualAgentBar
-          slotId="student-overview-ai"
-          role="student"
-          socraticGuardrail
-          title={
-            locale === "en"
-              ? "AI Today's Study Plan & Weak-Point Actions"
-              : "原位 AI 今日学习规划与薄弱点行动卡片"
-          }
-          subtitle={
-            locale === "en"
+      <InlineContextualAgentBar
+        slotId="student-overview-ai"
+        role="student"
+        socraticGuardrail
+        title={
+          locale === "en"
+            ? "AI Today's Study Plan & Weak-Point Actions"
+            : "原位 AI 今日学习规划与薄弱点行动卡片"
+        }
+        subtitle={
+          showColdStartJoinCard
+            ? locale === "en"
+              ? "Even before joining a class, you can plan self-study goals or preview textbook topics right here"
+              : "暂未加入班级时，也可直接在这里规划自主预习目标或梳理学科学习节奏"
+            : locale === "en"
               ? "Generate a realistic study schedule or focus tips right here based on your pending tasks"
               : "结合你今天的待交作业、到期错题与知识掌握度，就地生成行动建议"
-          }
-          actions={[
-            {
-              id: "today-plan",
-              label: locale === "en" ? "Today's 30-Min Plan" : "生成今日 30 分钟学习规划",
-              prompt:
-                locale === "en"
-                  ? `Create a focused 30-minute study plan for me today. Pending assignments: ${taskCounts.pendingCount}, returned for revision: ${taskCounts.returnedCount}, due mistakes: ${dueMistakeCount}.`
-                  : `请结合我当前的学习状态（待完成作业 ${taskCounts.pendingCount} 项、待订正 ${taskCounts.returnedCount} 项、到期错题 ${dueMistakeCount} 道），帮我制定一份轻松可执行的今日 30 分钟学习规划。`,
-            },
-            {
-              id: "weak-points",
-              label: locale === "en" ? "Focus Weak Points" : "梳理当前薄弱点行动",
-              prompt:
-                locale === "en"
-                  ? "Identify my top 2 weak knowledge points and suggest gentle step-by-step review actions without giving away direct answers."
-                  : "请帮我梳理当前最需要巩固的 2 个薄弱知识点，并给出循序渐进的复习步骤建议。",
-            },
-            {
-              id: "mistake-checklist",
-              label: locale === "en" ? "Mistake Review Order" : "错题复盘顺序建议",
-              prompt:
-                locale === "en"
-                  ? "Suggest the best order to review my mistakes today and 1 self-check question to verify mastery."
-                  : "请给我一个今天的错题复盘顺序建议，并附 1 个帮我自查是否真正掌握的苏格拉底小问题。",
-            },
-          ]}
-          testId="student-overview-inline-ai"
-        />
-      )}
+        }
+        actions={
+          showColdStartJoinCard
+            ? [
+                {
+                  id: "self-study-plan",
+                  label: locale === "en" ? "30-Min Self-Study Plan" : "制定 30 分钟自主学习计划",
+                  prompt:
+                    locale === "en"
+                      ? "I haven't joined a class yet. Help me create a gentle 30-minute self-study warm-up plan with 1 guiding question to pick today's focus."
+                      : "我暂时还没有加入班级，请帮我制定一份轻松可执行的 30 分钟自主预习与巩固计划，并用 1 个小问题引导我确定今天的学习重点。",
+                },
+                {
+                  id: "textbook-preview",
+                  label: locale === "en" ? "Textbook Preview Tips" : "新学期教材预习建议",
+                  prompt:
+                    locale === "en"
+                      ? "Give me a concise 3-step method to preview a new textbook chapter effectively using Socratic self-questioning."
+                      : "请给我一套 3 步高效教材预习方法，并用苏格拉底式自问清单帮我检验是否真正看懂。",
+                },
+                {
+                  id: "study-habits",
+                  label: locale === "en" ? "Build Mistake Notebook" : "错题整理起步指南",
+                  prompt:
+                    locale === "en"
+                      ? "How should I organize my mistake notebook from day one so spaced review works best?"
+                      : "如果我从零开始建立错题本，应该如何记录思路与错因才能让后续间隔复习最高效？",
+                },
+              ]
+            : [
+                {
+                  id: "today-plan",
+                  label: locale === "en" ? "Today's 30-Min Plan" : "生成今日 30 分钟学习规划",
+                  prompt:
+                    locale === "en"
+                      ? `Create a focused 30-minute study plan for me today. Pending assignments: ${taskCounts.pendingCount}, returned for revision: ${taskCounts.returnedCount}, due mistakes: ${dueMistakeCount}.`
+                      : `请结合我当前的学习状态（待完成作业 ${taskCounts.pendingCount} 项、待订正 ${taskCounts.returnedCount} 项、到期错题 ${dueMistakeCount} 道），帮我制定一份轻松可执行的今日 30 分钟学习规划。`,
+                },
+                {
+                  id: "weak-points",
+                  label: locale === "en" ? "Focus Weak Points" : "梳理当前薄弱点行动",
+                  prompt:
+                    locale === "en"
+                      ? "Identify my top 2 weak knowledge points and suggest gentle step-by-step review actions without giving away direct answers."
+                      : "请帮我梳理当前最需要巩固的 2 个薄弱知识点，并给出循序渐进的复习步骤建议。",
+                },
+                {
+                  id: "mistake-checklist",
+                  label: locale === "en" ? "Mistake Review Order" : "错题复盘顺序建议",
+                  prompt:
+                    locale === "en"
+                      ? "Suggest the best order to review my mistakes today and 1 self-check question to verify mastery."
+                      : "请给我一个今天的错题复盘顺序建议，并附 1 个帮我自查是否真正掌握的苏格拉底小问题。",
+                },
+              ]
+        }
+        testId="student-overview-inline-ai"
+      />
 
       {/* Real BKT Knowledge Mastery Path */}
       <section

@@ -529,6 +529,15 @@ async function detectErrorBoundaryUI(page) {
 
 async function auditInlineContextualAI(page, role, tabId) {
   const expectedInline = Boolean(INLINE_AI_EXPECTED_TABS_BY_ROLE[role]?.has(tabId));
+  if (expectedInline) {
+    await page
+      .locator(
+        "[data-inline-contextual-ai='true'], [data-testid='timed-quiz-ai-locked-banner'], [data-testid='exam-ai-locked-badge']",
+      )
+      .first()
+      .waitFor({ state: "attached", timeout: 4000 })
+      .catch(() => {});
+  }
   return page
     .evaluate(
       ({ detachedSelectors, expectInline }) => {

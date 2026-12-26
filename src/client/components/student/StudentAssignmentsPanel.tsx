@@ -1227,10 +1227,92 @@ export function StudentAssignmentsPanel({
       )}
 
       {loading && assignments.length === 0 ? (
-        <SplitWorkbenchSkeleton />
+        <div className="space-y-4">
+          <SplitWorkbenchSkeleton />
+          <InlineContextualAgentBar
+            slotId="student-assignment-ai"
+            role="student"
+            compact
+            socraticGuardrail
+            title={
+              locale === "en"
+                ? "In-Place Socratic Thinking Hints"
+                : "原位苏格拉底引导 · 分步解题思路提示"
+            }
+            subtitle={
+              locale === "en"
+                ? "Ask for step-by-step thinking scaffolds or self-check questions anytime — answers are never spoiled."
+                : "随时在这里获取分步解题思路提示与自查提问，绝不直接给答案"
+            }
+            actions={[
+              {
+                id: "study-scaffold",
+                label: locale === "en" ? "Problem-Solving Scaffold" : "通用审题与拆解思路",
+                prompt:
+                  locale === "en"
+                    ? "Share a concise 3-step Socratic scaffold for breaking down tricky math or science homework problems without spoiling answers."
+                    : "请给我一套 3 步通用的审题与条件拆解思路，帮我在做作业遇到难题时独立理清切入点。",
+              },
+              {
+                id: "self-check-habit",
+                label: locale === "en" ? "Pre-Submit Self-Check" : "交卷前自查清单",
+                prompt:
+                  locale === "en"
+                    ? "Give me a quick 3-item checklist to verify my answers before submitting homework or a quiz."
+                    : "请给我一份简明实用的作业与测验提交前 3 步自查清单，帮我减少粗心失分。",
+              },
+            ]}
+            testId="student-assignment-inline-ai"
+          />
+        </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
-          {t.common.noData}
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
+            {t.common.noData}
+          </div>
+          <InlineContextualAgentBar
+            slotId="student-assignment-ai"
+            role="student"
+            compact
+            socraticGuardrail
+            title={
+              locale === "en"
+                ? "In-Place Socratic Thinking Hints"
+                : "原位苏格拉底引导 · 自主练习与解题思路"
+            }
+            subtitle={
+              locale === "en"
+                ? "No assignments in this view yet — ask for a quick warm-up problem or step-by-step study guide right here."
+                : "当前列表暂无作业任务，也可以直接在这里获取自主巩固思路或启发式自测题"
+            }
+            actions={[
+              {
+                id: "warmup-practice",
+                label: locale === "en" ? "1-Question Warm-Up" : "来一道启发式热身题",
+                prompt:
+                  locale === "en"
+                    ? "I currently have no pending assignments. Give me 1 short warm-up problem with a Socratic starting hint (no direct answer)."
+                    : "我当前没有待完成作业，请给我出一道简短的综合思维热身题，只给第一步启发提示，不要直接给答案。",
+              },
+              {
+                id: "study-scaffold",
+                label: locale === "en" ? "Problem-Solving Scaffold" : "通用审题与拆解思路",
+                prompt:
+                  locale === "en"
+                    ? "Share a concise 3-step Socratic scaffold for breaking down tricky homework problems independently."
+                    : "请给我一套 3 步通用的审题与已知条件拆解思路，帮我提升独立解题能力。",
+              },
+              {
+                id: "self-check-habit",
+                label: locale === "en" ? "Pre-Submit Self-Check" : "交卷前自查清单",
+                prompt:
+                  locale === "en"
+                    ? "Give me a quick 3-item checklist to verify my work before submitting assignments."
+                    : "请给我一份简明实用的作业提交前 3 步自查清单，帮我排查常见易错点。",
+              },
+            ]}
+            testId="student-assignment-inline-ai"
+          />
         </div>
       ) : (
         <ContentFadeIn className={isImmersiveView ? "mx-auto max-w-4xl" : "grid gap-6 lg:grid-cols-12"}>

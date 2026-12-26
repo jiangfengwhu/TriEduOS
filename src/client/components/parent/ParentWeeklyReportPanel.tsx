@@ -824,8 +824,35 @@ export function ParentWeeklyReportPanel({
   const lastWeekRange = useMemo(() => getLastWeekRange(), []);
   const activePreset = getWeeklyPresetMatch(weekStart, weekEnd, thisWeekRange, lastWeekRange);
 
+  const inlineAiBar = (
+    <InlineContextualAgentBar
+      role="parent"
+      slotId="parent-weekly-report-ai"
+      testId="parent-weekly-report-inline-ai"
+      title={t.parent.aiAdvisorTitle}
+      subtitle={t.parent.aiAdvisorSubtitle}
+      placeholder={
+        isEn
+          ? "Ask AI to expand any weekly action step or suggest gentle wording..."
+          : "点击上方「问 AI 展开步骤」或直接输入想细化的周报伴学问题…"
+      }
+      quickPrompts={[
+        ...(sessionInitialPrompt ? [sessionInitialPrompt] : []),
+        t.ai.quickPromptParent1,
+        t.ai.quickPromptParent2,
+      ]}
+      transientEntity={reportTransientEntity}
+      compact
+    />
+  );
+
   if (!studentId) {
-    return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
+    return (
+      <div className="space-y-5">
+        <ParentUnlinkedGuard onChildLinked={onChildLinked} />
+        <div className="print-hidden">{inlineAiBar}</div>
+      </div>
+    );
   }
 
   const m = activeReport?.metricsSnapshot;
@@ -1088,9 +1115,12 @@ export function ParentWeeklyReportPanel({
         {/* Active Report Detail (Magazine Editorial Print Surface) */}
         <div className={showHistoryList ? "xl:col-span-8" : ""}>
           {!activeReport || !m ? (
-            <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[var(--ink-secondary)]">
-              {t.parent.weeklyReportEmpty}
-            </section>
+            <div className="space-y-5">
+              <section className="parent-editorial-card rounded-2xl p-8 text-center text-sm text-[var(--ink-secondary)]">
+                {t.parent.weeklyReportEmpty}
+              </section>
+              <div className="print-hidden">{inlineAiBar}</div>
+            </div>
           ) : (
             <section className="parent-editorial-card print-report-surface space-y-6 rounded-2xl p-5 sm:p-7">
               {/* Magazine Header & Copy/Print Actions */}
@@ -1566,25 +1596,7 @@ export function ParentWeeklyReportPanel({
 
               {/* In-place AI Family Companion Bar inside Weekly Report */}
               <div className="print-hidden mt-4 border-t border-[var(--surface-border)] pt-4">
-                <InlineContextualAgentBar
-                  role="parent"
-                  slotId="parent-weekly-report-ai"
-                  testId="parent-weekly-report-inline-ai"
-                  title={t.parent.aiAdvisorTitle}
-                  subtitle={t.parent.aiAdvisorSubtitle}
-                  placeholder={
-                    isEn
-                      ? "Ask AI to expand any weekly action step or suggest gentle wording..."
-                      : "点击上方「问 AI 展开步骤」或直接输入想细化的周报伴学问题…"
-                  }
-                  quickPrompts={[
-                    ...(sessionInitialPrompt ? [sessionInitialPrompt] : []),
-                    t.ai.quickPromptParent1,
-                    t.ai.quickPromptParent2,
-                  ]}
-                  transientEntity={reportTransientEntity}
-                  compact
-                />
+                {inlineAiBar}
               </div>
             </section>
           )}
