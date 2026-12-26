@@ -481,6 +481,8 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 		args strings.Builder
 	}
 	streamedToolCalls := make(map[int]*streamedToolCall)
+	bufferLeadingText := shouldBufferToolLeadingText(p.Tools, p.ToolChoice)
+	var bufferedDeltas []string
 
 	var sb strings.Builder
 	var promptTokens, completionTokens, totalTokens int
@@ -559,6 +561,9 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 					entry.args.WriteString(tc.Function.Arguments)
 				}
 			}
+			if bufferLeadingText && len(streamedToolCalls) > 0 && len(bufferedDeltas) > 0 {
+				bufferedDeltas = nil
+			}
 			if ch.Delta.Content != "" {
 				if ttftMs == 0 {
 					ttftMs = elapsedTTFTMs(streamStartedAt)
@@ -566,7 +571,11 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 				delta := ch.Delta.Content
 				sb.WriteString(delta)
 				if onDelta != nil && len(streamedToolCalls) == 0 {
-					onDelta(delta)
+					if bufferLeadingText {
+						bufferedDeltas = append(bufferedDeltas, delta)
+					} else {
+						onDelta(delta)
+					}
 				}
 			}
 		}
@@ -621,6 +630,12 @@ func invokeOpenAICompatibleChatStream(ctx context.Context, p openAICompatParams,
 	reply := strings.TrimSpace(sb.String())
 	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("%s", p.EmptyReplyMessage)
+	}
+	// 流已正常结束且确认未触发工具调用，将缓冲的前导文本按序发射给回调。
+	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
+		for _, delta := range bufferedDeltas {
+			onDelta(delta)
+		}
 	}
 	finishReason := mapOpenAIFinishReason(rawFinishReason, len(toolCalls) > 0)
 	res := buildInvocationResult(reply, p.Model, p.Messages, promptTokens, completionTokens, totalTokens, toolCalls, finishReason)

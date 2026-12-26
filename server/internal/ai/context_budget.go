@@ -73,26 +73,90 @@ func TruncateToolOutput(output string, maxRunes int) string {
 	)
 }
 
-func truncateMessageTextHeadTail(text string, maxTokens int) string {
-	if maxTokens <= 0 {
-		return ""
+func formatHeadTailTruncated(runes []rune, keepRunes int) string {
+	if keepRunes <= 0 {
+		return fmt.Sprintf("\n...[truncated %d chars to fit context window]...\n", len(runes))
 	}
-	if EstimateTokens(text) <= maxTokens {
-		return text
+	if keepRunes >= len(runes) {
+		return string(runes)
 	}
-	maxRunes := max(int(float64(maxTokens)*3.0), 60)
-	runes := []rune(text)
-	if len(runes) <= maxRunes {
-		return text
-	}
-	headLen := (maxRunes * 2) / 3
-	tailLen := maxRunes - headLen
+	headLen := (keepRunes * 2) / 3
+	tailLen := keepRunes - headLen
 	elided := len(runes) - headLen - tailLen
 	return fmt.Sprintf("%s\n...[truncated %d chars to fit context window]...\n%s",
 		string(runes[:headLen]),
 		elided,
 		string(runes[len(runes)-tailLen:]),
 	)
+}
+
+func truncatePrefixToTokenBudget(runes []rune, maxTokens int) string {
+	lo, hi := 0, len(runes)
+	best := 0
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		if EstimateTokens(string(runes[:mid])) <= maxTokens {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return string(runes[:best])
+}
+
+func truncateMessageTextHeadTail(text string, maxTokens int) string {
+	if maxTokens <= 0 {
+		return ""
+	}
+	estTotal := EstimateTokens(text)
+	if estTotal <= maxTokens {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) == 0 {
+		return ""
+	}
+
+	// 预扣截断提示标记本身占用的 Token 预算，避免截断后总体仍超出上限。
+	markerOverhead := EstimateTokens(fmt.Sprintf("\n...[truncated %d chars to fit context window]...\n", len(runes)))
+	contentBudget := maxTokens - markerOverhead
+	if contentBudget <= 0 {
+		return truncatePrefixToTokenBudget(runes, maxTokens)
+	}
+
+	// 按当前文本的实际字符/Token 估算密度计算初始保留长度，不再假设纯英文倍率。
+	runesPerToken := float64(len(runes)) / float64(max(estTotal, 1))
+	maxRunes := int(float64(contentBudget) * runesPerToken)
+	if maxRunes < 1 {
+		maxRunes = 1
+	}
+	if maxRunes >= len(runes) {
+		maxRunes = len(runes) - 1
+	}
+
+	candidate := formatHeadTailTruncated(runes, maxRunes)
+	if EstimateTokens(candidate) <= maxTokens {
+		return candidate
+	}
+
+	// 若头尾区域的中文/全角密度高于全文均值，二分收缩保留长度直至严格满足 <= maxTokens。
+	lo, hi := 0, maxRunes-1
+	best := ""
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		c := formatHeadTailTruncated(runes, mid)
+		if EstimateTokens(c) <= maxTokens {
+			best = c
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	if best != "" {
+		return best
+	}
+	return truncatePrefixToTokenBudget(runes, maxTokens)
 }
 
 func estimateSingleMessageTokens(m Message) int {

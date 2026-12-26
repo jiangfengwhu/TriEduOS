@@ -1360,8 +1360,9 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 // chatToolStep invokes a single tool-planning turn, automatically falling back to the ReAct JSON
 // protocol when the active adapter lacks native tool calling or rejects native tool parameters,
 // and failing over across healthy configured external providers before falling back to mock.
-// When onDelta is non-nil and the adapter supports native tool-calling over SSE (OpenAI/Custom),
-// natural-language final replies are streamed live without waiting for the entire turn.
+// When onDelta is non-nil and the adapter supports native tool-calling over SSE
+// (OpenAI/Custom/Anthropic/Gemini), natural-language final replies are streamed live
+// while leading text on tool-enabled turns is buffered until tool calls are ruled out.
 func (r *Registry) chatToolStep(
 	ctx context.Context,
 	req ChatRequest,
@@ -1498,7 +1499,10 @@ func (r *Registry) chatToolStep(
 		var chatErr error
 		emittedLive := false
 		canStreamTools := onDelta != nil && cand.adapter.Capabilities().Streaming &&
-			(cand.adapter.ID() == ProviderOpenAI || cand.adapter.ID() == ProviderCustom)
+			(cand.adapter.ID() == ProviderOpenAI ||
+				cand.adapter.ID() == ProviderCustom ||
+				cand.adapter.ID() == ProviderAnthropic ||
+				cand.adapter.ID() == ProviderGemini)
 
 		if canStreamTools {
 			emitChunk := func(chunk string) {

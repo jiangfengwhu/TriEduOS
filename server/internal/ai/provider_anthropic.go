@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -375,23 +376,41 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	}
 	defer resp.Body.Close()
 
+	type streamedAnthropicToolCall struct {
+		id           string
+		name         string
+		initialInput any
+		partialJSON  strings.Builder
+	}
+	streamedToolCalls := make(map[int]*streamedAnthropicToolCall)
+	bufferLeadingText := shouldBufferToolLeadingText(req.Tools, req.ToolChoice)
+	var bufferedDeltas []string
+
 	secrets := collectRequestSecrets(apiKey, []string{p.apiKey})
 	var sb strings.Builder
 	var inputTokens, outputTokens int
 	var cachedTokens, cacheCreationTokens int
 	var ttftMs int64
-	finishReason := "stop"
+	rawStopReason := ""
 	err = consumeSSEStream(ctx, resp.Body, "Anthropic stream error", func(eventType, dataStr string) error {
 		var evt struct {
 			Type  string `json:"type"`
+			Index int    `json:"index"`
 			Error *struct {
 				Type    string `json:"type"`
 				Message string `json:"message"`
 			} `json:"error"`
+			ContentBlock *struct {
+				Type  string `json:"type"`
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Input any    `json:"input"`
+			} `json:"content_block"`
 			Delta *struct {
-				Type       string `json:"type"`
-				Text       string `json:"text"`
-				StopReason string `json:"stop_reason"`
+				Type        string `json:"type"`
+				Text        string `json:"text"`
+				PartialJSON string `json:"partial_json"`
+				StopReason  string `json:"stop_reason"`
 			} `json:"delta"`
 			Message *struct {
 				Usage *struct {
@@ -435,19 +454,57 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 					cacheCreationTokens = evt.Message.Usage.CacheCreationInputTokens
 				}
 			}
-		case "content_block_delta":
-			if evt.Delta != nil && evt.Delta.Text != "" {
-				if ttftMs == 0 {
-					ttftMs = elapsedTTFTMs(streamStartedAt)
+		case "content_block_start":
+			if evt.ContentBlock != nil && evt.ContentBlock.Type == "tool_use" {
+				entry, ok := streamedToolCalls[evt.Index]
+				if !ok {
+					entry = &streamedAnthropicToolCall{}
+					streamedToolCalls[evt.Index] = entry
 				}
-				sb.WriteString(evt.Delta.Text)
-				if onDelta != nil {
-					onDelta(evt.Delta.Text)
+				if evt.ContentBlock.ID != "" {
+					entry.id = evt.ContentBlock.ID
+				}
+				if evt.ContentBlock.Name != "" {
+					entry.name = evt.ContentBlock.Name
+				}
+				if evt.ContentBlock.Input != nil {
+					entry.initialInput = evt.ContentBlock.Input
+				}
+				if bufferLeadingText && len(bufferedDeltas) > 0 {
+					bufferedDeltas = nil
+				}
+			}
+		case "content_block_delta":
+			if evt.Delta != nil {
+				if evt.Delta.Type == "input_json_delta" || evt.Delta.PartialJSON != "" {
+					entry, ok := streamedToolCalls[evt.Index]
+					if !ok {
+						entry = &streamedAnthropicToolCall{}
+						streamedToolCalls[evt.Index] = entry
+					}
+					if evt.Delta.PartialJSON != "" {
+						entry.partialJSON.WriteString(evt.Delta.PartialJSON)
+					}
+					if bufferLeadingText && len(bufferedDeltas) > 0 {
+						bufferedDeltas = nil
+					}
+				} else if evt.Delta.Text != "" {
+					if ttftMs == 0 {
+						ttftMs = elapsedTTFTMs(streamStartedAt)
+					}
+					sb.WriteString(evt.Delta.Text)
+					if onDelta != nil && len(streamedToolCalls) == 0 {
+						if bufferLeadingText {
+							bufferedDeltas = append(bufferedDeltas, evt.Delta.Text)
+						} else {
+							onDelta(evt.Delta.Text)
+						}
+					}
 				}
 			}
 		case "message_delta":
 			if evt.Delta != nil && evt.Delta.StopReason != "" {
-				finishReason = mapAnthropicStopReason(evt.Delta.StopReason, false)
+				rawStopReason = evt.Delta.StopReason
 			}
 			if evt.Usage != nil {
 				if evt.Usage.InputTokens > 0 {
@@ -466,7 +523,7 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 	})
 	if err != nil {
 		partialReply := strings.TrimSpace(sb.String())
-		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 {
+		if partialReply != "" || inputTokens > 0 || outputTokens > 0 || cachedTokens > 0 || cacheCreationTokens > 0 || ttftMs > 0 || len(streamedToolCalls) > 0 {
 			effectiveTotal := inputTokens + outputTokens
 			if outputTokens <= 0 && partialReply != "" {
 				effectiveTotal = 0
@@ -480,11 +537,54 @@ func (p *AnthropicProvider) ChatStream(ctx context.Context, req ChatRequest, onD
 		return InvocationResult{}, err
 	}
 
+	var toolCalls []ToolCall
+	if len(streamedToolCalls) > 0 {
+		indices := make([]int, 0, len(streamedToolCalls))
+		for idx := range streamedToolCalls {
+			indices = append(indices, idx)
+		}
+		slices.Sort(indices)
+		for _, idx := range indices {
+			entry := streamedToolCalls[idx]
+			name := strings.TrimSpace(entry.name)
+			if name == "" {
+				continue
+			}
+			var (
+				args    map[string]any
+				rawArgs string
+			)
+			if strings.TrimSpace(entry.partialJSON.String()) != "" {
+				args, rawArgs = parseToolCallArgs(entry.partialJSON.String())
+			} else if entry.initialInput != nil {
+				args, rawArgs = parseToolCallArgs(entry.initialInput)
+			} else {
+				args = map[string]any{}
+			}
+			id := strings.TrimSpace(entry.id)
+			if id == "" {
+				id = fmt.Sprintf("anthropic_tc_%d_%s", idx, RandomHex(4))
+			}
+			toolCalls = append(toolCalls, ToolCall{
+				ID:           id,
+				Name:         name,
+				Arguments:    args,
+				RawArguments: rawArgs,
+			})
+		}
+	}
+
 	reply := strings.TrimSpace(sb.String())
-	if reply == "" {
+	if reply == "" && len(toolCalls) == 0 {
 		return InvocationResult{}, fmt.Errorf("Anthropic returned an empty response")
 	}
-	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, nil, finishReason)
+	if bufferLeadingText && len(toolCalls) == 0 && onDelta != nil {
+		for _, delta := range bufferedDeltas {
+			onDelta(delta)
+		}
+	}
+	finishReason := mapAnthropicStopReason(rawStopReason, len(toolCalls) > 0)
+	res := buildInvocationResult(reply, model, req.Messages, inputTokens, outputTokens, inputTokens+outputTokens, toolCalls, finishReason)
 	res.TTFTMs = ttftMs
 	res.CachedTokens = cachedTokens
 	res.CacheCreationTokens = cacheCreationTokens

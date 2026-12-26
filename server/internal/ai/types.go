@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"strings"
+	"unicode"
 )
 
 // ProviderID identifies a supported AI engine provider (Cloudflare Workers AI is intentionally omitted).
@@ -358,11 +359,52 @@ func ParseImageDataURL(dataURL string) (mimeType, base64Data string, ok bool) {
 // when falling back to local prompt token estimation or computing context budgets.
 const EstimatedImageTokens = 512
 
+// isCJKOrFullwidthRune 判断字符是否为中日韩表意文字、假名、韩文或全角/CJK 标点符号。
+func isCJKOrFullwidthRune(r rune) bool {
+	if unicode.Is(unicode.Han, r) {
+		return true
+	}
+	return (r >= 0x3000 && r <= 0x303F) || // CJK 符号和标点
+		(r >= 0x3040 && r <= 0x30FF) || // 平假名、片假名
+		(r >= 0xAC00 && r <= 0xD7AF) || // 韩文音节
+		(r >= 0xFE30 && r <= 0xFE4F) || // CJK 兼容形式
+		(r >= 0xFF00 && r <= 0xFFEF) // 半角及全角形式
+}
+
+// EstimateTokens 采用纯 Go 轻量级字符权重估算文本 Token 数量：
+// - ASCII 字符按约 3.5 字符/token（1/3.5）估算，保持英文估算口径兼容；
+// - CJK 与全角字符按 1.0 token/字符估算，消除中文文本 2.5~3.5 倍低估；
+// - 其余非 ASCII 字符（数学符号、希腊字母、Emoji 等）按 0.6 token/字符估算。
 func EstimateTokens(text string) int {
 	if text == "" {
 		return 0
 	}
-	return int(math.Ceil(float64(len([]rune(text))) / 3.5))
+	var tokens float64
+	for _, r := range text {
+		switch {
+		case r <= 0x7F:
+			tokens += 1.0 / 3.5
+		case isCJKOrFullwidthRune(r):
+			tokens += 1.0
+		default:
+			tokens += 0.6
+		}
+	}
+	return int(math.Ceil(tokens))
+}
+
+// shouldBufferToolLeadingText 判断当前流式请求是否需要缓冲工具调用前导文本。
+// 当请求携带工具定义且 ToolChoice 未显式禁用（非 "none"）时返回 true，
+// 避免模型先输出过渡语再触发 tool_calls 或中途异常时提前置位 emittedLive；
+// 无工具定义或显式禁用工具时返回 false，保持即时逐帧发射。
+func shouldBufferToolLeadingText(tools []ToolDefinition, toolChoice any) bool {
+	if len(tools) == 0 {
+		return false
+	}
+	if s, ok := toolChoice.(string); ok && strings.EqualFold(strings.TrimSpace(s), "none") {
+		return false
+	}
+	return true
 }
 
 func EstimatePromptTokens(messages []Message) int {
