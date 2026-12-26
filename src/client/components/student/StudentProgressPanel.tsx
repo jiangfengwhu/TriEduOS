@@ -93,7 +93,7 @@ export function StudentProgressPanel({
 
   if (!progress) {
     return (
-      <div className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-6 text-sm text-slate-500">
+      <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-6 text-sm text-[var(--ink-muted)]">
         {t.common.noData}
       </div>
     );
@@ -169,14 +169,14 @@ export function StudentProgressPanel({
         </div>
 
         {progress.statistics && activeTab === "analytics" && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-600 tabular-nums">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
             <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-800">
               {isEn ? "Median" : "中位数"} {progress.statistics.median}%
             </span>
-            <span className="rounded-lg bg-slate-100 px-2 py-0.5">
+            <span className="rounded-lg bg-[var(--surface-muted)] px-2 py-0.5">
               {isEn ? "Spread" : "波动幅度"} {progress.statistics.stdDev}
             </span>
-            <span className="rounded-lg bg-slate-100 px-2 py-0.5">
+            <span className="rounded-lg bg-[var(--surface-muted)] px-2 py-0.5">
               {isEn ? "Mid-Range" : "中间分差"} {progress.statistics.iqr}
             </span>
             {progress.scoreTrendStats && (
@@ -209,7 +209,7 @@ export function StudentProgressPanel({
       {activeTab === "knowledge" ? (
         <Suspense
           fallback={
-            <div className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-6">
+            <div className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-6">
               <CardListSkeleton count={3} />
             </div>
           }
@@ -285,15 +285,15 @@ export function StudentProgressPanel({
               <div className="mb-4 flex items-center gap-2">
                 <TrendingUp className="h-5 w-5 text-emerald-600" />
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-[var(--ink-primary)]">
                     {t.student.radarChartTitle}
                   </h2>
-                  <p className="text-xs text-slate-500">{t.student.radarChartSubtitle}</p>
+                  <p className="text-xs text-[var(--ink-muted)]">{t.student.radarChartSubtitle}</p>
                 </div>
               </div>
 
               {subjectMastery.length === 0 ? (
-                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">{t.common.noData}</p>
+                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-[var(--ink-muted)]">{t.common.noData}</p>
               ) : (
                 <div className="space-y-4">
                   <SubjectMasteryRadarChart
@@ -307,10 +307,10 @@ export function StudentProgressPanel({
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-800">
+                          <p className="truncate font-semibold text-[var(--ink-primary)]">
                             {pick(item.subject, item.subjectEn)}
                           </p>
-                          <p className="text-[11px] text-slate-500 tabular-nums">
+                          <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {t.student.masteryMastered}: {item.mistakesMastered}/{item.mistakesTotal}
                           </p>
                         </div>
@@ -329,15 +329,15 @@ export function StudentProgressPanel({
               <div className="mb-4 flex items-center gap-2">
                 <Award className="h-5 w-5 text-teal-600" />
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">
+                  <h2 className="text-base font-bold text-[var(--ink-primary)]">
                     {t.student.progressScoreTrendTitle}
                   </h2>
-                  <p className="text-xs text-slate-500">{t.student.scoreTrendChartSubtitle}</p>
+                  <p className="text-xs text-[var(--ink-muted)]">{t.student.scoreTrendChartSubtitle}</p>
                 </div>
               </div>
 
               {scoreTrend.length === 0 ? (
-                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
+                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-[var(--ink-muted)]">
                   {t.student.progressScoreTrendEmpty}
                 </p>
               ) : (
@@ -355,10 +355,10 @@ export function StudentProgressPanel({
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3 py-2 text-xs"
                       >
                         <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-900">
+                          <p className="truncate font-semibold text-[var(--ink-primary)]">
                             {pick(point.titleZh, point.titleEn)}
                           </p>
-                          <p className="text-[11px] text-slate-400 tabular-nums">
+                          <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                             {point.subject} · {formatLocalDate(point.gradedAt, locale)}
                           </p>
                         </div>
@@ -375,10 +375,10 @@ export function StudentProgressPanel({
 
           {/* Mistake Mastery Breakdown & Attendance Summary */}
           <div className="grid gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
                 <BookMarked className="h-5 w-5 text-amber-600" />
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-[var(--ink-primary)]">
                   {t.student.progressMistakesBreakdown}
                 </h2>
               </div>
@@ -402,24 +402,24 @@ export function StudentProgressPanel({
                   </p>
                 </div>
               </div>
-              <p className="mt-3 text-xs text-slate-500">
+              <p className="mt-3 text-xs text-[var(--ink-muted)]">
                 {t.student.progressPracticeCompleted}:{" "}
-                <span className="font-semibold text-slate-800 tabular-nums">
+                <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
                   {mistakesSummary.practiceSessionsCompleted}
                 </span>
               </p>
             </section>
 
-            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white p-5 shadow-2xs">
+            <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
               <div className="mb-4 flex items-center gap-2">
                 <CalendarCheck2 className="h-5 w-5 text-teal-600" />
-                <h2 className="text-base font-bold text-slate-900">
+                <h2 className="text-base font-bold text-[var(--ink-primary)]">
                   {t.student.progressAttendanceTitle}
                 </h2>
               </div>
 
               {attendanceRecent.length === 0 ? (
-                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-slate-500">
+                <p className="rounded-xl bg-[var(--student-soft-card)] p-4 text-sm text-[var(--ink-muted)]">
                   {t.student.progressAttendanceEmpty}
                 </p>
               ) : (
@@ -432,11 +432,11 @@ export function StudentProgressPanel({
                         className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] px-3.5 py-2.5 text-xs"
                       >
                         <div>
-                          <span className="font-semibold text-slate-900 tabular-nums">
+                          <span className="font-semibold text-[var(--ink-primary)] tabular-nums">
                             {rec.recordDate}
                           </span>
                           {(rec.noteZh || rec.noteEn) && (
-                            <p className="mt-0.5 text-slate-500">{pick(rec.noteZh, rec.noteEn)}</p>
+                            <p className="mt-0.5 text-[var(--ink-muted)]">{pick(rec.noteZh, rec.noteEn)}</p>
                           )}
                         </div>
                         <span className={`rounded-full px-2.5 py-0.5 font-semibold ${badge.cls}`}>

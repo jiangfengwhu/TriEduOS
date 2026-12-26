@@ -823,7 +823,7 @@ export function StudentWorkspace({
                   type="text"
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value)}
-                  className="w-36 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-emerald-900"
+                  className="w-36 rounded-xl border border-emerald-300 bg-[var(--surface-input)] px-3 py-1.5 font-mono text-xs font-bold text-emerald-900"
                 />
                 <button
                   type="button"

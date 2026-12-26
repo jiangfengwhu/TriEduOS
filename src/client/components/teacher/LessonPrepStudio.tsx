@@ -1433,7 +1433,7 @@ export function LessonPrepStudio({
                   <button
                     type="button"
                     onClick={() => setPendingChapterSync(null)}
-                    className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                    className="rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
                   >
                     {t.common.dismiss}
                   </button>
@@ -1679,7 +1679,7 @@ export function LessonPrepStudio({
               {activeLayerTab !== "general" && (
                 <div className="mt-3 grid gap-3 md:grid-cols-2">
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    <label className="mb-1 block text-[11px] font-semibold text-[var(--ink-secondary)]">
                       {locale === "zh-CN"
                         ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学目标（每行一条）`
                         : `${activeLayerTab} tier objectives (one per line)`}
@@ -1700,11 +1700,11 @@ export function LessonPrepStudio({
                           ? "输入该层级学生的具体达成目标..."
                           : "Enter tier-specific learning objectives..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                   <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-700">
+                    <label className="mb-1 block text-[11px] font-semibold text-[var(--ink-secondary)]">
                       {locale === "zh-CN"
                         ? `${activeLayerTab === "basic" ? "基础层" : activeLayerTab === "standard" ? "进阶层" : "挑战层"}教学流程调整备注`
                         : `${activeLayerTab} tier teaching flow notes`}
@@ -1722,7 +1722,7 @@ export function LessonPrepStudio({
                           ? "说明讲授节奏、脚手架提示或拓展探究要求..."
                           : "Describe pacing adjustments, scaffolding, or extension tasks..."
                       }
-                      className="w-full rounded-xl border border-slate-200 bg-white p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] p-2.5 text-xs leading-relaxed focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -1732,7 +1732,7 @@ export function LessonPrepStudio({
             {/* Objectives, Key Points, Difficult Points */}
             <div className="grid gap-3 md:grid-cols-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.teacher.lpObjectivesTitle}
                 </label>
                 <InlineAIPolishTextarea
@@ -1742,11 +1742,11 @@ export function LessonPrepStudio({
                   aiSettings={aiSettings}
                   contextHint={locale === "en" ? "Lesson Plan Learning Objectives" : "教案教学目标"}
                   testId="lesson-prep-objectives-polish"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.teacher.lpKeyPointsTitle}
                 </label>
                 <InlineAIPolishTextarea
@@ -1756,11 +1756,11 @@ export function LessonPrepStudio({
                   aiSettings={aiSettings}
                   contextHint={locale === "en" ? "Lesson Plan Key Teaching Points" : "教案教学重点"}
                   testId="lesson-prep-keypoints-polish"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                <label className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)]">
                   {t.teacher.lpDifficultPointsTitle}
                 </label>
                 <InlineAIPolishTextarea
@@ -1770,15 +1770,15 @@ export function LessonPrepStudio({
                   aiSettings={aiSettings}
                   contextHint={locale === "en" ? "Lesson Plan Difficult Teaching Points" : "教案教学难点"}
                   testId="lesson-prep-difficult-polish"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-2.5 text-xs leading-relaxed focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
             </div>
 
             {/* Editable Teaching Flow */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3.5">
               <div className="mb-2.5 flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                   <Clock className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                   <span>{t.teacher.lpTeachingFlowTitle}</span>
                 </h3>
@@ -1790,7 +1790,7 @@ export function LessonPrepStudio({
                       { phase: "", durationMinutes: 10, activity: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddPhaseBtn}</span>
@@ -1803,7 +1803,7 @@ export function LessonPrepStudio({
                   {teachingFlow.map((step, idx) => (
                     <div
                       key={idx}
-                      className="space-y-1.5 rounded-lg border border-slate-100 bg-white p-2.5 text-xs shadow-2xs"
+                      className="space-y-1.5 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2.5 text-xs shadow-2xs"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <input
@@ -1811,7 +1811,7 @@ export function LessonPrepStudio({
                           value={step.phase}
                           onChange={(e) => updateFlowStep(idx, { phase: e.target.value })}
                           placeholder={t.teacher.lpPhaseLabel}
-                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-900 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                          className="min-w-[120px] flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                         <div className="flex items-center gap-1">
                           <input
@@ -1825,16 +1825,16 @@ export function LessonPrepStudio({
                               })
                             }
                             aria-label={t.teacher.lpDurationShortLabel}
-                            className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                            className="w-16 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-xs font-semibold tabular-nums text-[var(--role-soft-ink)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
-                          <span className="text-[11px] text-slate-500">{t.teacher.lpMinutesUnit}</span>
+                          <span className="text-[11px] text-[var(--ink-muted)]">{t.teacher.lpMinutesUnit}</span>
                         </div>
                         <div className="flex items-center gap-0.5">
                           <button
                             type="button"
                             disabled={idx === 0}
                             onClick={() => moveFlowStep(idx, -1)}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                            className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                           >
                             <ArrowUp className="h-3.5 w-3.5" />
                           </button>
@@ -1842,7 +1842,7 @@ export function LessonPrepStudio({
                             type="button"
                             disabled={idx === teachingFlow.length - 1}
                             onClick={() => moveFlowStep(idx, 1)}
-                            className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-30"
+                            className="rounded p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                           >
                             <ArrowDown className="h-3.5 w-3.5" />
                           </button>
@@ -1851,7 +1851,7 @@ export function LessonPrepStudio({
                             onClick={() =>
                               setTeachingFlow((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            className="rounded p-1 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -1862,7 +1862,7 @@ export function LessonPrepStudio({
                         value={step.activity}
                         onChange={(e) => updateFlowStep(idx, { activity: e.target.value })}
                         placeholder={t.teacher.lpActivityLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-700 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   ))}
@@ -1871,9 +1871,9 @@ export function LessonPrepStudio({
             </div>
 
             {/* Editable Differentiated Exercises */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3.5">
               <div className="mb-2.5 flex items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold text-slate-800">
+                <h3 className="text-xs font-semibold text-[var(--ink-primary)]">
                   {t.teacher.lpExercisesTitle}
                 </h3>
                 <button
@@ -1884,7 +1884,7 @@ export function LessonPrepStudio({
                       { level: "standard", prompt: "", hint: "" },
                     ])
                   }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                 >
                   <Plus className="h-3 w-3" />
                   <span>{t.teacher.lpAddExerciseBtn}</span>
@@ -1897,7 +1897,7 @@ export function LessonPrepStudio({
                   {exercises.map((ex, idx) => (
                     <div
                       key={idx}
-                      className="space-y-1.5 rounded-lg border border-slate-100 bg-white p-2.5 text-xs shadow-2xs"
+                      className="space-y-1.5 rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2.5 text-xs shadow-2xs"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
@@ -1909,7 +1909,7 @@ export function LessonPrepStudio({
                                 level: e.target.value as LessonPlanExercise["level"],
                               })
                             }
-                            className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                            className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]"
                           >
                             <option value="foundation">{t.teacher.lpExerciseFoundation}</option>
                             <option value="standard">{t.teacher.lpExerciseStandard}</option>
@@ -1919,7 +1919,7 @@ export function LessonPrepStudio({
                         <button
                           type="button"
                           onClick={() => setExercises((prev) => prev.filter((_, i) => i !== idx))}
-                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          className="rounded p-1 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1929,14 +1929,14 @@ export function LessonPrepStudio({
                         value={ex.prompt}
                         onChange={(e) => updateExercise(idx, { prompt: e.target.value })}
                         placeholder={t.teacher.lpExercisePromptLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                       <input
                         type="text"
                         value={ex.hint ?? ""}
                         onChange={(e) => updateExercise(idx, { hint: e.target.value })}
                         placeholder={t.teacher.lpExerciseHintLabel}
-                        className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-600 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-[11px] text-[var(--ink-secondary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   ))}
@@ -1945,12 +1945,12 @@ export function LessonPrepStudio({
             </div>
 
             {/* Material Attachments */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+            <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3.5">
+              <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-[var(--ink-primary)]">
                 <Paperclip className="h-3.5 w-3.5 text-[var(--role-soft-ink)]" />
                 <span>{t.teacher.lpAttachmentsTitle}</span>
               </div>
-              <p className="mb-2 text-[11px] text-slate-500">{t.teacher.lpAttachMaterialHint}</p>
+              <p className="mb-2 text-[11px] text-[var(--ink-muted)]">{t.teacher.lpAttachMaterialHint}</p>
               <div className="space-y-2">
                 {materials.map((mat) => {
                   const selected = attachmentKeys.includes(mat.key);
@@ -1961,7 +1961,7 @@ export function LessonPrepStudio({
                       className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs transition ${
                         selected
                           ? "border-[var(--role-primary)] bg-[var(--role-soft)]/80 text-[var(--role-soft-ink)]"
-                          : "border-slate-200 bg-white text-slate-700"
+                          : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
                       }`}
                     >
                       <button
@@ -2000,7 +2000,7 @@ export function LessonPrepStudio({
                                   : "解析失败"}
                           </span>
                         ) : (
-                          <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-[10px] text-slate-500">
+                          <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] text-[var(--ink-muted)]">
                             {locale === "en" ? "Not parsed" : "待解析"}
                           </span>
                         )}
@@ -2011,7 +2011,7 @@ export function LessonPrepStudio({
                           <button
                             type="button"
                             onClick={() => setPreviewDocId(doc.id)}
-                            className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                           >
                             <Eye className="h-3 w-3" />
                             <span>{locale === "en" ? "Preview" : "预览/批注"}</span>
@@ -2021,7 +2021,7 @@ export function LessonPrepStudio({
                           type="button"
                           disabled={reparsingKey === mat.key}
                           onClick={() => void handleReparseMaterial(mat)}
-                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                           title={locale === "en" ? "Parse / Retry" : "解析 / 重试"}
                         >
                           {reparsingKey === mat.key ? (
@@ -2054,7 +2054,7 @@ export function LessonPrepStudio({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-slate-600">
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                 {t.teacher.lpNotesLabel}
               </label>
               <InlineAIPolishTextarea
@@ -2323,7 +2323,7 @@ export function LessonPrepStudio({
                             })
                           }
                           title={locale === "zh-CN" ? "导出 Markdown" : "Export Markdown"}
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                         >
                           <Download className="h-3.5 w-3.5" />
                         </button>
@@ -2334,7 +2334,7 @@ export function LessonPrepStudio({
                             setLibraryDrawerOpen(false);
                           }}
                           title={t.teacher.lpEditBtn}
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100"
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                         >
                           <Pencil className="h-3.5 w-3.5" />
                         </button>
@@ -2342,7 +2342,7 @@ export function LessonPrepStudio({
                           type="button"
                           onClick={() => void handleDeletePlan(plan.id)}
                           title={t.teacher.lpDeleteBtn}
-                          className="rounded-lg border border-slate-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50"
+                          className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-rose-600 hover:bg-rose-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -2394,7 +2394,7 @@ export function LessonPrepStudio({
             ) : (
               <form onSubmit={handleUploadMaterial} className="space-y-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {t.teacher.filenameLabel}
                   </label>
                   <input
@@ -2402,11 +2402,11 @@ export function LessonPrepStudio({
                     value={filename}
                     onChange={(e) => setFilename(e.target.value)}
                     placeholder={t.teacher.filenamePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-600">
+                  <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                     {t.teacher.contentLabel}
                   </label>
                   <textarea
@@ -2414,7 +2414,7 @@ export function LessonPrepStudio({
                     value={fileContent}
                     onChange={(e) => setFileContent(e.target.value)}
                     placeholder={t.teacher.contentPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                    className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
                 {uploadNotice && (
@@ -2441,7 +2441,7 @@ export function LessonPrepStudio({
         <Suspense
           fallback={
             <div className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-              <div className="k12-modal-enter flex items-center gap-2 rounded-2xl bg-white px-5 py-3 text-sm font-medium text-slate-700 shadow-xl">
+              <div className="k12-modal-enter flex items-center gap-2 rounded-2xl bg-[var(--surface-card)] px-5 py-3 text-sm font-medium text-[var(--ink-secondary)] shadow-xl">
                 <Loader2 className="h-4 w-4 animate-spin text-[var(--role-soft-ink)]" />
                 <span>{locale === "en" ? "Loading document reader..." : "正在加载课件阅读器..."}</span>
               </div>
@@ -2457,9 +2457,9 @@ export function LessonPrepStudio({
 
       {/* Print-Only Structured Lesson Plan Handout */}
       {printPlanSnapshot && (
-        <div className="lesson-plan-print-only p-6 text-slate-900">
+        <div className="lesson-plan-print-only p-6 text-[var(--ink-primary)]">
           <h1 className="text-2xl font-bold">{printPlanSnapshot.topic}</h1>
-          <p className="mt-1 text-sm text-slate-600">
+          <p className="mt-1 text-sm text-[var(--ink-secondary)]">
             {printPlanSnapshot.subject} · {formatGradeLevel(printPlanSnapshot.gradeLevel, locale)} ·{" "}
             {printPlanSnapshot.durationMinutes} {t.teacher.lpMinutesUnit}
           </p>
@@ -2502,7 +2502,7 @@ export function LessonPrepStudio({
                     <strong>
                       {i + 1}. {step.phase} ({step.durationMinutes} 分钟)
                     </strong>
-                    <p className="mt-0.5 whitespace-pre-wrap text-xs text-slate-700">{step.activity}</p>
+                    <p className="mt-0.5 whitespace-pre-wrap text-xs text-[var(--ink-secondary)]">{step.activity}</p>
                   </div>
                 ))}
               </div>
@@ -2518,7 +2518,7 @@ export function LessonPrepStudio({
                       [{ex.level === "foundation" ? "基础" : ex.level === "challenge" ? "挑战" : "进阶"}]
                     </span>{" "}
                     {ex.prompt}
-                    {ex.hint ? <div className="text-xs text-slate-500">提示：{ex.hint}</div> : null}
+                    {ex.hint ? <div className="text-xs text-[var(--ink-muted)]">提示：{ex.hint}</div> : null}
                   </li>
                 ))}
               </ol>

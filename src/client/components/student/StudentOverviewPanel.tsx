@@ -219,17 +219,17 @@ export function StudentOverviewPanel({
               <KeyRound className="h-5 w-5" />
             </div>
             <div className="min-w-0 flex-1">
-              <h2 className="text-base font-semibold text-slate-900">
+              <h2 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.parent.studentOnboardingTitle}
               </h2>
-              <p className="mt-1 text-sm text-slate-600">{t.parent.studentOnboardingSubtitle}</p>
+              <p className="mt-1 text-sm text-[var(--ink-secondary)]">{t.parent.studentOnboardingSubtitle}</p>
               <form onSubmit={handleJoinClass} className="mt-4 flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
                   value={inviteCode}
                   onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                   placeholder={t.student.joinClassPlaceholder}
-                  className="flex-1 rounded-xl border border-emerald-200 bg-white px-3.5 py-2.5 font-mono text-sm uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="flex-1 rounded-xl border border-emerald-200 bg-[var(--surface-input)] px-3.5 py-2.5 font-mono text-sm uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <button
                   type="submit"
@@ -483,7 +483,7 @@ export function StudentOverviewPanel({
         {masteryPathNodes.length === 0 ? (
           <div
             data-testid="bkt-mastery-empty"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-3.5 text-xs text-slate-600"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-3.5 text-xs text-[var(--ink-secondary)]"
           >
             <p>
               {locale === "en"
@@ -493,7 +493,7 @@ export function StudentOverviewPanel({
             <button
               type="button"
               onClick={() => onOpenTab("textbooks")}
-              className="shrink-0 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50"
+              className="shrink-0 rounded-lg border border-emerald-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50"
             >
               {locale === "en" ? "Start Practice" : "去做题积累"}
             </button>
@@ -517,8 +517,8 @@ export function StudentOverviewPanel({
                       }
                     : {
                         label: locale === "en" ? "Upcoming" : "待学习",
-                        cls: "bg-slate-100 text-slate-600 border-slate-200",
-                        barCls: "bg-slate-300",
+                        cls: "bg-[var(--surface-muted)] text-[var(--ink-secondary)] border-[var(--surface-border)]",
+                        barCls: "bg-[var(--surface-border-focus)]",
                       };
               return (
                 <div
@@ -704,7 +704,7 @@ export function StudentOverviewPanel({
                           {pick(asg.titleZh, asg.titleEn)}
                         </h3>
                         {isReturned && asg.returnReason && (
-                          <p className="mt-1 line-clamp-2 rounded-lg border border-rose-200/80 bg-white/80 px-2.5 py-1.5 text-xs text-rose-800">
+                          <p className="mt-1 line-clamp-2 rounded-lg border border-rose-200/80 bg-[var(--surface-card)]/80 px-2.5 py-1.5 text-xs text-rose-800">
                             <span className="font-semibold">
                               {locale === "en" ? "Teacher note: " : "打回原因："}
                             </span>
@@ -977,7 +977,7 @@ export function StudentOverviewPanel({
                             {slot.subject}
                           </p>
                           {(subTeacher || slot.overrideReason) && (
-                            <p className="text-[11px] text-slate-600">
+                            <p className="text-[11px] text-[var(--ink-secondary)]">
                               {subTeacher
                                 ? locale === "en"
                                   ? `Sub: ${subTeacher}`
@@ -1088,7 +1088,7 @@ export function StudentOverviewPanel({
                   <div className="mb-2.5 flex items-center justify-between border-b border-[var(--student-soft-border)] pb-1.5">
                     <p
                       className={`text-xs font-bold ${
-                        isTodayColumn ? "text-emerald-800" : "text-slate-700"
+                        isTodayColumn ? "text-emerald-800" : "text-[var(--ink-secondary)]"
                       }`}
                     >
                       {dayLabel[day]}
@@ -1114,7 +1114,7 @@ export function StudentOverviewPanel({
                             className={`rounded-lg border p-2.5 shadow-2xs ${
                               isTodayColumn && slot.isCancelled
                                 ? "border-rose-200 bg-rose-50/70"
-                                : "border-emerald-100 bg-white"
+                                : "border-emerald-100 bg-[var(--surface-card)]"
                             }`}
                           >
                             <div className="flex flex-wrap items-center justify-between gap-1">
@@ -1140,7 +1140,7 @@ export function StudentOverviewPanel({
                               className={`mt-0.5 text-xs font-semibold ${
                                 isTodayColumn && slot.isCancelled
                                   ? "line-through text-[var(--ink-muted)]"
-                                  : "text-slate-900"
+                                  : "text-[var(--ink-primary)]"
                               }`}
                             >
                               {slot.subject}
@@ -1211,7 +1211,7 @@ export function StudentOverviewPanel({
                     <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                       {lp.subject}
                     </span>
-                    <h3 className="mt-1.5 text-sm font-bold text-slate-900">{lp.topic}</h3>
+                    <h3 className="mt-1.5 text-sm font-bold text-[var(--ink-primary)]">{lp.topic}</h3>
                     <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                       {pick(lp.className, lp.classNameEn)} · {t.common.teacherLabel}:{" "}
                       {pick(lp.teacherName, lp.teacherNameEn)}
@@ -1220,7 +1220,7 @@ export function StudentOverviewPanel({
                   <button
                     type="button"
                     onClick={() => onStartTutor({ subject: lp.subject })}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-50"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
                     {t.student.askTutorBtn}
@@ -1229,8 +1229,8 @@ export function StudentOverviewPanel({
 
                 {lp.keyPoints.length > 0 && (
                   <div className="mt-3">
-                    <p className="text-xs font-semibold text-slate-700">{t.student.keyPointsLabel}</p>
-                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-slate-600">
+                    <p className="text-xs font-semibold text-[var(--ink-secondary)]">{t.student.keyPointsLabel}</p>
+                    <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-[var(--ink-secondary)]">
                       {lp.keyPoints.map((kp, i) => (
                         <li key={i}>{kp}</li>
                       ))}
@@ -1248,7 +1248,7 @@ export function StudentOverviewPanel({
                           href={buildStorageDownloadUrl(key)}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-emerald-300 hover:text-emerald-700"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-emerald-300 hover:text-emerald-700"
                         >
                           <Download className="h-3.5 w-3.5 text-emerald-600" />
                           <span>{filename}</span>
@@ -1268,11 +1268,11 @@ export function StudentOverviewPanel({
                     href={buildStorageDownloadUrl(file.key)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-white p-3 text-xs transition hover:border-emerald-300 hover:bg-emerald-50/30"
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-3 text-xs transition hover:border-emerald-300 hover:bg-emerald-50/30"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <FileText className="h-4 w-4 shrink-0 text-emerald-600" />
-                      <span className="truncate font-medium text-slate-800">{file.filename}</span>
+                      <span className="truncate font-medium text-[var(--ink-primary)]">{file.filename}</span>
                     </div>
                     <Download className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]" />
                   </a>
@@ -1286,7 +1286,7 @@ export function StudentOverviewPanel({
       </section>
 
       {/* Row 4: Collapsible Administrative Section (Join Class + Parent Link Code) */}
-      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-white shadow-2xs">
+      <section className="rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs">
         <button
           type="button"
           onClick={() => setAdminExpanded((prev) => !prev)}
@@ -1294,11 +1294,11 @@ export function StudentOverviewPanel({
           className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left transition hover:bg-[var(--surface-hover)]"
         >
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
               <Settings2 className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">{t.student.adminToolsTitle}</h2>
+              <h2 className="text-sm font-bold text-[var(--ink-primary)]">{t.student.adminToolsTitle}</h2>
               <p className="text-xs text-[var(--ink-muted)]">{t.student.adminToolsExpandHint}</p>
             </div>
           </div>
@@ -1315,7 +1315,7 @@ export function StudentOverviewPanel({
             <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-4">
               <div className="mb-3 flex items-center gap-2">
                 <Users className="h-4 w-4 text-emerald-600" />
-                <h3 className="text-sm font-semibold text-slate-900">{t.student.myClassesTitle}</h3>
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">{t.student.myClassesTitle}</h3>
               </div>
 
               {!showColdStartJoinCard && (
@@ -1326,7 +1326,7 @@ export function StudentOverviewPanel({
                       value={inviteCode}
                       onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
                       placeholder={t.student.joinClassPlaceholder}
-                      className="flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-xs uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2 font-mono text-xs uppercase focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                     <button
                       type="submit"
@@ -1355,10 +1355,10 @@ export function StudentOverviewPanel({
                   {enrolledClasses.map((cls) => (
                     <div
                       key={cls.id}
-                      className="flex items-center justify-between rounded-xl border border-[var(--student-soft-border)] bg-white p-3"
+                      className="flex items-center justify-between rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] p-3"
                     >
                       <div>
-                        <p className="text-xs font-semibold text-slate-900">
+                        <p className="text-xs font-semibold text-[var(--ink-primary)]">
                           {pick(cls.className, cls.classNameEn)}
                         </p>
                         <p className="text-[11px] text-[var(--ink-muted)]">
@@ -1379,7 +1379,7 @@ export function StudentOverviewPanel({
             <div className="rounded-xl border border-[var(--student-soft-border)] bg-[var(--student-soft-card)] p-4">
               <div className="mb-2 flex items-center gap-2">
                 <Link2 className="h-4 w-4 text-emerald-600" />
-                <h3 className="text-sm font-semibold text-slate-900">
+                <h3 className="text-sm font-semibold text-[var(--ink-primary)]">
                   {t.student.parentLinkTitle}
                 </h3>
               </div>
@@ -1416,7 +1416,7 @@ export function StudentOverviewPanel({
                   <button
                     type="button"
                     onClick={() => handleCopy(displayedLinkCode)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-[var(--surface-card)] px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50"
                   >
                     <Copy className="h-3.5 w-3.5" />
                     <span>

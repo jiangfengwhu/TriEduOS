@@ -38,13 +38,13 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
     recalledBubble:
       "max-w-[85%] rounded-2xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-2 text-xs italic text-[var(--ink-muted)]",
     mineBubble: "bg-[var(--role-primary)] text-white",
-    otherBubble: "border border-[var(--surface-border)] bg-white text-[var(--ink-primary)]",
+    otherBubble: "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]",
     mineSubject: "text-amber-100",
     otherSubject: "text-[var(--ink-primary)]",
     otherAttachmentLink:
       "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]",
     mineTranslationCard: "border-white/25 bg-black/15 text-amber-50",
-    otherTranslationCard: "border-amber-200 bg-amber-50/70 text-slate-700",
+    otherTranslationCard: "border-amber-200 bg-amber-50/70 text-[var(--ink-secondary)]",
     metaRow:
       "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)] tabular-nums",
     readCheckIcon: "h-3 w-3 text-emerald-600",
@@ -52,21 +52,21 @@ const THREAD_THEME_STYLES: Record<MessagingThemeVariant, ThreadThemeStyles> = {
       "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
   },
   teacher: {
-    messagesArea: "flex-1 space-y-3 overflow-y-auto bg-slate-50/40 p-5",
-    emptyText: "py-12 text-center text-xs text-slate-500",
+    messagesArea: "flex-1 space-y-3 overflow-y-auto bg-[var(--surface-muted)]/40 p-5",
+    emptyText: "py-12 text-center text-xs text-[var(--ink-muted)]",
     recalledBubble:
-      "max-w-[85%] rounded-2xl border border-dashed border-slate-200 bg-slate-100 px-4 py-2 text-xs italic text-slate-400",
+      "max-w-[85%] rounded-2xl border border-dashed border-[var(--surface-border)] bg-[var(--surface-muted)] px-4 py-2 text-xs italic text-[var(--ink-muted)]",
     mineBubble: "bg-[var(--role-primary)] text-white",
-    otherBubble: "border border-slate-200 bg-white text-slate-800",
+    otherBubble: "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]",
     mineSubject: "text-white/90",
-    otherSubject: "text-slate-900",
-    otherAttachmentLink: "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100",
+    otherSubject: "text-[var(--ink-primary)]",
+    otherAttachmentLink: "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]",
     mineTranslationCard: "border-white/25 bg-black/15 text-white/95",
-    otherTranslationCard: "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-slate-700",
-    metaRow: "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400",
+    otherTranslationCard: "border-[var(--role-border)] bg-[var(--role-soft)]/80 text-[var(--ink-secondary)]",
+    metaRow: "mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--ink-muted)]",
     readCheckIcon: "h-3 w-3 text-emerald-500",
     translateBtn:
-      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 disabled:opacity-50",
+      "inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50",
   },
 };
 

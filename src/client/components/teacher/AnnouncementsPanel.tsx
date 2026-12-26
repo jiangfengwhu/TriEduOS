@@ -360,10 +360,10 @@ export function AnnouncementsPanel({
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       {/* Announcement Composer */}
-      <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex items-center gap-2">
           <Megaphone className="h-5 w-5 text-[var(--role-soft-ink)]" />
-          <h2 className="text-base font-semibold text-slate-900">
+          <h2 className="text-base font-semibold text-[var(--ink-primary)]">
             {t.teacher.newAnnouncementTitle}
           </h2>
         </div>
@@ -378,13 +378,13 @@ export function AnnouncementsPanel({
 
         <form onSubmit={handlePublish} className="space-y-3.5">
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
               {t.teacher.annClassScopeLabel}
             </label>
             <select
               value={composeClassId}
               onChange={(e) => setComposeClassId(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
             >
               <option value="">{t.teacher.schoolWideOption}</option>
               {classes.map((cls) => (
@@ -396,7 +396,7 @@ export function AnnouncementsPanel({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
               {t.teacher.announcementTitleLabel}
             </label>
             <input
@@ -405,12 +405,12 @@ export function AnnouncementsPanel({
               value={annTitle}
               onChange={(e) => setAnnTitle(e.target.value)}
               placeholder={t.teacher.announcementTitlePlaceholder}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-600">
+            <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
               {t.teacher.announcementBodyLabel}
             </label>
             <InlineAIPolishTextarea
@@ -423,13 +423,13 @@ export function AnnouncementsPanel({
               placeholder={t.teacher.announcementBodyPlaceholder}
               contextHint={locale === "en" ? "School/Class Announcement Body" : "家校公告正文"}
               testId="announcement-create-body-polish"
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
             />
           </div>
 
           <div className="grid grid-cols-2 gap-3">
             <div className="min-w-0">
-              <label className="mb-1 block text-xs font-medium text-slate-600">
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                 {t.teacher.announcementAudienceLabel}
               </label>
               <select
@@ -437,7 +437,7 @@ export function AnnouncementsPanel({
                 onChange={(e) =>
                   setAnnAudience(e.target.value as "all" | "teachers" | "students" | "parents")
                 }
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
               >
                 <option value="all">{t.common.audienceAll}</option>
                 <option value="teachers">{t.common.audienceTeachers}</option>
@@ -446,7 +446,7 @@ export function AnnouncementsPanel({
               </select>
             </div>
             <div className="min-w-0">
-              <label className="mb-1 block text-xs font-medium text-slate-600">
+              <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                 {t.teacher.announcementPriorityLabel}
               </label>
               <select
@@ -454,7 +454,7 @@ export function AnnouncementsPanel({
                 onChange={(e) =>
                   setAnnPriority(e.target.value as "normal" | "important" | "urgent")
                 }
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
               >
                 <option value="normal">{t.common.priorityNormal}</option>
                 <option value="important">{t.common.priorityImportant}</option>
@@ -464,16 +464,16 @@ export function AnnouncementsPanel({
           </div>
 
           {/* Single Attachment Upload (PNG/JPEG/WebP/PDF <= 10MB) */}
-          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+          <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
             <div className="space-y-2">
               <div>
-                <p className="text-xs font-medium text-slate-700">
+                <p className="text-xs font-medium text-[var(--ink-secondary)]">
                   {t.loop7.announcementAttachmentLabel}
                 </p>
-                <p className="text-[11px] text-slate-500">{t.loop7.announcementAttachmentHint}</p>
+                <p className="text-[11px] text-[var(--ink-muted)]">{t.loop7.announcementAttachmentHint}</p>
               </div>
               {annAttach ? (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs">
                   <span className="inline-flex min-w-0 items-center gap-1.5 truncate text-[var(--role-soft-ink)]">
                     <Paperclip className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{annAttach.name}</span>
@@ -526,17 +526,17 @@ export function AnnouncementsPanel({
       </section>
 
       {/* Announcements List with Filter, Pin/Unpin & Delete */}
-      <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+      <section className="min-w-0 rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-slate-900">
+          <h2 className="text-base font-semibold text-[var(--ink-primary)]">
             {t.teacher.recentAnnouncements}
           </h2>
           <div className="flex items-center gap-2">
-            <label className="text-xs text-slate-500">{t.teacher.annFilterLabel}</label>
+            <label className="text-xs text-[var(--ink-muted)]">{t.teacher.annFilterLabel}</label>
             <select
               value={filterClassId}
               onChange={(e) => setFilterClassId(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700"
+              className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)]"
             >
               <option value="">{t.teacher.allClassesOption}</option>
               {classes.map((cls) => (
@@ -551,7 +551,7 @@ export function AnnouncementsPanel({
         {loading ? (
           <CardListSkeleton count={3} />
         ) : announcements.length === 0 ? (
-          <p className="py-8 text-center text-sm text-slate-500">{t.teacher.annEmpty}</p>
+          <p className="py-8 text-center text-sm text-[var(--ink-muted)]">{t.teacher.annEmpty}</p>
         ) : (
           <ContentFadeIn className="space-y-3">
             {announcements.map((ann) => (
@@ -560,7 +560,7 @@ export function AnnouncementsPanel({
                 className={`rounded-xl border p-4 ${
                   ann.isPinned
                     ? "border-[var(--role-border)] bg-[var(--role-soft)]/50"
-                    : "border-slate-100 bg-slate-50/70"
+                    : "border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/70"
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -572,7 +572,7 @@ export function AnnouncementsPanel({
                           {t.teacher.annPinnedBadge}
                         </span>
                       )}
-                      <span className="rounded-full bg-slate-200/80 px-2 py-0.5 text-[10px] font-medium text-slate-700">
+                      <span className="rounded-full bg-[var(--surface-hover)]/80 px-2 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
                         {classNameById(ann.classId)}
                       </span>
                       <span
@@ -581,7 +581,7 @@ export function AnnouncementsPanel({
                             ? "bg-rose-100 text-rose-700"
                             : ann.priority === "important"
                               ? "bg-amber-100 text-amber-800"
-                              : "bg-slate-100 text-slate-600"
+                              : "bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
                         }`}
                       >
                         {priorityLabel(ann.priority)}
@@ -592,7 +592,7 @@ export function AnnouncementsPanel({
                         </span>
                       )}
                     </div>
-                    <h3 className="mt-1.5 text-sm font-semibold text-slate-900">
+                    <h3 className="mt-1.5 text-sm font-semibold text-[var(--ink-primary)]">
                       {pick(ann.titleZh, ann.titleEn)}
                     </h3>
                   </div>
@@ -603,7 +603,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => startEditAnnouncement(ann)}
                       title={t.loop7.editAnnouncementBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-[var(--role-soft-ink)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       <Pencil className="h-3 w-3" />
                       <span>{t.loop7.editAnnouncementBtn}</span>
@@ -613,7 +613,7 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => void handleTogglePin(ann)}
                       title={ann.isPinned ? t.teacher.annUnpinBtn : t.teacher.annPinBtn}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50 hover:text-[var(--role-soft-ink)] disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--role-soft-ink)] disabled:opacity-50"
                     >
                       {ann.isPinned ? (
                         <>
@@ -632,14 +632,14 @@ export function AnnouncementsPanel({
                       disabled={busyId === ann.id}
                       onClick={() => void handleDelete(ann.id)}
                       title={t.teacher.annDeleteBtn}
-                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                      className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-muted)] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
 
-                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-secondary)]">
                   {pick(ann.bodyZh, ann.bodyEn)}
                 </p>
                 {ann.attachmentKey && (
@@ -647,27 +647,27 @@ export function AnnouncementsPanel({
                     href={buildStorageDownloadUrl(ann.attachmentKey, "inline")}
                     target="_blank"
                     rel="noreferrer"
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-white px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                   >
                     <Download className="h-3 w-3" />
                     <span>{ann.attachmentName || t.loop7.announcementDownloadAttachment}</span>
                   </a>
                 )}
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] text-slate-400 tabular-nums">
+                  <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                     {pick(ann.authorName, ann.authorNameEn)} ·{" "}
                     {formatLocalDate(ann.publishedAt, locale)}
                   </p>
                   {typeof ann.targetParentCount === "number" && (
                     <div className="flex items-center gap-2">
                       <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-medium text-slate-600 tabular-nums">
+                        <span className="text-[11px] font-medium text-[var(--ink-secondary)] tabular-nums">
                           {t.teacher.annReceiptsProgress
                             .replace("{acked}", String(ann.acknowledgedCount ?? 0))
                             .replace("{total}", String(ann.targetParentCount))}
                         </span>
                         {ann.targetParentCount > 0 && (
-                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
+                          <div className="h-1.5 w-16 overflow-hidden rounded-full bg-[var(--surface-hover)]">
                             <div
                               className="h-full rounded-full bg-emerald-500 transition-[width]"
                               style={{
@@ -685,7 +685,7 @@ export function AnnouncementsPanel({
                       <button
                         type="button"
                         onClick={() => void handleOpenReceipts(ann)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-white px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--role-soft-ink)] hover:bg-[var(--role-soft)]"
                       >
                         <Eye className="h-3 w-3" />
                         <span>{t.teacher.annViewReceiptsBtn}</span>
@@ -712,11 +712,11 @@ export function AnnouncementsPanel({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <Users className="h-4 w-4 text-[var(--role-soft-ink)]" />
-                  <h3 id={receiptsTitleId} className="text-sm font-semibold text-slate-900">
+                  <h3 id={receiptsTitleId} className="text-sm font-semibold text-[var(--ink-primary)]">
                     {t.teacher.annReceiptsModalTitle}
                   </h3>
                 </div>
-                <p className="mt-0.5 truncate text-xs text-slate-500">
+                <p className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
                   {pick(receiptModalAnn.titleZh, receiptModalAnn.titleEn)}
                 </p>
               </div>
@@ -724,7 +724,7 @@ export function AnnouncementsPanel({
                 type="button"
                 aria-label={t.common.closeDialog}
                 onClick={() => setReceiptModalAnn(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -735,19 +735,19 @@ export function AnnouncementsPanel({
                 <CardListSkeleton count={3} />
               </div>
             ) : !receiptsData || (receiptsData.targetParentCount ?? receiptsData.totalParents ?? 0) === 0 ? (
-              <p className="py-12 text-center text-sm text-slate-500">
+              <p className="py-12 text-center text-sm text-[var(--ink-muted)]">
                 {t.teacher.annReceiptsNoTargetParents}
               </p>
             ) : (
               <>
-                <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-2.5">
+                <div className="flex items-center gap-2 border-b border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/70 px-5 py-2.5">
                   <button
                     type="button"
                     onClick={() => setReceiptTab("unread")}
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                       receiptTab === "unread"
                         ? "bg-amber-600 text-white"
-                        : "text-slate-600 hover:bg-slate-200/70"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
                     {t.teacher.annReceiptsUnreadTab} ({receiptsData.unacknowledged.length})
@@ -758,7 +758,7 @@ export function AnnouncementsPanel({
                     className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                       receiptTab === "read"
                         ? "bg-emerald-600 text-white"
-                        : "text-slate-600 hover:bg-slate-200/70"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                     }`}
                   >
                     {t.teacher.annReceiptsReadTab} ({receiptsData.acknowledged.length})
@@ -799,11 +799,11 @@ export function AnnouncementsPanel({
                               className="flex items-center justify-between gap-2 rounded-xl border border-amber-100 bg-amber-50/40 px-3.5 py-2.5 text-xs"
                             >
                               <div>
-                                <p className="font-semibold text-slate-900">
+                                <p className="font-semibold text-[var(--ink-primary)]">
                                   {pick(item.parentName, item.parentNameEn)}
                                 </p>
                                 {item.studentNames.length > 0 && (
-                                  <p className="mt-0.5 text-[11px] text-slate-500">
+                                  <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                                     {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
                                   </p>
                                 )}
@@ -812,7 +812,7 @@ export function AnnouncementsPanel({
                                 type="button"
                                 disabled={remindingUnread}
                                 onClick={() => void handleRemindUnread([item.parentId])}
-                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-amber-800 hover:bg-amber-50 disabled:opacity-50"
                               >
                                 <BellRing className="h-3 w-3" />
                                 <span>{t.loop7.remindSingleUnreadBtn}</span>
@@ -823,7 +823,7 @@ export function AnnouncementsPanel({
                       </div>
                     )
                   ) : receiptsData.acknowledged.length === 0 ? (
-                    <p className="py-8 text-center text-sm text-slate-400">{t.common.noData}</p>
+                    <p className="py-8 text-center text-sm text-[var(--ink-muted)]">{t.common.noData}</p>
                   ) : (
                     <ul className="space-y-2">
                       {receiptsData.acknowledged.map((item) => (
@@ -832,11 +832,11 @@ export function AnnouncementsPanel({
                           className="flex items-center justify-between rounded-xl border border-emerald-100 bg-emerald-50/40 px-3.5 py-2.5 text-xs"
                         >
                           <div>
-                            <p className="font-semibold text-slate-900">
+                            <p className="font-semibold text-[var(--ink-primary)]">
                               {pick(item.parentName, item.parentNameEn)}
                             </p>
                             {item.studentNames.length > 0 && (
-                              <p className="mt-0.5 text-[11px] text-slate-500">
+                              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                                 {t.teacher.messagesStudentLabel}: {item.studentNames.join("、")}
                               </p>
                             )}
@@ -869,13 +869,13 @@ export function AnnouncementsPanel({
         {editingAnn && (
           <>
             <div className="flex items-start justify-between gap-2">
-              <h3 className="text-base font-bold text-slate-900">
+              <h3 className="text-base font-bold text-[var(--ink-primary)]">
                 {t.loop7.editAnnouncementTitle}
               </h3>
               <button
                 type="button"
                 onClick={() => setEditingAnn(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 aria-label={t.common.closeDialog}
               >
                 <X className="h-4 w-4" />
@@ -883,7 +883,7 @@ export function AnnouncementsPanel({
             </div>
             <form onSubmit={handleSaveEditAnnouncement} className="mt-4 space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.announcementTitleLabel}
                 </label>
                 <input
@@ -891,11 +891,11 @@ export function AnnouncementsPanel({
                   required
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.announcementBodyLabel}
                 </label>
                 <InlineAIPolishTextarea
@@ -907,7 +907,7 @@ export function AnnouncementsPanel({
                   userId={currentUserId}
                   contextHint={locale === "en" ? "Edit School/Class Announcement Body" : "编辑家校公告正文"}
                   testId="announcement-edit-body-polish"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
@@ -916,7 +916,7 @@ export function AnnouncementsPanel({
                   onChange={(e) =>
                     setEditAudience(e.target.value as "all" | "teachers" | "students" | "parents")
                   }
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
                 >
                   <option value="all">{t.common.audienceAll}</option>
                   <option value="teachers">{t.common.audienceTeachers}</option>
@@ -928,19 +928,19 @@ export function AnnouncementsPanel({
                   onChange={(e) =>
                     setEditPriority(e.target.value as "normal" | "important" | "urgent")
                   }
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
                 >
                   <option value="normal">{t.common.priorityNormal}</option>
                   <option value="important">{t.common.priorityImportant}</option>
                   <option value="urgent">{t.common.priorityUrgent}</option>
                 </select>
               </div>
-              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-                <span className="block text-xs font-medium text-slate-600">
+              <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3">
+                <span className="block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.loop7.announcementAttachmentLabel}
                 </span>
                 {editAttach ? (
-                  <div className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1 text-xs">
+                  <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--surface-card)] px-2.5 py-1 text-xs">
                     <span className="truncate text-[var(--role-soft-ink)]">{editAttach.name}</span>
                     <button
                       type="button"
@@ -973,7 +973,7 @@ export function AnnouncementsPanel({
                 <button
                   type="button"
                   onClick={() => setEditingAnn(null)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                  className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 >
                   {t.confirm.cancel}
                 </button>

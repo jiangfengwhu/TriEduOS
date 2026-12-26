@@ -154,7 +154,7 @@ describe("Wave 22 Track D — 教师端全宽五日课表抽屉排课、批改�
 
     const annSrc = readClientFile("src/client/components/teacher/AnnouncementsPanel.tsx");
     const annMinW0Sections = annSrc.match(
-      /<section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">/g,
+      /<section className="min-w-0 rounded-2xl border border-\[var\(--surface-border\)\] bg-\[var\(--surface-card\)\] p-5 shadow-2xs">/g,
     );
     expect(annMinW0Sections?.length ?? 0).toBeGreaterThanOrEqual(2);
 

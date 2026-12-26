@@ -17,7 +17,7 @@ export function ThinkingBubble({ label, accent = "emerald" }: ThinkingBubbleProp
       ? "border-emerald-100 bg-emerald-50/50 text-emerald-800"
       : accent === "amber"
         ? "border-[var(--surface-border)] bg-[var(--parent-card-sub)] text-[var(--parent-soft-pill-ink)]"
-        : "border-slate-200 bg-slate-50 text-slate-600";
+        : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]";
   const dotCls =
     accent === "emerald"
       ? "bg-emerald-500"

@@ -282,7 +282,7 @@ export function TextbookChapterSelector({
               onClick={() =>
                 onChange({ textbookId: null, chapterId: null, textbook: null, chapter: null })
               }
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-slate-500 hover:bg-white hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-card)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
             >
               <X className="h-3 w-3" />
               {t.textbooks.selectorClear}
@@ -291,7 +291,7 @@ export function TextbookChapterSelector({
         </div>
       </div>
 
-      {!compact && <p className="mt-1 text-[11px] text-slate-500">{t.textbooks.selectorSubtitle}</p>}
+      {!compact && <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{t.textbooks.selectorSubtitle}</p>}
 
       {loadError && (
         <div className="mt-2">
@@ -309,20 +309,20 @@ export function TextbookChapterSelector({
 
       {/* Quick keyword search for textbooks */}
       <div className="relative mt-2.5">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={t.textbooks.selectorSearchPlaceholder}
-          className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs text-slate-800 placeholder:text-slate-400 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pl-8 pr-7 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
         />
         {searchQuery && (
           <button
             type="button"
             aria-label={t.textbooks.selectorClear}
             onClick={() => setSearchQuery("")}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-600"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]"
           >
             <X className="h-3 w-3" />
           </button>
@@ -331,13 +331,13 @@ export function TextbookChapterSelector({
 
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">
+          <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
             {t.textbooks.selectorTextbookLabel}
           </label>
           <select
             value={textbookId ?? ""}
             onChange={(e) => handleSelectTextbook(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">
               {hasAnyFilteredTextbook ? t.textbooks.selectorNone : t.textbooks.selectorNoMatches}
@@ -366,14 +366,14 @@ export function TextbookChapterSelector({
         </div>
 
         <div>
-          <label className="mb-1 block text-[11px] font-medium text-slate-600">
+          <label className="mb-1 block text-[11px] font-medium text-[var(--ink-secondary)]">
             {t.textbooks.selectorChapterLabel}
           </label>
           <select
             value={chapterId ?? ""}
             disabled={!textbookId || loadingChapters}
             onChange={(e) => handleSelectChapter(e.target.value)}
-            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-slate-100 disabled:text-slate-400"
+            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-[var(--surface-muted)] disabled:text-[var(--ink-muted)]"
           >
             <option value="">
               {loadingChapters ? t.common.loading : t.textbooks.selectorNone}

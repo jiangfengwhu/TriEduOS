@@ -416,7 +416,7 @@ export function GradebookPanel({
             ? "bg-amber-100 text-amber-800"
             : level === "needs-support"
               ? "bg-rose-100 text-rose-700"
-              : "bg-slate-100 text-slate-500";
+              : "bg-[var(--surface-muted)] text-[var(--ink-muted)]";
     return (
       <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${cls}`}>
         {masteryText(level)}
@@ -840,12 +840,12 @@ export function GradebookPanel({
             />
           ) : (
             /* Heatmap Score Matrix with Sticky Header & Sticky Student Column */
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <section className="overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xs">
               <div className="max-h-[540px] overflow-auto">
                 <table className="w-full min-w-[680px] border-collapse text-left text-xs">
-                  <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50 text-slate-600 shadow-2xs">
+                  <thead className="sticky top-0 z-20 border-b border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)] shadow-2xs">
                     <tr>
-                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-slate-50 px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
+                      <th className="sticky left-0 z-30 min-w-[110px] whitespace-nowrap bg-[var(--surface-muted)] px-4 py-3 font-semibold shadow-[1px_0_0_0_rgb(226,232,240)]">
                         {t.teacher.gbStudentCol}
                       </th>
                       {gradebook.assignments.map((asg) => {
@@ -862,7 +862,7 @@ export function GradebookPanel({
                             >
                               {pick(asg.titleZh, asg.titleEn)}
                             </button>
-                            <div className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-slate-400 tabular-nums">
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] font-normal text-[var(--ink-muted)] tabular-nums">
                               <span>
                                 /{asg.maxScore} ·{" "}
                                 {asg.averageScore !== null
@@ -872,7 +872,7 @@ export function GradebookPanel({
                             </div>
                             <div className="mt-1 flex items-center gap-1">
                               {catMeta && (
-                                <span className="rounded bg-slate-200/70 px-1 py-0.5 text-[9px] font-medium text-slate-600">
+                                <span className="rounded bg-[var(--surface-hover)]/70 px-1 py-0.5 text-[9px] font-medium text-[var(--ink-secondary)]">
                                   {isEn ? catMeta.en : catMeta.zh}
                                 </span>
                               )}
@@ -891,7 +891,7 @@ export function GradebookPanel({
                       })}
                       <th className="px-3 py-3 font-semibold">
                         <div>{isEn ? "Weighted" : "加权总评"}</div>
-                        <div className="text-[10px] font-normal text-slate-400">
+                        <div className="text-[10px] font-normal text-[var(--ink-muted)]">
                           {isEn ? "vs Equal" : "含等权均分"}
                         </div>
                       </th>
@@ -899,18 +899,18 @@ export function GradebookPanel({
                       <th className="px-4 py-3 font-semibold">{t.teacher.gbMasteryCol}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="divide-y divide-[var(--surface-border)]">
                     {filteredStudents.map((st) => (
-                      <tr key={st.studentId} className="group hover:bg-slate-50/70">
-                        <td className="sticky left-0 z-10 bg-white px-4 py-3 font-medium text-slate-900 shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-slate-50">
+                      <tr key={st.studentId} className="group hover:bg-[var(--surface-hover)]">
+                        <td className="sticky left-0 z-10 bg-[var(--surface-card)] px-4 py-3 font-medium text-[var(--ink-primary)] shadow-[1px_0_0_0_rgb(241,245,249)] group-hover:bg-[var(--surface-hover)]">
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => setProfile360StudentId(st.studentId)}
-                              className="inline-flex items-center gap-1 text-left font-semibold text-slate-900 hover:text-[var(--role-soft-ink)] hover:underline"
+                              className="inline-flex items-center gap-1 text-left font-semibold text-[var(--ink-primary)] hover:text-[var(--role-soft-ink)] hover:underline"
                               title={isEn ? "Open 360° student profile" : "查看学生 360° 档案"}
                             >
-                              <User className="h-3 w-3 shrink-0 text-slate-400" />
+                              <User className="h-3 w-3 shrink-0 text-[var(--ink-muted)]" />
                               <span>{pick(st.displayName, st.displayNameEn)}</span>
                             </button>
                             {st.isOutlier && (
@@ -934,7 +934,7 @@ export function GradebookPanel({
                             <td key={asg.id} className="px-3 py-2.5 tabular-nums">
                               {isNotAssigned ? (
                                 <span
-                                  className="inline-block rounded bg-slate-100/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
+                                  className="inline-block rounded bg-[var(--surface-muted)]/80 px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
                                   title={isEn ? "Not assigned" : "未布置"}
                                 >
                                   {isEn ? "Not assigned" : "未布置"}
@@ -1005,7 +1005,7 @@ export function GradebookPanel({
                                   {t.common.submissionSubmitted}
                                 </button>
                               ) : (
-                                <span className="text-slate-300">—</span>
+                                <span className="text-[var(--ink-muted)]">—</span>
                               )}
                             </td>
                           );
@@ -1022,7 +1022,7 @@ export function GradebookPanel({
                           {st.equalAverageScore !== null &&
                             st.equalAverageScore !== undefined &&
                             st.equalAverageScore !== st.weightedAverageScore && (
-                              <div className="text-[10px] text-slate-400">
+                              <div className="text-[10px] text-[var(--ink-muted)]">
                                 {isEn ? "Eq:" : "等权"} {st.equalAverageScore}%
                               </div>
                             )}
@@ -1035,7 +1035,7 @@ export function GradebookPanel({
                                   return (
                                     <span
                                       key={cat.key}
-                                      className="rounded bg-slate-100 px-1 py-0.2 text-[9px] text-slate-500"
+                                      className="rounded bg-[var(--surface-muted)] px-1 py-0.2 text-[9px] text-[var(--ink-muted)]"
                                       title={`${isEn ? cat.en : cat.zh}: ${val}%`}
                                     >
                                       {(isEn ? cat.en[0] : cat.zh[0])}:{val}
@@ -1045,7 +1045,7 @@ export function GradebookPanel({
                               </div>
                             )}
                         </td>
-                        <td className="px-3 py-3 text-slate-600 tabular-nums">
+                        <td className="px-3 py-3 text-[var(--ink-secondary)] tabular-nums">
                           {st.completionRate}%
                         </td>
                         <td className="px-4 py-3">{masteryBadge(st.masteryLevel)}</td>
@@ -1058,10 +1058,10 @@ export function GradebookPanel({
           )}
 
           {/* Weak-Point & Mastery Insights */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+          <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
             <div className="mb-3 flex items-center gap-2">
               <AlertTriangle className="h-5 w-5 text-amber-500" />
-              <h3 className="text-base font-semibold text-slate-900">
+              <h3 className="text-base font-semibold text-[var(--ink-primary)]">
                 {t.teacher.gbWeakPointsTitle}
               </h3>
             </div>
@@ -1078,12 +1078,12 @@ export function GradebookPanel({
                     className="rounded-xl border border-amber-200 bg-amber-50/50 p-3.5 text-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-slate-900">{pick(wp.titleZh, wp.titleEn)}</p>
+                      <p className="font-semibold text-[var(--ink-primary)]">{pick(wp.titleZh, wp.titleEn)}</p>
                       <span className="rounded-full bg-amber-200/70 px-2 py-0.5 font-semibold text-amber-900 tabular-nums">
                         {wp.averagePercent}%
                       </span>
                     </div>
-                    <p className="mt-1 text-slate-600">
+                    <p className="mt-1 text-[var(--ink-secondary)]">
                       {wp.belowThresholdCount} {t.teacher.gbBelowThresholdLabel}
                     </p>
                     {wp.knowledgeGaps.length > 0 && (
@@ -1091,7 +1091,7 @@ export function GradebookPanel({
                         {wp.knowledgeGaps.map((gap, idx) => (
                           <span
                             key={idx}
-                            className="rounded-md bg-white px-2 py-0.5 text-[11px] text-rose-700 shadow-2xs"
+                            className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] text-rose-700 shadow-2xs"
                           >
                             {gap}
                           </span>
@@ -1103,7 +1103,7 @@ export function GradebookPanel({
                         <button
                           type="button"
                           onClick={() => onOpenAssignmentGrading(wp.assignmentId)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-50"
                         >
                           <span>{t.teacher.gbGoToGradingBtn}</span>
                           <ArrowUpRight className="h-3 w-3" />
@@ -1144,10 +1144,10 @@ export function GradebookPanel({
           <div className="p-5">
             <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] pb-3">
               <div>
-                <h3 id={inlineGradeTitleId} className="text-sm font-bold text-slate-900">
+                <h3 id={inlineGradeTitleId} className="text-sm font-bold text-[var(--ink-primary)]">
                   {t.teacher.gbInlineGradeTitle}
                 </h3>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                   {pick(inlineCell.student.displayName, inlineCell.student.displayNameEn)} ·{" "}
                   {pick(inlineCell.assignment.titleZh, inlineCell.assignment.titleEn)}
                 </p>
@@ -1156,7 +1156,7 @@ export function GradebookPanel({
                 type="button"
                 aria-label={t.common.closeDialog}
                 onClick={() => setInlineCell(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1177,7 +1177,7 @@ export function GradebookPanel({
                             setInlineCell(null);
                             onOpenAssignmentGrading(asgId, stuId);
                           }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-semibold text-amber-900 hover:bg-amber-100"
                         >
                           <span>{t.teacher.gbOpenSplitGradingBtn}</span>
                           <ArrowUpRight className="h-3 w-3" />
@@ -1188,7 +1188,7 @@ export function GradebookPanel({
                 </div>
               )}
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.subScoreLabel} (0 - {inlineCell.assignment.maxScore})
                 </label>
                 <input
@@ -1199,11 +1199,11 @@ export function GradebookPanel({
                   required
                   value={inlineCell.score}
                   onChange={(e) => setInlineCell({ ...inlineCell, score: e.target.value })}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-600">
+                <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.subFeedbackLabel}
                 </label>
                 <textarea
@@ -1211,7 +1211,7 @@ export function GradebookPanel({
                   value={inlineCell.feedback}
                   onChange={(e) => setInlineCell({ ...inlineCell, feedback: e.target.value })}
                   placeholder={t.teacher.subFeedbackPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               {inlineError && <p className="text-xs font-medium text-rose-600">{inlineError}</p>}
@@ -1237,7 +1237,7 @@ export function GradebookPanel({
                   <button
                     type="button"
                     onClick={() => setInlineCell(null)}
-                    className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                    className="rounded-xl border border-[var(--surface-border)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   >
                     {t.confirm.cancel}
                   </button>
@@ -1263,12 +1263,12 @@ export function GradebookPanel({
         maxWidthClassName="max-w-md"
       >
         <div className="p-5">
-          <div className="flex items-start justify-between gap-2 border-b border-slate-200 pb-3">
+          <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] pb-3">
             <div>
-              <h3 id={weightsModalTitleId} className="text-sm font-bold text-slate-900">
+              <h3 id={weightsModalTitleId} className="text-sm font-bold text-[var(--ink-primary)]">
                 {isEn ? "Gradebook Category Weights" : "班级成绩册权重配置"}
               </h3>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
                 {isEn
                   ? "Configure weights across 5 assessment categories (must total 100%)."
                   : "配置 5 类考核权重，总计须为 100%，保存后自动重新计算加权总评。"}
@@ -1277,7 +1277,7 @@ export function GradebookPanel({
             <button
               type="button"
               onClick={() => setWeightsModalOpen(false)}
-              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1286,7 +1286,7 @@ export function GradebookPanel({
             <div className="space-y-2">
               {ASSESSMENT_CATEGORIES.map((cat) => (
                 <div key={cat.key} className="flex items-center justify-between gap-3">
-                  <label className="text-xs font-medium text-slate-700">
+                  <label className="text-xs font-medium text-[var(--ink-secondary)]">
                     {isEn ? cat.en : cat.zh}
                   </label>
                   <div className="flex items-center gap-1.5">
@@ -1302,16 +1302,16 @@ export function GradebookPanel({
                           [cat.key]: Number(e.target.value) || 0,
                         }))
                       }
-                      className="w-20 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-20 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-right text-xs font-semibold tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
-                    <span className="text-xs text-slate-400">%</span>
+                    <span className="text-xs text-[var(--ink-muted)]">%</span>
                   </div>
                 </div>
               ))}
             </div>
 
-            <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 text-xs">
-              <span className="font-medium text-slate-600">
+            <div className="flex items-center justify-between rounded-xl bg-[var(--surface-muted)] px-3 py-2 text-xs">
+              <span className="font-medium text-[var(--ink-secondary)]">
                 {isEn ? "Total Weight" : "权重总计"}
               </span>
               <span
@@ -1326,7 +1326,7 @@ export function GradebookPanel({
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-slate-700">
+              <label className="mb-1.5 block text-xs font-medium text-[var(--ink-secondary)]">
                 {isEn ? "Missing Category Policy" : "缺失类别计分策略"}
               </label>
               <div className="grid grid-cols-2 gap-2">
@@ -1336,7 +1336,7 @@ export function GradebookPanel({
                   className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
                     missingPolicyDraft === "normalize"
                       ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   }`}
                 >
                   <div>{isEn ? "Normalize (Default)" : "按已有类别归一化"}</div>
@@ -1350,7 +1350,7 @@ export function GradebookPanel({
                   className={`rounded-xl border px-3 py-2 text-left text-xs transition ${
                     missingPolicyDraft === "zero"
                       ? "border-[var(--role-primary)] bg-[var(--role-soft)] font-semibold text-[var(--role-soft-ink)]"
-                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                   }`}
                 >
                   <div>{isEn ? "Count as Zero" : "缺失类别按 0 分计"}</div>
@@ -1367,7 +1367,7 @@ export function GradebookPanel({
               <button
                 type="button"
                 onClick={() => setWeightsModalOpen(false)}
-                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                className="rounded-xl border border-[var(--surface-border)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 {t.confirm.cancel}
               </button>

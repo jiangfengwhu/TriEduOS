@@ -1573,7 +1573,7 @@ export function TeacherWorkspace({
                       type="button"
                       onClick={() => setCreateClassExpanded(false)}
                       aria-label={t.common.closeDialog}
-                      className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-slate-100 hover:text-slate-600"
+                      className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
                     >
                       <X className="h-4 w-4" />
                     </button>
@@ -1584,7 +1584,7 @@ export function TeacherWorkspace({
                   className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
                 >
                   <div className="min-w-0 lg:col-span-2">
-                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.teacher.classNameLabel}
                     </label>
                     <input
@@ -1593,17 +1593,17 @@ export function TeacherWorkspace({
                       value={newClassName}
                       onChange={(e) => setNewClassName(e.target.value)}
                       placeholder={t.teacher.classNamePlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                   <div className="min-w-0">
-                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.teacher.gradeLevelLabel}
                     </label>
                     <select
                       value={newGradeLevel}
                       onChange={(e) => setNewGradeLevel(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3 py-2 text-sm"
                     >
                       {Array.from({ length: 12 }, (_, idx) => idx + 1).map((g) => (
                         <option key={g} value={g}>
@@ -1613,7 +1613,7 @@ export function TeacherWorkspace({
                     </select>
                   </div>
                   <div className="min-w-0">
-                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.teacher.subjectLabel}
                     </label>
                     <input
@@ -1621,18 +1621,18 @@ export function TeacherWorkspace({
                       value={newSubject}
                       onChange={(e) => setNewSubject(e.target.value)}
                       placeholder={t.teacher.subjectPlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                   <div className="min-w-0">
-                    <label className="mb-1 block text-xs font-medium text-slate-600">
+                    <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
                       {t.teacher.academicYearLabel}
                     </label>
                     <input
                       type="text"
                       value={newAcademicYear}
                       onChange={(e) => setNewAcademicYear(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                      className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] px-3.5 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2 lg:col-span-5">
@@ -1826,7 +1826,7 @@ export function TeacherWorkspace({
                                   type="button"
                                   disabled={restoringClassId === cls.id}
                                   onClick={() => void handleRestoreClass(cls)}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-[var(--surface-card)] px-2.5 py-1 text-xs font-medium text-amber-900 hover:bg-amber-100 disabled:opacity-50"
                                 >
                                   <ArchiveRestore className="h-3.5 w-3.5" />
                                   <span>
@@ -1974,7 +1974,7 @@ export function TeacherWorkspace({
                                 </div>
                               </div>
                               {inviteSettingsClassId === cls.id && (
-                                <div className="space-y-2 border-t border-slate-100 pt-2">
+                                <div className="space-y-2 border-t border-[var(--surface-border-subtle)] pt-2">
                                   {loadingInviteSettings ? (
                                     <div className="flex items-center gap-2 py-2 text-xs text-[var(--ink-muted)]">
                                       <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)]" />
@@ -1983,12 +1983,12 @@ export function TeacherWorkspace({
                                   ) : (
                                     <>
                                       <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <label className="flex items-center gap-2 text-xs text-slate-700">
+                                        <label className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
                                           <input
                                             type="checkbox"
                                             checked={inviteActiveInput}
                                             onChange={(e) => setInviteActiveInput(e.target.checked)}
-                                            className="h-3.5 w-3.5 rounded border-slate-300 text-[var(--role-primary)]"
+                                            className="h-3.5 w-3.5 rounded border-[var(--surface-border)] text-[var(--role-primary)]"
                                           />
                                           <span>{t.loop7.inviteActiveLabel}</span>
                                         </label>
@@ -2010,7 +2010,7 @@ export function TeacherWorkspace({
                                             value={inviteMaxUsesInput}
                                             onChange={(e) => setInviteMaxUsesInput(e.target.value)}
                                             placeholder={t.loop7.inviteMaxUsesPlaceholder}
-                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                                            className="w-full rounded-lg border border-[var(--surface-border)] px-2.5 py-1 text-xs"
                                           />
                                         </div>
                                         <div>
@@ -2021,7 +2021,7 @@ export function TeacherWorkspace({
                                             type="datetime-local"
                                             value={inviteExpiresAtInput}
                                             onChange={(e) => setInviteExpiresAtInput(e.target.value)}
-                                            className="w-full rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
+                                            className="w-full rounded-lg border border-[var(--surface-border)] px-2.5 py-1 text-xs"
                                           />
                                         </div>
                                       </div>
@@ -2031,7 +2031,7 @@ export function TeacherWorkspace({
                                     <button
                                       type="button"
                                       onClick={() => setInviteSettingsClassId(null)}
-                                      className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
+                                      className="rounded-lg border border-[var(--surface-border)] px-2.5 py-1 text-xs text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                     >
                                       {t.confirm.cancel}
                                     </button>
@@ -2050,7 +2050,7 @@ export function TeacherWorkspace({
                           )}
 
                           {/* Expandable Student Roster Toggle */}
-                          <div className="border-t border-slate-200/70 pt-2">
+                          <div className="border-t border-[var(--surface-border)] pt-2">
                             <button
                               type="button"
                               onClick={() => void handleToggleClassRoster(cls.id)}
@@ -2071,7 +2071,7 @@ export function TeacherWorkspace({
                             </button>
 
                             {isRosterOpen && (
-                              <div className="mt-2 space-y-2.5 rounded-xl border border-slate-200 bg-white p-3">
+                              <div className="mt-2 space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-3">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <div className="relative flex-1 min-w-[160px]">
                                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
@@ -2085,7 +2085,7 @@ export function TeacherWorkspace({
                                         }))
                                       }
                                       placeholder={t.teacher.rosterSearchPlaceholder}
-                                      className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1.5 pr-3 pl-8 text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                                      className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                                     />
                                   </div>
                                   <button
@@ -2109,7 +2109,7 @@ export function TeacherWorkspace({
                                     type="button"
                                     disabled={exportingClassId === cls.id}
                                     onClick={() => void handleExportRosterCsv(cls)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                     <span>
@@ -2130,7 +2130,7 @@ export function TeacherWorkspace({
                                         pick(cls.className, cls.classNameEn),
                                       )
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                   >
                                     <Printer className="h-3.5 w-3.5" />
                                     <span>{t.loop7.batchParentInvitesBtn}</span>
@@ -2159,7 +2159,7 @@ export function TeacherWorkspace({
                                       return (
                                         <div
                                           key={stu.studentId}
-                                          className="rounded-lg border border-slate-100 bg-slate-50/70 p-2.5"
+                                          className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-muted)]/70 p-2.5"
                                         >
                                           <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="min-w-0">
@@ -2171,7 +2171,7 @@ export function TeacherWorkspace({
                                                     studentId: stu.studentId,
                                                   })
                                                 }
-                                                className="inline-flex items-center gap-1 truncate text-left text-xs font-semibold text-slate-900 hover:text-[var(--role-primary)] hover:underline"
+                                                className="inline-flex items-center gap-1 truncate text-left text-xs font-semibold text-[var(--ink-primary)] hover:text-[var(--role-primary)] hover:underline"
                                                 title={
                                                   locale === "zh-CN"
                                                     ? "查看学生 360° 档案"
@@ -2194,7 +2194,7 @@ export function TeacherWorkspace({
                                                 className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
                                                   isCodeOpen
                                                     ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                                                    : "border-slate-200 bg-white text-slate-700 hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
+                                                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:text-[var(--role-soft-ink)]"
                                                 }`}
                                               >
                                                 <KeyRound className="h-3 w-3" />
@@ -2229,7 +2229,7 @@ export function TeacherWorkspace({
                                                     studentName,
                                                   )
                                                 }
-                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
+                                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-45"
                                               >
                                                 <UserMinus className="h-3 w-3" />
                                                 <span>{t.loop7.removeStudentBtn}</span>
@@ -2238,7 +2238,7 @@ export function TeacherWorkspace({
                                           </div>
 
                                           {isCodeOpen && (
-                                            <div className="mt-2 rounded-lg border border-[var(--role-border)] bg-white p-2.5 text-xs">
+                                            <div className="mt-2 rounded-lg border border-[var(--role-border)] bg-[var(--surface-card)] p-2.5 text-xs">
                                               {isCodeLoading ? (
                                                 <div className="space-y-1.5 py-1" aria-busy="true">
                                                   <Skeleton className="h-4 w-28" />
@@ -2298,7 +2298,7 @@ export function TeacherWorkspace({
                                                           `pcode-${stu.studentId}`,
                                                         )
                                                       }
-                                                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] text-slate-700 hover:bg-slate-50"
+                                                      className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] px-2 py-1 text-[11px] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                                     >
                                                       <Copy className="h-3 w-3" />
                                                       <span>
@@ -2359,7 +2359,7 @@ export function TeacherWorkspace({
                                 )}
 
                                 {(preInvitesByClass[cls.id]?.length ?? 0) > 0 && (
-                                  <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                                  <div className="space-y-2 border-t border-[var(--surface-border)] pt-2.5">
                                     <div className="flex items-center justify-between gap-2">
                                       <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800">
                                         <Clock className="h-3.5 w-3.5" />
@@ -2379,7 +2379,7 @@ export function TeacherWorkspace({
                                           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200/70 bg-amber-50/40 px-2.5 py-2 text-xs"
                                         >
                                           <div className="min-w-0">
-                                            <p className="truncate font-semibold text-slate-900">
+                                            <p className="truncate font-semibold text-[var(--ink-primary)]">
                                               {item.displayName || item.email}
                                             </p>
                                             <p className="truncate text-[11px] text-[var(--ink-muted)]">
@@ -2404,7 +2404,7 @@ export function TeacherWorkspace({
                                                   .replace("{link}", link);
                                                 handleCopyText(reminder, `pre-${item.id}`);
                                               }}
-                                              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                              className="inline-flex items-center gap-1 rounded-md border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                                             >
                                               <Copy className="h-3 w-3" />
                                               <span>
@@ -2417,7 +2417,7 @@ export function TeacherWorkspace({
                                               type="button"
                                               disabled={revokingPreInviteId === item.id}
                                               onClick={() => void handleRevokePreInvite(cls.id, item)}
-                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                                             >
                                               <Trash2 className="h-3 w-3" />
                                               <span>{t.loop7.preInviteRevokeBtn}</span>
@@ -2689,7 +2689,7 @@ export function TeacherWorkspace({
               const qr = generateQrSvgData(joinUrl, 4);
               return (
                 <div className="mt-5 flex flex-col items-center">
-                  <div className="rounded-2xl border-2 border-[var(--role-border)] bg-white p-4 shadow-sm">
+                  <div className="rounded-2xl border-2 border-[var(--role-border)] bg-[var(--surface-card)] p-4 shadow-sm">
                     <svg
                       viewBox={qr.viewBox}
                       className="h-60 w-60"
@@ -2896,7 +2896,7 @@ export function TeacherWorkspace({
                             .join("\n");
                           handleCopyText(text, "csv-errors");
                         }}
-                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-white px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-rose-200 bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-rose-700 hover:bg-rose-50"
                       >
                         <Copy className="h-3 w-3" />
                         <span>
@@ -3056,7 +3056,7 @@ export function TeacherWorkspace({
                           key={item.studentId}
                           className="triedu-print-invite-card flex items-center gap-3.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4"
                         >
-                          <div className="shrink-0 rounded-lg border border-slate-200 bg-white p-1.5">
+                          <div className="shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5">
                             <svg
                               viewBox={qr.viewBox}
                               className="h-24 w-24"

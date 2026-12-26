@@ -84,12 +84,12 @@ export function CommentBankModal({
       maxWidthClassName="max-w-2xl"
       panelClassName="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3.5">
           <div>
-            <h3 className="text-base font-semibold text-slate-900">
+            <h3 className="text-base font-semibold text-[var(--ink-primary)]">
               {zh ? "管理个人云端评语库" : "Manage Cloud Comment Bank"}
             </h3>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-[var(--ink-muted)]">
               {zh
                 ? "跨设备同步您的高频批改评语，置顶项将优先显示在批改快捷栏"
                 : "Synced across devices; pinned comments appear first in the grading bar"}
@@ -98,7 +98,7 @@ export function CommentBankModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-200/70 hover:text-slate-700"
+            className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X className="h-5 w-5" />
           </button>
@@ -112,12 +112,12 @@ export function CommentBankModal({
           )}
 
           {/* Create form */}
-          <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <div className="space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/70 p-3.5">
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs"
               >
                 {CATEGORIES.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -125,12 +125,12 @@ export function CommentBankModal({
                   </option>
                 ))}
               </select>
-              <label className="inline-flex items-center gap-1.5 text-xs text-slate-600">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-secondary)]">
                 <input
                   type="checkbox"
                   checked={isPinned}
                   onChange={(e) => setIsPinned(e.target.checked)}
-                  className="rounded border-slate-300"
+                  className="rounded border-[var(--surface-border)]"
                 />
                 {zh ? "置顶显示" : "Pin to top"}
               </label>
@@ -144,7 +144,7 @@ export function CommentBankModal({
                   if (e.key === "Enter") void handleAdd();
                 }}
                 placeholder={zh ? "输入新评语，如：解题步骤完整，注意单位换算。" : "Enter reusable comment..."}
-                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
+                className="flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
               <button
                 type="button"
@@ -173,11 +173,11 @@ export function CommentBankModal({
                 return (
                   <div
                     key={tpl.id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5"
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3.5 py-2.5"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                        <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
                           {cat ? (zh ? cat.zh : cat.en) : tpl.category}
                         </span>
                         {tpl.isPinned && (
@@ -186,7 +186,7 @@ export function CommentBankModal({
                           </span>
                         )}
                       </div>
-                      <p className="mt-1 text-xs text-slate-800">{tpl.content}</p>
+                      <p className="mt-1 text-xs text-[var(--ink-primary)]">{tpl.content}</p>
                     </div>
                     <div className="flex items-center gap-1">
                       <button
@@ -195,7 +195,7 @@ export function CommentBankModal({
                         className={`rounded-lg p-1.5 ${
                           tpl.isPinned
                             ? "bg-amber-50 text-amber-600 hover:bg-amber-100"
-                            : "text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                            : "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                         }`}
                         title={zh ? "置顶/取消置顶" : "Toggle pin"}
                       >
@@ -204,7 +204,7 @@ export function CommentBankModal({
                       <button
                         type="button"
                         onClick={() => void handleDelete(tpl.id)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-rose-50 hover:text-rose-600"
                         title={zh ? "删除" : "Delete"}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -217,7 +217,7 @@ export function CommentBankModal({
           )}
         </div>
 
-        <div className="flex justify-end border-t border-slate-200 bg-slate-50 px-5 py-3">
+        <div className="flex justify-end border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
