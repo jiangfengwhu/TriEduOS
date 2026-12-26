@@ -105,7 +105,7 @@ func TestAIHandler_InlinePolish_FourActionsTrustedServerPromptNoSystemStripped(t
 	}, upstream.Client())
 	aiRepo := repository.NewAIRepository(nil)
 	aiSvc := service.NewAIService(reg, aiRepo, nil, nil, nil)
-	authenticator := auth.NewAuthenticator(aiSecurityTestJWTSecret, auth.DefaultSessionCookieName, &aiSecurityStubSessionStore{})
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &aiSecurityStubSessionStore{})
 	h := NewAIHandler(aiSvc, authenticator, false)
 
 	engine := gin.New()
@@ -218,7 +218,7 @@ func TestAIHandler_InlinePolish_RejectsUnknownActionAndStillStripsClientSystem(t
 	}, upstream.Client())
 	aiRepo := repository.NewAIRepository(nil)
 	aiSvc := service.NewAIService(reg, aiRepo, nil, nil, nil)
-	authenticator := auth.NewAuthenticator(aiSecurityTestJWTSecret, auth.DefaultSessionCookieName, &aiSecurityStubSessionStore{})
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &aiSecurityStubSessionStore{})
 	h := NewAIHandler(aiSvc, authenticator, false)
 
 	engine := gin.New()
