@@ -1,7 +1,5 @@
 import type { AIProviderId, AITestConnectionResponse } from "../../shared/types";
-
-const API_BASE =
-  (import.meta as { env?: { VITE_API_BASE_URL?: string } }).env?.VITE_API_BASE_URL || "/api";
+import { ApiError, requestJson, type RequestJsonInit } from "./api";
 
 export type ExternalAIProviderId = Exclude<AIProviderId, "mock">;
 
@@ -96,57 +94,26 @@ export class SchoolAISettingsApiError extends Error {
   }
 }
 
-async function requestSchoolAIJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = new Headers(init?.headers ?? {});
-  if (init?.body !== undefined && !headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/json");
-  }
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
-  const text = await res.text();
-  let parsed: unknown = null;
-  if (text) {
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      parsed = null;
+async function requestSchoolAISettings<T>(path: string, init?: RequestJsonInit): Promise<T> {
+  try {
+    return await requestJson<T>(path, init);
+  } catch (err) {
+    if (err instanceof ApiError) {
+      throw new SchoolAISettingsApiError(err.message, err.status, err.code);
     }
+    throw err;
   }
-  if (!res.ok) {
-    const obj = parsed as {
-      error?: string | { code?: string; message?: string };
-      message?: string;
-      code?: string;
-    } | null;
-    let message = `Request failed (${res.status})`;
-    let code: string | undefined;
-    if (obj?.error && typeof obj.error === "object") {
-      message = obj.error.message || message;
-      code = obj.error.code;
-    } else if (typeof obj?.error === "string" && obj.error.trim()) {
-      message = obj.error;
-      code = obj.code;
-    } else if (typeof obj?.message === "string" && obj.message.trim()) {
-      message = obj.message;
-      code = obj.code;
-    }
-    throw new SchoolAISettingsApiError(message, res.status, code);
-  }
-  return parsed as T;
 }
 
 export function fetchAIStatus(signal?: AbortSignal): Promise<AIStatusResponse> {
-  return requestSchoolAIJson<AIStatusResponse>("/ai/status", {
+  return requestSchoolAISettings<AIStatusResponse>("/ai/status", {
     method: "GET",
     signal,
   });
 }
 
 export function fetchSchoolAISettings(signal?: AbortSignal): Promise<SchoolAISettingsView> {
-  return requestSchoolAIJson<SchoolAISettingsView>("/school/ai-settings", {
+  return requestSchoolAISettings<SchoolAISettingsView>("/school/ai-settings", {
     method: "GET",
     signal,
   });
@@ -155,14 +122,14 @@ export function fetchSchoolAISettings(signal?: AbortSignal): Promise<SchoolAISet
 export function saveSchoolAISettings(
   input: UpsertSchoolAISettingsInput,
 ): Promise<SchoolAISettingsView> {
-  return requestSchoolAIJson<SchoolAISettingsView>("/school/ai-settings", {
+  return requestSchoolAISettings<SchoolAISettingsView>("/school/ai-settings", {
     method: "PUT",
     body: JSON.stringify(input),
   });
 }
 
 export function deleteSchoolAISettings(): Promise<{ deleted: boolean }> {
-  return requestSchoolAIJson<{ deleted: boolean }>("/school/ai-settings", {
+  return requestSchoolAISettings<{ deleted: boolean }>("/school/ai-settings", {
     method: "DELETE",
   });
 }
@@ -170,7 +137,7 @@ export function deleteSchoolAISettings(): Promise<{ deleted: boolean }> {
 export function testSchoolAISettings(
   input: TestSchoolAISettingsInput,
 ): Promise<AITestConnectionResponse> {
-  return requestSchoolAIJson<AITestConnectionResponse>("/school/ai-settings/test", {
+  return requestSchoolAISettings<AITestConnectionResponse>("/school/ai-settings/test", {
     method: "POST",
     body: JSON.stringify(input),
   });
