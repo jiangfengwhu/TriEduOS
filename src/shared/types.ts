@@ -2217,6 +2217,25 @@ export interface UpsertClassTextbookBindingRequest {
   note?: string;
 }
 
+export type WorkbenchTextbookSource = "shelf" | "class_binding" | "uploaded" | "child_shelf";
+
+export interface WorkbenchTextbookBindingSummary {
+  bindingId: string;
+  classId: string;
+  className: string;
+  classNameEn: string;
+  subjectCode: string;
+}
+
+export interface WorkbenchTextbookItem {
+  textbook: TextbookSummary;
+  sources: WorkbenchTextbookSource[];
+  shelfId?: string | null;
+  bindings: WorkbenchTextbookBindingSummary[];
+  uploadedDocCount: number;
+  updatedAt: string;
+}
+
 // -------------------- Loop 8: Textbook Progress, Knowledge Graph (BKT) & OER Bank --------------------
 
 export type ChapterProgressStatus = "not_started" | "in_progress" | "mastered";

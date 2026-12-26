@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -148,8 +149,203 @@ func (s *TextbookService) ListBindings(ctx context.Context, user *auth.AuthUser,
 		if len(classIDs) == 0 {
 			return make([]repository.TextbookBinding, 0), nil
 		}
+	} else if user.Role == "teacher" {
+		rows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT DISTINCT gc.id
+			 FROM grades_classes gc
+			 LEFT JOIN class_teachers ct ON ct.class_id = gc.id
+			 WHERE gc.school_id = $1
+			   AND (gc.homeroom_teacher_id = $2 OR ct.teacher_user_id = $2)`,
+			user.SchoolID, user.ID,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to load teacher classes")
+		}
+		for rows.Next() {
+			var cid string
+			if rows.Scan(&cid) == nil {
+				classIDs = append(classIDs, cid)
+			}
+		}
+		rows.Close()
+		if len(classIDs) == 0 {
+			return make([]repository.TextbookBinding, 0), nil
+		}
 	}
 	return s.repo.ListBindings(ctx, user.SchoolID, classIDs)
+}
+
+// ==================== Role-Converged Textbook Workbench ====================
+
+type WorkbenchBindingSummary struct {
+	BindingID   string `json:"bindingId"`
+	ClassID     string `json:"classId"`
+	ClassName   string `json:"className"`
+	ClassNameEn string `json:"classNameEn"`
+	SubjectCode string `json:"subjectCode"`
+}
+
+type WorkbenchTextbookItem struct {
+	Textbook         repository.TextbookItem   `json:"textbook"`
+	Sources          []string                  `json:"sources"`
+	ShelfID          *string                   `json:"shelfId,omitempty"`
+	Bindings         []WorkbenchBindingSummary `json:"bindings"`
+	UploadedDocCount int                       `json:"uploadedDocCount"`
+	UpdatedAt        string                    `json:"updatedAt"`
+}
+
+type AddWorkbenchTextbooksInput struct {
+	TextbookID  string   `json:"textbookId"`
+	TextbookIDs []string `json:"textbookIds"`
+	Note        string   `json:"note"`
+}
+
+func appendUniqueSource(sources []string, src string) []string {
+	for _, existing := range sources {
+		if existing == src {
+			return sources
+		}
+	}
+	return append(sources, src)
+}
+
+func (s *TextbookService) ListWorkbenchTextbooks(ctx context.Context, user *auth.AuthUser, studentID string) ([]WorkbenchTextbookItem, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	studentID = strings.TrimSpace(studentID)
+
+	bindings, err := s.ListBindings(ctx, user, "", studentID)
+	if err != nil {
+		return nil, err
+	}
+
+	ownShelf, err := s.repo.ListUserShelfTextbooks(ctx, user.SchoolID, []string{user.ID})
+	if err != nil {
+		return nil, err
+	}
+
+	var childShelf []repository.UserTextbookShelfItem
+	if user.Role == "parent" {
+		var childIDs []string
+		if studentID != "" {
+			// Authorization was already verified by ListBindings above.
+			childIDs = []string{studentID}
+		} else {
+			rows, qErr := s.repo.Pool().Query(
+				ctx,
+				`SELECT DISTINCT psl.student_user_id
+				 FROM parent_student_links psl
+				 JOIN users u ON u.id = psl.student_user_id
+				 WHERE psl.parent_user_id = $1 AND u.school_id = $2`,
+				user.ID, user.SchoolID,
+			)
+			if qErr != nil {
+				return nil, apierror.Internal("Failed to load bound children")
+			}
+			for rows.Next() {
+				var sid string
+				if rows.Scan(&sid) == nil {
+					childIDs = append(childIDs, sid)
+				}
+			}
+			rows.Close()
+		}
+		if len(childIDs) > 0 {
+			childShelf, err = s.repo.ListUserShelfTextbooks(ctx, user.SchoolID, childIDs)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	var uploadedDocs []repository.UploadedTextbookSummary
+	if user.Role == "teacher" || user.Role == "admin" {
+		uploadedDocs, err = s.repo.ListUploadedDocTextbooks(ctx, user.SchoolID, user.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	byID := make(map[string]*WorkbenchTextbookItem)
+	ensure := func(tb repository.TextbookItem, updatedAt string) *WorkbenchTextbookItem {
+		if existing, ok := byID[tb.ID]; ok {
+			if updatedAt > existing.UpdatedAt {
+				existing.UpdatedAt = updatedAt
+			}
+			return existing
+		}
+		item := &WorkbenchTextbookItem{
+			Textbook:  tb,
+			Sources:   make([]string, 0, 2),
+			Bindings:  make([]WorkbenchBindingSummary, 0),
+			UpdatedAt: updatedAt,
+		}
+		byID[tb.ID] = item
+		return item
+	}
+
+	for _, b := range bindings {
+		it := ensure(b.Textbook, b.UpdatedAt)
+		it.Sources = appendUniqueSource(it.Sources, "class_binding")
+		it.Bindings = append(it.Bindings, WorkbenchBindingSummary{
+			BindingID:   b.ID,
+			ClassID:     b.ClassID,
+			ClassName:   b.ClassName,
+			ClassNameEn: b.ClassNameEn,
+			SubjectCode: b.SubjectCode,
+		})
+	}
+
+	for _, sh := range ownShelf {
+		it := ensure(sh.Textbook, sh.UpdatedAt)
+		it.Sources = appendUniqueSource(it.Sources, "shelf")
+		idCopy := sh.ID
+		it.ShelfID = &idCopy
+	}
+
+	for _, csh := range childShelf {
+		it := ensure(csh.Textbook, csh.UpdatedAt)
+		it.Sources = appendUniqueSource(it.Sources, "child_shelf")
+	}
+
+	for _, up := range uploadedDocs {
+		it := ensure(up.Textbook, up.UpdatedAt)
+		it.Sources = appendUniqueSource(it.Sources, "uploaded")
+		it.UploadedDocCount = up.DocCount
+	}
+
+	result := make([]WorkbenchTextbookItem, 0, len(byID))
+	for _, it := range byID {
+		result = append(result, *it)
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].UpdatedAt != result[j].UpdatedAt {
+			return result[i].UpdatedAt > result[j].UpdatedAt
+		}
+		return result[i].Textbook.ID < result[j].Textbook.ID
+	})
+	return result, nil
+}
+
+func (s *TextbookService) AddWorkbenchTextbooks(ctx context.Context, user *auth.AuthUser, in AddWorkbenchTextbooksInput) ([]repository.UserTextbookShelfItem, error) {
+	if user == nil {
+		return nil, apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	ids := make([]string, 0, len(in.TextbookIDs)+1)
+	if tid := strings.TrimSpace(in.TextbookID); tid != "" {
+		ids = append(ids, tid)
+	}
+	ids = append(ids, in.TextbookIDs...)
+	return s.repo.UpsertUserShelfTextbooks(ctx, user, ids, in.Note)
+}
+
+func (s *TextbookService) RemoveWorkbenchTextbook(ctx context.Context, user *auth.AuthUser, textbookID string) error {
+	if user == nil {
+		return apierror.Unauthorized("UNAUTHORIZED", "Authentication required")
+	}
+	return s.repo.DeleteUserShelfTextbook(ctx, user, textbookID)
 }
 
 func (s *TextbookService) canReadStudentBindings(ctx context.Context, user *auth.AuthUser, studentID string) (bool, error) {

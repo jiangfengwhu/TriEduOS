@@ -29,6 +29,9 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 
 	// Regional Textbooks & Bindings
 	api.GET("/textbooks/regions", anyAuth, h.listRegions)
+	api.GET("/textbooks/workbench", anyAuth, h.listWorkbenchTextbooks)
+	api.POST("/textbooks/workbench", anyAuth, h.addWorkbenchTextbooks)
+	api.DELETE("/textbooks/workbench/:textbookId", anyAuth, h.removeWorkbenchTextbook)
 	api.GET("/textbooks/bindings", anyAuth, h.listBindings)
 	api.POST("/textbooks/bindings", teacherOrAdmin, h.upsertBinding)
 	api.DELETE("/textbooks/bindings/:id", teacherOrAdmin, h.deleteBinding)
@@ -63,6 +66,33 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 func (h *TextbookHandler) listRegions(c *gin.Context) {
 	regions, err := h.svc.ListRegions(c.Request.Context())
 	h.writeJSON(c, http.StatusOK, gin.H{"regions": regions}, err)
+}
+
+func (h *TextbookHandler) listWorkbenchTextbooks(c *gin.Context) {
+	user := h.currentUser(c)
+	items, err := h.svc.ListWorkbenchTextbooks(c.Request.Context(), user, c.Query("studentId"))
+	h.writeJSON(c, http.StatusOK, gin.H{"items": items, "total": len(items)}, err)
+}
+
+func (h *TextbookHandler) addWorkbenchTextbooks(c *gin.Context) {
+	user := h.currentUser(c)
+	var in service.AddWorkbenchTextbooksInput
+	if !h.bindJSON(c, &in, false) {
+		return
+	}
+	added, err := h.svc.AddWorkbenchTextbooks(c.Request.Context(), user, in)
+	var first any
+	if len(added) > 0 {
+		first = added[0]
+	}
+	h.writeJSON(c, http.StatusCreated, gin.H{"added": added, "item": first}, err)
+}
+
+func (h *TextbookHandler) removeWorkbenchTextbook(c *gin.Context) {
+	user := h.currentUser(c)
+	tid := c.Param("textbookId")
+	err := h.svc.RemoveWorkbenchTextbook(c.Request.Context(), user, tid)
+	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true, "textbookId": tid}, err)
 }
 
 func (h *TextbookHandler) listBindings(c *gin.Context) {

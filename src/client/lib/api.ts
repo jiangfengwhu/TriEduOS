@@ -49,6 +49,7 @@ import type {
   ClassStudentSummary,
   ClassStudyGroup,
   ClassTextbookBindingItem,
+  WorkbenchTextbookItem,
   CloneAssignmentRequest,
   CreateTimetableOverrideRequest,
   ParentChildBehaviorResponse,
@@ -2276,6 +2277,39 @@ export function upsertTextbookBinding(
 export function deleteTextbookBinding(bindingId: string): Promise<{ deleted: boolean; id: string }> {
   return requestJson<{ deleted: boolean; id: string }>(
     `/textbooks/bindings/${encodeURIComponent(bindingId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchWorkbenchTextbooks(
+  params?: { studentId?: string },
+  signal?: AbortSignal,
+): Promise<{ items: WorkbenchTextbookItem[]; total: number }> {
+  const qs = new URLSearchParams();
+  if (params?.studentId) qs.set("studentId", params.studentId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return requestJson<{ items: WorkbenchTextbookItem[]; total: number }>(
+    `/textbooks/workbench${suffix}`,
+    { signal },
+  );
+}
+
+export function addWorkbenchTextbooks(payload: {
+  textbookId?: string;
+  textbookIds?: string[];
+  note?: string;
+}): Promise<{ added: unknown[]; item?: unknown }> {
+  return requestJson<{ added: unknown[]; item?: unknown }>("/textbooks/workbench", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function removeWorkbenchTextbook(
+  textbookId: string,
+): Promise<{ deleted: boolean; textbookId: string }> {
+  return requestJson<{ deleted: boolean; textbookId: string }>(
+    `/textbooks/workbench/${encodeURIComponent(textbookId)}`,
     { method: "DELETE" },
   );
 }

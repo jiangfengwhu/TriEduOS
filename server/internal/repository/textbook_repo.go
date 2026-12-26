@@ -1363,3 +1363,224 @@ func (r *TextbookRepository) ListDocumentAnnotations(ctx context.Context, docID 
 	}
 	return items, nil
 }
+
+// ==================== User Textbook Workbench Shelf ====================
+
+type UserTextbookShelfItem struct {
+	ID         string       `json:"id"`
+	SchoolID   string       `json:"schoolId"`
+	UserID     string       `json:"userId"`
+	TextbookID string       `json:"textbookId"`
+	Note       string       `json:"note"`
+	CreatedAt  string       `json:"createdAt"`
+	UpdatedAt  string       `json:"updatedAt"`
+	Textbook   TextbookItem `json:"textbook"`
+}
+
+type UploadedTextbookSummary struct {
+	TextbookID string
+	DocCount   int
+	UpdatedAt  string
+	Textbook   TextbookItem
+}
+
+func (r *TextbookRepository) ListUserShelfTextbooks(ctx context.Context, schoolID string, userIDs []string) ([]UserTextbookShelfItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	if len(userIDs) == 0 {
+		return make([]UserTextbookShelfItem, 0), nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT uts.id, uts.school_id, uts.user_id, uts.textbook_id, uts.note, uts.created_at, uts.updated_at,
+		        t.id, t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
+		        t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
+		        t.subject_code, t.subject_zh, t.subject_en,
+		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
+		        t.curriculum_standard_zh, t.curriculum_standard_en,
+		        (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
+		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		        t.cover_accent, t.revision_label
+		 FROM user_textbook_shelf uts
+		 JOIN textbooks t ON t.id = uts.textbook_id
+		 LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
+		 WHERE uts.school_id = $1 AND uts.user_id = ANY($2)
+		 ORDER BY uts.updated_at DESC, uts.created_at DESC`,
+		schoolID, userIDs,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list user textbook shelf")
+	}
+	defer rows.Close()
+
+	items := make([]UserTextbookShelfItem, 0)
+	for rows.Next() {
+		var it UserTextbookShelfItem
+		var tb TextbookItem
+		var createdAt, updatedAt time.Time
+		if rows.Scan(
+			&it.ID, &it.SchoolID, &it.UserID, &it.TextbookID, &it.Note, &createdAt, &updatedAt,
+			&tb.ID, &tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
+			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
+			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
+			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
+			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
+			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
+			&tb.CoverAccent, &tb.RevisionLabel,
+		) == nil {
+			hydrateTextbookPDFFields(&tb)
+			it.Textbook = tb
+			it.CreatedAt = FormatISO(createdAt)
+			it.UpdatedAt = FormatISO(updatedAt)
+			items = append(items, it)
+		}
+	}
+	return items, nil
+}
+
+func (r *TextbookRepository) ListUploadedDocTextbooks(ctx context.Context, schoolID, uploaderUserID string) ([]UploadedTextbookSummary, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT t.id, COUNT(td.id)::int AS doc_count, MAX(td.updated_at) AS last_updated,
+		        t.region_code, COALESCE(cr.name_zh, ''), COALESCE(cr.name_en, ''),
+		        t.stage, t.school_system, t.grade_level, t.semester, t.semester_en,
+		        t.subject_code, t.subject_zh, t.subject_en,
+		        t.title_zh, t.title_en, t.edition_name, t.publisher, t.revision_year,
+		        t.curriculum_standard_zh, t.curriculum_standard_en,
+		        (SELECT COUNT(*) FROM textbook_chapters tc WHERE tc.textbook_id = t.id),
+		        t.pdf_source_type, t.pdf_source_id, t.pdf_filename, t.pdf_file_size,
+		        t.cover_accent, t.revision_label
+		 FROM textbook_documents td
+		 JOIN textbooks t ON t.id = td.textbook_id
+		 LEFT JOIN curriculum_regions cr ON cr.code = t.region_code
+		 WHERE td.school_id = $1
+		   AND td.uploader_user_id = $2
+		   AND td.textbook_id IS NOT NULL
+		   AND td.textbook_id <> ''
+		   AND td.r2_key NOT LIKE 'builtin-textbooks/%'
+		 GROUP BY t.id, cr.name_zh, cr.name_en
+		 ORDER BY last_updated DESC`,
+		schoolID, uploaderUserID,
+	)
+	if err != nil {
+		return nil, apierror.Internal("Failed to list uploaded textbook documents")
+	}
+	defer rows.Close()
+
+	items := make([]UploadedTextbookSummary, 0)
+	for rows.Next() {
+		var it UploadedTextbookSummary
+		var tb TextbookItem
+		var updatedAt time.Time
+		if rows.Scan(
+			&tb.ID, &it.DocCount, &updatedAt,
+			&tb.RegionCode, &tb.RegionNameZh, &tb.RegionNameEn,
+			&tb.Stage, &tb.SchoolSystem, &tb.GradeLevel, &tb.Semester, &tb.SemesterEn,
+			&tb.SubjectCode, &tb.SubjectZh, &tb.SubjectEn,
+			&tb.TitleZh, &tb.TitleEn, &tb.EditionName, &tb.Publisher, &tb.RevisionYear,
+			&tb.CurriculumStandardZh, &tb.CurriculumStandardEn, &tb.ChapterCount,
+			&tb.PDFSourceType, &tb.PDFSourceID, &tb.PDFFilename, &tb.PDFFileSize,
+			&tb.CoverAccent, &tb.RevisionLabel,
+		) == nil {
+			hydrateTextbookPDFFields(&tb)
+			it.TextbookID = tb.ID
+			it.UpdatedAt = FormatISO(updatedAt)
+			it.Textbook = tb
+			items = append(items, it)
+		}
+	}
+	return items, nil
+}
+
+func (r *TextbookRepository) UpsertUserShelfTextbooks(ctx context.Context, user *auth.AuthUser, textbookIDs []string, note string) ([]UserTextbookShelfItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	cleanIDs := make([]string, 0, len(textbookIDs))
+	seen := make(map[string]struct{}, len(textbookIDs))
+	for _, raw := range textbookIDs {
+		tid := strings.TrimSpace(raw)
+		if tid == "" {
+			continue
+		}
+		if _, dup := seen[tid]; dup {
+			continue
+		}
+		seen[tid] = struct{}{}
+		cleanIDs = append(cleanIDs, tid)
+	}
+	if len(cleanIDs) == 0 {
+		return nil, apierror.BadRequest("VALIDATION_ERROR", "At least one textbookId is required")
+	}
+
+	// Verify all requested textbook IDs exist in the catalog.
+	var foundCount int
+	if err := r.pool.QueryRow(ctx, `SELECT COUNT(*)::int FROM textbooks WHERE id = ANY($1)`, cleanIDs).Scan(&foundCount); err != nil {
+		return nil, apierror.Internal("Failed to verify textbooks")
+	}
+	if foundCount != len(cleanIDs) {
+		return nil, apierror.NotFound("NOT_FOUND", "One or more textbooks not found")
+	}
+
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, apierror.Internal("Failed to begin workbench shelf transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	now := time.Now().UTC()
+	trimmedNote := strings.TrimSpace(note)
+	for _, tid := range cleanIDs {
+		_, err = tx.Exec(
+			ctx,
+			`INSERT INTO user_textbook_shelf (id, school_id, user_id, textbook_id, note, created_at, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6, $6)
+			 ON CONFLICT (user_id, textbook_id) DO UPDATE SET
+			   note = CASE WHEN EXCLUDED.note <> '' THEN EXCLUDED.note ELSE user_textbook_shelf.note END,
+			   updated_at = EXCLUDED.updated_at`,
+			auth.NewID("uts", 10), user.SchoolID, user.ID, tid, trimmedNote, now,
+		)
+		if err != nil {
+			return nil, apierror.Internal("Failed to add textbook to workbench shelf")
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, apierror.Internal("Failed to commit workbench shelf updates")
+	}
+
+	all, err := r.ListUserShelfTextbooks(ctx, user.SchoolID, []string{user.ID})
+	if err != nil {
+		return nil, err
+	}
+	added := make([]UserTextbookShelfItem, 0, len(cleanIDs))
+	for _, it := range all {
+		if _, ok := seen[it.TextbookID]; ok {
+			added = append(added, it)
+		}
+	}
+	return added, nil
+}
+
+func (r *TextbookRepository) DeleteUserShelfTextbook(ctx context.Context, user *auth.AuthUser, textbookID string) error {
+	if err := RequirePool(r.pool); err != nil {
+		return err
+	}
+	tid := strings.TrimSpace(textbookID)
+	if tid == "" {
+		return apierror.BadRequest("VALIDATION_ERROR", "textbookId is required")
+	}
+	_, err := r.pool.Exec(
+		ctx,
+		`DELETE FROM user_textbook_shelf WHERE school_id = $1 AND user_id = $2 AND textbook_id = $3`,
+		user.SchoolID, user.ID, tid,
+	)
+	if err != nil {
+		return apierror.Internal("Failed to remove textbook from workbench shelf")
+	}
+	return nil
+}
