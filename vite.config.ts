@@ -112,6 +112,9 @@ export function resolveManualChunk(id: string): string | undefined {
   if (id.includes("node_modules/mafs")) return "vendor-mafs";
   if (id.includes("node_modules/matter-js")) return "vendor-matter";
   if (id.includes("node_modules/mammoth")) return "vendor-mammoth";
+  if (id.includes("node_modules/@tiptap/") || id.includes("node_modules/prosemirror-")) {
+    return "vendor-tiptap";
+  }
   return undefined;
 }
 
