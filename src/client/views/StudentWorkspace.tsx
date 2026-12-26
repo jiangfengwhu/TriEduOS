@@ -1,4 +1,4 @@
-import { CheckCircle2, Flame, Focus, Link2, Minimize2, Sparkles, X } from "lucide-react";
+import { CheckCircle2, Flame, Focus, Link2, Minimize2, Sparkles, X, Zap } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentFocusedEntity,
@@ -362,24 +362,24 @@ export function StudentWorkspace({
     <div className={focusMode ? "space-y-3" : "space-y-5"}>
       {/* URL ?joinCode= Auto-Prefill Banner */}
       {(pendingJoinCode || joinLinkNotice) && (
-        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-5 py-3.5 shadow-2xs">
+        <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--role-border)] bg-[var(--role-soft)] px-5 py-3.5 shadow-2xs">
           <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white">
+            <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--role-primary)] text-white">
               <Link2 className="h-4 w-4" />
             </span>
             <div>
-              <p className="text-sm font-semibold text-emerald-950">
+              <p className="text-sm font-semibold text-[var(--ink-primary)]">
                 {t.loop7.joinCodeBannerTitle}
               </p>
-              <p className="text-xs text-emerald-800">{t.loop7.joinCodeBannerDesc}</p>
+              <p className="text-xs text-[var(--ink-secondary)]">{t.loop7.joinCodeBannerDesc}</p>
               {joinLinkNotice && (
-                <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-emerald-700">
+                <p className="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-[var(--tone-success-ink)]">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {joinLinkNotice}
                 </p>
               )}
               {joinLinkError && (
-                <p className="mt-1 text-xs font-medium text-rose-600">{joinLinkError}</p>
+                <p className="mt-1 text-xs font-medium text-[var(--tone-danger-ink)]">{joinLinkError}</p>
               )}
             </div>
           </div>
@@ -390,13 +390,13 @@ export function StudentWorkspace({
                   type="text"
                   value={joinCodeInput}
                   onChange={(e) => setJoinCodeInput(e.target.value)}
-                  className="w-36 rounded-xl border border-emerald-300 bg-white px-3 py-1.5 font-mono text-xs font-bold text-emerald-900"
+                  className="w-36 rounded-xl border border-[var(--role-border)] bg-[var(--surface-input)] px-3 py-1.5 font-mono text-xs font-bold text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                 />
                 <button
                   type="button"
                   disabled={joiningByLink || !joinCodeInput.trim()}
                   onClick={() => void handleJoinByLinkCode()}
-                  className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                  className="rounded-xl bg-[var(--role-primary)] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
                 >
                   {joiningByLink ? t.student.joiningClass : t.loop7.joinCodeConfirmBtn}
                 </button>
@@ -409,7 +409,7 @@ export function StudentWorkspace({
                 setJoinLinkError(null);
                 onConsumeJoinCode?.();
               }}
-              className="rounded-lg p-1 text-emerald-700 hover:bg-emerald-100"
+              className="rounded-lg p-1 text-[var(--role-soft-ink)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               aria-label={t.common.dismiss}
             >
               <X className="h-4 w-4" />
@@ -472,7 +472,7 @@ export function StudentWorkspace({
             <div className="flex flex-wrap items-center gap-2">
               <span
                 data-testid="student-streak-badge"
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold tabular-nums ${
                   motivational.checkedInToday
                     ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                     : "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]"
@@ -490,6 +490,16 @@ export function StudentWorkspace({
                   <span className="ml-0.5 text-[10px] font-bold">
                     · {locale === "en" ? "Lit today" : "今日已点亮"}
                   </span>
+                )}
+              </span>
+              <span
+                data-testid="student-xp-badge"
+                className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-info-border)] bg-[var(--tone-info-bg)] px-3 py-1 text-xs font-semibold text-[var(--tone-info-ink)] tabular-nums"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {t.student.v3XpLabel.replace(
+                  "{xp}",
+                  motivational.xpPoints.toLocaleString(),
                 )}
               </span>
               {motivational.streakProtected && (
@@ -613,7 +623,7 @@ export function StudentWorkspace({
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
                     strokeDashoffset={ringOffset}
-                    className="transition-all duration-300"
+                    className="transition-[stroke-dashoffset] duration-300"
                   />
                 </svg>
                 {motivational.isEmptyGoal || motivational.isGoalCompleted ? (
