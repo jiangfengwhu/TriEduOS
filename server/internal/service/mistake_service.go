@@ -202,7 +202,7 @@ func (s *MistakeService) CreateMistake(ctx context.Context, student *auth.AuthUs
 		return nil, apierror.Internal("Failed to create mistake entry")
 	}
 	// Non-blocking negative BKT observation when student logs a new mistake
-	s.updateBKTForKnowledgePoint(ctx, student, "", kp, false)
+	s.updateBKTForKnowledgePoint(ctx, student, "", kp, subj, false)
 
 	row, err := s.repo.GetMistakeByID(ctx, id)
 	if err != nil {
@@ -527,7 +527,7 @@ func (s *MistakeService) ReviewMistake(ctx context.Context, student *auth.AuthUs
 	}
 
 	// Best-effort BKT mastery update if a knowledge_node matches this mistake's knowledgePoint
-	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, rating >= FSRSRatingGood)
+	s.updateBKTForKnowledgePoint(ctx, student, "", existing.KnowledgePoint, existing.Subject, rating >= FSRSRatingGood)
 
 	updated, err := s.repo.GetMistakeByID(ctx, mistakeID)
 	if err != nil {
@@ -642,7 +642,7 @@ func (s *MistakeService) UndoReviewMistake(ctx context.Context, student *auth.Au
 	}, nil
 }
 
-func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp string, isCorrect bool) {
+func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student *auth.AuthUser, nodeID, kp, subject string, isCorrect bool) {
 	if strings.TrimSpace(nodeID) == "" && strings.TrimSpace(kp) == "" {
 		return
 	}
@@ -651,6 +651,8 @@ func (s *MistakeService) updateBKTForKnowledgePoint(ctx context.Context, student
 		SchoolID:           student.SchoolID,
 		NodeID:             nodeID,
 		KnowledgePointName: kp,
+		Subject:            subject,
+		Source:             "mistake",
 		IsCorrect:          isCorrect,
 	}}, "mistake")
 }
@@ -1033,7 +1035,10 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 				StudentID:          student.ID,
 				SchoolID:           student.SchoolID,
 				KnowledgePointName: kp,
-				IsCorrect:          ratio >= 0.6,
+				Subject:            sess.Subject,
+				IdempotencyKey:     "practice_session:" + sessionID,
+				Source:             "practice_session",
+				IsCorrect:          ratio >= PracticeSessionCorrectThreshold,
 			}); obsErr == nil && obs != nil {
 				masteryUpdate = obs
 			}

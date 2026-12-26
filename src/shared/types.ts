@@ -1384,6 +1384,15 @@ export interface StudentLessonMaterial {
 export interface StudentTimetableSlot extends TimetableSlot {
   className: string;
   classNameEn: string;
+  overrideId?: string;
+  overrideType?: "substitute" | "reschedule" | "cancelled";
+  overrideReason?: string;
+  overrideDate?: string;
+  overrideTeacherName?: string;
+  overrideTeacherNameEn?: string;
+  originalRoom?: string;
+  originalSubject?: string;
+  isCancelled?: boolean;
 }
 
 export type MistakeDifficulty = "easy" | "medium" | "hard";
@@ -1746,6 +1755,45 @@ export interface StudentDailyActivitySummary {
   dailyGoal: StudentDailyGoalSummary;
 }
 
+export type MasteryPathNodeStatus = "mastered" | "in_progress" | "upcoming";
+
+export interface StudentKnowledgeMasteryNode {
+  nodeId: string;
+  subjectCode: string;
+  subjectZh: string;
+  subjectEn: string;
+  nameZh: string;
+  nameEn: string;
+  pKnow: number;
+  masteryBand: "mastered" | "developing" | "weak";
+  status: MasteryPathNodeStatus;
+  attempts: number;
+  correctCount: number;
+  lastEventAt?: string;
+}
+
+export interface StudentSubjectBKTSummary {
+  subjectCode: string;
+  subjectZh: string;
+  subjectEn: string;
+  averagePKnow: number;
+  masteredCount: number;
+  inProgressCount: number;
+  observedNodes: number;
+  totalAttempts: number;
+  status: MasteryPathNodeStatus;
+}
+
+export interface StudentKnowledgeMasterySummary {
+  totalNodes: number;
+  masteredCount: number;
+  developingCount: number;
+  weakCount: number;
+  averagePKnow: number;
+  nodes: StudentKnowledgeMasteryNode[];
+  subjects: StudentSubjectBKTSummary[];
+}
+
 export interface StudentHubResponse {
   enrolledClasses: SchoolClassSummary[];
   assignments: StudentAssignmentDetail[];
@@ -1761,6 +1809,7 @@ export interface StudentHubResponse {
     mastered: number;
     dueCount?: number;
   };
+  knowledgeMastery?: StudentKnowledgeMasterySummary;
   dailyActivity?: StudentDailyActivitySummary;
 }
 

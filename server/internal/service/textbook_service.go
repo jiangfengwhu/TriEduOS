@@ -578,7 +578,8 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 		return nil, err
 	}
 
-	isCorrect := GradeOERQuestionAnswer(answer, q.AnswerKey, q.Options, in.SymbolicMatched)
+	// Always grade on the server; ignore client-supplied symbolicMatched to prevent score spoofing.
+	isCorrect := GradeOERQuestionAnswer(answer, q.AnswerKey, q.Options, nil)
 
 	var nodeID string
 	if q.KnowledgeNodeID != nil {
@@ -596,6 +597,8 @@ func (s *TextbookService) AttemptOERQuestion(ctx context.Context, user *auth.Aut
 			SchoolID:           user.SchoolID,
 			NodeID:             nodeID,
 			KnowledgePointName: fallbackName,
+			Subject:            q.SubjectCode,
+			Source:             "oer_attempt",
 			IsCorrect:          isCorrect,
 		}); obsErr == nil {
 			mastery = updated

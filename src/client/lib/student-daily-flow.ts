@@ -1,5 +1,6 @@
 import type {
   DayOfWeek,
+  MasteryPathNodeStatus,
   StudentAssignmentDetail,
   StudentHubResponse,
   StudentTimetableSlot,
@@ -7,6 +8,14 @@ import type {
 
 export const WEEK_DAYS: DayOfWeek[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 export const JS_DAY_TO_DOW: DayOfWeek[] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/**
+ * Shared XP reward constants used across Hero task cards and deriveStudentMotivationalStats.
+ */
+export const STUDENT_XP_REWARDS = {
+  assignment: 60,
+  mistakeReview: 25,
+} as const;
 
 export function computeStudentTaskCounts(assignments: StudentAssignmentDetail[]): {
   pendingCount: number;
@@ -33,6 +42,12 @@ export function computeStudentTaskCounts(assignments: StudentAssignmentDetail[])
   return { pendingCount, completedCount, returnedCount };
 }
 
+function parseDueAtMs(raw?: string | null): number {
+  if (!raw) return Number.POSITIVE_INFINITY;
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? Number.POSITIVE_INFINITY : ms;
+}
+
 export function sortStudentOverviewTasks(
   assignments: StudentAssignmentDetail[],
   limit = 5,
@@ -52,7 +67,13 @@ export function sortStudentOverviewTasks(
     }
   };
   return [...assignments]
-    .sort((a, b) => rank(a.submissionStatus) - rank(b.submissionStatus))
+    .sort((a, b) => {
+      const rankDiff = rank(a.submissionStatus) - rank(b.submissionStatus);
+      if (rankDiff !== 0) return rankDiff;
+      const dueDiff = parseDueAtMs(a.dueAt) - parseDueAtMs(b.dueAt);
+      if (dueDiff !== 0) return dueDiff;
+      return a.id.localeCompare(b.id);
+    })
     .slice(0, limit);
 }
 
@@ -75,6 +96,51 @@ export interface StudentMotivationalMetrics {
   activeDates: string[];
   last7DaysCheckin: CheckinDayStatus[];
   badges: string[];
+  totalXp: number;
+}
+
+export interface MasteryPathItem {
+  id: string;
+  label: string;
+  subjectLabel: string;
+  subjectCode: string;
+  status: MasteryPathNodeStatus;
+  pKnowPercent: number;
+  attempts: number;
+  correctCount: number;
+}
+
+/**
+ * Builds the student overview mastery path strictly from real BKT observations in hub.knowledgeMastery.
+ * Never infers "mastered" from absence of pending assignments or ungraded/low-score submissions.
+ */
+export function deriveMasteryPathNodes(
+  hub: StudentHubResponse | null,
+  pick: (zh?: string | null, enText?: string | null) => string,
+  limit = 6,
+): MasteryPathItem[] {
+  const km = hub?.knowledgeMastery;
+  if (!km || !Array.isArray(km.nodes) || km.nodes.length === 0) {
+    return [];
+  }
+  return km.nodes.slice(0, limit).map((node) => {
+    const status: MasteryPathNodeStatus =
+      node.attempts <= 0
+        ? "upcoming"
+        : node.pKnow >= 0.8 || node.status === "mastered"
+          ? "mastered"
+          : "in_progress";
+    return {
+      id: node.nodeId,
+      label: pick(node.nameZh, node.nameEn) || node.nodeId,
+      subjectLabel: pick(node.subjectZh, node.subjectEn) || node.subjectCode,
+      subjectCode: node.subjectCode,
+      status,
+      pKnowPercent: Math.round(Math.max(0, Math.min(1, node.pKnow)) * 100),
+      attempts: node.attempts,
+      correctCount: node.correctCount,
+    };
+  });
 }
 
 function formatLocalDateKey(d: Date): string {
@@ -143,6 +209,12 @@ export function deriveStudentMotivationalStats(
     badges.push(labels.badgeConsistent);
   }
 
+  const { completedCount } = computeStudentTaskCounts(assignments);
+  const masteredMistakes = hub?.mistakesSummary?.mastered ?? 0;
+  const totalXp =
+    completedCount * STUDENT_XP_REWARDS.assignment +
+    masteredMistakes * STUDENT_XP_REWARDS.mistakeReview;
+
   return {
     totalGoal,
     doneGoal,
@@ -155,10 +227,11 @@ export function deriveStudentMotivationalStats(
     activeDates,
     last7DaysCheckin,
     badges: badges.slice(0, 2),
+    totalXp,
   };
 }
 
-export type ScheduleSlotLiveStatus = "in_progress" | "upcoming" | "ended";
+export type ScheduleSlotLiveStatus = "in_progress" | "upcoming" | "ended" | "cancelled";
 
 export interface AnalyzedTodaySlot {
   slot: StudentTimetableSlot;
@@ -198,6 +271,9 @@ export function analyzeTodaySchedule(
 
   let foundFirstUpcoming = false;
   const todaySlots: AnalyzedTodaySlot[] = rawToday.map((slot) => {
+    if (slot.isCancelled || slot.overrideType === "cancelled") {
+      return { slot, status: "cancelled", startsInMinutes: null };
+    }
     const startMin = parseHHMMToMinutes(slot.startTime);
     const endMin = parseHHMMToMinutes(slot.endTime);
     if (startMin !== null && endMin !== null) {

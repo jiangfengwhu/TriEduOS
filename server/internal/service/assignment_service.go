@@ -34,6 +34,7 @@ type studentHubHooks struct {
 	queryClassPercents    func(ctx context.Context, classIDs []string) []float64
 	queryActiveDates      func(ctx context.Context, studentID string, since time.Time) map[string]struct{}
 	queryReviewedToday    func(ctx context.Context, studentID string, todayStart time.Time) int
+	queryKnowledgeMastery func(ctx context.Context, studentID string) StudentKnowledgeMasterySummary
 }
 
 type AssignmentService struct {
@@ -1777,6 +1778,14 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 	// Idempotent, non-blocking BKT mastery write-back for auto-graded objective questions
 	if shouldRecordBKT && evalRes.AutoSummary != nil && evalRes.AutoSummary.Possible > 0 {
 		passed := (evalRes.AutoSummary.Earned / evalRes.AutoSummary.Possible) >= 0.7
+		var courseSubject string
+		if strings.TrimSpace(rec.CourseID) != "" {
+			_ = s.repo.Pool().QueryRow(
+				ctx,
+				`SELECT COALESCE(NULLIF(name_zh, ''), name_en, '') FROM subjects_courses WHERE id = $1 LIMIT 1`,
+				rec.CourseID,
+			).Scan(&courseSubject)
+		}
 		kps := ExtractKnowledgePointsFromJSON(rec.KnowledgePtsJSON)
 		if len(kps) == 0 && strings.TrimSpace(rec.TitleZh) != "" {
 			kps = []string{strings.TrimSpace(rec.TitleZh)}
@@ -1787,6 +1796,8 @@ func (s *AssignmentService) SubmitAssignment(ctx context.Context, student *auth.
 				StudentID:          student.ID,
 				SchoolID:           student.SchoolID,
 				KnowledgePointName: kp,
+				Subject:            courseSubject,
+				Source:             "quiz_auto_grade",
 				IsCorrect:          passed,
 			})
 		}
@@ -1873,8 +1884,8 @@ type GradeSubmissionInput struct {
 func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.AuthUser, submissionID string, in GradeSubmissionInput) (map[string]any, error) {
 	var (
 		assignmentID, studentID, classID, titleZh, questionsJSON, knowledgePtsJSON string
-		studentSchoolID                                                            string
-		maxScore                                                                   int
+		studentSchoolID, courseSubject                                             string
+		maxScore, revisionCount                                                    int
 		prevScore                                                                  *float64
 		prevFeedback                                                               *string
 		prevRubricJSON                                                             *string
@@ -1885,15 +1896,19 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		ctx,
 		`SELECT s.assignment_id, s.student_user_id, u.school_id, a.class_id, a.title_zh, a.max_score,
 		        a.questions_json, a.knowledge_points_json,
+		        COALESCE(NULLIF(sc.name_zh, ''), sc.name_en, ''),
+		        COALESCE(s.revision_count, 0),
 		        s.score, s.feedback, s.rubric_scores_json, s.question_scores_json, s.status
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 JOIN users u ON u.id = s.student_user_id
+		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 WHERE s.id = $1 LIMIT 1`,
 		submissionID,
 	).Scan(
 		&assignmentID, &studentID, &studentSchoolID, &classID, &titleZh, &maxScore,
 		&questionsJSON, &knowledgePtsJSON,
+		&courseSubject, &revisionCount,
 		&prevScore, &prevFeedback, &prevRubricJSON, &prevQuestionScoresJSON, &prevStatus,
 	)
 	if err != nil {
@@ -2019,7 +2034,8 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		return nil, apierror.Internal("Failed to commit submission grade")
 	}
 
-	// Non-blocking BKT mastery write-back for the submitting student (never the grading teacher)
+	// Idempotent, non-blocking BKT mastery write-back for the submitting student (never the grading teacher).
+	// Keyed by submission + revision + resolved node so re-saving grades/comments never double-counts attempts.
 	if maxScore > 0 && studentID != "" {
 		targetSchoolID := studentSchoolID
 		if targetSchoolID == "" {
@@ -2030,12 +2046,16 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		if len(kps) == 0 && strings.TrimSpace(titleZh) != "" {
 			kps = []string{strings.TrimSpace(titleZh)}
 		}
+		idempBase := fmt.Sprintf("teacher_grade:%s:rev%d", submissionID, revisionCount)
 		obs := make([]KnowledgeObservationInput, 0, len(kps))
 		for _, kp := range kps {
 			obs = append(obs, KnowledgeObservationInput{
 				StudentID:          studentID,
 				SchoolID:           targetSchoolID,
 				KnowledgePointName: kp,
+				Subject:            courseSubject,
+				IdempotencyKey:     idempBase,
+				Source:             "teacher_grade",
 				IsCorrect:          passed,
 			})
 		}
@@ -3581,7 +3601,320 @@ func (s *AssignmentService) queryClassBenchmarkPercents(ctx context.Context, cla
 	return classPercents
 }
 
-func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, classIDs []string) []repository.TimetableSlot {
+// StudentKnowledgeMasteryNode represents a single observed BKT node for StudentHub.
+type StudentKnowledgeMasteryNode struct {
+	NodeID       string  `json:"nodeId"`
+	SubjectCode  string  `json:"subjectCode"`
+	SubjectZh    string  `json:"subjectZh"`
+	SubjectEn    string  `json:"subjectEn"`
+	NameZh       string  `json:"nameZh"`
+	NameEn       string  `json:"nameEn"`
+	PKnow        float64 `json:"pKnow"`
+	MasteryBand  string  `json:"masteryBand"`
+	Status       string  `json:"status"` // "mastered" | "in_progress" | "upcoming"
+	Attempts     int     `json:"attempts"`
+	CorrectCount int     `json:"correctCount"`
+	LastEventAt  string  `json:"lastEventAt,omitempty"`
+}
+
+// StudentSubjectBKTSummary aggregates BKT mastery across observed nodes per subject.
+type StudentSubjectBKTSummary struct {
+	SubjectCode     string  `json:"subjectCode"`
+	SubjectZh       string  `json:"subjectZh"`
+	SubjectEn       string  `json:"subjectEn"`
+	AveragePKnow    float64 `json:"averagePKnow"`
+	MasteredCount   int     `json:"masteredCount"`
+	InProgressCount int     `json:"inProgressCount"`
+	ObservedNodes   int     `json:"observedNodes"`
+	TotalAttempts   int     `json:"totalAttempts"`
+	Status          string  `json:"status"` // "mastered" | "in_progress" | "upcoming"
+}
+
+// StudentKnowledgeMasterySummary is the real BKT aggregation returned by GetStudentHub.
+type StudentKnowledgeMasterySummary struct {
+	TotalNodes      int                           `json:"totalNodes"`
+	MasteredCount   int                           `json:"masteredCount"`
+	DevelopingCount int                           `json:"developingCount"`
+	WeakCount       int                           `json:"weakCount"`
+	AveragePKnow    float64                       `json:"averagePKnow"`
+	Nodes           []StudentKnowledgeMasteryNode `json:"nodes"`
+	Subjects        []StudentSubjectBKTSummary    `json:"subjects"`
+}
+
+// ClassifyNodeMasteryPathStatus maps BKT probability & attempt count to overview path status.
+func ClassifyNodeMasteryPathStatus(pKnow float64, attempts int) string {
+	if attempts <= 0 {
+		return "upcoming"
+	}
+	if pKnow >= MasteryThresholdMastered {
+		return "mastered"
+	}
+	return "in_progress"
+}
+
+// BuildStudentKnowledgeMasterySummary aggregates node-level BKT records into hub summary.
+func BuildStudentKnowledgeMasterySummary(nodes []StudentKnowledgeMasteryNode) StudentKnowledgeMasterySummary {
+	summary := StudentKnowledgeMasterySummary{
+		Nodes:    make([]StudentKnowledgeMasteryNode, 0, len(nodes)),
+		Subjects: make([]StudentSubjectBKTSummary, 0),
+	}
+	if len(nodes) == 0 {
+		return summary
+	}
+
+	type subjAcc struct {
+		item    StudentSubjectBKTSummary
+		pSum    float64
+		obsCnt  int
+		allMast bool
+	}
+	subjMap := make(map[string]*subjAcc)
+	var totalPKnow float64
+	var observedTotal int
+
+	for _, n := range nodes {
+		n.MasteryBand = ClassifyMasteryBand(n.PKnow)
+		n.Status = ClassifyNodeMasteryPathStatus(n.PKnow, n.Attempts)
+		summary.Nodes = append(summary.Nodes, n)
+
+		if n.Attempts > 0 {
+			observedTotal++
+			totalPKnow += n.PKnow
+			switch n.MasteryBand {
+			case "mastered":
+				summary.MasteredCount++
+			case "developing":
+				summary.DevelopingCount++
+			default:
+				summary.WeakCount++
+			}
+		}
+
+		key := strings.ToLower(strings.TrimSpace(n.SubjectCode))
+		if key == "" {
+			key = strings.TrimSpace(n.SubjectZh)
+		}
+		acc, ok := subjMap[key]
+		if !ok {
+			acc = &subjAcc{
+				item: StudentSubjectBKTSummary{
+					SubjectCode: n.SubjectCode,
+					SubjectZh:   n.SubjectZh,
+					SubjectEn:   n.SubjectEn,
+				},
+				allMast: true,
+			}
+			subjMap[key] = acc
+		}
+		if n.Attempts > 0 {
+			acc.obsCnt++
+			acc.pSum += n.PKnow
+			acc.item.TotalAttempts += n.Attempts
+			if n.Status == "mastered" {
+				acc.item.MasteredCount++
+			} else {
+				acc.item.InProgressCount++
+				acc.allMast = false
+			}
+		}
+	}
+
+	summary.TotalNodes = observedTotal
+	if observedTotal > 0 {
+		summary.AveragePKnow = math.Round((totalPKnow/float64(observedTotal))*1000) / 1000
+	}
+
+	for _, acc := range subjMap {
+		acc.item.ObservedNodes = acc.obsCnt
+		if acc.obsCnt == 0 {
+			acc.item.Status = "upcoming"
+		} else {
+			acc.item.AveragePKnow = math.Round((acc.pSum/float64(acc.obsCnt))*1000) / 1000
+			if acc.allMast && acc.item.AveragePKnow >= MasteryThresholdMastered {
+				acc.item.Status = "mastered"
+			} else {
+				acc.item.Status = "in_progress"
+			}
+		}
+		summary.Subjects = append(summary.Subjects, acc.item)
+	}
+	slices.SortFunc(summary.Subjects, func(a, b StudentSubjectBKTSummary) int {
+		if a.AveragePKnow != b.AveragePKnow {
+			return cmp.Compare(b.AveragePKnow, a.AveragePKnow)
+		}
+		return cmp.Compare(a.SubjectCode, b.SubjectCode)
+	})
+	return summary
+}
+
+func (s *AssignmentService) queryStudentKnowledgeMasterySummary(ctx context.Context, studentID string) StudentKnowledgeMasterySummary {
+	if s.hubHooks != nil && s.hubHooks.queryKnowledgeMastery != nil {
+		return s.hubHooks.queryKnowledgeMastery(ctx, studentID)
+	}
+	if s.repo == nil || s.repo.Pool() == nil || strings.TrimSpace(studentID) == "" {
+		return BuildStudentKnowledgeMasterySummary(nil)
+	}
+	// Uses idx_student_knowledge_mastery_student (student_user_id, p_know)
+	rows, err := s.repo.Pool().Query(
+		ctx,
+		`SELECT skm.node_id, kn.subject_code, kn.subject_zh, kn.subject_en,
+		        kn.name_zh, kn.name_en, skm.p_know, skm.attempts, skm.correct_count, skm.last_event_at
+		 FROM student_knowledge_mastery skm
+		 JOIN knowledge_nodes kn ON kn.id = skm.node_id
+		 WHERE skm.student_user_id = $1
+		 ORDER BY skm.p_know DESC, skm.attempts DESC
+		 LIMIT 100`,
+		studentID,
+	)
+	if err != nil {
+		return BuildStudentKnowledgeMasterySummary(nil)
+	}
+	defer rows.Close()
+
+	nodes := make([]StudentKnowledgeMasteryNode, 0, 16)
+	for rows.Next() {
+		var (
+			n           StudentKnowledgeMasteryNode
+			lastEventAt *time.Time
+		)
+		if rows.Scan(
+			&n.NodeID, &n.SubjectCode, &n.SubjectZh, &n.SubjectEn,
+			&n.NameZh, &n.NameEn, &n.PKnow, &n.Attempts, &n.CorrectCount, &lastEventAt,
+		) == nil {
+			if lastEventAt != nil {
+				n.LastEventAt = repository.FormatISO(*lastEventAt)
+			}
+			nodes = append(nodes, n)
+		}
+	}
+	return BuildStudentKnowledgeMasterySummary(nodes)
+}
+
+func weekdayToDayOfWeek(wd time.Weekday) string {
+	switch wd {
+	case time.Monday:
+		return "Mon"
+	case time.Tuesday:
+		return "Tue"
+	case time.Wednesday:
+		return "Wed"
+	case time.Thursday:
+		return "Thu"
+	case time.Friday:
+		return "Fri"
+	case time.Saturday:
+		return "Sat"
+	default:
+		return "Sun"
+	}
+}
+
+// MergeStudentTimetableOverrides overlays single-date timetable_date_overrides (cancelled / reschedule / substitute)
+// onto today's base class_timetable_slots, preserving non-today slots untouched.
+func MergeStudentTimetableOverrides(slots []repository.TimetableSlot, overrides []repository.TimetableDateOverride, todayDow string) []repository.TimetableSlot {
+	if len(overrides) == 0 {
+		return slots
+	}
+	out := make([]repository.TimetableSlot, len(slots))
+	copy(out, slots)
+
+	indexByID := make(map[string]int, len(out))
+	for i, s := range out {
+		indexByID[s.ID] = i
+	}
+
+	extras := make([]repository.TimetableSlot, 0)
+	for _, ov := range overrides {
+		baseID := ""
+		if ov.BaseSlotID != nil {
+			baseID = strings.TrimSpace(*ov.BaseSlotID)
+		}
+		if baseID != "" {
+			if idx, ok := indexByID[baseID]; ok {
+				slot := out[idx]
+				slot.OverrideID = ov.ID
+				slot.OverrideType = ov.OverrideType
+				slot.OverrideReason = ov.Reason
+				slot.OverrideDate = ov.OverrideDate
+				if ov.OverrideType == "cancelled" {
+					slot.IsCancelled = true
+				} else {
+					if ov.Room != "" && ov.Room != slot.Room {
+						slot.OriginalRoom = slot.Room
+						slot.Room = ov.Room
+					}
+					if ov.Subject != "" && ov.Subject != slot.Subject {
+						slot.OriginalSubject = slot.Subject
+						slot.Subject = ov.Subject
+					}
+					if ov.PeriodLabel != "" {
+						slot.PeriodLabel = ov.PeriodLabel
+					}
+					if ov.StartTime != "" {
+						slot.StartTime = ov.StartTime
+					}
+					if ov.EndTime != "" {
+						slot.EndTime = ov.EndTime
+					}
+					if ov.TeacherUserID != "" {
+						slot.TeacherUserID = ov.TeacherUserID
+					}
+					if ov.TeacherName != "" {
+						slot.TeacherName = ov.TeacherName
+						slot.OverrideTeacherName = ov.TeacherName
+					}
+					if ov.TeacherNameEn != "" {
+						slot.TeacherNameEn = ov.TeacherNameEn
+						slot.OverrideTeacherNameEn = ov.TeacherNameEn
+					}
+				}
+				out[idx] = slot
+				continue
+			}
+		}
+
+		// Unmatched override (e.g., extra rescheduled session added for today)
+		extra := repository.TimetableSlot{
+			ID:                    "override-" + ov.ID,
+			ClassID:               ov.ClassID,
+			ClassName:             ov.ClassName,
+			ClassNameEn:           ov.ClassNameEn,
+			TeacherUserID:         ov.TeacherUserID,
+			TeacherName:           ov.TeacherName,
+			TeacherNameEn:         ov.TeacherNameEn,
+			DayOfWeek:             todayDow,
+			PeriodLabel:           ov.PeriodLabel,
+			StartTime:             ov.StartTime,
+			EndTime:               ov.EndTime,
+			Subject:               ov.Subject,
+			Room:                  ov.Room,
+			Note:                  ov.Reason,
+			CreatedAt:             ov.CreatedAt,
+			UpdatedAt:             ov.UpdatedAt,
+			OverrideID:            ov.ID,
+			OverrideType:          ov.OverrideType,
+			OverrideReason:        ov.Reason,
+			OverrideDate:          ov.OverrideDate,
+			OverrideTeacherName:   ov.TeacherName,
+			OverrideTeacherNameEn: ov.TeacherNameEn,
+			IsCancelled:           ov.OverrideType == "cancelled",
+		}
+		extras = append(extras, extra)
+	}
+
+	if len(extras) > 0 {
+		out = append(out, extras...)
+	}
+	slices.SortFunc(out, func(a, b repository.TimetableSlot) int {
+		if a.StartTime != b.StartTime {
+			return cmp.Compare(a.StartTime, b.StartTime)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, classIDs []string, localDate, todayDow string) []repository.TimetableSlot {
 	if len(classIDs) == 0 {
 		return make([]repository.TimetableSlot, 0)
 	}
@@ -3624,6 +3957,48 @@ func (s *AssignmentService) queryStudentTimetableSlots(ctx context.Context, clas
 			}
 		}
 		ttRows.Close()
+	}
+
+	// Merge today's temporary overrides using idx_timetable_overrides_class_date (class_id, override_date)
+	if strings.TrimSpace(localDate) != "" {
+		overrides := make([]repository.TimetableDateOverride, 0)
+		if ovRows, err := s.repo.Pool().Query(
+			ctx,
+			`SELECT o.id, o.school_id, o.class_id,
+			        COALESCE(gc.class_name, ''), COALESCE(gc.class_name_en, ''),
+			        o.base_slot_id, o.override_date, o.override_type,
+			        COALESCE(o.teacher_user_id, ''), COALESCE(u.display_name, ''), COALESCE(u.display_name_en, ''),
+			        o.period_label, o.start_time, o.end_time, o.subject, o.room, o.reason,
+			        o.created_by, o.created_at, o.updated_at
+			 FROM timetable_date_overrides o
+			 LEFT JOIN grades_classes gc ON gc.id = o.class_id
+			 LEFT JOIN users u ON u.id = o.teacher_user_id
+			 WHERE o.class_id = ANY($1) AND o.override_date = $2
+			 ORDER BY o.start_time ASC, o.created_at ASC`,
+			classIDs, localDate,
+		); err == nil {
+			for ovRows.Next() {
+				var (
+					ov        repository.TimetableDateOverride
+					createdAt time.Time
+					updatedAt time.Time
+				)
+				if ovRows.Scan(
+					&ov.ID, &ov.SchoolID, &ov.ClassID,
+					&ov.ClassName, &ov.ClassNameEn,
+					&ov.BaseSlotID, &ov.OverrideDate, &ov.OverrideType,
+					&ov.TeacherUserID, &ov.TeacherName, &ov.TeacherNameEn,
+					&ov.PeriodLabel, &ov.StartTime, &ov.EndTime, &ov.Subject, &ov.Room, &ov.Reason,
+					&ov.CreatedBy, &createdAt, &updatedAt,
+				) == nil {
+					ov.CreatedAt = repository.FormatISO(createdAt)
+					ov.UpdatedAt = repository.FormatISO(updatedAt)
+					overrides = append(overrides, ov)
+				}
+			}
+			ovRows.Close()
+		}
+		timetable = MergeStudentTimetableOverrides(timetable, overrides, todayDow)
 	}
 	return timetable
 }
@@ -4154,6 +4529,8 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	}
 	tzName, loc := repository.ResolveTimezone(rawTZ)
 	nowLocal := time.Now().In(loc)
+	todayDateLocal := nowLocal.Format("2006-01-02")
+	todayDowLocal := weekdayToDayOfWeek(nowLocal.Weekday())
 	todayStartLocal := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
 	since60d := todayStartLocal.AddDate(0, 0, -60)
 
@@ -4169,6 +4546,7 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		classPercents         = make([]float64, 0)
 		activeDateSet         = make(map[string]struct{})
 		reviewedMistakesToday int
+		knowledgeMastery      = BuildStudentKnowledgeMasterySummary(nil)
 	)
 
 	var g errgroup.Group
@@ -4185,7 +4563,7 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		}
 		var classGroup errgroup.Group
 		classGroup.Go(func() error {
-			timetable = s.queryStudentTimetableSlots(ctx, classIDs)
+			timetable = s.queryStudentTimetableSlots(ctx, classIDs, todayDateLocal, todayDowLocal)
 			return nil
 		})
 		classGroup.Go(func() error {
@@ -4225,6 +4603,10 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	})
 	g.Go(func() error {
 		reviewedMistakesToday = s.queryStudentReviewedMistakesToday(ctx, student.ID, todayStartLocal)
+		return nil
+	})
+	g.Go(func() error {
+		knowledgeMastery = s.queryStudentKnowledgeMasterySummary(ctx, student.ID)
 		return nil
 	})
 	_ = g.Wait()
@@ -4275,15 +4657,16 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 	dailyGoal := ComputeDailyGoal(asgs, reviewedMistakesToday, dueMistakesNow, nowLocal)
 
 	return map[string]any{
-		"enrolledClasses": classes,
-		"classes":         classes, // backward-compatible alias
-		"assignments":     asgs,
-		"timetable":       timetable,
-		"materials":       materials,
-		"r2Materials":     r2Materials,
-		"announcements":   anns,
-		"mistakesSummary": mistakesSummary,
-		"progress":        prog,
+		"enrolledClasses":  classes,
+		"classes":          classes, // backward-compatible alias
+		"assignments":      asgs,
+		"timetable":        timetable,
+		"materials":        materials,
+		"r2Materials":      r2Materials,
+		"announcements":    anns,
+		"mistakesSummary":  mistakesSummary,
+		"knowledgeMastery": knowledgeMastery,
+		"progress":         prog,
 		"dailyActivity": map[string]any{
 			"streakDays":     streakDays,
 			"checkedInToday": checkedInToday,
