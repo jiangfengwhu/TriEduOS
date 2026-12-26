@@ -104,6 +104,7 @@ interface MistakeNotebookPanelProps {
     knowledgePoint?: string;
   }) => void;
   focusMode?: boolean;
+  onSetTransientFocusMode?: (enabled: boolean) => void;
   onSetFocusMode?: (enabled: boolean) => void;
 }
 
@@ -1357,6 +1358,7 @@ export function MistakeNotebookPanel({
   onRefresh,
   onStartTutor,
   focusMode = false,
+  onSetTransientFocusMode,
   onSetFocusMode,
 }: MistakeNotebookPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -1673,13 +1675,24 @@ export function MistakeNotebookPanel({
     return 1500;
   }
 
+  const applyTransientFocus = onSetTransientFocusMode ?? onSetFocusMode;
+
   const exitImmersiveReview = useCallback(() => {
     setImmersiveMode(false);
     if (autoEnteredFocusRef.current) {
       autoEnteredFocusRef.current = false;
-      onSetFocusMode?.(false);
+      applyTransientFocus?.(false);
     }
-  }, [onSetFocusMode]);
+  }, [applyTransientFocus]);
+
+  useEffect(() => {
+    return () => {
+      if (autoEnteredFocusRef.current) {
+        autoEnteredFocusRef.current = false;
+        applyTransientFocus?.(false);
+      }
+    };
+  }, [applyTransientFocus]);
 
   function startImmersiveReview() {
     const queueSource = dueItems.length > 0 ? dueItems : viewMode === "due" ? mistakes : [];
@@ -1689,9 +1702,9 @@ export function MistakeNotebookPanel({
     setImmersiveCompleted(0);
     setImmersiveRevealed(false);
     setImmersiveMode(true);
-    if (!focusMode && onSetFocusMode) {
+    if (applyTransientFocus) {
       autoEnteredFocusRef.current = true;
-      onSetFocusMode(true);
+      applyTransientFocus(true);
     }
     setError(null);
     setNotice(null);

@@ -3,6 +3,8 @@ import {
   BookMarked,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCheck,
   Layers,
   Lightbulb,
@@ -264,6 +266,7 @@ export function SocraticTutorPanel({
   const [loading, setLoading] = useState(true);
   const [sessionsReady, setSessionsReady] = useState(false);
   const [showSessionsInFocus, setShowSessionsInFocus] = useState(false);
+  const [mobileContextExpanded, setMobileContextExpanded] = useState(false);
   const [aiDegradation, setAiDegradation] = useState<AIDegradationInfo | null>(null);
 
   // Mastery variant self-check state ("学会了 · 变式自测")
@@ -954,6 +957,26 @@ export function SocraticTutorPanel({
   }
 
   const showSidebar = compact || !focusMode || showSessionsInFocus;
+  const hasLinkedContext = Boolean(
+    linkedAssignment ||
+      linkedMistake ||
+      activeDetail?.session.textbookTitle ||
+      activeDetail?.session.chapterTitle,
+  );
+  const hasLiveContext = Boolean(
+    effectiveAgentContext && (liveEntities.length > 0 || effectiveAgentContext.summary),
+  );
+  const hasMobileCollapsibleContext = hasLinkedContext || hasLiveContext;
+  const mobileContextSummary = linkedAssignment
+    ? pick(linkedAssignment.titleZh, linkedAssignment.titleEn)
+    : linkedMistake
+      ? linkedMistake.knowledgePoint
+      : activeDetail?.session.chapterTitle
+        ? pick(activeDetail.session.chapterTitle, activeDetail.session.chapterTitleEn)
+        : activeDetail?.session.textbookTitle
+          ? pick(activeDetail.session.textbookTitle, activeDetail.session.textbookTitleEn)
+          : liveEntities[0]?.label ?? effectiveAgentContext?.summary ?? "";
+  const activeStage = SCAFFOLD_STAGES[currentStageIdx] ?? SCAFFOLD_STAGES[0];
 
   return (
     <div
@@ -1138,7 +1161,9 @@ export function SocraticTutorPanel({
           compact
             ? "flex min-h-[360px] flex-1 flex-col overflow-hidden rounded-xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs"
             : `flex ${
-                focusMode ? "h-[calc(100vh-9.5rem)]" : "h-[calc(100vh-11.5rem)]"
+                focusMode
+                  ? "h-[calc(100dvh-6.5rem)] sm:h-[calc(100vh-9.5rem)]"
+                  : "h-[calc(100dvh-7.5rem)] sm:h-[calc(100vh-11.5rem)]"
               } min-h-[460px] max-h-[780px] flex-col overflow-hidden rounded-2xl border border-[var(--student-soft-border)] bg-[var(--surface-card)] shadow-2xs ${
                 showSidebar ? "lg:col-span-8" : "lg:col-span-12"
               }`
@@ -1146,10 +1171,10 @@ export function SocraticTutorPanel({
       >
         <div
           data-testid="socratic-chat-header"
-          className="shrink-0 border-b border-[var(--surface-border)] px-3.5 py-2.5"
+          className="shrink-0 border-b border-[var(--surface-border)] px-3 py-2 sm:px-3.5 sm:py-2.5"
         >
-          {/* Compact Row 1: Title + Inline Context Pills + Mode/Hint Badges */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Compact Row 1: Title + Inline Context Pills (sm+) + Mode/Hint Badges */}
+          <div className="flex items-center justify-between gap-2 sm:flex-wrap">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               {focusMode && !compact && (
                 <button
@@ -1167,54 +1192,58 @@ export function SocraticTutorPanel({
                 <Sparkles className="h-4 w-4" />
               </div>
               <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-center gap-1.5 sm:flex-wrap">
                   <h2 className="truncate text-sm font-bold text-[var(--ink-primary)]">
                     {activeDetail?.session.title || t.student.aiTutorTitle}
                   </h2>
-                  {linkedAssignment && (
-                    <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
-                      <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
-                      <span className="truncate">
-                        {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
-                      </span>
-                    </span>
-                  )}
-                  {linkedMistake && (
-                    <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
-                      <BookMarked className="h-2.5 w-2.5 shrink-0" />
-                      <span className="truncate">{linkedMistake.knowledgePoint}</span>
-                    </span>
-                  )}
-                  {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
-                    <span className="inline-flex max-w-[180px] items-center truncate rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
-                      {[
-                        activeDetail.session.textbookTitle
-                          ? pick(
-                              activeDetail.session.textbookTitle,
-                              activeDetail.session.textbookTitleEn,
-                            )
-                          : null,
-                        activeDetail.session.chapterTitle
-                          ? pick(
-                              activeDetail.session.chapterTitle,
-                              activeDetail.session.chapterTitleEn,
-                            )
-                          : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
-                    </span>
+                  {hasLinkedContext && (
+                    <div className="hidden flex-wrap items-center gap-1.5 sm:inline-flex">
+                      {linkedAssignment && (
+                        <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                          <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">
+                            {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
+                          </span>
+                        </span>
+                      )}
+                      {linkedMistake && (
+                        <span className="inline-flex max-w-[180px] items-center gap-1 truncate rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
+                          <BookMarked className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">{linkedMistake.knowledgePoint}</span>
+                        </span>
+                      )}
+                      {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
+                        <span className="inline-flex max-w-[180px] items-center truncate rounded-md border border-[var(--role-border)] bg-[var(--role-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                          {[
+                            activeDetail.session.textbookTitle
+                              ? pick(
+                                  activeDetail.session.textbookTitle,
+                                  activeDetail.session.textbookTitleEn,
+                                )
+                              : null,
+                            activeDetail.session.chapterTitle
+                              ? pick(
+                                  activeDetail.session.chapterTitle,
+                                  activeDetail.session.chapterTitleEn,
+                                )
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
                 {!focusMode && !compact && (
-                  <p className="truncate text-[11px] text-[var(--ink-muted)]">
+                  <p className="hidden truncate text-[11px] text-[var(--ink-muted)] sm:block">
                     {t.student.tutorSocraticNotice}
                   </p>
                 )}
               </div>
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              <span className="rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)]">
+              <span className="hidden rounded-full bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] sm:inline-flex">
                 {compact ? t.student.tutorModeSideBadge : t.student.tutorModeFocusBadge}
               </span>
               <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--tone-warning-ink)] tabular-nums">
@@ -1225,8 +1254,122 @@ export function SocraticTutorPanel({
             </div>
           </div>
 
-          {/* Compact Row 2: 4-Stage Socratic Stepper + Inline Real-Time Workspace Context */}
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+          {/* Mobile (< 640px) Single-Line Compact Stage Indicator + Collapsible Context Capsule */}
+          <div className="mt-1.5 flex items-center justify-between gap-2 sm:hidden">
+            <div
+              data-testid="socratic-mobile-stage-indicator"
+              className="inline-flex min-w-0 items-center gap-1.5 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-primary)]"
+            >
+              <span className="inline-flex items-center gap-1" aria-hidden="true">
+                {SCAFFOLD_STAGES.map((stage, idx) => (
+                  <span
+                    key={stage}
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      idx === currentStageIdx
+                        ? "bg-[var(--role-primary)]"
+                        : idx < currentStageIdx
+                          ? "bg-[var(--role-soft-ink)]/60"
+                          : "bg-[var(--ink-muted)]/35"
+                    }`}
+                  />
+                ))}
+              </span>
+              <span className="tabular-nums text-[var(--role-soft-ink)]">
+                {currentStageIdx + 1}/{SCAFFOLD_STAGES.length}
+              </span>
+              <span className="truncate">{stageLabels[activeStage]}</span>
+            </div>
+
+            {hasMobileCollapsibleContext && (
+              <button
+                type="button"
+                data-testid="socratic-mobile-context-toggle"
+                aria-expanded={mobileContextExpanded}
+                onClick={() => setMobileContextExpanded((prev) => !prev)}
+                className="inline-flex min-w-0 shrink items-center gap-1 rounded-full border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              >
+                <Layers className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="max-w-[120px] truncate">
+                  {mobileContextSummary || t.student.tutorLiveContextLabel}
+                </span>
+                {mobileContextExpanded ? (
+                  <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+            )}
+          </div>
+
+          {mobileContextExpanded && hasMobileCollapsibleContext && (
+            <div
+              data-testid="socratic-mobile-context-drawer"
+              className="mt-1.5 flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)]/50 px-2 py-1.5 text-[11px] sm:hidden"
+            >
+              {linkedAssignment && (
+                <span className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                  <ClipboardCheck className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">
+                    {pick(linkedAssignment.titleZh, linkedAssignment.titleEn)}
+                  </span>
+                </span>
+              )}
+              {linkedMistake && (
+                <span className="inline-flex max-w-full items-center gap-1 truncate rounded-md border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-warning-ink)]">
+                  <BookMarked className="h-2.5 w-2.5 shrink-0" />
+                  <span className="truncate">{linkedMistake.knowledgePoint}</span>
+                </span>
+              )}
+              {(activeDetail?.session.textbookTitle || activeDetail?.session.chapterTitle) && (
+                <span className="inline-flex max-w-full items-center truncate rounded-md border border-[var(--role-border)] bg-[var(--surface-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--role-soft-ink)]">
+                  {[
+                    activeDetail.session.textbookTitle
+                      ? pick(
+                          activeDetail.session.textbookTitle,
+                          activeDetail.session.textbookTitleEn,
+                        )
+                      : null,
+                    activeDetail.session.chapterTitle
+                      ? pick(
+                          activeDetail.session.chapterTitle,
+                          activeDetail.session.chapterTitleEn,
+                        )
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              )}
+              {hasLiveContext && effectiveAgentContext && (
+                <>
+                  {liveEntities.slice(0, 2).map((entity) => {
+                    const key = getEntityKey(entity);
+                    const isFocused = effectiveFocusedKey === key;
+                    return (
+                      <span
+                        key={key}
+                        className={`max-w-[160px] truncate rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                          isFocused
+                            ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+                            : "border border-[var(--role-border)] bg-[var(--surface-card)] text-[var(--role-soft-ink)]"
+                        }`}
+                      >
+                        {entity.label}
+                      </span>
+                    );
+                  })}
+                  {liveEntities.length === 0 && effectiveAgentContext.summary && (
+                    <span className="max-w-full truncate text-[10px] text-[var(--role-soft-ink)]">
+                      {effectiveAgentContext.summary}
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Desktop/Tablet (sm+) Row 2: 4-Stage Socratic Stepper + Inline Real-Time Workspace Context */}
+          <div className="mt-2 hidden flex-wrap items-center justify-between gap-2 sm:flex">
             <div
               data-testid="socratic-scaffold-stepper"
               className="flex items-center gap-1 overflow-x-auto"
@@ -1258,7 +1401,7 @@ export function SocraticTutorPanel({
               })}
             </div>
 
-            {effectiveAgentContext && (liveEntities.length > 0 || effectiveAgentContext.summary) && (
+            {hasLiveContext && effectiveAgentContext && (
               <div
                 data-testid="socratic-live-context-strip"
                 className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-0.5 text-[11px]"
@@ -1517,9 +1660,7 @@ export function SocraticTutorPanel({
           hintText={hintsUsed >= maxHintLevel ? t.student.tutorHintCapReached : t.ai.composerHint}
           sending={sending}
           accent="emerald"
-          containerClassName={compact ? undefined : "pb-20 sm:pb-4"}
-          scaffoldChips={scaffoldChips}
-          onSelectScaffold={(prompt) => void handleSend({ overrideText: prompt })}
+          containerClassName={compact ? undefined : "p-2.5 pb-2 sm:p-4 sm:pb-4"}
           enableImageUpload
           attachments={imageAttachments}
           onAddAttachments={(items) => setImageAttachments((prev) => [...prev, ...items])}
@@ -1528,44 +1669,67 @@ export function SocraticTutorPanel({
           }
           locale={locale}
           secondaryToolbar={
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowFormulaBar((v) => !v)}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
-                  showFormulaBar
-                    ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
-                    : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/70 hover:text-[var(--role-soft-ink)]"
-                }`}
+            <div className="flex w-full min-w-0 flex-col gap-1.5">
+              {scaffoldChips.length > 0 && (
+                <div
+                  data-testid="socratic-quick-prompts-strip"
+                  className="flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 sm:flex-wrap sm:overflow-visible sm:pb-0"
+                >
+                  {scaffoldChips.map((chip) => (
+                    <button
+                      key={chip.label}
+                      type="button"
+                      disabled={sending}
+                      onClick={() => void handleSend({ overrideText: chip.prompt })}
+                      className="shrink-0 whitespace-nowrap rounded-full border border-[var(--role-border)] bg-[var(--role-soft)]/70 px-2.5 py-1 text-[11px] font-medium text-[var(--role-soft-ink)] transition hover:bg-[var(--role-soft)] disabled:opacity-50 sm:text-xs"
+                    >
+                      {chip.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div
+                data-testid="socratic-scaffold-toolbar"
+                className="flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:overflow-visible"
               >
-                <Sigma className="h-3.5 w-3.5" />
-                <span>{locale === "en" ? "Formula" : "公式"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={sending}
-                onClick={() => void handleSend({ requestHint: true })}
-                title={hintsUsed >= maxHintLevel ? t.student.tutorHintCapReached : undefined}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2.5 py-1.5 text-xs font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 disabled:opacity-50"
-              >
-                <Lightbulb className="h-3.5 w-3.5" />
-                <span>{t.student.tutorNeedHintBtn}</span>
-                <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--surface-card)]/60 px-1.5 py-0.2 text-[10px] tabular-nums">
-                  {hintsUsed}/{maxHintLevel}
-                </span>
-              </button>
-              {activeDetail && (
                 <button
                   type="button"
-                  data-testid="socratic-mastered-check-btn"
-                  disabled={sending || masteryLoading}
-                  onClick={() => void handleStartMasteryCheck()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2.5 py-1.5 text-xs font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  onClick={() => setShowFormulaBar((v) => !v)}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 py-1 text-[11px] font-semibold transition sm:px-2.5 sm:py-1.5 sm:text-xs ${
+                    showFormulaBar
+                      ? "border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
+                      : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)] hover:border-[var(--role-border)] hover:bg-[var(--role-soft)]/70 hover:text-[var(--role-soft-ink)]"
+                  }`}
                 >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  <span>{t.student.tutorMasteredBtn}</span>
+                  <Sigma className="h-3.5 w-3.5" />
+                  <span>{locale === "en" ? "Formula" : "公式"}</span>
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend({ requestHint: true })}
+                  title={hintsUsed >= maxHintLevel ? t.student.tutorHintCapReached : undefined}
+                  className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-2 py-1 text-[11px] font-semibold text-[var(--tone-warning-ink)] transition hover:opacity-90 disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                >
+                  <Lightbulb className="h-3.5 w-3.5" />
+                  <span>{t.student.tutorNeedHintBtn}</span>
+                  <span className="rounded-full border border-[var(--tone-warning-border)] bg-[var(--surface-card)]/60 px-1.5 py-0.2 text-[10px] tabular-nums">
+                    {hintsUsed}/{maxHintLevel}
+                  </span>
+                </button>
+                {activeDetail && (
+                  <button
+                    type="button"
+                    data-testid="socratic-mastered-check-btn"
+                    disabled={sending || masteryLoading}
+                    onClick={() => void handleStartMasteryCheck()}
+                    className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--role-border)] bg-[var(--role-soft)] px-2 py-1 text-[11px] font-semibold text-[var(--role-soft-ink)] transition hover:bg-[var(--surface-hover)] disabled:opacity-50 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    <span>{t.student.tutorMasteredBtn}</span>
+                  </button>
+                )}
+              </div>
             </div>
           }
         />

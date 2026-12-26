@@ -58,7 +58,7 @@ export function WorkspaceBreadcrumbs({
                 onNavigateTab("overview");
               }}
               title={t.breadcrumbs.backToOverview}
-              className="inline-flex items-center gap-1.5 rounded-lg px-1.5 py-0.5 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 py-1 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-1.5 sm:py-0.5"
             >
               <Home className="h-3.5 w-3.5 shrink-0 text-[var(--role-soft-ink)]" aria-hidden="true" />
               <span className="truncate">{workspaceRootLabel}</span>
@@ -77,7 +77,7 @@ export function WorkspaceBreadcrumbs({
                   type="button"
                   data-testid="breadcrumb-tab-btn"
                   onClick={() => onClearContext?.()}
-                  className="truncate rounded-lg px-1.5 py-0.5 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="inline-flex min-h-[44px] items-center truncate rounded-lg px-2 py-1 font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:min-h-0 sm:px-1.5 sm:py-0.5"
                 >
                   {activeTabLabel}
                 </button>
@@ -114,7 +114,7 @@ export function WorkspaceBreadcrumbs({
                   onClick={onClearContext}
                   aria-label={t.breadcrumbs.clearContext}
                   title={t.breadcrumbs.clearContext}
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-md text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] sm:h-5 sm:w-5 sm:min-h-0 sm:min-w-0"
                 >
                   <X className="h-3 w-3" />
                 </button>
