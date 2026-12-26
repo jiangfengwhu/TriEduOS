@@ -20,11 +20,13 @@ import type {
   ParentChildAssignmentItem,
   ParentChildHubResponse,
   ParentTimelineEvent,
+  TimetableOverrideType,
 } from "../../../shared/types";
 import { useI18n } from "../../i18n/context";
 import { acknowledgeAnnouncement } from "../../lib/api";
 import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { safeScrollIntoView } from "../../lib/motion";
 import {
   buildTodayCompanionSummary,
   getLocalDateKey,
@@ -50,6 +52,8 @@ interface ParentOverviewTimelinePanelProps {
   onQuickLeave?: () => void;
   onAskAiForAssignment?: (asg: ParentChildAssignmentItem) => void;
   onAnnouncementAcknowledged?: (announcementId: string, acknowledgedAt: string) => void;
+  focusEntityId?: string | null;
+  onConsumeFocusEntity?: () => void;
 }
 
 export function ParentOverviewTimelinePanel({
@@ -64,6 +68,8 @@ export function ParentOverviewTimelinePanel({
   onQuickLeave,
   onAskAiForAssignment,
   onAnnouncementAcknowledged,
+  focusEntityId,
+  onConsumeFocusEntity,
 }: ParentOverviewTimelinePanelProps) {
   const { locale, t, pick } = useI18n();
   const [timelineFilter, setTimelineFilter] = useState<
@@ -78,6 +84,7 @@ export function ParentOverviewTimelinePanel({
   }>({ pending: true, returned: true, completed: false });
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [ackError, setAckError] = useState<string | null>(null);
+  const [highlightedEntityId, setHighlightedEntityId] = useState<string | null>(null);
 
   const studentId = hub?.child.studentId;
   useEffect(() => {
@@ -85,7 +92,48 @@ export function ParentOverviewTimelinePanel({
     setSelectedHomeworkSubject("all");
     setExpandedHomeworkGroups({ pending: true, returned: true, completed: false });
     setAckError(null);
+    setHighlightedEntityId(null);
   }, [studentId]);
+
+  useEffect(() => {
+    if (!focusEntityId || !hub || loading) return;
+    const matchedAsg = hub.assignments.find((a) => a.id === focusEntityId);
+    if (matchedAsg) {
+      setSelectedHomeworkSubject("all");
+      const targetGroup =
+        matchedAsg.submissionStatus === "pending"
+          ? "pending"
+          : matchedAsg.submissionStatus === "returned"
+            ? "returned"
+            : "completed";
+      setExpandedHomeworkGroups((prev) => ({ ...prev, [targetGroup]: true }));
+      setHighlightedEntityId(focusEntityId);
+      window.setTimeout(() => {
+        safeScrollIntoView(document.getElementById(`parent-assignment-${focusEntityId}`), {
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 80);
+      onConsumeFocusEntity?.();
+      return;
+    }
+    const matchedTimeline = hub.timeline.find(
+      (ev) => ev.id === focusEntityId || ev.announcementId === focusEntityId,
+    );
+    if (matchedTimeline) {
+      setTimelineFilter("all");
+      setHighlightedEntityId(matchedTimeline.id);
+      window.setTimeout(() => {
+        safeScrollIntoView(document.getElementById(`parent-timeline-${matchedTimeline.id}`), {
+          behavior: "smooth",
+          block: "center",
+        });
+      }, 80);
+      onConsumeFocusEntity?.();
+      return;
+    }
+    onConsumeFocusEntity?.();
+  }, [focusEntityId, hub, loading, onConsumeFocusEntity]);
 
   const filteredTimeline: ParentTimelineEvent[] = useMemo(
     () =>
@@ -272,29 +320,84 @@ export function ParentOverviewTimelinePanel({
     };
   }, [todaySummary, t.common, t.parent.todayAttendanceNotRecorded]);
 
+  const overrideBadgeMeta = (overrideType: TimetableOverrideType) => {
+    if (overrideType === "cancelled") {
+      return {
+        label: t.parent.timetableOverrideCancelled,
+        cls: "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]",
+      };
+    }
+    if (overrideType === "substitute") {
+      return {
+        label: t.parent.timetableOverrideSubstitute,
+        cls: "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
+      };
+    }
+    return {
+      label: t.parent.timetableOverrideReschedule,
+      cls: "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]",
+    };
+  };
+
+  const renderLatePolicyHint = (asg: ParentChildAssignmentItem): string | null => {
+    if (asg.latePolicy === "block") {
+      return t.parent.assignmentLatePolicyBlock;
+    }
+    if (asg.latePolicy === "window" && asg.lateCutoffAt) {
+      return t.parent.assignmentLatePolicyWindow.replace(
+        "{time}",
+        formatLocalDateTime(asg.lateCutoffAt, locale),
+      );
+    }
+    if (asg.latePolicy === "deduct" && (asg.lateDeductPercent ?? 0) > 0) {
+      return t.parent.assignmentLatePolicyDeduct.replace(
+        "{percent}",
+        String(asg.lateDeductPercent),
+      );
+    }
+    return null;
+  };
+
   const renderAssignmentCard = (asg: ParentChildAssignmentItem) => {
     const isOverduePending = isAssignmentOverdue(asg, nowMs);
     const isReturned = asg.submissionStatus === "returned";
+    const isHighlighted = highlightedEntityId === asg.id;
+    const lateHint = renderLatePolicyHint(asg);
     return (
       <div
         key={asg.id}
+        id={`parent-assignment-${asg.id}`}
         className={`rounded-xl border p-3 text-xs transition ${
-          isOverduePending
-            ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-            : isReturned
-              ? "border-[var(--role-border)] bg-[var(--role-soft)]"
-              : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
+          isHighlighted
+            ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/30"
+            : isOverduePending
+              ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+              : isReturned
+                ? "border-[var(--role-border)] bg-[var(--role-soft)]"
+                : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
         }`}
       >
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-sm font-semibold text-[var(--ink-primary)]">
-              {pick(asg.titleZh, asg.titleEn)}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                {pick(asg.titleZh, asg.titleEn)}
+              </p>
+              {asg.isTargeted && (
+                <span className="rounded-full bg-[var(--tone-info-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--tone-info-ink)]">
+                  {t.parent.assignmentTargetedBadge}
+                </span>
+              )}
+            </div>
             <p className="mt-0.5 text-[var(--ink-secondary)] tabular-nums">
               {pick(asg.courseNameZh, asg.courseNameEn)} · {t.common.dueDate}:{" "}
               {formatLocalDateTime(asg.dueAt, locale)}
             </p>
+            {lateHint && (
+              <p className="mt-1 inline-flex items-center rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                {lateHint}
+              </p>
+            )}
           </div>
           {typeof asg.score === "number" ? (
             <span className="shrink-0 rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 font-bold text-[var(--tone-success-ink)] tabular-nums">
@@ -416,17 +519,38 @@ export function ParentOverviewTimelinePanel({
                     </p>
                   ) : (
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {todaySummary.todaySlots.slice(0, 4).map((slot) => (
-                        <span
-                          key={slot.id}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-[11px] font-medium text-[var(--ink-primary)] tabular-nums"
-                        >
-                          <span>{slot.subject}</span>
-                          <span className="text-[10px] text-[var(--ink-muted)]">
-                            {slot.startTime}
+                      {todaySummary.todaySlots.slice(0, 4).map((slot) => {
+                        const ovBadge = slot.overrideType
+                          ? overrideBadgeMeta(slot.overrideType)
+                          : null;
+                        return (
+                          <span
+                            key={slot.id}
+                            data-override-type={slot.overrideType ?? undefined}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums ${
+                              slot.isCancelled
+                                ? "border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-muted)] opacity-75"
+                                : slot.overrideType
+                                  ? "border-[var(--tone-warning-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+                                  : "border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)]"
+                            }`}
+                          >
+                            <span className={slot.isCancelled ? "line-through" : undefined}>
+                              {slot.subject}
+                            </span>
+                            <span className="text-[10px] text-[var(--ink-muted)]">
+                              {slot.startTime}
+                            </span>
+                            {ovBadge && (
+                              <span
+                                className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovBadge.cls}`}
+                              >
+                                {ovBadge.label}
+                              </span>
+                            )}
                           </span>
-                        </span>
-                      ))}
+                        );
+                      })}
                       {todaySummary.todaySlots.length > 4 && (
                         <span className="inline-flex items-center rounded-lg bg-[var(--parent-soft-pill)] px-2 py-1 text-[11px] font-semibold text-[var(--parent-soft-pill-ink)]">
                           +{todaySummary.todaySlots.length - 4}
@@ -538,12 +662,15 @@ export function ParentOverviewTimelinePanel({
                         return (
                           <article
                             key={event.id}
+                            id={`parent-timeline-${event.id}`}
                             className={`relative rounded-xl border p-3.5 transition ${
-                              isHighRisk
-                                ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]"
-                                : event.tone === "amber"
-                                  ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
-                                  : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
+                              highlightedEntityId === event.id
+                                ? "border-[var(--role-primary)] bg-[var(--role-soft)] ring-2 ring-[var(--role-primary)]/30"
+                                : isHighRisk
+                                  ? "border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)]"
+                                  : event.tone === "amber"
+                                    ? "border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)]"
+                                    : "border-[var(--surface-border)] bg-[var(--parent-card-sub)]"
                             }`}
                           >
                             {/* Timeline Rail Dot */}

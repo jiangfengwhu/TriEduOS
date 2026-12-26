@@ -4623,7 +4623,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		case hasScopedClasses:
 			aRows, aErr = pool.Query(
 				phase2Ctx,
-				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2) AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $3)", 3),
+				buildAsgSQL("a.class_id = ANY($1) AND a.status != 'draft' AND (a.publish_at IS NULL OR a.publish_at <= $2) AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]' OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $3)", 3),
 				scopedClassIDs, now, targetStudentID,
 			)
 		}
@@ -4686,6 +4686,13 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			if hasScopedClasses {
 				attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.class_id = ANY($1) ORDER BY ar.record_date DESC LIMIT 30`, scopedClassIDs)
 			}
+		case role == "parent" && targetStudentID != "":
+			cutoffDate := ParentAttendanceWindowCutoffDate(time.Now().UTC())
+			attRows, attErr = pool.Query(
+				phase2Ctx,
+				baseAttSQL+` WHERE ar.student_user_id = $1 AND ar.record_date >= $2 ORDER BY ar.record_date DESC, ar.created_at DESC, ar.id DESC LIMIT 500`,
+				targetStudentID, cutoffDate,
+			)
 		case targetStudentID != "":
 			attRows, attErr = pool.Query(phase2Ctx, baseAttSQL+` WHERE ar.student_user_id = $1 ORDER BY ar.record_date DESC LIMIT 30`, targetStudentID)
 		}
@@ -4880,10 +4887,34 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		}
 	case "parent":
 		if activeChild != nil {
+			parentScoreItems := make([]NormalizedScoreItem, 0, len(assignments))
+			for _, a := range assignments {
+				if a.Score != nil {
+					scoreCopy := *a.Score
+					parentScoreItems = append(parentScoreItems, NormalizedScoreItem{
+						Score:    &scoreCopy,
+						MaxScore: a.MaxScore,
+					})
+				}
+			}
+			pPresent, pLate, pAbsent, pExcused := 0, 0, 0, 0
+			for _, att := range attendance {
+				switch att.Status {
+				case "present":
+					pPresent++
+				case "late":
+					pLate++
+				case "absent":
+					pAbsent++
+				case "excused":
+					pExcused++
+				}
+			}
+			parentMetrics := ComputeParentWorkspaceMetrics(parentScoreItems, pPresent, pLate, pAbsent, pExcused)
 			stats = WorkspaceStats{
-				PrimaryCount:    avgScore,
+				PrimaryCount:    parentMetrics.AverageScoreInt,
 				SecondaryCount:  completedCount,
-				TertiaryValue:   attendanceRateStr,
+				TertiaryValue:   parentMetrics.AttendanceRateEn,
 				QuaternaryCount: len(messages),
 			}
 		} else {

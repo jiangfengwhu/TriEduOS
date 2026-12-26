@@ -1035,6 +1035,16 @@ export interface TranslationDictionary {
     homeworkAskAiBtn: string;
     weeklyGrowthOpportunitiesTitle: string;
     weeklyGrowthOpportunitiesHint: string;
+    timetableOverrideSubstitute: string;
+    timetableOverrideReschedule: string;
+    timetableOverrideCancelled: string;
+    timetableOverrideTeacherPrefix: string;
+    attendanceFullDayLabel: string;
+    attendanceWindowHint: string;
+    assignmentTargetedBadge: string;
+    assignmentLatePolicyBlock: string;
+    assignmentLatePolicyWindow: string;
+    assignmentLatePolicyDeduct: string;
   };
   textbooks: {
     title: string;

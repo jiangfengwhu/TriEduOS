@@ -15,6 +15,7 @@ import type {
   LeaveRequest,
   LeaveType,
   ParentChildHubResponse,
+  TimetableOverrideType,
 } from "../../../shared/types";
 import { useWorkspaceDraftConsumer } from "../../agent/useWorkspaceDraftConsumer";
 import { AiPrefillBanner } from "../agent/AiPrefillBanner";
@@ -29,6 +30,11 @@ import {
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
 import { safeScrollIntoView } from "../../lib/motion";
+import {
+  getWeekDateKeys,
+  mergeTimetableSlotsWithOverrides,
+  type EffectiveTimetableSlot,
+} from "../../lib/parent-hub";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
@@ -155,6 +161,7 @@ export function ParentTimetableNoticesPanel({
   const tRef = useRef(t);
   tRef.current = t;
   const todayDay = useMemo(() => getTodayDayOfWeek(), []);
+  const weekDateKeys = useMemo(() => getWeekDateKeys(), []);
   const [selectedMobileDay, setSelectedMobileDay] = useState<DayOfWeek>(todayDay);
   const [ackingId, setAckingId] = useState<string | null>(null);
   const [ackError, setAckError] = useState<string | null>(null);
@@ -401,10 +408,97 @@ export function ParentTimetableNoticesPanel({
     return <ParentUnlinkedGuard onChildLinked={onChildLinked} />;
   }
 
-  const groupedTimetable = ORDERED_DAYS.map((day) => ({
-    day,
-    slots: hub.timetable.filter((s) => s.dayOfWeek === day),
-  })).filter((g) => g.slots.length > 0);
+  const groupedTimetable = ORDERED_DAYS.map((day) => {
+    const baseSlots = hub.timetable.filter((s) => s.dayOfWeek === day);
+    const mergedSlots = mergeTimetableSlotsWithOverrides(
+      baseSlots,
+      hub.timetableOverrides,
+      weekDateKeys[day],
+    );
+    return {
+      day,
+      dateKey: weekDateKeys[day],
+      slots: mergedSlots,
+    };
+  }).filter((g) => g.slots.length > 0);
+
+  const overrideBadgeMeta = (overrideType: TimetableOverrideType) => {
+    if (overrideType === "cancelled") {
+      return {
+        label: t.parent.timetableOverrideCancelled,
+        cls: "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]",
+      };
+    }
+    if (overrideType === "substitute") {
+      return {
+        label: t.parent.timetableOverrideSubstitute,
+        cls: "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]",
+      };
+    }
+    return {
+      label: t.parent.timetableOverrideReschedule,
+      cls: "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]",
+    };
+  };
+
+  const renderTimetableSlotCard = (slot: EffectiveTimetableSlot, compact = false) => {
+    const ovBadge = slot.overrideType ? overrideBadgeMeta(slot.overrideType) : null;
+    const subTeacher = pick(slot.overrideTeacherName ?? "", slot.overrideTeacherNameEn ?? "");
+    return (
+      <div
+        key={slot.id}
+        data-override-type={slot.overrideType ?? undefined}
+        className={`rounded-lg border text-xs shadow-2xs ${compact ? "p-2.5" : "p-3"} ${
+          slot.isCancelled
+            ? "border-[var(--surface-border)] bg-[var(--surface-muted)] opacity-75"
+            : slot.overrideType
+              ? "border-[var(--tone-warning-border)] bg-[var(--surface-card)]"
+              : "border-[var(--surface-border-subtle)] bg-[var(--surface-card)]"
+        }`}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <p
+            className={`font-semibold ${
+              slot.isCancelled
+                ? "text-[var(--ink-muted)] line-through"
+                : "text-[var(--ink-primary)]"
+            }`}
+          >
+            {slot.subject}
+          </p>
+          {ovBadge && (
+            <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${ovBadge.cls}`}>
+              {ovBadge.label}
+            </span>
+          )}
+        </div>
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
+          {slot.periodLabel && (
+            <span className="rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+              {slot.periodLabel}
+            </span>
+          )}
+          <span className="whitespace-nowrap tabular-nums">
+            {slot.startTime} - {slot.endTime}
+          </span>
+          {slot.room && (
+            <span className="inline-block whitespace-nowrap rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
+              {slot.room}
+            </span>
+          )}
+        </div>
+        {slot.overrideType === "substitute" && subTeacher && (
+          <p className="mt-1 text-[11px] font-medium text-[var(--tone-info-ink)]">
+            {t.parent.timetableOverrideTeacherPrefix}: {subTeacher}
+          </p>
+        )}
+        {slot.overrideReason && (
+          <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">{slot.overrideReason}</p>
+        )}
+        {slot.note && <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{slot.note}</p>}
+      </div>
+    );
+  };
 
   const activeMobileDayGroup =
     groupedTimetable.find((g) => g.day === selectedMobileDay) ?? groupedTimetable[0] ?? null;
@@ -652,27 +746,7 @@ export function ParentTimetableNoticesPanel({
               </div>
               {activeMobileDayGroup && (
                 <div className="space-y-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3">
-                  {activeMobileDayGroup.slots.map((slot) => (
-                    <div
-                      key={slot.id}
-                      className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-3 text-xs shadow-2xs"
-                    >
-                      <p className="font-semibold text-[var(--ink-primary)]">{slot.subject}</p>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
-                        <span className="whitespace-nowrap tabular-nums">
-                          {slot.startTime} - {slot.endTime}
-                        </span>
-                        {slot.room && (
-                          <span className="inline-block whitespace-nowrap rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                            {slot.room}
-                          </span>
-                        )}
-                      </div>
-                      {slot.note && (
-                        <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{slot.note}</p>
-                      )}
-                    </div>
-                  ))}
+                  {activeMobileDayGroup.slots.map((slot) => renderTimetableSlotCard(slot, false))}
                 </div>
               )}
             </div>
@@ -699,27 +773,7 @@ export function ParentTimetableNoticesPanel({
                       )}
                     </div>
                     <div className="space-y-2">
-                      {group.slots.map((slot) => (
-                        <div
-                          key={slot.id}
-                          className="rounded-lg border border-[var(--surface-border-subtle)] bg-[var(--surface-card)] p-2.5 text-xs shadow-2xs"
-                        >
-                          <p className="font-semibold text-[var(--ink-primary)]">{slot.subject}</p>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[var(--ink-muted)]">
-                            <span className="whitespace-nowrap tabular-nums">
-                              {slot.startTime} - {slot.endTime}
-                            </span>
-                            {slot.room && (
-                              <span className="inline-block whitespace-nowrap rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-secondary)]">
-                                {slot.room}
-                              </span>
-                            )}
-                          </div>
-                          {slot.note && (
-                            <p className="mt-1 text-[11px] text-[var(--ink-muted)]">{slot.note}</p>
-                          )}
-                        </div>
-                      ))}
+                      {group.slots.map((slot) => renderTimetableSlotCard(slot, true))}
                     </div>
                   </div>
                 );
@@ -933,11 +987,16 @@ export function ParentTimetableNoticesPanel({
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-5 shadow-2xs">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CalendarCheck className="h-5 w-5 text-[var(--role-primary)]" />
-              <h2 className="text-base font-semibold text-[var(--ink-primary)]">
-                {t.parent.attendanceSummaryTitle}
-              </h2>
+            <div>
+              <div className="flex items-center gap-2">
+                <CalendarCheck className="h-5 w-5 text-[var(--role-primary)]" />
+                <h2 className="text-base font-semibold text-[var(--ink-primary)]">
+                  {t.parent.attendanceSummaryTitle}
+                </h2>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {t.parent.attendanceWindowHint}
+              </p>
             </div>
             <span className="rounded-full bg-[var(--tone-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--tone-success-ink)] tabular-nums">
               {hub.attendanceSummary.rate}%
@@ -970,19 +1029,28 @@ export function ParentTimetableNoticesPanel({
               hub.attendanceRecords.map((rec) => (
                 <div
                   key={rec.id}
-                  className="flex items-center justify-between rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-sm"
+                  className="flex items-center justify-between gap-3 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-3.5 text-sm"
                 >
-                  <div>
-                    <p className="font-medium text-[var(--ink-primary)] tabular-nums">{rec.recordDate}</p>
-                    <p className="text-xs text-[var(--ink-muted)]">{pick(rec.noteZh, rec.noteEn)}</p>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-medium text-[var(--ink-primary)] tabular-nums">{rec.recordDate}</p>
+                      <span className="rounded-md bg-[var(--surface-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)]">
+                        {rec.periodLabel?.trim() || t.parent.attendanceFullDayLabel}
+                      </span>
+                    </div>
+                    {pick(rec.noteZh, rec.noteEn) && (
+                      <p className="mt-0.5 text-xs text-[var(--ink-muted)]">{pick(rec.noteZh, rec.noteEn)}</p>
+                    )}
                   </div>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                       rec.status === "present"
                         ? "bg-[var(--tone-success-bg)] text-[var(--tone-success-ink)]"
                         : rec.status === "absent"
                           ? "bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)]"
-                          : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
+                          : rec.status === "excused"
+                            ? "bg-[var(--tone-neutral-bg)] text-[var(--tone-neutral-ink)]"
+                            : "bg-[var(--tone-warning-bg)] text-[var(--tone-warning-ink)]"
                     }`}
                   >
                     {attendanceLabel(rec.status)}
