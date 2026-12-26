@@ -25,6 +25,9 @@ type SocraticGuardOptions struct {
 	Subject          string
 	ReferenceAnswers []string // Loaded in memory only; NEVER exposed to student or LLM prompt.
 	UserID           string
+	SchoolID         string
+	SessionID        string
+	OnGuardrailEvent GuardrailEventSink
 }
 
 // SocraticGuardResult describes the outcome of post-generation anti-leakage inspection.
@@ -203,7 +206,15 @@ func GuardSocraticOutput(reply string, opts SocraticGuardOptions) SocraticGuardR
 		return SocraticGuardResult{Reply: reply, Leaked: false}
 	}
 
-	logGuardrailAudit(opts.Ctx, opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", reason)
+	EmitGuardrailEvent(opts.Ctx, opts.OnGuardrailEvent, GuardrailEventRecord{
+		SchoolID:      opts.SchoolID,
+		StudentUserID: opts.UserID,
+		SessionID:     opts.SessionID,
+		Role:          "student",
+		Category:      SafetyCategoryAnswerLeak,
+		RuleHit:       reason,
+		Action:        "rewrite_socratic_reply",
+	})
 	rewritten := buildHeuristicRewrite(opts.ScaffoldStage, opts.Subject, opts.Locale)
 	return SocraticGuardResult{
 		Reply:  rewritten,
@@ -387,7 +398,15 @@ func (g *StudentStreamGuard) Push(delta string) {
 	// 未闭合代码块超过安全缓冲上限时，直接拦截并改写，防止长代码题解绕过或引发内存膨胀。
 	if (g.opts.Role == "" || g.opts.Role == "student") &&
 		(exceedsUnclosedCodeFenceLimit(cur) || exceedsUnclosedCodeFenceLimit(g.accumRaw.String())) {
-		logGuardrailAudit(g.opts.Ctx, g.opts.UserID, "student", SafetyCategoryAnswerLeak, "rewrite_socratic_reply", "unclosed_code_fence_overflow")
+		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      g.opts.SchoolID,
+			StudentUserID: g.opts.UserID,
+			SessionID:     g.opts.SessionID,
+			Role:          "student",
+			Category:      SafetyCategoryAnswerLeak,
+			RuleHit:       "unclosed_code_fence_overflow",
+			Action:        "rewrite_socratic_reply",
+		})
 		g.triggered = true
 		g.pending.Reset()
 		g.safeFinish = buildHeuristicRewrite(g.opts.ScaffoldStage, g.opts.Subject, g.opts.Locale)
@@ -441,7 +460,15 @@ func (g *StudentStreamGuard) Finalize(fullUpstreamReply string) string {
 func (g *StudentStreamGuard) checkViolation(fullText string) bool {
 	safety := EvaluateMinorSafetyOutput(fullText, g.opts.Role, g.opts.Locale)
 	if safety.Blocked {
-		logGuardrailAudit(g.opts.Ctx, g.opts.UserID, g.opts.Role, safety.Category, "block_stream_output", safety.RuleName)
+		EmitGuardrailEvent(g.opts.Ctx, g.opts.OnGuardrailEvent, GuardrailEventRecord{
+			SchoolID:      g.opts.SchoolID,
+			StudentUserID: g.opts.UserID,
+			SessionID:     g.opts.SessionID,
+			Role:          g.opts.Role,
+			Category:      safety.Category,
+			RuleHit:       safety.RuleName,
+			Action:        "block_stream_output",
+		})
 		g.triggered = true
 		g.pending.Reset()
 		g.safeFinish = safety.SafeResponse

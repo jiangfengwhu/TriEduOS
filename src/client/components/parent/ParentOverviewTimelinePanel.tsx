@@ -41,6 +41,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { InlineContextualAgentBar } from "../agent/InlineContextualAgentBar";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { ContentFadeIn, TimelineSkeleton } from "../ui/Skeleton";
+import { TutorReviewSection } from "../tutor/TutorReviewSection";
 import { ParentUnlinkedGuard } from "./ParentUnlinkedGuard";
 import type { ParentMessagingDraft } from "./ParentMessagingPanel";
 
@@ -1153,6 +1154,14 @@ export function ParentOverviewTimelinePanel({
                 </div>
               )}
             </section>
+
+            {/* AI Tutor Read-Only Review & Safety Guardrail Section */}
+            <TutorReviewSection
+              studentId={hub.child.studentId}
+              studentName={hub.child.displayName}
+              variant="parent"
+              locale={locale}
+            />
           </div>
         </div>
         </ContentFadeIn>
