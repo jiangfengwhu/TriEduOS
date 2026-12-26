@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,16 +24,47 @@ import (
 )
 
 const (
-	defaultGDriveDownloadBase    = "https://drive.usercontent.google.com/download"
-	maxBuiltinTextbookCacheBytes = 64 * 1024 * 1024 // 64 MiB hard cap for background cache warmup
-	pdfProxyStreamTimeout        = 60 * time.Second
-	pdfWarmupTimeout             = 3 * time.Minute
+	defaultGDriveDownloadBase     = "https://drive.usercontent.google.com/download"
+	maxBuiltinTextbookCacheBytes  = 64 * 1024 * 1024 // 64 MiB hard cap for background cache warmup
+	pdfProxyDialTimeout           = 15 * time.Second
+	pdfProxyTLSHandshakeTimeout   = 15 * time.Second
+	pdfProxyResponseHeaderTimeout = 30 * time.Second
+	pdfProxyIdleConnTimeout       = 90 * time.Second
+	pdfWarmupTimeout              = 3 * time.Minute
 )
 
 var (
-	reValidGDriveFileID = regexp.MustCompile(`^[a-zA-Z0-9_-]{10,80}$`)
-	errInvalidPDFMagic  = errors.New("upstream payload does not start with %PDF- magic bytes")
+	reValidGDriveFileID  = regexp.MustCompile(`^[a-zA-Z0-9_-]{10,80}$`)
+	errInvalidPDFMagic   = errors.New("upstream payload does not start with %PDF- magic bytes")
+	defaultPDFHTTPClient = newPDFProxyHTTPClient(
+		pdfProxyDialTimeout,
+		pdfProxyTLSHandshakeTimeout,
+		pdfProxyResponseHeaderTimeout,
+	)
 )
+
+func newPDFProxyHTTPClient(dialTimeout, tlsTimeout, respHeaderTimeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   dialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       pdfProxyIdleConnTimeout,
+		TLSHandshakeTimeout:   tlsTimeout,
+		ResponseHeaderTimeout: respHeaderTimeout,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+	// Intentionally leave Timeout unset (0) so 30 MB+ streaming PDF response bodies
+	// are not aborted mid-transfer by a whole-request deadline; dial/TLS/header phases
+	// are bounded by the transport and overall lifecycle is bounded by request context.
+	return &http.Client{
+		Transport: transport,
+	}
+}
 
 type streamPutter interface {
 	PutStream(
@@ -70,7 +102,7 @@ func (s *TextbookService) getPDFHTTPClient() *http.Client {
 	if s.pdfHTTPClient != nil {
 		return s.pdfHTTPClient
 	}
-	return &http.Client{Timeout: pdfProxyStreamTimeout}
+	return defaultPDFHTTPClient
 }
 
 func buildControlledGDriveURL(baseURL, fileID string) (string, error) {
@@ -250,10 +282,7 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 		}
 		req.Header.Set("User-Agent", "TriEduOS-TextbookWarmup/1.0")
 
-		client := s.pdfHTTPClient
-		if client == nil {
-			client = &http.Client{Timeout: pdfWarmupTimeout}
-		}
+		client := s.getPDFHTTPClient()
 		resp, err := client.Do(req)
 		if err != nil {
 			slog.Warn("textbook_pdf_warmup_fetch_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
@@ -287,24 +316,11 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 	})
 }
 
-func buildOutlineFromChapters(chapters []repository.TextbookChapter) []DocumentOutlineItem {
-	outline := make([]DocumentOutlineItem, 0, len(chapters))
-	for i, ch := range chapters {
-		level := 0
-		if ch.NodeType == "section" || (ch.ParentID != nil && *ch.ParentID != "") {
-			level = 1
-		}
-		title := strings.TrimSpace(ch.TitleZh)
-		if code := strings.TrimSpace(ch.Code); code != "" && !strings.HasPrefix(title, code) {
-			title = code + " " + title
-		}
-		outline = append(outline, DocumentOutlineItem{
-			Title:      title,
-			PageNumber: i + 1,
-			Level:      level,
-		})
-	}
-	return outline
+func buildOutlineFromChapters(_ []repository.TextbookChapter) []DocumentOutlineItem {
+	// TextbookChapter records do not carry real PDF page mappings; never forge
+	// sequential 1, 2, 3... page numbers that jump to cover/preface pages.
+	// PdfAnnotatorViewer extracts real embedded bookmarks directly via PDF.js.
+	return make([]DocumentOutlineItem, 0)
 }
 
 // OpenBuiltinTextbookReader idempotently finds or creates a school-scoped textbook_documents
@@ -347,7 +363,6 @@ func (s *TextbookService) OpenBuiltinTextbookReader(ctx context.Context, user *a
 		   textbook_id = EXCLUDED.textbook_id,
 		   filename = EXCLUDED.filename,
 		   file_size = CASE WHEN textbook_documents.file_size <= 0 THEN EXCLUDED.file_size ELSE textbook_documents.file_size END,
-		   outline_json = CASE WHEN textbook_documents.outline_json = '[]' OR textbook_documents.outline_json = '' THEN EXCLUDED.outline_json ELSE textbook_documents.outline_json END,
 		   updated_at = EXCLUDED.updated_at
 		 RETURNING id`,
 		auth.NewID("doc", 10), user.SchoolID, user.ID, tb.ID, r2Key, filename,

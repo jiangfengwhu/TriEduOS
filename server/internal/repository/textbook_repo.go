@@ -111,7 +111,7 @@ type TextbookChapter struct {
 	LearningObjectives string            `json:"learningObjectives"`
 	KeyPoints          []string          `json:"keyPoints"`
 	CurriculumStandard string            `json:"curriculumStandard"`
-	Children           []TextbookChapter `json:"children,omitempty"`
+	Children           []TextbookChapter `json:"children"`
 }
 
 type TextbookBinding struct {
@@ -365,6 +365,10 @@ func (r *TextbookRepository) GetTextbookDetail(ctx context.Context, textbookID s
 		) == nil {
 			ch.KeyPoints = make([]string, 0)
 			_ = json.Unmarshal([]byte(kpJSON), &ch.KeyPoints)
+			if ch.KeyPoints == nil {
+				ch.KeyPoints = make([]string, 0)
+			}
+			ch.Children = make([]TextbookChapter, 0)
 			flat = append(flat, ch)
 			if ch.ParentID == nil || *ch.ParentID == "" {
 				roots = append(roots, ch)
@@ -1198,10 +1202,7 @@ func scanTextbookDoc(row pgx.Row) (*TextbookDocumentItem, error) {
 	return &d, nil
 }
 
-func (r *TextbookRepository) ListDocuments(ctx context.Context, schoolID, textbookID, chapterID, sourceType string, r2Keys []string) ([]TextbookDocumentItem, error) {
-	if err := RequirePool(r.pool); err != nil {
-		return nil, err
-	}
+func buildListDocumentsQuery(schoolID, textbookID, chapterID, sourceType string, r2Keys []string) (string, []any) {
 	conds := []string{"school_id = $1"}
 	args := []any{schoolID}
 	idx := 2
@@ -1224,6 +1225,10 @@ func (r *TextbookRepository) ListDocuments(ctx context.Context, schoolID, textbo
 		conds = append(conds, fmt.Sprintf("r2_key = ANY($%d)", idx))
 		args = append(args, r2Keys)
 		idx++
+	} else {
+		conds = append(conds, fmt.Sprintf("COALESCE(r2_key, '') NOT LIKE $%d", idx))
+		args = append(args, storage.BuiltinTextbookPrefix+"%")
+		idx++
 	}
 	query := `
 		SELECT id, school_id, uploader_user_id, class_id, textbook_id, chapter_id,
@@ -1233,6 +1238,14 @@ func (r *TextbookRepository) ListDocuments(ctx context.Context, schoolID, textbo
 		FROM textbook_documents
 		WHERE ` + strings.Join(conds, " AND ") + `
 		ORDER BY updated_at DESC LIMIT 100`
+	return query, args
+}
+
+func (r *TextbookRepository) ListDocuments(ctx context.Context, schoolID, textbookID, chapterID, sourceType string, r2Keys []string) ([]TextbookDocumentItem, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return nil, err
+	}
+	query, args := buildListDocumentsQuery(schoolID, textbookID, chapterID, sourceType, r2Keys)
 	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, apierror.Internal("Failed to list documents")

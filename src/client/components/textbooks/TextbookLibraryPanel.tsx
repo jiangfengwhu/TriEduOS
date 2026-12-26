@@ -173,6 +173,7 @@ interface TextbookLibraryPanelProps {
   onStartTutor?: (payload: TextbookTutorLaunchPayload) => void;
   onParentAskAI?: (payload: ParentTextbookAILaunchPayload) => void;
   onParentContactTeacher?: (payload: ParentTextbookTeacherLaunchPayload) => void;
+  initialDetail?: TextbookDetailResponse | null;
 }
 
 export const SUBJECT_OPTIONS: Array<{ code: string; zh: string; en: string }> = [
@@ -220,6 +221,7 @@ export function TextbookLibraryPanel({
   onStartTutor,
   onParentAskAI,
   onParentContactTeacher,
+  initialDetail = null,
 }: TextbookLibraryPanelProps) {
   const { t, pick, locale } = useI18n();
   const isEn = locale === "en";
@@ -232,7 +234,7 @@ export function TextbookLibraryPanel({
   const [facets, setFacets] = useState<TextbookCatalogFacets | null>(null);
   const [bindings, setBindings] = useState<ClassTextbookBindingItem[]>([]);
   const [selectedTextbookId, setSelectedTextbookId] = useState<string>("");
-  const [detail, setDetail] = useState<TextbookDetailResponse | null>(null);
+  const [detail, setDetail] = useState<TextbookDetailResponse | null>(initialDetail);
   const [expandedUnitIds, setExpandedUnitIds] = useState<Record<string, boolean>>({});
 
   // Student textbook progress, bookmarks & direct chapter practice state
@@ -724,7 +726,7 @@ export function TextbookLibraryPanel({
   ): string {
     const tbTitle = pick(textbook.titleZh, textbook.titleEn);
     const chTitle = pick(chapter.titleZh, chapter.titleEn);
-    const kps = chapter.keyPoints.join("、");
+    const kps = (chapter.keyPoints ?? []).join("、");
     if (locale === "en") {
       return `Please provide practical home coaching tips for "${tbTitle} - ${chTitle}"${kps ? ` (Key points: ${kps})` : ""}.`;
     }
@@ -963,7 +965,7 @@ export function TextbookLibraryPanel({
               onStartTutor({
                 textbook,
                 chapter,
-                knowledgePoint: chapter.keyPoints[0],
+                knowledgePoint: chapter.keyPoints?.[0],
               })
             }
             className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-xs font-semibold text-white transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
@@ -1928,7 +1930,7 @@ export function TextbookLibraryPanel({
                   {t.textbooks.chaptersTitle}
                 </h4>
 
-                {detail.chapters.length === 0 ? (
+                {(detail.chapters ?? []).length === 0 ? (
                   <EmptyState
                     illustration="assignments"
                     title={t.textbooks.emptyChapters}
@@ -1936,19 +1938,21 @@ export function TextbookLibraryPanel({
                   />
                 ) : (
                   <div className="space-y-3">
-                    {detail.chapters
+                    {(detail.chapters ?? [])
                       .filter((unit) => {
                         if (!bookmarkedOnly || role !== "student") return true;
                         const unitBookmarked = Boolean(
                           textbookProgress?.chapters[unit.id]?.isBookmarked,
                         );
-                        const childBookmarked = unit.children.some((s) =>
+                        const childBookmarked = (unit.children ?? []).some((s) =>
                           Boolean(textbookProgress?.chapters[s.id]?.isBookmarked),
                         );
                         return unitBookmarked || childBookmarked;
                       })
                       .map((unit) => {
                         const isExpanded = expandedUnitIds[unit.id] ?? true;
+                        const unitKeyPoints = unit.keyPoints ?? [];
+                        const unitChildren = unit.children ?? [];
                         return (
                           <div
                             key={unit.id}
@@ -1992,7 +1996,7 @@ export function TextbookLibraryPanel({
 
                             {isExpanded && (
                               <div className="divide-y divide-[var(--surface-border)]">
-                                {(unit.keyPoints.length > 0 || unit.curriculumStandard) && (
+                                {(unitKeyPoints.length > 0 || unit.curriculumStandard) && (
                                   <div className="space-y-2 bg-[var(--surface-muted)]/35 px-4 py-3">
                                     {unit.curriculumStandard && (
                                       <p className="text-xs text-[var(--ink-secondary)]">
@@ -2002,12 +2006,12 @@ export function TextbookLibraryPanel({
                                         {unit.curriculumStandard}
                                       </p>
                                     )}
-                                    {unit.keyPoints.length > 0 && (
+                                    {unitKeyPoints.length > 0 && (
                                       <div className="flex flex-wrap items-center gap-1.5">
                                         <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
                                           {t.textbooks.keyPointsLabel}:
                                         </span>
-                                        {unit.keyPoints.map((kp) => {
+                                        {unitKeyPoints.map((kp) => {
                                           const weak =
                                             role === "parent" && isWeakKnowledgePoint(kp);
                                           if (role === "student") {
@@ -2057,14 +2061,16 @@ export function TextbookLibraryPanel({
                                   </div>
                                 )}
 
-                                {unit.children
+                                {unitChildren
                                   .filter((section) => {
                                     if (!bookmarkedOnly || role !== "student") return true;
                                     return Boolean(
                                       textbookProgress?.chapters[section.id]?.isBookmarked,
                                     );
                                   })
-                                  .map((section) => (
+                                  .map((section) => {
+                                    const sectionKeyPoints = section.keyPoints ?? [];
+                                    return (
                                     <div key={section.id} className="space-y-2 px-4 py-3">
                                       <div className="flex flex-wrap items-start justify-between gap-2">
                                         <div className="min-w-[200px] flex-1">
@@ -2096,12 +2102,12 @@ export function TextbookLibraryPanel({
                                         {renderChapterActions(detail.textbook, section)}
                                       </div>
 
-                                      {section.keyPoints.length > 0 && (
+                                      {sectionKeyPoints.length > 0 && (
                                         <div className="flex flex-wrap items-center gap-1.5">
                                           <span className="text-[11px] font-semibold text-[var(--ink-muted)]">
                                             {t.textbooks.keyPointsLabel}:
                                           </span>
-                                          {section.keyPoints.map((kp) => {
+                                          {sectionKeyPoints.map((kp) => {
                                             const weak =
                                               role === "parent" && isWeakKnowledgePoint(kp);
                                             if (role === "student") {
@@ -2149,7 +2155,8 @@ export function TextbookLibraryPanel({
                                         </div>
                                       )}
                                     </div>
-                                  ))}
+                                    );
+                                  })}
                               </div>
                             )}
                           </div>
