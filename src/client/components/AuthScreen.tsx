@@ -47,11 +47,6 @@ import {
 } from "../lib/invite-codes";
 import { cn } from "../lib/utils";
 import { useTheme, type AppearanceTheme } from "../theme/context";
-import {
-  AuthParentTrendSvg,
-  AuthStudentConstellationSvg,
-  AuthTeacherPreviewSvg,
-} from "./common/EduIllustrations";
 import { AnimatedGridPattern } from "./magicui/AnimatedGridPattern";
 import { BlurFade } from "./magicui/BlurFade";
 import { BorderBeam } from "./magicui/BorderBeam";
@@ -489,6 +484,7 @@ export function AuthScreen({
   ];
 
   const activeSlide = showcaseSlides[activeSlideIndex];
+  const ActiveSlideIcon = activeSlide.icon;
   const carouselDurationStyle = {
     "--carousel-duration": `${AUTH_CAROUSEL_INTERVAL_MS}ms`,
   } as CSSProperties;
@@ -700,10 +696,10 @@ export function AuthScreen({
             </Badge>
           </div>
 
-          {/* Vertically Centered Brand Narrative + v3 Tri-Role Layered Product Preview Deck */}
+          {/* Vertically Centered Brand Narrative + Architectural Auto-Rotating Showcase Card */}
           <div className="my-auto py-4">
             <BlurFade delay={0.04} yOffset={6}>
-              <h1 className="max-w-xl text-[30px] leading-[1.18] font-semibold tracking-tight text-zinc-50 xl:text-[36px]">
+              <h1 className="max-w-lg text-[30px] leading-[1.18] font-semibold tracking-tight text-zinc-50 xl:text-[34px]">
                 {t.auth.welcomeTitle}
                 <br />
                 <span className="text-[var(--auth-obsidian-secondary)]">
@@ -715,7 +711,7 @@ export function AuthScreen({
               </p>
             </BlurFade>
 
-            {/* v3 Layered 3-Role Product Preview Stage (Auto-Spotlight + Clickable Focus) */}
+            {/* Architectural Auto-Rotating Role Showcase Frame */}
             <BlurFade delay={0.1} yOffset={8}>
               <section
                 data-testid="auth-trirole-anchor"
@@ -735,7 +731,7 @@ export function AuthScreen({
                 <BorderBeam tone={activeSlide.beamTone} duration={9} />
 
                 {/* Minimal Architectural Header Strip */}
-                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-5 py-2.5">
+                <div className="flex items-center justify-between border-b border-[var(--auth-obsidian-border)] px-5 py-3">
                   <div className="flex items-center gap-2 text-[11px] font-medium text-[var(--auth-obsidian-secondary)]">
                     <span
                       className={cn(
@@ -760,206 +756,183 @@ export function AuthScreen({
                   </div>
                 </div>
 
-                {/* Sculpted Layered 3-Card Product Preview Deck */}
-                <div data-testid="auth-role-carousel" className="relative p-4 xl:p-5">
-                  <div className="grid grid-cols-1 gap-3 xl:grid-cols-12">
-                    {/* Card 01: Teacher AI Lesson Prep */}
-                    {(() => {
-                      const slide = showcaseSlides[0];
-                      const isActive = activeSlideIndex === 0;
-                      const Icon = slide.icon;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setActiveSlideIndex(0)}
-                          data-testid="auth-carousel-slide-teacher"
-                          aria-pressed={isActive}
-                          className={cn(
-                            "auth-preview-deck-card rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 xl:col-span-6",
-                            isActive && "auth-preview-deck-card-active",
-                          )}
-                        >
-                          <div className="flex flex-col gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-zinc-100/10 bg-zinc-100/[0.05] text-zinc-200">
-                                <Icon className="h-3.5 w-3.5" />
-                              </span>
-                              <span className="text-xs font-semibold leading-snug text-zinc-100">
-                                {slide.title}
-                              </span>
-                            </div>
-                            <span
+                {/* Auto-Rotating Role Showcase Body */}
+                <div
+                  data-testid="auth-role-carousel"
+                  className="relative min-h-[258px] p-5"
+                >
+                  <AnimatePresence mode="wait" initial={false}>
+                    <motion.div
+                      key={activeSlide.role}
+                      data-testid={`auth-carousel-slide-${activeSlide.role}`}
+                      initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={shouldReduceMotion ? undefined : { opacity: 0, y: -8 }}
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0 }
+                          : { duration: 0.34, ease: [0.16, 1, 0.3, 1] }
+                      }
+                      className="flex h-full flex-col justify-between gap-4"
+                    >
+                      {/* Slide Header & Core Narrative */}
+                      <div>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="flex items-start gap-3">
+                            <div
                               className={cn(
-                                "w-fit rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                                slide.pillClass,
+                                "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-zinc-100/[0.08] bg-zinc-100/[0.04]",
+                                activeSlide.iconClass,
                               )}
                             >
-                              {slide.tag}
-                            </span>
-                          </div>
-                          <div className="mt-2.5 rounded-lg border border-zinc-100/[0.06] bg-zinc-950/45 px-3 py-2.5">
-                            <p className="truncate text-[11px] font-medium text-zinc-200">
-                              {slide.visualHeading}
-                            </p>
-                            <AuthTeacherPreviewSvg className="mt-2 h-8 w-full text-zinc-200" />
-                          </div>
-                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                            <span className="text-[var(--auth-obsidian-secondary)]">
-                              {slide.stat1Label}
-                            </span>
-                            <span className="shrink-0 font-mono font-semibold text-emerald-300 tabular-nums">
-                              {slide.kpi}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })()}
-
-                    {/* Card 02: Student Knowledge Constellation (gently staggered on xl) */}
-                    {(() => {
-                      const slide = showcaseSlides[1];
-                      const isActive = activeSlideIndex === 1;
-                      const Icon = slide.icon;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setActiveSlideIndex(1)}
-                          data-testid="auth-carousel-slide-student"
-                          aria-pressed={isActive}
-                          className={cn(
-                            "auth-preview-deck-card rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 xl:col-span-6 xl:mt-5",
-                            isActive && "auth-preview-deck-card-active",
-                          )}
-                        >
-                          <div className="flex flex-col gap-2">
-                            <div className="flex items-center gap-2">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
-                                <Icon className="h-3.5 w-3.5" />
-                              </span>
-                              <span className="text-xs font-semibold leading-snug text-zinc-100">
-                                {slide.title}
-                              </span>
+                              <ActiveSlideIcon className="h-4.5 w-4.5" />
                             </div>
-                            <span
-                              className={cn(
-                                "w-fit rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                                slide.pillClass,
-                              )}
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-[11px] font-semibold text-[var(--auth-obsidian-muted)] tabular-nums">
+                                  {activeSlide.indexLabel}
+                                </span>
+                                <h2 className="text-[14px] font-semibold tracking-tight text-zinc-100">
+                                  {activeSlide.title}
+                                </h2>
+                              </div>
+                              <div className="mt-1.5 flex items-center gap-2">
+                                <span
+                                  className={cn(
+                                    "rounded-full border px-2 py-0.5 text-[10px] font-medium",
+                                    activeSlide.pillClass,
+                                  )}
+                                >
+                                  {activeSlide.tag}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={cn(
+                              "shrink-0 font-mono text-sm font-semibold tabular-nums",
+                              activeSlide.kpiClass,
+                            )}
+                          >
+                            {activeSlide.kpi}
+                          </span>
+                        </div>
+
+                        <p className="mt-3 text-xs leading-relaxed text-[var(--auth-obsidian-secondary)]">
+                          {activeSlide.detail}
+                        </p>
+                      </div>
+
+                      {/* Architectural Visual Telemetry Band (Uniform Height Across Slides) */}
+                      <div className="auth-obsidian-card flex h-[74px] flex-col justify-between rounded-xl px-4 py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="truncate text-[11px] font-medium text-zinc-200">
+                            {activeSlide.visualHeading}
+                          </span>
+                          <span className="shrink-0 text-[11px] font-medium text-[var(--auth-obsidian-secondary)] tabular-nums">
+                            {activeSlide.metricLabel}
+                          </span>
+                        </div>
+
+                        {activeSlide.role === "teacher" && (
+                          <div className="flex items-center gap-2">
+                            <div className="auth-obsidian-progress-track h-1.5 flex-1 overflow-hidden rounded-full">
+                              <div className="h-full w-[86%] rounded-full bg-zinc-200" />
+                            </div>
+                            <div className="auth-obsidian-progress-track h-1.5 w-20 overflow-hidden rounded-full">
+                              <div className="h-full w-[72%] rounded-full bg-zinc-400" />
+                            </div>
+                            <div className="auth-obsidian-progress-track h-1.5 w-14 overflow-hidden rounded-full">
+                              <div className="h-full w-[94%] rounded-full bg-zinc-300" />
+                            </div>
+                          </div>
+                        )}
+
+                        {activeSlide.role === "student" && (
+                          <div className="flex items-center justify-between gap-3">
+                            <svg
+                              viewBox="0 0 220 26"
+                              fill="none"
+                              aria-hidden="true"
+                              className="h-6 w-full text-emerald-300/85"
                             >
-                              {slide.tag}
-                            </span>
+                              <path
+                                d="M12 19 L52 7 L96 15 L142 6 L184 14 L208 8 M52 7 L78 21 L142 6"
+                                stroke="currentColor"
+                                strokeOpacity="0.35"
+                                strokeWidth="1.2"
+                              />
+                              <circle cx="12" cy="19" r="2.5" fill="currentColor" fillOpacity="0.7" />
+                              <circle cx="52" cy="7" r="3" fill="currentColor" />
+                              <circle cx="78" cy="21" r="2" fill="currentColor" fillOpacity="0.45" />
+                              <circle cx="96" cy="15" r="2.6" fill="currentColor" fillOpacity="0.85" />
+                              <circle cx="142" cy="6" r="3" fill="currentColor" />
+                              <circle cx="184" cy="14" r="2.4" fill="currentColor" fillOpacity="0.8" />
+                              <circle cx="208" cy="8" r="2.2" fill="currentColor" fillOpacity="0.65" />
+                            </svg>
                           </div>
-                          <div className="mt-2.5 rounded-lg border border-zinc-100/[0.06] bg-zinc-950/45 px-3 py-2">
-                            <AuthStudentConstellationSvg className="h-11 w-full text-zinc-200" />
-                          </div>
-                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 text-[11px]">
-                            <span className="text-[var(--auth-obsidian-secondary)]">
-                              {slide.visualHeading}
-                            </span>
-                            <span className="shrink-0 font-mono font-semibold text-emerald-300 tabular-nums">
-                              {slide.kpi}
-                            </span>
-                          </div>
-                        </button>
-                      );
-                    })()}
+                        )}
 
-                    {/* Card 03: Parent Growth Journal (spanning bottom-left with depth balance) */}
-                    {(() => {
-                      const slide = showcaseSlides[2];
-                      const isActive = activeSlideIndex === 2;
-                      const Icon = slide.icon;
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => setActiveSlideIndex(2)}
-                          data-testid="auth-carousel-slide-parent"
-                          aria-pressed={isActive}
-                          className={cn(
-                            "auth-preview-deck-card rounded-xl p-3.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300 xl:col-span-12",
-                            isActive && "auth-preview-deck-card-active",
-                          )}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-amber-400/20 bg-amber-400/10 text-amber-300">
-                                <Icon className="h-3.5 w-3.5" />
-                              </span>
-                              <span className="truncate text-xs font-semibold text-zinc-100">
-                                {slide.title}
-                              </span>
-                              <span
-                                className={cn(
-                                  "rounded-full border px-2 py-0.5 text-[10px] font-medium",
-                                  slide.pillClass,
-                                )}
-                              >
-                                {slide.tag}
-                              </span>
-                            </div>
-                            <span className="font-mono text-xs font-semibold text-amber-300 tabular-nums">
-                              {slide.kpi} · {slide.metricLabel}
-                            </span>
-                          </div>
-                          <div className="mt-2.5 grid grid-cols-1 items-center gap-3 sm:grid-cols-12">
-                            <p className="text-[11px] leading-relaxed text-[var(--auth-obsidian-secondary)] sm:col-span-7">
-                              {slide.detail}
-                            </p>
-                            <div className="rounded-lg border border-zinc-100/[0.06] bg-zinc-950/45 px-2.5 py-1.5 sm:col-span-5">
-                              <AuthParentTrendSvg className="h-7 w-full" />
+                        {activeSlide.role === "parent" && (
+                          <div className="flex items-end justify-between gap-4">
+                            <svg
+                              viewBox="0 0 180 26"
+                              fill="none"
+                              aria-hidden="true"
+                              className="h-6 flex-1 text-amber-300/85"
+                            >
+                              <path
+                                d="M4 21 C 32 19, 46 16, 74 14 C 102 12, 126 9, 176 5"
+                                stroke="currentColor"
+                                strokeWidth="1.6"
+                                strokeLinecap="round"
+                              />
+                              <circle cx="74" cy="14" r="2.4" fill="currentColor" fillOpacity="0.7" />
+                              <circle cx="128" cy="9" r="2.4" fill="currentColor" fillOpacity="0.85" />
+                              <circle cx="176" cy="5" r="3" fill="currentColor" />
+                            </svg>
+                            <div className="flex h-5 shrink-0 items-end gap-1" aria-hidden="true">
+                              <span className="h-2 w-1.5 rounded-xs bg-amber-300/30" />
+                              <span className="h-3 w-1.5 rounded-xs bg-amber-300/45" />
+                              <span className="h-3.5 w-1.5 rounded-xs bg-amber-300/60" />
+                              <span className="h-4 w-1.5 rounded-xs bg-amber-300/80" />
+                              <span className="h-5 w-1.5 rounded-xs bg-amber-300" />
                             </div>
                           </div>
-                        </button>
-                      );
-                    })()}
-                  </div>
+                        )}
+                      </div>
 
-                  {/* Active Spotlight Narrative Strip */}
-                  <div className="mt-3 rounded-xl border border-[var(--auth-obsidian-border)] bg-zinc-950/40 px-3.5 py-2.5">
-                    <AnimatePresence mode="wait" initial={false}>
-                      <motion.div
-                        key={activeSlide.role}
-                        initial={shouldReduceMotion ? false : { opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={shouldReduceMotion ? undefined : { opacity: 0, y: -4 }}
-                        transition={
-                          shouldReduceMotion
-                            ? { duration: 0 }
-                            : { duration: 0.24, ease: [0.16, 1, 0.3, 1] }
-                        }
-                        className="flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="font-mono font-semibold text-zinc-300 tabular-nums">
-                            {activeSlide.indexLabel}
-                          </span>
-                          <span className="truncate text-[var(--auth-obsidian-secondary)]">
-                            {activeSlide.detail}
-                          </span>
+                      {/* Two-Column Structured Micro-Telemetry Tiles */}
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
+                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                            {activeSlide.stat1Label}
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                            {activeSlide.stat1Value}
+                          </div>
                         </div>
-                        <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-zinc-200 tabular-nums">
-                          <span>{activeSlide.stat1Value}</span>
-                          <span className="text-[var(--auth-obsidian-muted)]">·</span>
-                          <span>{activeSlide.stat2Value}</span>
+                        <div className="auth-carousel-stat-tile rounded-xl px-3.5 py-2.5">
+                          <div className="text-[11px] text-[var(--auth-obsidian-muted)]">
+                            {activeSlide.stat2Label}
+                          </div>
+                          <div className="mt-0.5 font-mono text-xs font-semibold text-zinc-100 tabular-nums">
+                            {activeSlide.stat2Value}
+                          </div>
                         </div>
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
+                      </div>
+                    </motion.div>
+                  </AnimatePresence>
                 </div>
 
                 {/* Bottom Ultra-Thin Auto-Progress Strip & 01 / 02 / 03 Role Index */}
-                <div className="border-t border-[var(--auth-obsidian-border)] px-5 py-2.5">
+                <div className="border-t border-[var(--auth-obsidian-border)] px-5 py-3">
                   <div className="grid grid-cols-3 gap-3">
                     {showcaseSlides.map((slide, idx) => {
                       const isActive = idx === activeSlideIndex;
                       const isCompleted = idx < activeSlideIndex;
                       return (
-                        <button
-                          key={slide.role}
-                          type="button"
-                          onClick={() => setActiveSlideIndex(idx)}
-                          className="space-y-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-300"
-                        >
+                        <div key={slide.role} className="space-y-1.5">
                           <div className="flex items-center justify-between text-[10px]">
                             <span
                               className={cn(
@@ -994,13 +967,13 @@ export function AuthScreen({
                             ) : (
                               <div
                                 className={cn(
-                                  "h-full rounded-full transition-opacity duration-300",
+                                  "h-full rounded-full transition-all duration-300",
                                   isCompleted ? "w-full bg-zinc-500/45" : "w-0",
                                 )}
                               />
                             )}
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -1009,25 +982,20 @@ export function AuthScreen({
             </BlurFade>
           </div>
 
-          {/* Bottom Value Pillars & Editorial Motto */}
+          {/* Bottom Value Pillars */}
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--auth-obsidian-border)] pt-4 text-xs text-[var(--auth-obsidian-secondary)]">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-              <div className="inline-flex items-center gap-1.5">
-                <BookOpen className="h-3.5 w-3.5 text-zinc-300" />
-                <span>{t.brand.highlightTeacher}</span>
-              </div>
-              <div className="inline-flex items-center gap-1.5">
-                <Lightbulb className="h-3.5 w-3.5 text-emerald-300/85" />
-                <span>{t.brand.highlightStudent}</span>
-              </div>
-              <div className="inline-flex items-center gap-1.5">
-                <BarChart3 className="h-3.5 w-3.5 text-amber-300/85" />
-                <span>{t.brand.highlightParent}</span>
-              </div>
+            <div className="inline-flex items-center gap-1.5">
+              <BookOpen className="h-3.5 w-3.5 text-zinc-300" />
+              <span>{t.brand.highlightTeacher}</span>
             </div>
-            <span className="hidden text-[11px] text-[var(--auth-obsidian-muted)] xl:inline">
-              {t.auth.v3BrandFooterMotto}
-            </span>
+            <div className="inline-flex items-center gap-1.5">
+              <Lightbulb className="h-3.5 w-3.5 text-emerald-300/85" />
+              <span>{t.brand.highlightStudent}</span>
+            </div>
+            <div className="inline-flex items-center gap-1.5">
+              <BarChart3 className="h-3.5 w-3.5 text-amber-300/85" />
+              <span>{t.brand.highlightParent}</span>
+            </div>
           </div>
         </div>
       </aside>
@@ -1102,12 +1070,10 @@ export function AuthScreen({
                   {/* Card Heading */}
                   <div className="mb-5">
                     <h2 className="text-lg font-bold tracking-tight text-[var(--ink-primary)] sm:text-xl">
-                      {mode === "login" ? t.auth.v3CardWelcomeTitle : t.auth.v3CardRegisterTitle}
+                      {mode === "login" ? t.auth.signInTab : t.auth.registerTab}
                     </h2>
                     <p className="mt-1 text-xs text-[var(--ink-secondary)]">
-                      {mode === "login"
-                        ? t.auth.v3CardWelcomeSubtitle
-                        : t.auth.v3CardRegisterSubtitle}
+                      {t.brand.subtitle}
                     </p>
                   </div>
 
@@ -1612,10 +1578,8 @@ export function AuthScreen({
           </BlurFade>
         </div>
 
-        {/* Subtle Security & Privacy Footer */}
-        <p className="mt-4 text-center text-[11px] text-[var(--ink-muted)]">
-          {t.auth.v3SecurityFooter}
-        </p>
+        {/* Subtle Spacer for Visual Balance on Desktop */}
+        <div className="hidden h-4 lg:block" aria-hidden="true" />
       </main>
     </div>
   );
