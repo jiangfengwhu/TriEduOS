@@ -4,7 +4,9 @@ import {
   computeMistakeMasteryDelta,
   getChecklistStorageKey,
   loadChecklistState,
+  normalizeChecklistActionIds,
   normalizeParentActionItems,
+  resolveInitialChecklistState,
   saveChecklistState,
   upsertWeeklyReportInList,
 } from "../src/client/components/parent/ParentWeeklyReportPanel";
@@ -326,5 +328,26 @@ describe("ParentWeeklyReportPanel — Multi-week trends, mistake delta, dedup & 
     // Null storage is safe
     expect(loadChecklistState(null, "stu-1", "rep-1")).toEqual([]);
     expect(() => saveChecklistState(null, "stu-1", "rep-1", ["act-1"])).not.toThrow();
+  });
+
+  it("prefers cloud checklistState and flags one-time migration only when cloud is empty and local has items", () => {
+    expect(resolveInitialChecklistState(["tip-1", "tip-2"], ["tip-0"])).toEqual({
+      initialChecked: ["tip-1", "tip-2"],
+      shouldMigrateToCloud: false,
+    });
+
+    expect(resolveInitialChecklistState([], ["tip-0", "tip-0", " tip-2 "])).toEqual({
+      initialChecked: ["tip-0", "tip-2"],
+      shouldMigrateToCloud: true,
+    });
+
+    expect(resolveInitialChecklistState(undefined, [])).toEqual({
+      initialChecked: [],
+      shouldMigrateToCloud: false,
+    });
+
+    const tooLong = "x".repeat(65);
+    const many = Array.from({ length: 60 }, (_, idx) => `action-${idx}`);
+    expect(normalizeChecklistActionIds([tooLong, "", "  ", ...many])).toHaveLength(50);
   });
 });

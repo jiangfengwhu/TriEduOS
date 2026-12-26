@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -1458,11 +1459,60 @@ func (s *CommunicationService) ListWeeklyReports(ctx context.Context, parent *au
 	return s.repo.ListWeeklyReports(ctx, parent.ID, studentID)
 }
 
+const (
+	MaxWeeklyChecklistItems       = 50
+	MaxWeeklyChecklistActionIDLen = 64
+)
+
+// NormalizeWeeklyChecklistActionIDs trims, validates, and deduplicates parent weekly checklist action IDs.
+// It rejects empty IDs, IDs longer than 64 characters, and lists exceeding 50 unique items.
+func NormalizeWeeklyChecklistActionIDs(raw []string) ([]string, error) {
+	if len(raw) == 0 {
+		return make([]string, 0), nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, apierror.BadRequest("INVALID_CHECKLIST_ACTION_ID", "Checklist action ID must not be empty")
+		}
+		if utf8.RuneCountInString(trimmed) > MaxWeeklyChecklistActionIDLen {
+			return nil, apierror.BadRequest("INVALID_CHECKLIST_ACTION_ID", "Checklist action ID must be at most 64 characters")
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+		if len(out) > MaxWeeklyChecklistItems {
+			return nil, apierror.BadRequest("TOO_MANY_CHECKLIST_ITEMS", "Checklist can store at most 50 action items per report")
+		}
+	}
+	return out, nil
+}
+
 func (s *CommunicationService) GetWeeklyReport(ctx context.Context, parent *auth.AuthUser, studentID, reportID string) (*repository.ParentWeeklyReportItem, error) {
 	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
 		return nil, err
 	}
 	return s.repo.GetWeeklyReport(ctx, parent.ID, studentID, reportID)
+}
+
+func (s *CommunicationService) UpdateWeeklyReportChecklist(
+	ctx context.Context,
+	parent *auth.AuthUser,
+	studentID, reportID string,
+	actionIDs []string,
+) ([]string, error) {
+	if err := s.ensureParentLinked(ctx, parent, studentID); err != nil {
+		return nil, err
+	}
+	normalized, err := NormalizeWeeklyChecklistActionIDs(actionIDs)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.UpdateWeeklyReportChecklist(ctx, parent.SchoolID, parent.ID, studentID, reportID, normalized)
 }
 
 func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.AuthUser, studentID string) (map[string]any, error) {

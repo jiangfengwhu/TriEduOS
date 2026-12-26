@@ -13,6 +13,7 @@ import (
 func HomeSchoolTools() []*ToolDefinition {
 	return []*ToolDefinition{
 		getChildCompanionOverviewTool(),
+		getChildBehaviorPraiseTool(),
 		listClassStudentsAndParentsTool(),
 		sendHomeSchoolMessageTool(),
 		listAndAckNotificationsTool(),
@@ -640,6 +641,156 @@ func listAndAckNotificationsTool() *ToolDefinition {
 					"unreadCount":         list.UnreadCount,
 					"total":               list.Total,
 					"notifications":       list.Notifications,
+				},
+			}, nil
+		},
+	}
+}
+
+func getChildBehaviorPraiseTool() *ToolDefinition {
+	return &ToolDefinition{
+		Name:         "get_child_behavior_praise",
+		Description:  "家长查询已绑定子女近期课堂表扬与待改进记录，仅返回子女个人积分与明细，不暴露班级排名或其他学生数据。",
+		Category:     CategoryHomeSchool,
+		AllowedRoles: []string{"parent"},
+		RiskLevel:    RiskRead,
+		InputSchema: JSONSchema{
+			Type:                 "object",
+			AdditionalProperties: new(false),
+			Properties: map[string]*JSONSchema{
+				"studentId": {Type: "string", MinLength: new(1), MaxLength: new(64), Description: "已绑定子女的学生 ID（省略时自动选取第一位已绑定子女）"},
+				"limit":     {Type: "integer", Minimum: new(1.0), Maximum: new(30.0), Description: "返回记录条数上限（默认最多 20 条）"},
+			},
+		},
+		Guard: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) error {
+			if sid := strArg(args, "studentId"); sid != "" {
+				return AssertParentLinkedToChild(ctx, execCtx, sid)
+			}
+			return nil
+		},
+		Execute: func(ctx context.Context, args map[string]any, execCtx *ToolExecutionContext) (ToolHandlerResult, error) {
+			if execCtx.Services == nil || execCtx.Services.BehaviorSvc == nil || execCtx.Services.AuthSvc == nil {
+				return ToolHandlerResult{}, NewGuardError(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "课堂表扬服务暂不可用")
+			}
+
+			children, err := execCtx.Services.AuthSvc.ListLinkedChildren(ctx, execCtx.User)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+			if len(children) == 0 {
+				return ToolHandlerResult{
+					CardType: "behavior_praise",
+					Title:    "课堂表扬与成长记录",
+					Summary:  "当前家长账号尚未绑定任何子女，请先完成亲子绑定后再查看课堂表扬记录。",
+					Metrics:  []ResultCardMetric{{Label: "已绑定子女", Value: 0}},
+					Items:    []ResultCardItem{},
+					Data:     map[string]any{"logs": []any{}},
+				}, nil
+			}
+
+			targetStudentID := strArg(args, "studentId")
+			if targetStudentID == "" {
+				targetStudentID = children[0].StudentID
+			}
+			if err := AssertParentLinkedToChild(ctx, execCtx, targetStudentID); err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			limit := min(intArg(args, "limit", execCtx.MaxListItems), 30)
+			if limit <= 0 {
+				limit = 20
+			}
+			resp, err := execCtx.Services.BehaviorSvc.ListParentChildBehavior(ctx, execCtx.User, targetStudentID, limit)
+			if err != nil {
+				return ToolHandlerResult{}, err
+			}
+
+			mapped := make([]ResultCardItem, 0, len(resp.Logs))
+			for _, l := range resp.Logs {
+				badge := "待改进"
+				if l.Category == "positive" {
+					if l.Delta > 0 {
+						badge = fmt.Sprintf("+%d 表扬", l.Delta)
+					} else {
+						badge = "表扬"
+					}
+				} else if l.Delta < 0 {
+					badge = fmt.Sprintf("%d 提醒", l.Delta)
+				}
+				teacher := strings.TrimSpace(l.TeacherName)
+				if teacher == "" {
+					teacher = "任课教师"
+				}
+				subtitleParts := []string{teacher}
+				if strings.TrimSpace(l.ClassName) != "" {
+					subtitleParts = append(subtitleParts, strings.TrimSpace(l.ClassName))
+				}
+				if strings.TrimSpace(l.Comment) != "" {
+					subtitleParts = append(subtitleParts, truncateRunes(strings.TrimSpace(l.Comment), 90))
+				}
+				mapped = append(mapped, ResultCardItem{
+					ID:       l.ID,
+					Title:    l.LabelZh,
+					Subtitle: strings.Join(subtitleParts, " · "),
+					Badge:    badge,
+					Meta: map[string]any{
+						"category":  l.Category,
+						"delta":     l.Delta,
+						"createdAt": l.CreatedAt,
+					},
+				})
+			}
+
+			items, total, truncated := TruncateItems(mapped, limit)
+			tCopy := total
+			summary := fmt.Sprintf(
+				"近期共记录 %d 条个人课堂反馈：获得 %d 次课堂表扬、%d 次成长提醒，个人累计积分 %d 分（仅展示孩子个人记录）。",
+				total, resp.PositiveCount, resp.NeedsWorkCount, resp.TotalPoints,
+			)
+			if total == 0 {
+				summary = "孩子近期暂无新的课堂表扬或待改进记录，继续保持平稳积极的课堂状态。"
+			}
+
+			needsTone := "success"
+			if resp.NeedsWorkCount > 0 {
+				needsTone = "warning"
+			}
+
+			return ToolHandlerResult{
+				CardType: "behavior_praise",
+				Title:    "近期课堂表扬与成长记录",
+				Summary:  summary,
+				Metrics: []ResultCardMetric{
+					{Label: "课堂表扬", Value: resp.PositiveCount, Unit: "次", Tone: "success"},
+					{Label: "成长提醒", Value: resp.NeedsWorkCount, Unit: "次", Tone: needsTone},
+					{Label: "个人成长分", Value: resp.TotalPoints, Unit: "分"},
+				},
+				Items:      items,
+				TotalCount: &tCopy,
+				Truncated:  truncated,
+				FollowUpChips: []ResultCardFollowUpChip{
+					{
+						ID:     "praise-encourage-script",
+						Label:  "生成亲子鼓励话术",
+						Prompt: "结合孩子最近的课堂表扬记录，给我 3 句具体真诚的家庭鼓励话术",
+					},
+					{
+						ID:     "check-week-overrides",
+						Label:  "核对本周临时调代课",
+						Prompt: "帮我核对孩子本周是否有临时调课、代课或停课安排",
+					},
+					{
+						ID:     "check-unread-announcements",
+						Label:  "确认未读学校公告回执",
+						Prompt: "帮我查看并确认未读的学校公告回执",
+					},
+				},
+				Data: map[string]any{
+					"studentId":      resp.StudentID,
+					"totalPoints":    resp.TotalPoints,
+					"positiveCount":  resp.PositiveCount,
+					"needsWorkCount": resp.NeedsWorkCount,
+					"logs":           resp.Logs,
 				},
 			}, nil
 		},

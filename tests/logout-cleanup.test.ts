@@ -5,6 +5,7 @@ import {
   AI_SETTINGS_STORAGE_KEY,
   clearSensitiveClientStorage,
   isSensitiveLocalStorageKey,
+  PARENT_WEEKLY_CHECKLIST_KEY_PREFIX,
   PENDING_JOIN_CODE_SESSION_KEY,
   STUDENT_DRAFT_KEY_PREFIX,
 } from "../src/client/lib/logout-cleanup";
@@ -116,8 +117,34 @@ describe("logout-cleanup: shared-device privacy cleanup on sign-out", () => {
     expect(isSensitiveLocalStorageKey(AI_SETTINGS_STORAGE_KEY)).toBe(true);
     expect(isSensitiveLocalStorageKey("triedu:draft:u1:a1")).toBe(true);
     expect(isSensitiveLocalStorageKey("trieduos_auth_token")).toBe(true);
+    expect(
+      isSensitiveLocalStorageKey(`${PARENT_WEEKLY_CHECKLIST_KEY_PREFIX}v1:stu_1:rep_1`),
+    ).toBe(true);
     expect(isSensitiveLocalStorageKey("trieduos_locale")).toBe(false);
     expect(isSensitiveLocalStorageKey("trieduos_theme")).toBe(false);
+  });
+
+  it("clears all trieduos:parent-weekly-checklist:* keys on sign-out while preserving theme and locale", () => {
+    const keyV1A = `${PARENT_WEEKLY_CHECKLIST_KEY_PREFIX}v1:usr_student_01:pwr_demo_01`;
+    const keyV1B = `${PARENT_WEEKLY_CHECKLIST_KEY_PREFIX}v1:usr_student_02:pwr_demo_02`;
+    const local = createMemoryStorage({
+      [keyV1A]: JSON.stringify(["tip-0", "tip-1"]),
+      [keyV1B]: JSON.stringify(["tip-2"]),
+      trieduos_locale: "en",
+      trieduos_theme: "dark",
+    });
+
+    const result = clearSensitiveClientStorage({
+      localStorage: local,
+      sessionStorage: createMemoryStorage(),
+    });
+
+    expect(local.getItem(keyV1A)).toBeNull();
+    expect(local.getItem(keyV1B)).toBeNull();
+    expect(result.removedLocalKeys).toContain(keyV1A);
+    expect(result.removedLocalKeys).toContain(keyV1B);
+    expect(local.getItem("trieduos_locale")).toBe("en");
+    expect(local.getItem("trieduos_theme")).toBe("dark");
   });
 
   it("is wired into App.tsx handleSignOut and resets in-memory AI settings", () => {

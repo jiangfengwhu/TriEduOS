@@ -230,9 +230,10 @@ type ServiceBundle struct {
 	TextbookRepo  *repository.TextbookRepository
 	AuthSvc       *service.AuthService
 	ClassSvc      *service.ClassService
-	AttendanceSvc *service.AttendanceService
-	TimetableSvc  *service.TimetableService
-	CommSvc       *service.CommunicationService
+	AttendanceSvc      *service.AttendanceService
+	TimetableSvc       *service.TimetableService
+	BehaviorSvc        *service.BehaviorService
+	CommSvc            *service.CommunicationService
 	TextbookSvc   *service.TextbookService
 	AssignmentSvc      *service.AssignmentService
 	MistakeSvc         *service.MistakeService

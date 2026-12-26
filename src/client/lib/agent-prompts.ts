@@ -118,19 +118,40 @@ export function buildParentQuickPrompts(
     );
   }
 
-  if (prompts.length < 2) {
+  if (prompts.length < 2 && (context.activeTab === "timetable" || context.activeTab === "attendance")) {
     prompts.push(
       isEn
-        ? `Review ${child}'s real-time overview (today's classes, pending homework, and weak spots) and suggest a calm evening plan`
-        : `查看${child}的今日课表、待办作业和薄弱知识点，帮我安排一份轻松的晚间伴学节奏`,
+        ? `Check this week's temporary timetable overrides or substitutions for ${child}`
+        : `核对${child}本周临时调代课与停课安排，提醒我需要提前准备的事项`,
+    );
+  }
+
+  if (
+    prompts.length < 2 &&
+    (context.activeTab === "communication" ||
+      context.activeTab === "announcements" ||
+      context.activeTab === "messages")
+  ) {
+    prompts.push(
+      isEn
+        ? `Check unread school announcements for ${child} and help me confirm their read receipts`
+        : `帮我查看并确认未读学校公告回执，别遗漏${child}班级的重要通知`,
     );
   }
 
   if (prompts.length < 2) {
     prompts.push(
       isEn
-        ? `Share 3 positive ways to praise ${child}'s recent effort and keep learning confidence high`
-        : `结合${child}近期学习状态，给我 3 句具体真诚的肯定与鼓励话术`,
+        ? `Review ${child}'s recent classroom praise, this week's timetable overrides, and today's overview for a calm evening plan`
+        : `查看${child}近期课堂表扬、核对本周临时调代课和今日伴学概览，帮我安排轻松的晚间伴学节奏`,
+    );
+  }
+
+  if (prompts.length < 2) {
+    prompts.push(
+      isEn
+        ? `Check unread school announcement receipts and share 3 warm ways to praise ${child}'s recent classroom effort`
+        : `帮我确认未读学校公告回执，并结合${child}近期课堂表扬给我 3 句具体真诚的鼓励话术`,
     );
   }
 

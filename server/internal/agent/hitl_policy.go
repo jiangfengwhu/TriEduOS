@@ -29,8 +29,9 @@ var toolEditableFieldWhitelist = map[string][]string{
 	"record_class_attendance":     {"recordDate", "records", "notifyGuardiansOnAnomaly"},
 	"review_leave_request":        {"decision", "reviewerNote"},
 	"create_parent_leave_request": {"leaveType", "startDate", "endDate", "reason"},
-	"send_home_school_message":    {"body", "subject"},
-	"list_and_ack_notifications":  {"markAllRead"},
+	"send_home_school_message":        {"body", "subject"},
+	"list_and_ack_notifications":      {"markAllRead"},
+	"acknowledge_parent_announcement": {"announcementId"},
 	"schedule_mistake_review":     {"rating", "elapsedMs"},
 	"add_student_mistake":             {"subject", "knowledgePoint", "questionText", "studentAnswer", "correctAnswer", "errorReason", "difficulty", "notes"},
 	"create_and_save_lesson_plan":     {"classId", "stage", "gradeLevel", "subject", "topic", "durationMinutes", "objectives", "keyPoints", "difficultPoints", "notes"},
@@ -74,6 +75,7 @@ var fieldLabels = map[string]string{
 	"endDate":                  "结束日期",
 	"reason":                   "请假原因",
 	"markAllRead":              "全部标记已读",
+	"announcementId":           "学校公告 ID",
 	"rating":                   "掌握度评分",
 	"elapsedMs":                "复习耗时（毫秒）",
 	"knowledgePoint":           "知识点",
@@ -137,6 +139,10 @@ var fieldUIMetaMap = map[string]fieldUIMetadata{
 	"body": {
 		LabelEn: "Message Body", Widget: "textarea", Group: "content",
 		Placeholder: "请输入家校沟通正文", PlaceholderEn: "Enter message body",
+	},
+	"announcementId": {
+		LabelEn: "Announcement ID", Widget: "text", Group: "basic",
+		Placeholder: "请输入待确认回执的学校公告 ID", PlaceholderEn: "Enter school announcement ID to acknowledge",
 	},
 	"audience": {
 		LabelEn: "Audience", Widget: "segmented", Group: "recipients",
@@ -608,6 +614,12 @@ func BuildImpactSummary(tool *ToolDefinition, args map[string]any, effectiveRisk
 		return fmt.Sprintf("%s将提交学生请假申请（%s）并通知班主任审批。", riskTag, rangeStr)
 	case "send_home_school_message":
 		return fmt.Sprintf("%s将向家校沟通会话发送正式消息并推送站内提醒，确认前不会发出。", riskTag)
+	case "acknowledge_parent_announcement":
+		annID := "指定学校公告"
+		if id, ok := args["announcementId"].(string); ok && strings.TrimSpace(id) != "" {
+			annID = strings.TrimSpace(id)
+		}
+		return fmt.Sprintf("%s将提交学校公告 %s 的家长已读回执并记录确认时间，确认前不会写入回执状态。", riskTag, annID)
 	case "add_student_mistake":
 		subj, _ := args["subject"].(string)
 		kp, _ := args["knowledgePoint"].(string)
