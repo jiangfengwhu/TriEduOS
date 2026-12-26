@@ -97,6 +97,7 @@ func main() {
 	var obsService *service.ObservabilityService
 	var aiMeteringService *service.AIMeteringService
 	var assignmentService *service.AssignmentService
+	var recycleBinService *service.RecycleBinService
 	engine := router.New(router.Dependencies{
 		Config:        cfg,
 		DB:            pool,
@@ -114,6 +115,9 @@ func main() {
 		},
 		OnAssignmentReady: func(asg *service.AssignmentService) {
 			assignmentService = asg
+		},
+		OnRecycleBinReady: func(rb *service.RecycleBinService) {
+			recycleBinService = rb
 		},
 	})
 
@@ -140,6 +144,12 @@ func main() {
 			slog.String("interval", cfg.AssignmentAutoRemindInterval.String()),
 		)
 	}
+	if recycleBinService != nil {
+		recycleBinService.StartCleanupLoop(ctx, 6*time.Hour)
+		logger.Info("recycle bin 30-day TTL cleanup scheduler started",
+			slog.Int("retention_days", recycleBinService.RetentionDays()),
+		)
+	}
 
 	go func() {
 		logger.Info("TriEduOS Go+Gin server listening",
@@ -157,6 +167,13 @@ func main() {
 	<-ctx.Done()
 	logger.Info("shutting down TriEduOS server gracefully...")
 
+	if recycleBinService != nil {
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := recycleBinService.Shutdown(rbCtx); err != nil {
+			logger.Error("recycle bin service graceful shutdown failed", slog.String("error", err.Error()))
+		}
+		rbCancel()
+	}
 	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, obsService)
 }
 

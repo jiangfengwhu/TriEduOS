@@ -1108,7 +1108,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
-			 WHERE s.id = $1 AND s.student_user_id = $2 LIMIT 1`,
+			 WHERE s.id = $1 AND s.student_user_id = $2 AND a.deleted_at IS NULL LIMIT 1`,
 			strings.TrimSpace(in.SubmissionID), student.ID,
 		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
 	} else if strings.TrimSpace(in.AssignmentID) != "" {
@@ -1121,7 +1121,7 @@ func (s *MistakeService) ImportFromSubmission(ctx context.Context, student *auth
 			 FROM submissions s
 			 JOIN assignments a ON a.id = s.assignment_id
 			 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
-			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 LIMIT 1`,
+			 WHERE s.assignment_id = $1 AND s.student_user_id = $2 AND a.deleted_at IS NULL LIMIT 1`,
 			strings.TrimSpace(in.AssignmentID), student.ID,
 		).Scan(&subID, &asgID, &classID, &courseID, &titleZh, &content, &ansJSON, &qsJSON, &knowledgePtsJSON, &qScoresJSON, &teacherFeedback, &aiFeedbackJSON, &subjectZh, &tbID, &chID)
 	} else {

@@ -1072,7 +1072,7 @@ func (s *AssignmentService) loadCSVImportContext(
 		ctx,
 		`SELECT id, title_zh, title_en, max_score, target_student_ids_json
 		 FROM assignments
-		 WHERE class_id = $1 AND status != 'draft'
+		 WHERE class_id = $1 AND deleted_at IS NULL AND status != 'draft'
 		 ORDER BY due_at ASC`,
 		classID,
 	)

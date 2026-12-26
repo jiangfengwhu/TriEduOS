@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
+import { toast } from "sonner";
 import type {
   AgentFocusedEntity,
   AnnouncementItem,
@@ -36,8 +37,11 @@ import {
   toggleAnnouncementPin,
   updateAnnouncement,
 } from "../../lib/api";
-import { formatLocalDate } from "../../lib/datetime";
+import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
+import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
+import { useTeacherDraftGuard } from "../../hooks/useTeacherDraftGuard";
+import { DraftRecoveryBanner } from "./DraftRecoveryBanner";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
@@ -50,6 +54,15 @@ interface AnnouncementsPanelProps {
   onRefreshDashboard: () => Promise<void>;
   aiSettings?: ClientAISettings;
   currentUserId?: string;
+  schoolId?: string;
+}
+
+interface AnnouncementDraftPayload {
+  classId: string;
+  title: string;
+  body: string;
+  audience: "all" | "teachers" | "students" | "parents";
+  priority: "normal" | "important" | "urgent";
 }
 
 export function AnnouncementsPanel({
@@ -58,6 +71,7 @@ export function AnnouncementsPanel({
   onRefreshDashboard,
   aiSettings,
   currentUserId,
+  schoolId,
 }: AnnouncementsPanelProps) {
   const { locale, t, pick } = useI18n();
   const confirm = useConfirm();
@@ -182,6 +196,89 @@ export function AnnouncementsPanel({
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  const composeDraftData = useMemo<AnnouncementDraftPayload>(
+    () => ({
+      classId: composeClassId,
+      title: annTitle,
+      body: annBody,
+      audience: annAudience,
+      priority: annPriority,
+    }),
+    [composeClassId, annTitle, annBody, annAudience, annPriority],
+  );
+  const isComposeDirty = Boolean(annTitle.trim() || annBody.trim());
+  const composeDraftGuard = useTeacherDraftGuard<AnnouncementDraftPayload>({
+    enabled: true,
+    userId: currentUserId ?? "",
+    schoolId: schoolId ?? "default",
+    entityType: "announcement",
+    entityId: "new",
+    data: composeDraftData,
+    isDirty: isComposeDirty,
+    onRestore: (draft) => {
+      setComposeClassId(draft.classId ?? "");
+      setAnnTitle(draft.title ?? "");
+      setAnnBody(draft.body ?? "");
+      setAnnAudience(draft.audience ?? "all");
+      setAnnPriority(draft.priority ?? "normal");
+      toast.success(t.draftGuard.restoredToast);
+    },
+  });
+
+  const editDraftData = useMemo<AnnouncementDraftPayload>(
+    () => ({
+      classId: editingAnn?.classId ?? "",
+      title: editTitle,
+      body: editBody,
+      audience: editAudience,
+      priority: editPriority,
+    }),
+    [editingAnn?.classId, editTitle, editBody, editAudience, editPriority],
+  );
+  const isEditDirty = useMemo(() => {
+    if (!editingAnn) return false;
+    const origTitle = pick(editingAnn.titleZh, editingAnn.titleEn);
+    const origBody = pick(editingAnn.bodyZh, editingAnn.bodyEn);
+    return (
+      editTitle !== origTitle ||
+      editBody !== origBody ||
+      editAudience !== editingAnn.audience ||
+      editPriority !== editingAnn.priority ||
+      (editAttach?.key ?? null) !== (editingAnn.attachmentKey ?? null)
+    );
+  }, [editingAnn, editTitle, editBody, editAudience, editPriority, editAttach, pick]);
+
+  const editDraftGuard = useTeacherDraftGuard<AnnouncementDraftPayload>({
+    enabled: Boolean(editingAnn),
+    userId: currentUserId ?? "",
+    schoolId: schoolId ?? "default",
+    entityType: "announcement",
+    entityId: editingAnn?.id ?? "edit",
+    data: editDraftData,
+    isDirty: isEditDirty,
+    onRestore: (draft) => {
+      setEditTitle(draft.title ?? "");
+      setEditBody(draft.body ?? "");
+      setEditAudience(draft.audience ?? "all");
+      setEditPriority(draft.priority ?? "normal");
+      toast.success(t.draftGuard.restoredToast);
+    },
+  });
+
+  async function handleRequestCloseEditModal() {
+    if (isEditDirty) {
+      editDraftGuard.flushDraftNow();
+      const ok = await confirm({
+        title: t.draftGuard.unsavedConfirmTitle,
+        description: t.draftGuard.unsavedConfirmDesc,
+        confirmLabel: t.draftGuard.unsavedConfirmDiscardBtn,
+        cancelLabel: t.confirm.cancel,
+      });
+      if (!ok) return;
+    }
+    setEditingAnn(null);
+  }
+
   const loadAnnouncements = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -225,6 +322,7 @@ export function AnnouncementsPanel({
       setAnnTitle("");
       setAnnBody("");
       setAnnAttach(null);
+      composeDraftGuard.clearDraft();
       setNotice(t.common.success);
       await loadAnnouncements();
       await onRefreshDashboard();
@@ -270,6 +368,7 @@ export function AnnouncementsPanel({
         attachmentName: editAttach?.name ?? null,
         attachmentMime: editAttach?.mime ?? null,
       });
+      editDraftGuard.clearDraft();
       setEditingAnn(null);
       setNotice(t.loop7.announcementUpdatedSuccess);
       await loadAnnouncements();
@@ -325,6 +424,23 @@ export function AnnouncementsPanel({
     try {
       await deleteAnnouncement(annId);
       setNotice(t.teacher.annDeletedSuccess);
+      toast.success(t.recycleBin.deletedToBinToast, {
+        action: {
+          label: t.recycleBin.undoBtn,
+          onClick: () => {
+            void (async () => {
+              try {
+                await restoreRecycleBinItem("announcement", annId);
+                toast.success(t.recycleBin.restoredToast);
+                await loadAnnouncements();
+                await onRefreshDashboard();
+              } catch (restoreErr) {
+                toast.error(getLocalizedErrorMessage(restoreErr, t));
+              }
+            })();
+          },
+        },
+      });
       await loadAnnouncements();
       await onRefreshDashboard();
     } catch (err) {
@@ -382,6 +498,20 @@ export function AnnouncementsPanel({
           onDismiss={annDraftConsumer.dismissBanner}
           className="mb-3.5"
         />
+
+        {composeDraftGuard.pendingDraft && (
+          <div className="mb-3.5">
+            <DraftRecoveryBanner
+              savedAt={composeDraftGuard.pendingDraft.savedAt}
+              onRestore={composeDraftGuard.restorePendingDraft}
+              onDiscard={() => {
+                composeDraftGuard.discardPendingDraft();
+                toast.info(t.draftGuard.discardedToast);
+              }}
+              testIdPrefix="announcement-compose-draft"
+            />
+          </div>
+        )}
 
         <form onSubmit={handlePublish} className="space-y-3.5">
           <div>
@@ -522,6 +652,15 @@ export function AnnouncementsPanel({
             </p>
           )}
           {error && <p className="text-xs font-medium text-rose-600">{error}</p>}
+
+          {composeDraftGuard.draftSavedAt && isComposeDirty && (
+            <p className="text-[11px] text-[var(--ink-muted)]" data-testid="announcement-compose-draft-hint">
+              {t.draftGuard.savedAtHint.replace(
+                "{time}",
+                formatLocalDateTime(composeDraftGuard.draftSavedAt, locale),
+              )}
+            </p>
+          )}
 
           <button
             type="submit"
@@ -869,7 +1008,7 @@ export function AnnouncementsPanel({
       {/* Non-Destructive Edit Announcement Modal */}
       <Dialog
         open={Boolean(editingAnn)}
-        onClose={() => setEditingAnn(null)}
+        onClose={() => void handleRequestCloseEditModal()}
         ariaLabel={t.loop7.editAnnouncementTitle}
         maxWidthClassName="max-w-lg"
         panelClassName="w-full max-w-lg rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-6 shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
@@ -882,13 +1021,26 @@ export function AnnouncementsPanel({
               </h3>
               <button
                 type="button"
-                onClick={() => setEditingAnn(null)}
+                onClick={() => void handleRequestCloseEditModal()}
                 className="rounded-lg p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 aria-label={t.common.closeDialog}
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {editDraftGuard.pendingDraft && (
+              <div className="mt-3">
+                <DraftRecoveryBanner
+                  savedAt={editDraftGuard.pendingDraft.savedAt}
+                  onRestore={editDraftGuard.restorePendingDraft}
+                  onDiscard={() => {
+                    editDraftGuard.discardPendingDraft();
+                    toast.info(t.draftGuard.discardedToast);
+                  }}
+                  testIdPrefix="announcement-edit-draft"
+                />
+              </div>
+            )}
             <form onSubmit={handleSaveEditAnnouncement} className="mt-4 space-y-3">
               <div>
                 <label className="mb-1 block text-xs font-medium text-[var(--ink-secondary)]">
@@ -981,7 +1133,7 @@ export function AnnouncementsPanel({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setEditingAnn(null)}
+                  onClick={() => void handleRequestCloseEditModal()}
                   className="rounded-xl border border-[var(--surface-border)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
                 >
                   {t.confirm.cancel}

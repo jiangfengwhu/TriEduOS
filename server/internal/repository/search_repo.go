@@ -448,6 +448,7 @@ func (r *SearchRepository) searchAssignments(
 			FROM assignments a
 			JOIN grades_classes gc ON gc.id = a.class_id
 			WHERE gc.school_id = $1
+			  AND a.deleted_at IS NULL
 			  AND (
 			    a.title_zh ILIKE $2 ESCAPE '\'
 			    OR a.title_en ILIKE $2 ESCAPE '\'
@@ -464,6 +465,7 @@ func (r *SearchRepository) searchAssignments(
 			FROM assignments a
 			JOIN grades_classes gc ON gc.id = a.class_id
 			WHERE gc.school_id = $1
+			  AND a.deleted_at IS NULL
 			  AND (
 			    a.teacher_user_id = $2
 			    OR ` + TeacherClassAccessPredicate("gc", "$2", "$1", false) + `
@@ -486,6 +488,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN grades_classes gc ON gc.id = a.class_id
 			WHERE gc.school_id = $1
 			  AND ce.student_user_id = $2
+			  AND a.deleted_at IS NULL
 			  AND a.status != 'draft'
 			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
 			  AND (
@@ -513,6 +516,7 @@ func (r *SearchRepository) searchAssignments(
 			JOIN grades_classes gc ON gc.id = ce.class_id AND gc.school_id = $1
 			JOIN assignments a ON a.class_id = gc.id
 			WHERE psl.parent_user_id = $2` + childScopeClause + `
+			  AND a.deleted_at IS NULL
 			  AND a.status != 'draft'
 			  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? psl.student_user_id)
 			  AND (
@@ -579,6 +583,7 @@ func (r *SearchRepository) searchAnnouncements(
 			SELECT an.id, COALESCE(an.class_id, ''), an.title_zh, an.title_en, an.body_zh, an.priority
 			FROM announcements an
 			WHERE an.school_id = $1
+			  AND an.deleted_at IS NULL
 			  AND (
 			    an.title_zh ILIKE $2 ESCAPE '\'
 			    OR an.title_en ILIKE $2 ESCAPE '\'
@@ -593,6 +598,7 @@ func (r *SearchRepository) searchAnnouncements(
 			SELECT an.id, COALESCE(an.class_id, ''), an.title_zh, an.title_en, an.body_zh, an.priority
 			FROM announcements an
 			WHERE an.school_id = $1
+			  AND an.deleted_at IS NULL
 			  AND (
 			    an.author_user_id = $2
 			    OR an.class_id IS NULL
@@ -612,6 +618,7 @@ func (r *SearchRepository) searchAnnouncements(
 			SELECT an.id, COALESCE(an.class_id, ''), an.title_zh, an.title_en, an.body_zh, an.priority
 			FROM announcements an
 			WHERE an.school_id = $1
+			  AND an.deleted_at IS NULL
 			  AND an.audience IN ('all', 'students')
 			  AND (
 			    an.class_id IS NULL
@@ -641,6 +648,7 @@ func (r *SearchRepository) searchAnnouncements(
 			SELECT an.id, COALESCE(an.class_id, ''), an.title_zh, an.title_en, an.body_zh, an.priority
 			FROM announcements an
 			WHERE an.school_id = $1
+			  AND an.deleted_at IS NULL
 			  AND an.audience IN ('all', 'parents')
 			  AND (
 			    an.class_id IS NULL
@@ -896,6 +904,7 @@ func buildSearchTextbooksSQL(role string, scopedStudentID ...string) string {
 		          1 AS sort_bucket
 		   FROM textbook_documents td
 		   WHERE td.school_id = $1
+		     AND td.deleted_at IS NULL
 		     AND COALESCE(td.r2_key, '') NOT LIKE 'builtin-textbooks/%%'%[3]s
 		     AND (
 		       td.filename ILIKE %[1]s ESCAPE '\'
@@ -973,6 +982,7 @@ func (r *SearchRepository) searchLessonPlans(
 			SELECT lp.id, COALESCE(lp.class_id, ''), lp.topic, lp.subject, lp.notes
 			FROM lesson_plans lp
 			WHERE lp.school_id = $1
+			  AND lp.deleted_at IS NULL
 			  AND (
 			    lp.topic ILIKE $2 ESCAPE '\'
 			    OR lp.subject ILIKE $2 ESCAPE '\'
@@ -987,6 +997,7 @@ func (r *SearchRepository) searchLessonPlans(
 			FROM lesson_plans lp
 			WHERE lp.school_id = $1
 			  AND lp.teacher_user_id = $2
+			  AND lp.deleted_at IS NULL
 			  AND (
 			    lp.topic ILIKE $3 ESCAPE '\'
 			    OR lp.subject ILIKE $3 ESCAPE '\'

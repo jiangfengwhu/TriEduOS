@@ -11,6 +11,7 @@ export const VALID_TABS_BY_ROLE: Record<NotificationWorkspaceRole, ReadonlySet<s
     "grading",
     "admin",
     "messages",
+    "recycle-bin",
   ]),
   student: new Set([
     "overview",

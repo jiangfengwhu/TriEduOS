@@ -97,6 +97,7 @@ const ROLE_NAV_BILINGUAL_KEYWORDS: Record<WorkspaceRole, Record<string, string[]
     grading: ["grading", "assignments", "homework", "scores", "作业", "批改", "阅卷", "成绩"],
     admin: ["admin", "announcements", "attendance", "leave", "班务", "公告", "考勤", "请假"],
     messages: ["messages", "chat", "parents", "私信", "消息", "家校沟通"],
+    "recycle-bin": ["recycle", "bin", "trash", "restore", "deleted", "回收站", "恢复", "误删", "垃圾箱"],
   },
   student: {
     overview: ["overview", "today", "home", "今日", "首页", "总览", "学习台"],

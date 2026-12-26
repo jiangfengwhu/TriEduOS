@@ -522,7 +522,7 @@ func (s *CommunicationService) DeleteAnnouncement(ctx context.Context, user *aut
 	if _, err := s.ensureCanManageAnnouncement(ctx, user, annID); err != nil {
 		return err
 	}
-	return s.repo.DeleteAnnouncement(ctx, annID)
+	return s.repo.DeleteAnnouncement(ctx, annID, user.ID)
 }
 
 func (s *CommunicationService) AcknowledgeAnnouncement(ctx context.Context, user *auth.AuthUser, annID string) (map[string]any, error) {
@@ -1910,7 +1910,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 				 JOIN grades_classes gc ON gc.id = a.class_id
 				 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = $1
-				 WHERE a.class_id = ANY($2) AND a.status != 'draft'
+				 WHERE a.class_id = ANY($2) AND a.deleted_at IS NULL AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'
 				        OR COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]')::jsonb ? $1)
@@ -2625,6 +2625,7 @@ func (s *CommunicationService) GetUnifiedParentFeed(ctx context.Context, parent 
 				 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
 				 WHERE ce.student_user_id = ANY($1)
 				   AND a.class_id = ANY($2)
+				   AND a.deleted_at IS NULL
 				   AND a.status != 'draft'
 				   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 				   AND (COALESCE(NULLIF(BTRIM(a.target_student_ids_json), ''), '[]') = '[]'

@@ -58,6 +58,7 @@ export interface TranslationDictionary {
       grading: string;
       admin: string;
       messages: string;
+      recycleBin: string;
     };
     student: {
       overview: string;
@@ -2117,5 +2118,58 @@ export interface TranslationDictionary {
     validationDailyTokenLimit: string;
     validationRpmLimit: string;
     validationMaxConcurrent: string;
+  };
+  recycleBin: {
+    title: string;
+    subtitle: string;
+    retentionNote: string;
+    filterAll: string;
+    filterAssignment: string;
+    filterLessonPlan: string;
+    filterAnnouncement: string;
+    filterTextbookDocument: string;
+    searchPlaceholder: string;
+    emptyTitle: string;
+    emptyDesc: string;
+    emptyFilteredDesc: string;
+    restoreBtn: string;
+    restoringBtn: string;
+    permanentDeleteBtn: string;
+    deletingBtn: string;
+    permanentDeleteConfirmTitle: string;
+    permanentDeleteConfirmDesc: string;
+    permanentDeleteAssignmentDesc: string;
+    restoredToast: string;
+    permanentDeletedToast: string;
+    deletedToBinToast: string;
+    undoBtn: string;
+    remainingDaysLabel: string;
+    expiringTodayLabel: string;
+    deletedAtLabel: string;
+    deletedByLabel: string;
+    submissionCountLabel: string;
+    purgeExpiredBtn: string;
+    purgingBtn: string;
+    purgeConfirmTitle: string;
+    purgeConfirmDesc: string;
+    purgedToast: string;
+    refreshBtn: string;
+    loadFailed: string;
+    entityAssignment: string;
+    entityLessonPlan: string;
+    entityAnnouncement: string;
+    entityTextbookDocument: string;
+  };
+  draftGuard: {
+    foundBannerTitle: string;
+    foundBannerDesc: string;
+    restoreBtn: string;
+    discardBtn: string;
+    restoredToast: string;
+    discardedToast: string;
+    savedAtHint: string;
+    unsavedConfirmTitle: string;
+    unsavedConfirmDesc: string;
+    unsavedConfirmDiscardBtn: string;
   };
 }

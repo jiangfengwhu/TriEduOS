@@ -346,7 +346,7 @@ func gradeAssignmentSubmissionTool() *ToolDefinition {
 				FROM submissions s
 				JOIN assignments a ON a.id = s.assignment_id
 				JOIN grades_classes gc ON gc.id = a.class_id
-				WHERE s.id = $1 LIMIT 1`, subID).Scan(&classID, &schoolID)
+				WHERE s.id = $1 AND a.deleted_at IS NULL LIMIT 1`, subID).Scan(&classID, &schoolID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Submission %q was not found`, subID))
@@ -469,7 +469,7 @@ func remindMissingSubmissionsTool() *ToolDefinition {
 				SELECT a.class_id, gc.school_id
 				FROM assignments a
 				JOIN grades_classes gc ON gc.id = a.class_id
-				WHERE a.id = $1 LIMIT 1`, asgID).Scan(&classID, &schoolID)
+				WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`, asgID).Scan(&classID, &schoolID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Assignment %q was not found`, asgID))
@@ -531,7 +531,7 @@ func listAssignmentSubmissionsTool() *ToolDefinition {
 				SELECT a.class_id, gc.school_id
 				FROM assignments a
 				JOIN grades_classes gc ON gc.id = a.class_id
-				WHERE a.id = $1 LIMIT 1`, asgID).Scan(&classID, &schoolID)
+				WHERE a.id = $1 AND a.deleted_at IS NULL LIMIT 1`, asgID).Scan(&classID, &schoolID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					return NewGuardError(http.StatusNotFound, "NOT_FOUND", fmt.Sprintf(`Assignment %q was not found`, asgID))

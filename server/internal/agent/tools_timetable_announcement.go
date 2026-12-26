@@ -379,7 +379,7 @@ func remindUnreadParentsTool() *ToolDefinition {
 			var schoolID string
 			var classID *string
 			err := execCtx.Services.Pool.QueryRow(ctx, `
-				SELECT school_id, class_id FROM announcements WHERE id = $1 LIMIT 1`, annID).
+				SELECT school_id, class_id FROM announcements WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, annID).
 				Scan(&schoolID, &classID)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {

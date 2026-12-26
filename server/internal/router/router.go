@@ -39,6 +39,7 @@ type Dependencies struct {
 	AIMeteringStore       repository.AIMeteringStore        // Optional override for AI metering & quota store testing.
 	OnAIMeteringReady     func(*service.AIMeteringService)  // Optional hook to capture AIMeteringService for graceful shutdown.
 	OnAssignmentReady     func(*service.AssignmentService)  // Optional hook to capture AssignmentService for background auto-reminders & graceful shutdown.
+	OnRecycleBinReady     func(*service.RecycleBinService)  // Optional hook to capture RecycleBinService for 30-day TTL cleanup & graceful shutdown.
 	SchoolAISettingsStore repository.SchoolAISettingsStore  // Optional override for school AI settings testing.
 	Mailer                mail.Mailer                       // Optional outbound email gateway; defaults to Config.Mail.
 	OnPasswordResetIssued func(email, token string)         // Optional hook for email delivery or integration testing.
@@ -162,6 +163,9 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows repository
 	twRepo := repository.NewTeacherWorkflowRepository(deps.DB)
 
+	// Soft-delete recycle bin repository
+	recycleBinRepo := repository.NewRecycleBinRepository(deps.DB)
+
 	// Security audit repository & service
 	auditRepo := repository.NewAuditRepository(deps.DB)
 	auditSvc := service.NewAuditService(auditRepo)
@@ -192,6 +196,13 @@ func New(deps Dependencies) *gin.Engine {
 
 	// Wave 1 teacher workflows service
 	twSvc := service.NewTeacherWorkflowService(twRepo, asgRepo, classRepo, textbookSvc)
+
+	// Soft-delete recycle bin service
+	recycleBinSvc := service.NewRecycleBinService(recycleBinRepo, classRepo)
+	recycleBinSvc.SetAuditService(auditSvc)
+	if deps.OnRecycleBinReady != nil {
+		deps.OnRecycleBinReady(recycleBinSvc)
+	}
 
 	// Phase 3A AI service & unified metering/quota governance
 	var schoolAIStore repository.SchoolAISettingsStore = deps.SchoolAISettingsStore
@@ -272,6 +283,7 @@ func New(deps Dependencies) *gin.Engine {
 	// Wave 1 teacher workflows handler
 	twHandler := handler.NewTeacherWorkflowHandler(twSvc, deps.Authenticator, isProd)
 	twHandler.SetAuditService(auditSvc)
+	recycleBinHandler := handler.NewRecycleBinHandler(recycleBinSvc, deps.Authenticator, isProd)
 
 	// Phase 3A AI handler
 	aiHandler := handler.NewAIHandler(aiSvc, deps.Authenticator, isProd)
@@ -342,6 +354,7 @@ func New(deps Dependencies) *gin.Engine {
 		asgHandler.RegisterRoutes(api)
 		mistakeHandler.RegisterRoutes(api)
 		twHandler.RegisterRoutes(api)
+		recycleBinHandler.RegisterRoutes(api)
 		aiHandler.RegisterRoutes(api)
 		aiAdminHandler.RegisterRoutes(api)
 		agentHandler.RegisterRoutes(api)

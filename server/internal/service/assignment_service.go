@@ -432,7 +432,7 @@ func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.Aut
 		"Failed to start transaction for lesson plan deletion",
 		"Failed to commit lesson plan deletion",
 		func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `DELETE FROM lesson_plans WHERE id = $1`, id); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE lesson_plans SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1 AND deleted_at IS NULL`, id, user.ID); err != nil {
 				return apierror.Internal("Failed to delete lesson plan")
 			}
 
@@ -453,7 +453,8 @@ func (s *AssignmentService) DeleteLessonPlan(ctx context.Context, user *auth.Aut
 						"gradeLevel":    existing.GradeLevel,
 					},
 					AfterSnapshot: map[string]any{
-						"deleted": true,
+						"deleted":     true,
+						"softDeleted": true,
 					},
 				}); err != nil {
 					return err
@@ -592,7 +593,7 @@ func (s *AssignmentService) ListClassAssignments(ctx context.Context, user *auth
 			       a.time_limit_grace_seconds, a.multi_select_scoring,
 			       a.created_at
 			FROM assignments a
-			WHERE a.class_id = $1%s
+			WHERE a.class_id = $1 AND a.deleted_at IS NULL%s
 			ORDER BY a.due_at DESC, a.created_at DESC
 			LIMIT 100
 		),
@@ -1182,7 +1183,7 @@ func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.Aut
 		"Failed to start transaction for assignment deletion",
 		"Failed to commit assignment deletion",
 		func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `DELETE FROM assignments WHERE id = $1`, assignmentID); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE assignments SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1 AND deleted_at IS NULL`, assignmentID, user.ID); err != nil {
 				return apierror.Internal("Failed to delete assignment")
 			}
 
@@ -1204,7 +1205,8 @@ func (s *AssignmentService) DeleteAssignment(ctx context.Context, user *auth.Aut
 						"maxScore":       rec.MaxScore,
 					},
 					AfterSnapshot: map[string]any{
-						"deleted": true,
+						"deleted":     true,
+						"softDeleted": true,
 					},
 				}); err != nil {
 					return err
@@ -2150,7 +2152,7 @@ func (s *AssignmentService) GradeSubmission(ctx context.Context, teacher *auth.A
 		 JOIN assignments a ON a.id = s.assignment_id
 		 JOIN users u ON u.id = s.student_user_id
 		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
-		 WHERE s.id = $1 LIMIT 1`,
+		 WHERE s.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
 		submissionID,
 	).Scan(
 		&assignmentID, &studentID, &studentSchoolID, &classID, &courseID, &titleZh, &maxScore,
@@ -2447,7 +2449,7 @@ func (s *AssignmentService) ReturnSubmission(ctx context.Context, teacher *auth.
 		`SELECT s.assignment_id, s.student_user_id, a.class_id, a.title_zh
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
-		 WHERE s.id = $1 LIMIT 1`,
+		 WHERE s.id = $1 AND a.deleted_at IS NULL LIMIT 1`,
 		submissionID,
 	).Scan(&assignmentID, &studentID, &classID, &titleZh)
 	if err != nil {
@@ -2845,7 +2847,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 			gctx,
 			`SELECT id, title_zh, title_en, assignment_type, max_score, due_at, status, knowledge_points_json, target_student_ids_json, textbook_id, chapter_id
 			 FROM assignments
-			 WHERE class_id = $1 AND status != 'draft'
+			 WHERE class_id = $1 AND deleted_at IS NULL AND status != 'draft'
 			 ORDER BY due_at ASC`,
 			classID,
 		)
@@ -3182,7 +3184,7 @@ func (s *AssignmentService) ListStudentAssignments(ctx context.Context, student 
 		   WHERE student_user_id = $1 AND submission_id IS NOT NULL
 		   GROUP BY submission_id
 		 ) sm ON sm.submission_id = s.id
-		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
+		 WHERE ce.student_user_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 		 ORDER BY a.due_at ASC LIMIT 100`,
@@ -3860,7 +3862,7 @@ func (s *AssignmentService) listStudentAssignmentScoreSummaries(ctx context.Cont
 		 JOIN assignments a ON a.class_id = ce.class_id
 		 LEFT JOIN subjects_courses sc ON sc.id = a.course_id
 		 LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_user_id = ce.student_user_id
-		 WHERE ce.student_user_id = $1 AND a.status != 'draft'
+		 WHERE ce.student_user_id = $1 AND a.deleted_at IS NULL AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		   AND (a.target_student_ids_json = '[]' OR a.target_student_ids_json::jsonb ? $1)
 		 ORDER BY a.due_at ASC LIMIT 100`,
@@ -4015,6 +4017,7 @@ func (s *AssignmentService) queryClassBenchmarkPercents(ctx context.Context, cla
 		 FROM submissions s
 		 JOIN assignments a ON a.id = s.assignment_id
 		 WHERE a.class_id = ANY($1)
+		   AND a.deleted_at IS NULL
 		   AND a.status != 'draft'
 		   AND s.score IS NOT NULL
 		   AND a.max_score > 0
@@ -4505,7 +4508,7 @@ func (s *AssignmentService) queryStudentLessonMaterials(ctx context.Context, cla
 		 FROM lesson_plans lp
 		 LEFT JOIN grades_classes gc ON gc.id = lp.class_id
 		 LEFT JOIN users u ON u.id = lp.teacher_user_id
-		 WHERE lp.class_id = ANY($1)
+		 WHERE lp.class_id = ANY($1) AND lp.deleted_at IS NULL
 		 ORDER BY lp.updated_at DESC
 		 LIMIT 30`,
 		classIDs,
@@ -5669,7 +5672,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 					       sc.name_zh AS course_name_zh, sc.name_en AS course_name_en
 					FROM assignments a
 					JOIN subjects_courses sc ON sc.id = a.course_id
-					WHERE %s
+					WHERE a.deleted_at IS NULL AND %s
 					ORDER BY a.due_at ASC
 					LIMIT 100
 				),
@@ -5845,7 +5848,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			       u.display_name AS author_name, u.display_name_en AS author_name_en
 			FROM announcements an
 			JOIN users u ON u.id = an.author_user_id
-			WHERE %s
+			WHERE an.deleted_at IS NULL AND %s
 			ORDER BY an.is_pinned DESC, an.published_at DESC
 			LIMIT 30`, strings.Join(conds, " AND "))
 		if annRows, err := pool.Query(phase2Ctx, annQuery, args...); err == nil {

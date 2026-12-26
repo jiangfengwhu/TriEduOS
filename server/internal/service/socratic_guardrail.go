@@ -76,6 +76,7 @@ func VerifyStudentAssignmentAccess(ctx context.Context, pool *pgxpool.Pool, stud
 		 FROM assignments a
 		 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
 		 WHERE a.id = $1
+		   AND a.deleted_at IS NULL
 		   AND a.status != 'draft'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		 LIMIT 1`,
@@ -129,6 +130,7 @@ func LoadTutorReferenceAnswers(ctx context.Context, pool *pgxpool.Pool, studentI
 			 FROM assignments a
 			 JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
 			 WHERE a.id = $1
+			   AND a.deleted_at IS NULL
 			   AND a.status != 'draft'
 			   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 			 LIMIT 1`,

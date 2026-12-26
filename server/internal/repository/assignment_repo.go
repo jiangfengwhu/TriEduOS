@@ -119,15 +119,15 @@ func (r *AssignmentRepository) ListLessonPlans(ctx context.Context, user *auth.A
 	`
 	if user.Role == "admin" {
 		if classID != "" {
-			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 AND class_id = $2 ORDER BY updated_at DESC LIMIT 80`, user.SchoolID, classID)
+			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.SchoolID, classID)
 		} else {
-			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 ORDER BY updated_at DESC LIMIT 80`, user.SchoolID)
+			rows, err = r.pool.Query(ctx, base+` WHERE school_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.SchoolID)
 		}
 	} else {
 		if classID != "" {
-			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 AND class_id = $2 ORDER BY updated_at DESC LIMIT 80`, user.ID, classID)
+			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 AND class_id = $2 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.ID, classID)
 		} else {
-			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 ORDER BY updated_at DESC LIMIT 80`, user.ID)
+			rows, err = r.pool.Query(ctx, base+` WHERE teacher_user_id = $1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 80`, user.ID)
 		}
 	}
 	if err != nil {
@@ -154,7 +154,7 @@ func (r *AssignmentRepository) GetLessonPlanByID(ctx context.Context, id string)
 		        duration_minutes, objectives_json, key_points_json, difficult_points_json,
 		        teaching_flow_json, differentiated_exercises_json, layered_plan_json, attachment_keys_json,
 		        notes, textbook_id, chapter_id, ai_provider, ai_model, created_at, updated_at
-		 FROM lesson_plans WHERE id = $1 LIMIT 1`,
+		 FROM lesson_plans WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
 	))
 	if err != nil {
@@ -221,7 +221,7 @@ func (r *AssignmentRepository) GetAssignmentByID(ctx context.Context, id string)
 		        answer_release_policy, answers_released_at, shuffle_questions, shuffle_options,
 		        time_limit_grace_seconds, multi_select_scoring,
 		        created_at
-		 FROM assignments WHERE id = $1 LIMIT 1`,
+		 FROM assignments WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
 		id,
 	).Scan(
 		&a.ID, &a.CourseID, &a.ClassID, &a.TeacherUserID, &a.TitleZh, &a.TitleEn,
@@ -345,7 +345,8 @@ func (t *pgAutoRemindTx) LockAutoRemindCandidates(ctx context.Context, limit int
 		`SELECT a.id, a.class_id, gc.school_id, a.title_zh, a.title_en, a.target_student_ids_json
 		 FROM assignments a
 		 JOIN grades_classes gc ON gc.id = a.class_id
-		 WHERE a.status = 'published'
+		 WHERE a.deleted_at IS NULL
+		   AND a.status = 'published'
 		   AND (a.publish_at IS NULL OR a.publish_at <= NOW())
 		   AND a.auto_remind_before_minutes IS NOT NULL
 		   AND a.auto_remind_before_minutes > 0

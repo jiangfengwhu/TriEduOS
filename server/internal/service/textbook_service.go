@@ -1050,6 +1050,8 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 					     summary_text = $9,
 					     word_count = $10,
 					     parse_error = $11,
+					     deleted_at = NULL,
+					     deleted_by = NULL,
 					     updated_at = $12
 					 WHERE id = $13 AND school_id = $14`,
 					filename, mimeType, fileSize, parseStatus,
@@ -1147,7 +1149,7 @@ func (s *TextbookService) DeleteDocument(ctx context.Context, user *auth.AuthUse
 	if doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
 		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this document")
 	}
-	_, err = s.repo.Pool().Exec(ctx, `DELETE FROM textbook_documents WHERE id = $1`, docID)
+	_, err = s.repo.Pool().Exec(ctx, `UPDATE textbook_documents SET deleted_at = NOW(), deleted_by = $2 WHERE id = $1 AND deleted_at IS NULL`, docID, user.ID)
 	if err != nil {
 		return apierror.Internal("Failed to delete document")
 	}

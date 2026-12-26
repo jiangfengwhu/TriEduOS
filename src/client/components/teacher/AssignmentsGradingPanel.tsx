@@ -101,8 +101,12 @@ import {
 import { CommentBankModal } from "./CommentBankModal";
 import { QuestionBankPickerModal } from "./QuestionBankPickerModal";
 import { StudyGroupsDrawer } from "./StudyGroupsDrawer";
-import { formatLocalDate } from "../../lib/datetime";
+import { formatLocalDate, formatLocalDateTime } from "../../lib/datetime";
 import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
+import { restoreRecycleBinItem } from "../../lib/recycle-bin-api";
+import { useTeacherDraftGuard } from "../../hooks/useTeacherDraftGuard";
+import { DraftRecoveryBanner } from "./DraftRecoveryBanner";
+import { toast } from "sonner";
 import { evaluateSymbolicEquivalence } from "../../lib/symbolic-grader";
 import { isAbortError } from "../../lib/useAsyncResource";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
@@ -159,6 +163,7 @@ interface AssignmentsGradingPanelProps {
   lessonPlanDraft?: LessonPlanToAssignmentDraft | null;
   onConsumeLessonPlanDraft?: () => void;
   currentUserId?: string;
+  schoolId?: string;
   currentUserRole?: string;
 }
 
@@ -228,6 +233,7 @@ export function AssignmentsGradingPanel({
   lessonPlanDraft,
   onConsumeLessonPlanDraft,
   currentUserId,
+  schoolId,
   currentUserRole,
 }: AssignmentsGradingPanelProps) {
   const { locale, t, pick } = useI18n();
@@ -328,6 +334,140 @@ export function AssignmentsGradingPanel({
   const [asgNotice, setAsgNotice] = useState<string | null>(null);
   const [asgError, setAsgError] = useState<string | null>(null);
   const [asgErrorInfo, setAsgErrorInfo] = useState<LocalizedErrorInfo | null>(null);
+
+  const assignmentDraftData = useMemo(
+    () => ({
+      assignmentType,
+      titleZh,
+      titleEn,
+      descriptionZh,
+      descriptionEn,
+      dueDateTime,
+      publishAtInput,
+      timeLimitMinutesInput,
+      maxScore,
+      questions,
+      rubric,
+      knowledgePointsText,
+      latePolicy,
+      answerReleasePolicy,
+      multiSelectScoring,
+      shuffleQuestions,
+      shuffleOptions,
+    }),
+    [
+      assignmentType,
+      titleZh,
+      titleEn,
+      descriptionZh,
+      descriptionEn,
+      dueDateTime,
+      publishAtInput,
+      timeLimitMinutesInput,
+      maxScore,
+      questions,
+      rubric,
+      knowledgePointsText,
+      latePolicy,
+      answerReleasePolicy,
+      multiSelectScoring,
+      shuffleQuestions,
+      shuffleOptions,
+    ],
+  );
+  const serializedAssignmentDraft = useMemo(
+    () => JSON.stringify(assignmentDraftData),
+    [assignmentDraftData],
+  );
+  const drawerBaselineRef = useRef<string>("");
+  const drawerBaselineKeyRef = useRef<string>("");
+
+  useEffect(() => {
+    if (!drawerOpen) {
+      drawerBaselineRef.current = "";
+      drawerBaselineKeyRef.current = "";
+      return;
+    }
+    const key = editingId ?? "new";
+    if (drawerBaselineKeyRef.current !== key) {
+      drawerBaselineKeyRef.current = key;
+      drawerBaselineRef.current = serializedAssignmentDraft;
+    }
+  }, [drawerOpen, editingId, serializedAssignmentDraft]);
+
+  const isAssignmentDrawerDirty = useMemo(() => {
+    if (!drawerOpen) return false;
+    if (!editingId) {
+      return Boolean(
+        titleZh.trim() ||
+          titleEn.trim() ||
+          descriptionZh.trim() ||
+          descriptionEn.trim() ||
+          questions.length > 0 ||
+          rubric.length > 0,
+      );
+    }
+    if (!drawerBaselineRef.current) return false;
+    return serializedAssignmentDraft !== drawerBaselineRef.current;
+  }, [
+    drawerOpen,
+    editingId,
+    titleZh,
+    titleEn,
+    descriptionZh,
+    descriptionEn,
+    questions.length,
+    rubric.length,
+    serializedAssignmentDraft,
+  ]);
+
+  const assignmentDraftGuard = useTeacherDraftGuard({
+    enabled: drawerOpen,
+    userId: currentUserId ?? "",
+    schoolId: schoolId ?? "default",
+    entityType: "assignment",
+    entityId: editingId ?? "new",
+    data: assignmentDraftData,
+    isDirty: isAssignmentDrawerDirty,
+    onRestore: (draft) => {
+      if (draft.assignmentType) setAssignmentType(draft.assignmentType);
+      if (typeof draft.titleZh === "string") setTitleZh(draft.titleZh);
+      if (typeof draft.titleEn === "string") setTitleEn(draft.titleEn);
+      if (typeof draft.descriptionZh === "string") setDescriptionZh(draft.descriptionZh);
+      if (typeof draft.descriptionEn === "string") setDescriptionEn(draft.descriptionEn);
+      if (typeof draft.dueDateTime === "string") setDueDateTime(draft.dueDateTime);
+      if (typeof draft.publishAtInput === "string") setPublishAtInput(draft.publishAtInput);
+      if (typeof draft.timeLimitMinutesInput === "string") {
+        setTimeLimitMinutesInput(draft.timeLimitMinutesInput);
+      }
+      if (typeof draft.maxScore === "number") setMaxScore(draft.maxScore);
+      if (Array.isArray(draft.questions)) setQuestions(draft.questions);
+      if (Array.isArray(draft.rubric)) setRubric(draft.rubric);
+      if (typeof draft.knowledgePointsText === "string") {
+        setKnowledgePointsText(draft.knowledgePointsText);
+      }
+      if (draft.latePolicy) setLatePolicy(draft.latePolicy);
+      if (draft.answerReleasePolicy) setAnswerReleasePolicy(draft.answerReleasePolicy);
+      if (draft.multiSelectScoring) setMultiSelectScoring(draft.multiSelectScoring);
+      if (typeof draft.shuffleQuestions === "boolean") setShuffleQuestions(draft.shuffleQuestions);
+      if (typeof draft.shuffleOptions === "boolean") setShuffleOptions(draft.shuffleOptions);
+      toast.success(t.draftGuard.restoredToast);
+    },
+  });
+
+  async function handleRequestCloseDrawer() {
+    if (isAssignmentDrawerDirty) {
+      assignmentDraftGuard.flushDraftNow();
+      const ok = await confirm({
+        title: t.draftGuard.unsavedConfirmTitle,
+        description: t.draftGuard.unsavedConfirmDesc,
+        confirmLabel: t.draftGuard.unsavedConfirmDiscardBtn,
+        cancelLabel: t.confirm.cancel,
+      });
+      if (!ok) return;
+    }
+    setDrawerOpen(false);
+  }
   const [activeFormulaTarget, setActiveFormulaTarget] = useState<{
     idx: number;
     field: "prompt" | "answerKey";
@@ -1159,6 +1299,7 @@ export function AssignmentsGradingPanel({
             : {}),
         });
       }
+      assignmentDraftGuard.clearDraft();
       setAsgNotice(t.teacher.asgSavedSuccess);
       resetForm();
       setDrawerOpen(false);
@@ -1344,6 +1485,23 @@ export function AssignmentsGradingPanel({
         setSubmissions([]);
         setSelectedSubId(null);
       }
+      toast.success(t.recycleBin.deletedToBinToast, {
+        action: {
+          label: t.recycleBin.undoBtn,
+          onClick: () => {
+            void (async () => {
+              try {
+                await restoreRecycleBinItem("assignment", id);
+                toast.success(t.recycleBin.restoredToast);
+                await loadAssignments(selectedClassId);
+                await onRefreshDashboard();
+              } catch (restoreErr) {
+                toast.error(getLocalizedErrorMessage(restoreErr, t));
+              }
+            })();
+          },
+        },
+      });
       await loadAssignments(selectedClassId);
       await onRefreshDashboard();
     } catch (err) {
@@ -3687,7 +3845,7 @@ export function AssignmentsGradingPanel({
       {/* Slide-Over Drawer: Create / Edit Assignment with Visual Questions & Rubric Editor */}
       <Dialog
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={() => void handleRequestCloseDrawer()}
         variant="drawer"
         labelledBy={drawerTitleId}
         panelClassName="w-full max-w-2xl bg-[var(--surface-elevated)]"
@@ -3701,7 +3859,7 @@ export function AssignmentsGradingPanel({
           </div>
           <button
             type="button"
-            onClick={() => setDrawerOpen(false)}
+            onClick={() => void handleRequestCloseDrawer()}
             aria-label={t.common.closeDialog}
             className="rounded-lg p-1.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
           >
@@ -3710,6 +3868,19 @@ export function AssignmentsGradingPanel({
         </div>
 
             <div className="flex-1 overflow-y-auto p-5">
+              {assignmentDraftGuard.pendingDraft && (
+                <div className="mb-4">
+                  <DraftRecoveryBanner
+                    savedAt={assignmentDraftGuard.pendingDraft.savedAt}
+                    onRestore={assignmentDraftGuard.restorePendingDraft}
+                    onDiscard={() => {
+                      assignmentDraftGuard.discardPendingDraft();
+                      toast.info(t.draftGuard.discardedToast);
+                    }}
+                    testIdPrefix="assignment-drawer-draft"
+                  />
+                </div>
+              )}
               {/* Exam Import & AI Auto-Split Bar */}
               <div
                 data-testid="asg-exam-import-box"
@@ -5016,10 +5187,21 @@ export function AssignmentsGradingPanel({
             </div>
 
             {/* Sticky Drawer Footer */}
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-3.5">
+              <div className="min-w-0">
+                {assignmentDraftGuard.draftSavedAt && isAssignmentDrawerDirty && (
+                  <p className="text-[11px] text-[var(--ink-muted)]" data-testid="assignment-drawer-draft-hint">
+                    {t.draftGuard.savedAtHint.replace(
+                      "{time}",
+                      formatLocalDateTime(assignmentDraftGuard.draftSavedAt, locale),
+                    )}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setDrawerOpen(false)}
+                onClick={() => void handleRequestCloseDrawer()}
                 className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-2 text-xs font-semibold text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
               >
                 {t.confirm.cancel}
@@ -5041,6 +5223,7 @@ export function AssignmentsGradingPanel({
                 <Send className="h-3.5 w-3.5" />
                 <span>{t.teacher.asgPublishBtn}</span>
               </button>
+              </div>
             </div>
       </Dialog>
 

@@ -562,6 +562,7 @@ func verifyParentChildEntityAccess(
 				JOIN class_enrollments ce ON ce.class_id = a.class_id AND ce.student_user_id = $2
 				JOIN grades_classes gc ON gc.id = a.class_id AND gc.school_id = $3
 				WHERE a.id = $1
+				  AND a.deleted_at IS NULL
 				  AND a.status != 'draft'
 				  AND (a.target_student_ids_jsonb = '[]'::jsonb OR a.target_student_ids_jsonb ? $2)
 			)`, entityID, studentID, schoolID).Scan(&ok)
@@ -573,6 +574,7 @@ func verifyParentChildEntityAccess(
 				SELECT 1
 				FROM announcements an
 				WHERE an.id = $1
+				  AND an.deleted_at IS NULL
 				  AND an.school_id = $3
 				  AND an.audience IN ('all', 'parents')
 				  AND (
@@ -597,6 +599,7 @@ func verifyParentChildEntityAccess(
 				SELECT 1
 				FROM textbook_documents td
 				WHERE td.id = $1
+				  AND td.deleted_at IS NULL
 				  AND td.school_id = $4
 				  AND (
 				    td.uploader_user_id = $3
@@ -636,6 +639,7 @@ func CheckStudentActiveTimedQuizLock(ctx context.Context, pool *pgxpool.Pool, us
 		   AND s.started_at IS NOT NULL
 		   AND s.submitted_at IS NULL
 		   AND s.status NOT IN ('submitted', 'graded', 'late')
+		   AND a.deleted_at IS NULL
 		   AND a.time_limit_minutes IS NOT NULL
 		   AND a.time_limit_minutes > 0
 		   AND a.status != 'draft'
