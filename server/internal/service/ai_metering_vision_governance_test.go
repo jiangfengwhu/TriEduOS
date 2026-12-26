@@ -286,3 +286,73 @@ func TestAIService_RecognizeMistakePhotoAndDocumentOCR_SchoolVisionAndCallMeta(t
 		t.Fatalf("unexpected document.ocr_page usage event: %+v", events[1])
 	}
 }
+
+type slowMemAIMeteringStore struct {
+	*memAIMeteringStore
+	delay   time.Duration
+	countMu sync.Mutex
+	count   int
+}
+
+func (s *slowMemAIMeteringStore) RecordUsageEvent(ctx context.Context, ev ai.UsageEvent) error {
+	if s.delay > 0 {
+		time.Sleep(s.delay)
+	}
+	if err := s.memAIMeteringStore.RecordUsageEvent(ctx, ev); err != nil {
+		return err
+	}
+	s.countMu.Lock()
+	s.count++
+	s.countMu.Unlock()
+	return nil
+}
+
+func (s *slowMemAIMeteringStore) recordedCount() int {
+	s.countMu.Lock()
+	defer s.countMu.Unlock()
+	return s.count
+}
+
+func TestAIMeteringService_FlushAndShutdown(t *testing.T) {
+	store := &slowMemAIMeteringStore{
+		memAIMeteringStore: newMemAIMeteringStore(),
+		delay:              15 * time.Millisecond,
+	}
+	svc := NewAIMeteringService(store)
+	hook := svc.UsageHook()
+
+	for i := 0; i < 4; i++ {
+		hook(context.Background(), ai.UsageEvent{
+			SchoolID:    "sch_flush_test",
+			UserID:      "usr_1",
+			Role:        "student",
+			Endpoint:    "ai.chat",
+			Provider:    ai.ProviderMock,
+			KeySource:   ai.KeySourcePlatform,
+			TotalTokens: 10,
+		})
+	}
+
+	flushCtx, flushCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer flushCancel()
+	if err := svc.Flush(flushCtx); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+	if got := store.recordedCount(); got != 4 {
+		t.Fatalf("expected 4 persisted usage events after Flush, got %d", got)
+	}
+
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer shutCancel()
+	if err := svc.Shutdown(shutCtx); err != nil {
+		t.Fatalf("Shutdown failed: %v", err)
+	}
+
+	// Flush after Shutdown must return immediately without blocking.
+	postCtx, postCancel := context.WithTimeout(context.Background(), time.Second)
+	defer postCancel()
+	if err := svc.Flush(postCtx); err != nil {
+		t.Fatalf("Flush after Shutdown failed: %v", err)
+	}
+}
+

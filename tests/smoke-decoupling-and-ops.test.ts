@@ -590,7 +590,10 @@ describe("Wave 29: smoke/contrast decoupling, alerts, headers & baremetal deploy
         `echo "nginx $*" >> "${logFile}"\nif [[ "\${FAKE_NGINX_FAIL:-0}" == "1" ]]; then exit 1; fi`,
       );
       makeExecutableScript(fakeSystemctl, `echo "systemctl $*" >> "${logFile}"`);
-      makeExecutableScript(fakeLogrotate, `echo "logrotate $*" >> "${logFile}"`);
+      makeExecutableScript(
+        fakeLogrotate,
+        `echo "logrotate $*" >> "${logFile}"\nif [[ "\${FAKE_LOGROTATE_FAIL:-0}" == "1" ]]; then echo 'error: skipping "/var/log/nginx/trieduos.access.log" because parent directory has insecure permissions' >&2; exit 1; fi`,
+      );
 
       const baseEnv = {
         ...process.env,
@@ -630,10 +633,30 @@ describe("Wave 29: smoke/contrast decoupling, alerts, headers & baremetal deploy
       expect(lstatSync(nginxEnabled).isSymbolicLink()).toBe(true);
       expect(readFileSync(journaldTarget, "utf8")).toContain("[Journal]");
       expect(readFileSync(logrotateTarget, "utf8")).toContain("/var/log/nginx/trieduos.access.log");
+      expect(readFileSync(logrotateTarget, "utf8")).toContain("su www-data adm");
       const okCmds = readFileSync(logFile, "utf8");
       expect(okCmds).toContain("nginx -t");
       expect(okCmds).toContain("systemctl reload nginx");
       expect(okCmds).toContain("systemctl restart systemd-journald");
+
+      // Case B2: logrotate -d fails -> restores previous logrotate config and prints error details
+      writeFileSync(logrotateTarget, "# old logrotate config\n", "utf8");
+      const failLrSync = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: { ...baseEnv, FAKE_LOGROTATE_FAIL: "1" },
+        encoding: "utf8",
+      });
+      expect(failLrSync.status).toBe(1);
+      expect(readFileSync(logrotateTarget, "utf8")).toBe("# old logrotate config\n");
+      expect(failLrSync.stdout).toContain("logrotate -d 校验失败");
+      expect(failLrSync.stderr).toContain("parent directory has insecure permissions");
+      // Restore valid logrotate config for idempotency check below
+      const restoreLrSync = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: baseEnv,
+        encoding: "utf8",
+      });
+      expect(restoreLrSync.status, restoreLrSync.stderr + restoreLrSync.stdout).toBe(0);
 
       // Case C: Second run is idempotent -> skips reload/restart when unchanged
       writeFileSync(logFile, "", "utf8");

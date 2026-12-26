@@ -27,6 +27,7 @@ type AIMeteringService struct {
 	now      func() time.Time
 
 	queue   chan ai.UsageEvent
+	flushCh chan chan struct{}
 	stopCh  chan struct{}
 	doneCh  chan struct{}
 	closeMu sync.Mutex
@@ -164,11 +165,12 @@ func (s *AIMeteringService) notifyDailyUsageInvalidate(schoolID string) {
 
 func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
 	svc := &AIMeteringService{
-		store:  store,
-		now:    func() time.Time { return time.Now().UTC() },
-		queue:  make(chan ai.UsageEvent, defaultMeteringQueueSize),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
+		store:   store,
+		now:     func() time.Time { return time.Now().UTC() },
+		queue:   make(chan ai.UsageEvent, defaultMeteringQueueSize),
+		flushCh: make(chan chan struct{}),
+		stopCh:  make(chan struct{}),
+		doneCh:  make(chan struct{}),
 	}
 	observability.SafeGo(context.Background(), "ai_metering_worker", observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
 		if r := svc.getErrorRecorder(); r != nil {
@@ -176,6 +178,17 @@ func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
 		}
 	}), svc.worker)
 	return svc
+}
+
+func (s *AIMeteringService) drainQueue() {
+	for {
+		select {
+		case ev := <-s.queue:
+			s.persistEvent(ev)
+		default:
+			return
+		}
+	}
 }
 
 func (s *AIMeteringService) worker() {
@@ -187,15 +200,12 @@ func (s *AIMeteringService) worker() {
 				return
 			}
 			s.persistEvent(ev)
+		case ack := <-s.flushCh:
+			s.drainQueue()
+			close(ack)
 		case <-s.stopCh:
-			for {
-				select {
-				case ev := <-s.queue:
-					s.persistEvent(ev)
-				default:
-					return
-				}
-			}
+			s.drainQueue()
+			return
 		}
 	}
 }
@@ -245,6 +255,30 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 				s.notifyDailyUsageInvalidate(ev.SchoolID)
 			}
 		}
+	}
+}
+
+// Flush waits until all currently queued metering events have been persisted,
+// the worker exits, or ctx expires.
+func (s *AIMeteringService) Flush(ctx context.Context) error {
+	if s == nil || s.flushCh == nil {
+		return nil
+	}
+	ack := make(chan struct{})
+	select {
+	case s.flushCh <- ack:
+	case <-s.doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-ack:
+		return nil
+	case <-s.doneCh:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 

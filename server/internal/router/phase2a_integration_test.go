@@ -23,6 +23,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
@@ -31,6 +32,7 @@ type phase2AEnv struct {
 	engine     *gin.Engine
 	pool       *pgxpool.Pool
 	store      *storage.LocalStorage
+	aiMetering *service.AIMeteringService
 	resetMu    sync.Mutex
 	resetToken map[string]string
 }
@@ -100,6 +102,9 @@ func setupPhase2AEnv(t *testing.T) *phase2AEnv {
 		},
 		DB:      pool,
 		Storage: store,
+		OnAIMeteringReady: func(m *service.AIMeteringService) {
+			env.aiMetering = m
+		},
 		OnPasswordResetIssued: func(email, token string) {
 			env.resetMu.Lock()
 			defer env.resetMu.Unlock()
@@ -107,7 +112,29 @@ func setupPhase2AEnv(t *testing.T) *phase2AEnv {
 		},
 	})
 
+	// Register Shutdown AFTER pool.Close() so LIFO cleanup drains async AI metering
+	// goroutines BEFORE closing the PostgreSQL pool and dropping the test schema.
+	t.Cleanup(func() {
+		if env.aiMetering != nil {
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutCancel()
+			_ = env.aiMetering.Shutdown(shutCtx)
+		}
+	})
+
 	return env
+}
+
+func (e *phase2AEnv) flushAIMetering(t *testing.T) {
+	t.Helper()
+	if e == nil || e.aiMetering == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := e.aiMetering.Flush(ctx); err != nil {
+		t.Fatalf("flush AI metering failed: %v", err)
+	}
 }
 
 func (e *phase2AEnv) doJSON(method, path string, body any, token string) *httptest.ResponseRecorder {

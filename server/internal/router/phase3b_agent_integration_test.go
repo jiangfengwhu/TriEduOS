@@ -20,6 +20,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/ai"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/db"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
@@ -95,6 +96,9 @@ func setupPhase3BEnv(t *testing.T) *phase3BEnv {
 		OnAgentRuntimeReady: func(r *agent.RuntimeService) {
 			rt = r
 		},
+		OnAIMeteringReady: func(m *service.AIMeteringService) {
+			base.aiMetering = m
+		},
 		OnPasswordResetIssued: func(email, token string) {
 			base.resetToken[email] = token
 		},
@@ -108,6 +112,11 @@ func setupPhase3BEnv(t *testing.T) *phase3BEnv {
 			shutCtx, shutCancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer shutCancel()
 			_ = rt.Shutdown(shutCtx)
+		}
+		if base.aiMetering != nil {
+			shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer shutCancel()
+			_ = base.aiMetering.Shutdown(shutCtx)
 		}
 	})
 
