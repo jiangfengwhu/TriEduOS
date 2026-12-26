@@ -1006,10 +1006,7 @@ func (s *ClassService) PromoteClass(ctx context.Context, user *auth.AuthUser, cl
 
 	gradeLevel := input.GradeLevel
 	if gradeLevel == 0 {
-		gradeLevel = source.GradeLevel + 1
-		if gradeLevel > 12 {
-			gradeLevel = 12
-		}
+		gradeLevel = min(source.GradeLevel+1, 12)
 	}
 	if gradeLevel < 1 || gradeLevel > 12 {
 		return nil, apierror.BadRequest("INVALID_GRADE", "Grade level must be an integer between 1 and 12")
@@ -1347,4 +1344,3 @@ func (s *ClassService) ExportClassStudentsCSV(ctx context.Context, user *auth.Au
 	filename := fmt.Sprintf("%s-roster.csv", safeName)
 	return filename, data, nil
 }
-

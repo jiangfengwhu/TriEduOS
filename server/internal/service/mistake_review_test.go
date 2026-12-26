@@ -185,7 +185,7 @@ func TestDueMistakes_OrderingFilteringAndExactCount_Postgres(t *testing.T) {
 	insertRow(auth.NewID("mst", 8), "unmastered", &futureUnmastered, now.Add(-5*time.Hour), now)
 
 	// 4) 再插入 201 条近期到期错题，使总待复习达到 205 条（超过 LIMIT 200）
-	for i := 0; i < 201; i++ {
+	for i := range 201 {
 		due := now.Add(-time.Duration(201-i) * time.Minute)
 		insertRow(auth.NewID("mst", 8), "unmastered", &due, now.Add(-time.Duration(201-i)*time.Minute), now)
 	}

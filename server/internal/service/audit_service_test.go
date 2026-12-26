@@ -197,8 +197,7 @@ func TestAuditServiceListEnforcesAdminRoleAndTenantIsolation(t *testing.T) {
 	// Non-admin must be rejected with 403.
 	teacher := &auth.AuthUser{ID: "t1", Role: "teacher", SchoolID: "sch_a"}
 	_, _, err := svc.ListAuditLogs(context.Background(), teacher, repository.SecurityAuditLogFilter{})
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Status != 403 {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != 403 {
 		t.Fatalf("expected 403 for teacher, got %v", err)
 	}
 
@@ -210,7 +209,7 @@ func TestAuditServiceListEnforcesAdminRoleAndTenantIsolation(t *testing.T) {
 		From: &t1,
 		To:   &t0,
 	})
-	if !errors.As(err, &appErr) || appErr.Status != 400 {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != 400 {
 		t.Fatalf("expected 400 for inverted time range, got %v", err)
 	}
 

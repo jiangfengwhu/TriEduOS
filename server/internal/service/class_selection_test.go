@@ -7,7 +7,7 @@ import (
 )
 
 func TestResolveDefaultWorkspaceClassID(t *testing.T) {
-	archivedAt := strPtr("2025-07-01T00:00:00Z")
+	archivedAt := new("2025-07-01T00:00:00Z")
 
 	tests := []struct {
 		name           string
@@ -90,7 +90,7 @@ func TestResolveDefaultWorkspaceClassID(t *testing.T) {
 }
 
 func TestSyncWorkspaceCurrentUserClass(t *testing.T) {
-	archivedAt := strPtr("2025-07-01T00:00:00Z")
+	archivedAt := new("2025-07-01T00:00:00Z")
 
 	t.Run("ClassName为空时按defaultClassId对应班级回填", func(t *testing.T) {
 		classes := []repository.SchoolClassSummary{

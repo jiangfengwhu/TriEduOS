@@ -967,9 +967,7 @@ func TestRunAutoRemindOnce_ConcurrentSkipLockedNoDuplicates(t *testing.T) {
 	var wg sync.WaitGroup
 	var totalClaimed, totalRemStu, totalRemPar atomic.Int64
 	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			r, err := svc.RunAutoRemindOnce(context.Background())
 			if err != nil {
 				t.Errorf("concurrent RunAutoRemindOnce failed: %v", err)
@@ -978,7 +976,7 @@ func TestRunAutoRemindOnce_ConcurrentSkipLockedNoDuplicates(t *testing.T) {
 			totalClaimed.Add(int64(r.ClaimedAssignments))
 			totalRemStu.Add(int64(r.RemindedStudents))
 			totalRemPar.Add(int64(r.RemindedParents))
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -1159,8 +1157,7 @@ func TestValidateTargetScope(t *testing.T) {
 		{"unknown scope", "invalid_scope", 1, 1},
 	} {
 		_, err := validateTargetScope(tc.scope, tc.groups, tc.students)
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest || apiErr.Code != "VALIDATION_ERROR" {
+		if apiErr, ok := errors.AsType[*apierror.AppError](err); !ok || apiErr.Status != http.StatusBadRequest || apiErr.Code != "VALIDATION_ERROR" {
 			t.Fatalf("%s: expected 400 VALIDATION_ERROR, got %v", tc.name, err)
 		}
 	}
@@ -1244,4 +1241,3 @@ func TestComputeGradebookTargetedMatrix(t *testing.T) {
 		}
 	}
 }
-

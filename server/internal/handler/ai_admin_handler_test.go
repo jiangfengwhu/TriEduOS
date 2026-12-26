@@ -320,8 +320,7 @@ func TestAIServicePrepareChatForbidsAnonymousDefaultKey(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected PrepareChat to reject anonymous request without apiKey when allowFallback=false")
 	}
-	var appErr *apierror.AppError
-	if !errors.As(err, &appErr) || appErr.Status != http.StatusUnauthorized {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusUnauthorized {
 		t.Fatalf("expected 401 AppError, got %v", err)
 	}
 

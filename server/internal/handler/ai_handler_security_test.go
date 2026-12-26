@@ -486,14 +486,12 @@ func TestAIHandler_RateLimitConcurrentUserIsolationAndReconfigure(t *testing.T) 
 	// Verify concurrent SetRateLimits calls alongside live requests do not race or panic.
 	done := make(chan struct{})
 	var reconfWG sync.WaitGroup
-	reconfWG.Add(1)
-	go func() {
-		defer reconfWG.Done()
+	reconfWG.Go(func() {
 		for i := range 20 {
 			h.SetRateLimits((i%3)+1, (i%3)+1, time.Minute)
 		}
 		close(done)
-	}()
+	})
 
 	var reqWG sync.WaitGroup
 	for u := range 4 {

@@ -1428,8 +1428,7 @@ func (s *CommunicationService) SendDirectMessage(ctx context.Context, sender *au
 func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, schoolID, teacherID, studentID string) (bool, error) {
 	allowed, err := repository.NewClassAccessScope(s.repo.Pool()).IsTeacherOfStudentInSchool(ctx, schoolID, teacherID, studentID)
 	if err != nil {
-		var appErr *apierror.AppError
-		if errors.As(err, &appErr) {
+		if _, ok := errors.AsType[*apierror.AppError](err); ok {
 			return false, err
 		}
 		return false, apierror.Internal("Failed to verify teaching relationship")
@@ -1440,8 +1439,7 @@ func (s *CommunicationService) isTeacherOfStudentInSchool(ctx context.Context, s
 func (s *CommunicationService) isTeacherOfParentInSchool(ctx context.Context, schoolID, teacherID, parentID string, studentID *string) (bool, error) {
 	allowed, err := repository.NewClassAccessScope(s.repo.Pool()).IsTeacherOfParentInSchool(ctx, schoolID, teacherID, parentID, studentID)
 	if err != nil {
-		var appErr *apierror.AppError
-		if errors.As(err, &appErr) {
+		if _, ok := errors.AsType[*apierror.AppError](err); ok {
 			return false, err
 		}
 		return false, apierror.Internal("Failed to verify home-school relationship")

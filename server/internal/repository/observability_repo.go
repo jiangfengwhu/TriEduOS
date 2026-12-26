@@ -961,7 +961,7 @@ func (r *ObservabilityRepository) CleanupExpired(ctx context.Context, eventBefor
 		maxBatches = 200
 	}
 
-	for i := 0; i < maxBatches; i++ {
+	for range maxBatches {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}
@@ -984,7 +984,7 @@ func (r *ObservabilityRepository) CleanupExpired(ctx context.Context, eventBefor
 		}
 	}
 
-	for i := 0; i < maxBatches; i++ {
+	for range maxBatches {
 		if ctx.Err() != nil {
 			return res, ctx.Err()
 		}

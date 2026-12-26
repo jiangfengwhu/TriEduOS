@@ -217,7 +217,7 @@ func toAnySlice(v any) ([]any, bool) {
 		return nil, false
 	}
 	out := make([]any, rv.Len())
-	for i := 0; i < rv.Len(); i++ {
+	for i := range rv.Len() {
 		out[i] = rv.Index(i).Interface()
 	}
 	return out, true

@@ -66,7 +66,7 @@ func (b *handlerSyncBuffer) String() string {
 
 func parseJSONLogLines(raw string) []map[string]any {
 	var out []map[string]any
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -202,11 +202,11 @@ func TestAgentSSEStreamError_LogsPersistsAndElevatesAccessLog(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cases := []struct {
-		name       string
-		trigger    func(rt *failingAgentStreamRuntime)
-		setupErr   func(rt *failingAgentStreamRuntime)
-		wantSync   bool
-		requestID  string
+		name      string
+		trigger   func(rt *failingAgentStreamRuntime)
+		setupErr  func(rt *failingAgentStreamRuntime)
+		wantSync  bool
+		requestID string
 	}{
 		{
 			name:      "GetRunStreamUpdate failure",

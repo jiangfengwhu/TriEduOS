@@ -114,39 +114,27 @@ func TestSchoolAISettingsService_RBACAndTenantIsolation(t *testing.T) {
 	for _, forbiddenUser := range []*auth.AuthUser{teacherA, studentA, parentA, demoAdminA} {
 		if _, err := svc.GetSchoolSettings(context.Background(), forbiddenUser); err == nil {
 			t.Fatalf("expected 403 for role=%s isDemo=%v on GetSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
-		} else {
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
-				t.Fatalf("expected 403 Forbidden, got %v", err)
-			}
+		} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
 		}
 		if _, err := svc.UpsertSchoolSettings(context.Background(), forbiddenUser, UpsertSchoolAISettingsInput{
 			Provider: "openai", APIKey: "sk-1234567890", IsEnabled: true,
 		}); err == nil {
 			t.Fatalf("expected 403 for role=%s isDemo=%v on UpsertSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
-		} else {
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
-				t.Fatalf("expected 403 Forbidden, got %v", err)
-			}
+		} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
 		}
 		if err := svc.DeleteSchoolSettings(context.Background(), forbiddenUser); err == nil {
 			t.Fatalf("expected 403 for role=%s isDemo=%v on DeleteSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
-		} else {
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
-				t.Fatalf("expected 403 Forbidden, got %v", err)
-			}
+		} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
 		}
 		if _, err := svc.TestSchoolSettings(context.Background(), forbiddenUser, TestSchoolAISettingsInput{
 			Provider: "openai", APIKey: "sk-1234567890",
 		}); err == nil {
 			t.Fatalf("expected 403 for role=%s isDemo=%v on TestSchoolSettings", forbiddenUser.Role, forbiddenUser.IsDemo)
-		} else {
-			var appErr *apierror.AppError
-			if !errors.As(err, &appErr) || appErr.Status != http.StatusForbidden {
-				t.Fatalf("expected 403 Forbidden, got %v", err)
-			}
+		} else if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != http.StatusForbidden {
+			t.Fatalf("expected 403 Forbidden, got %v", err)
 		}
 	}
 
@@ -228,8 +216,7 @@ func TestSchoolAISettingsService_SSRFProtection(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected SSRF guard to reject baseUrl %q", u)
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Code != ai.ErrCodeInvalidBaseURL {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Code != ai.ErrCodeInvalidBaseURL {
 			t.Fatalf("expected INVALID_BASE_URL for %q, got %v", u, err)
 		}
 	}

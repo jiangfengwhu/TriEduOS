@@ -481,12 +481,10 @@ func TestLocalStorageColdLoadConcurrencyAndDeltaConsistency(t *testing.T) {
 	listErrs := make(chan error, listWaiters)
 	var listWG sync.WaitGroup
 	for range listWaiters {
-		listWG.Add(1)
-		go func() {
-			defer listWG.Done()
+		listWG.Go(func() {
 			_, err := store.List(ctx, BuildSchoolPrefix("sch_a"))
 			listErrs <- err
-		}()
+		})
 	}
 
 	// Wait until the cold-start disk scan is actively in flight.
@@ -706,8 +704,8 @@ func TestLocalStoragePrefixLookupAndListPrefixesEdgeCases(t *testing.T) {
 	batch, err := store.ListPrefixes(ctx, []string{
 		"schools/sch_a/lesson-materials/cls_1/",
 		"schools/sch_a/homework/stu_1/",
-		"schools/sch_a/homework/stu_1/", // duplicate
-		"/schools/sch_a/announcements/", // leading slash
+		"schools/sch_a/homework/stu_1/",      // duplicate
+		"/schools/sch_a/announcements/",      // leading slash
 		"schools/sch_a/announcements/cls_1/", // covered by shorter prefix above
 		"schools/sch_missing/",
 	})

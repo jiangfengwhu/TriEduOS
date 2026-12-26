@@ -654,7 +654,7 @@ func buildFallbackAssignment(in GenerateAssignmentInput) GenerateAssignmentRespo
 	perQ := maxInt(10, maxScore/count)
 
 	questions := make([]GeneratedAssignmentQuestion, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		qType := "short-answer"
 		var opts []string
 		ansKey := fmt.Sprintf("围绕「%s」核心概念分步作答并检验", in.Topic)
@@ -1205,7 +1205,7 @@ func buildFallbackPractice(in TargetedPracticeInput, locale string) TargetedPrac
 	perPts := maxInt(10, 100/count)
 
 	questions := make([]PracticeQuestionItem, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		pts := perPts
 		if i == count-1 {
 			pts = 100 - perPts*(count-1)

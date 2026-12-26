@@ -258,8 +258,7 @@ func mapAISecurityError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var appErr *apierror.AppError
-	if errors.As(err, &appErr) && (appErr.Code == ai.ErrCodeCustomEndpointRequiresAPIKey || appErr.Code == ai.ErrCodeInvalidBaseURL || appErr.Code == ai.ErrCodeBYOKRequired) {
+	if appErr, ok := errors.AsType[*apierror.AppError](err); ok && (appErr.Code == ai.ErrCodeCustomEndpointRequiresAPIKey || appErr.Code == ai.ErrCodeInvalidBaseURL || appErr.Code == ai.ErrCodeBYOKRequired) {
 		return err
 	}
 	msg := err.Error()
@@ -588,10 +587,7 @@ func (h *AIHandler) getMyAIQuota(c *gin.Context) {
 
 	if policy != nil && policy.Enabled && policy.DailyTokenLimit > 0 {
 		resp.Unlimited = false
-		remaining := policy.DailyTokenLimit - usedTokens
-		if remaining < 0 {
-			remaining = 0
-		}
+		remaining := max(policy.DailyTokenLimit-usedTokens, 0)
 		resp.RemainingTokens = &remaining
 		resp.Exceeded = usedTokens >= policy.DailyTokenLimit
 	} else {
@@ -925,8 +921,7 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 				"message": errMsg,
 			}
 			partialSaved := false
-			var interrupted *service.TutorStreamInterruptedError
-			if errors.As(err, &interrupted) && interrupted != nil && interrupted.PartialSaved {
+			if interrupted, ok := errors.AsType[*service.TutorStreamInterruptedError](err); ok && interrupted != nil && interrupted.PartialSaved {
 				errPayload["partialSaved"] = true
 				partialSaved = true
 			}

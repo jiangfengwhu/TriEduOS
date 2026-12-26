@@ -18,8 +18,7 @@ func IsContextLengthExceededError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var httpErr *UpstreamHTTPError
-	if errors.As(err, &httpErr) {
+	if httpErr, ok := errors.AsType[*UpstreamHTTPError](err); ok {
 		if httpErr.StatusCode == 413 {
 			return true
 		}
@@ -127,10 +126,7 @@ func truncateMessageTextHeadTail(text string, maxTokens int) string {
 
 	// 按当前文本的实际字符/Token 估算密度计算初始保留长度，不再假设纯英文倍率。
 	runesPerToken := float64(len(runes)) / float64(max(estTotal, 1))
-	maxRunes := int(float64(contentBudget) * runesPerToken)
-	if maxRunes < 1 {
-		maxRunes = 1
-	}
+	maxRunes := max(int(float64(contentBudget)*runesPerToken), 1)
 	if maxRunes >= len(runes) {
 		maxRunes = len(runes) - 1
 	}

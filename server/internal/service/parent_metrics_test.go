@@ -141,8 +141,8 @@ func TestComputeParentWorkspaceMetrics_NormalizedScoreAndExcusedAttendance(t *te
 	// Attendance: 3 present, 0 late, 0 absent, 1 excused => 100% (excused does not penalize)
 	m := ComputeParentWorkspaceMetrics(
 		[]NormalizedScoreItem{
-			{Score: floatPtr(18), MaxScore: 20},
-			{Score: floatPtr(80), MaxScore: 100},
+			{Score: new(float64(18)), MaxScore: 20},
+			{Score: new(float64(80)), MaxScore: 100},
 		},
 		3, 0, 0, 1,
 	)

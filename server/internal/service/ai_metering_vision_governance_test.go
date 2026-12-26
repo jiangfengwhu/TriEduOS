@@ -325,7 +325,7 @@ func TestAIMeteringService_FlushAndShutdown(t *testing.T) {
 	svc := NewAIMeteringService(store)
 	hook := svc.UsageHook()
 
-	for i := 0; i < 4; i++ {
+	for range 4 {
 		hook(context.Background(), ai.UsageEvent{
 			SchoolID:    "sch_flush_test",
 			UserID:      "usr_1",
@@ -406,4 +406,3 @@ func TestAIMeteringService_PersistFailurePropagatesRequestID(t *testing.T) {
 		t.Fatalf("expected request_id/trace_id propagated in metering warn log, got %+v", parsed)
 	}
 }
-

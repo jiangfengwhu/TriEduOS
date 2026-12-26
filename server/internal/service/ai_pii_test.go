@@ -140,11 +140,11 @@ func TestPIISanitizer_RegisterBatchAndConcurrentRace(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(workers * 2)
 
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		workerID := w
 		go func() {
 			defer wg.Done()
-			for i := 0; i < iters; i++ {
+			for i := range iters {
 				stu := fmt.Sprintf("学生_%d_%d", workerID, i)
 				par := fmt.Sprintf("家长_%d_%d", workerID, i)
 				pii.RegisterBatch(PIIEntityBatch{
@@ -160,7 +160,7 @@ func TestPIISanitizer_RegisterBatchAndConcurrentRace(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			for i := 0; i < iters; i++ {
+			for range iters {
 				restorer := NewPIIStreamRestorer(pii)
 				var b strings.Builder
 				b.WriteString(restorer.Push("通知 [STU"))

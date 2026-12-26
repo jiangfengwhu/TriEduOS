@@ -135,8 +135,8 @@ func TestRuntimeSecurity_CreateRunBlocksStudentDuringActiveTimedQuiz(t *testing.
 	if err == nil {
 		t.Fatalf("expected 403 EXAM_IN_PROGRESS_AI_LOCKED error for student during active timed quiz")
 	}
-	var apiErr *apierror.AppError
-	if !errors.As(err, &apiErr) {
+	apiErr, ok := errors.AsType[*apierror.AppError](err)
+	if !ok {
 		t.Fatalf("expected *apierror.AppError, got %T: %v", err, err)
 	}
 	if apiErr.Status != 403 || apiErr.Code != service.ErrCodeExamInProgressAILocked {
@@ -166,8 +166,8 @@ func TestRuntimeSecurity_ExamAILockBlocksConfirmInvokeAndExecuteRun(t *testing.T
 		if err == nil {
 			t.Fatalf("%s: expected 403 %s error, got nil", name, service.ErrCodeExamInProgressAILocked)
 		}
-		var apiErr *apierror.AppError
-		if !errors.As(err, &apiErr) {
+		apiErr, ok := errors.AsType[*apierror.AppError](err)
+		if !ok {
 			t.Fatalf("%s: expected *apierror.AppError, got %T: %v", name, err, err)
 		}
 		if apiErr.Status != 403 || apiErr.Code != service.ErrCodeExamInProgressAILocked {

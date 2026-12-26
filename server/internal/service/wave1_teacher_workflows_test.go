@@ -366,8 +366,7 @@ func TestWave1_StudentProfile360UnauthorizedRoleRejected(t *testing.T) {
 		if err == nil {
 			t.Fatalf("expected 403 error for role %s", u.Role)
 		}
-		var appErr *apierror.AppError
-		if !errors.As(err, &appErr) || appErr.Status != 403 {
+		if appErr, ok := errors.AsType[*apierror.AppError](err); !ok || appErr.Status != 403 {
 			t.Fatalf("expected 403 AppError for role %s, got %v", u.Role, err)
 		}
 	}

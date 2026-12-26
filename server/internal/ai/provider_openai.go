@@ -186,8 +186,8 @@ func applyOpenAIResponseFormat(bodyMap map[string]any, responseFormat string, js
 }
 
 func isUpstreamBadRequest(err error) bool {
-	var httpErr *UpstreamHTTPError
-	return errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest
+	httpErr, ok := errors.AsType[*UpstreamHTTPError](err)
+	return ok && httpErr.StatusCode == http.StatusBadRequest
 }
 
 type openAIUsagePayload struct {

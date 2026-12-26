@@ -719,10 +719,7 @@ func (r *AuthRepository) FindReusableParentLinkCode(
 		return nil, err
 	}
 	item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-	rem := item.MaxUses - item.UseCount
-	if rem < 0 {
-		rem = 0
-	}
+	rem := max(item.MaxUses-item.UseCount, 0)
 	item.RemainingUses = rem
 	item.ExpiresAt = FormatISO(expiresAt)
 	item.CreatedAt = FormatISO(createdAt)
@@ -763,10 +760,7 @@ func (r *AuthRepository) ListActiveParentLinkCodes(
 			return nil, err
 		}
 		item.IsUsed = isUsedInt == 1 || item.UseCount >= item.MaxUses
-		rem := item.MaxUses - item.UseCount
-		if rem < 0 {
-			rem = 0
-		}
+		rem := max(item.MaxUses-item.UseCount, 0)
 		item.RemainingUses = rem
 		item.ExpiresAt = FormatISO(expiresAt)
 		item.CreatedAt = FormatISO(createdAt)

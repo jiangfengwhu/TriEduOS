@@ -175,8 +175,7 @@ func TestAgentGuardsCollaboratorAccess_PGIntegration(t *testing.T) {
 	if dbErr == nil {
 		t.Fatalf("上下文取消时 AssertCanReadClass 必须显式返回错误")
 	}
-	var guardErr *GuardError
-	if errors.As(dbErr, &guardErr) && guardErr.Status == http.StatusForbidden {
+	if guardErr, ok := errors.AsType[*GuardError](dbErr); ok && guardErr.Status == http.StatusForbidden {
 		t.Fatalf("数据库异常不得被误吞为 403 FORBIDDEN，实际: %v", dbErr)
 	}
 
@@ -552,8 +551,7 @@ func TestAssertCanAccessDocument_PGIntegration(t *testing.T) {
 	if dbErr == nil {
 		t.Fatalf("上下文取消时 AssertCanAccessDocument 必须返回错误")
 	}
-	var guardErr *GuardError
-	if errors.As(dbErr, &guardErr) && guardErr.Status == http.StatusForbidden {
+	if guardErr, ok := errors.AsType[*GuardError](dbErr); ok && guardErr.Status == http.StatusForbidden {
 		t.Fatalf("数据库异常不得被误吞为 403 FORBIDDEN，实际: %v", dbErr)
 	}
 }

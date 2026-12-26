@@ -158,8 +158,7 @@ func WriteError(c *gin.Context, err error, isProduction bool) {
 		}
 	}
 
-	var appErr *AppError
-	if errors.As(err, &appErr) {
+	if appErr, ok := errors.AsType[*AppError](err); ok {
 		payload := gin.H{
 			"code":    appErr.Code,
 			"message": appErr.Message,
@@ -262,8 +261,7 @@ func BindJSONWithLimit(c *gin.Context, dst any, optional bool, maxBytes int64) e
 
 	raw, err := io.ReadAll(reader)
 	if err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if maxBytesErr, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			return PayloadTooLarge("PAYLOAD_TOO_LARGE", fmt.Sprintf("请求体大小超出限制（最大允许 %d 字节）", maxBytesErr.Limit))
 		}
 		return BadRequest("INVALID_JSON", "Request body must be valid JSON")
