@@ -43,6 +43,7 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	msgRoles := h.authenticator.RequireAuth("parent", "teacher", "admin")
 
 	// Notifications & Preferences
+	api.GET("/badges/summary", anyAuth, h.getBadgeSummary)
 	api.GET("/notifications", anyAuth, h.listNotifications)
 	api.POST("/notifications/read-all", anyAuth, h.markAllNotificationsRead)
 	api.POST("/notifications/:id/read", anyAuth, h.markNotificationRead)
@@ -77,6 +78,15 @@ func (h *CommunicationHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/parent/children/:studentId/reports", parentOnly, h.listWeeklyReports)
 	api.GET("/parent/children/:studentId/reports/:reportId", parentOnly, h.getWeeklyReport)
 	api.PATCH("/parent/children/:studentId/reports/:reportId/checklist", parentOnly, h.updateWeeklyReportChecklist)
+}
+
+func (h *CommunicationHandler) getBadgeSummary(c *gin.Context) {
+	user := h.currentUser(c)
+	skipParam := c.Query("skipMessages")
+	skipMessages := skipParam == "1" || skipParam == "true"
+
+	res, err := h.svc.GetBadgeSummary(c.Request.Context(), user, skipMessages)
+	h.writeJSON(c, http.StatusOK, res, err)
 }
 
 func (h *CommunicationHandler) listNotifications(c *gin.Context) {

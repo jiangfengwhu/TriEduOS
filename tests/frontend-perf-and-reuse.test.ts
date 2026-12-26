@@ -1,4 +1,12 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildBadgeSummaryDedupKey,
+  runBadgeSummarySync,
+  startBadgeSummaryPolling,
+} from "../src/client/App";
+import { fetchBadgeSummary } from "../src/client/lib/api";
 import {
   getSyncedClassId,
   resolveSelectedClassId,
@@ -286,5 +294,309 @@ describe("RichContentRenderer optimization invariants", () => {
     expect(output).toContain("\\$50");
     expect(output).toContain("\\$35");
     expect(output).toContain("$a^2 + b^2 = c^2$");
+  });
+});
+
+describe("badge summary single-request polling", () => {
+  it("builds role and skipMessages scoped dedup keys", () => {
+    expect(buildBadgeSummaryDedupKey("parent", false)).toBe("badge-summary:parent:all");
+    expect(buildBadgeSummaryDedupKey("parent", true)).toBe("badge-summary:parent:no-msg");
+    expect(buildBadgeSummaryDedupKey("teacher", false)).toBe("badge-summary:teacher:all");
+    expect(buildBadgeSummaryDedupKey("student", true)).toBe("badge-summary:student:no-msg");
+  });
+
+  it("fetchBadgeSummary sends optional skipMessages query and forwards AbortSignal", async () => {
+    const mockFetch = vi.fn(
+      (_input: string, init?: RequestInit) =>
+        new Promise((resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+          resolve({
+            ok: true,
+            status: 200,
+            headers: new Headers({ "content-type": "application/json" }),
+            json: async () => ({
+              unreadNotifications: 3,
+              unreadMessages: 2,
+              unreadAnnouncements: 1,
+              unreadByChild: { "stu-1": 2 },
+            }),
+          });
+        }),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+
+    const controller1 = new AbortController();
+    const res1 = await fetchBadgeSummary(undefined, controller1.signal);
+    expect(res1).toEqual({
+      unreadNotifications: 3,
+      unreadMessages: 2,
+      unreadAnnouncements: 1,
+      unreadByChild: { "stu-1": 2 },
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url1, init1] = mockFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url1).toBe("/api/badges/summary");
+    expect(init1.signal).toBeDefined();
+
+    // Verify in-flight abort propagates through requestJson to fetch's AbortSignal
+    let capturedInFlightSignal: AbortSignal | undefined;
+    const pendingFetch = vi.fn(
+      (_input: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          capturedInFlightSignal = init?.signal ?? undefined;
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("Aborted", "AbortError"));
+          });
+        }),
+    );
+    vi.stubGlobal("fetch", pendingFetch);
+
+    const controller2 = new AbortController();
+    const pendingPromise = fetchBadgeSummary({ skipMessages: true }, controller2.signal);
+    const [url2] = pendingFetch.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url2).toBe("/api/badges/summary?skipMessages=1");
+    expect(capturedInFlightSignal).toBeDefined();
+    expect(capturedInFlightSignal?.aborted).toBe(false);
+    controller2.abort();
+    expect(capturedInFlightSignal?.aborted).toBe(true);
+    await expect(pendingPromise).rejects.toThrow();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("polls only fetchBadgeSummary with AbortSignal on mount, 30s interval, and window resume, and aborts on cleanup", async () => {
+    vi.useFakeTimers();
+
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+
+    const mockWindow = {
+      setInterval: globalThis.setInterval.bind(globalThis),
+      clearInterval: globalThis.clearInterval.bind(globalThis),
+      addEventListener: (type: string, fn: () => void) => {
+        if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+        windowListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        windowListeners.get(type)?.delete(fn);
+      },
+    };
+    const mockDocument = {
+      visibilityState: "visible",
+      hidden: false,
+      addEventListener: (type: string, fn: () => void) => {
+        if (!docListeners.has(type)) docListeners.set(type, new Set());
+        docListeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        docListeners.get(type)?.delete(fn);
+      },
+    };
+    vi.stubGlobal("window", mockWindow);
+    vi.stubGlobal("document", mockDocument);
+
+    const signals: AbortSignal[] = [];
+    const activeController: { current: AbortController | null } = { current: null };
+    let seq = 0;
+
+    const fetcher = vi.fn(async (_opts?: { skipMessages?: boolean }, signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return {
+        unreadNotifications: 4,
+        unreadMessages: 2,
+        unreadAnnouncements: 5,
+        unreadByChild: { "stu-1": 2 },
+      };
+    });
+
+    const state = {
+      unreadNotifications: 0,
+      unreadAttendance: 0,
+      unreadMessages: 0,
+      unreadByChild: {} as Record<string, number>,
+    };
+
+    const refresh = async (
+      targetRole: "teacher" | "student" | "parent",
+      options?: { skipMessages?: boolean },
+    ) => {
+      if (activeController.current && !activeController.current.signal.aborted) {
+        activeController.current.abort();
+        clearInFlightRequests("badge-summary:");
+      }
+      const controller = new AbortController();
+      activeController.current = controller;
+      const mySeq = ++seq;
+      await runBadgeSummarySync({
+        targetRole,
+        skipMessages: options?.skipMessages ?? false,
+        signal: controller.signal,
+        isCurrent: () => mySeq === seq,
+        fetcher,
+        callbacks: {
+          setUnreadNotificationCount: (n) => {
+            state.unreadNotifications = n;
+          },
+          setUnreadAttendanceCount: (n) => {
+            state.unreadAttendance = n;
+          },
+          setUnreadMessageCount: (n) => {
+            state.unreadMessages = n;
+          },
+          setUnreadByChild: (next) => {
+            state.unreadByChild = next;
+          },
+        },
+      });
+    };
+
+    const stopPolling = startBadgeSummaryPolling({
+      role: "parent",
+      skipMessages: false,
+      refresh,
+      abortCurrent: () => {
+        activeController.current?.abort();
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+    expect(state).toEqual({
+      unreadNotifications: 4,
+      unreadAttendance: 5,
+      unreadMessages: 2,
+      unreadByChild: { "stu-1": 2 },
+    });
+
+    // 30s interval tick triggers a second single fetchBadgeSummary call
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(signals).toHaveLength(2);
+
+    // Window resume triggers a third single fetchBadgeSummary call
+    await vi.advanceTimersByTimeAsync(2000);
+    windowListeners.get("focus")?.forEach((fn) => fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(signals).toHaveLength(3);
+
+    // Cleanup (unmount / logout / role switch) aborts the active controller and stops polling
+    stopPolling();
+    expect(activeController.current?.signal.aborted).toBe(true);
+    expect(getInFlightRequestCount()).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(60000);
+    windowListeners.get("focus")?.forEach((fn) => fn());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+
+    vi.unstubAllGlobals();
+  });
+
+  it("preserves live unreadMessageCount and unreadByChild when skipMessages is true and ignores aborted responses", async () => {
+    const state = {
+      unreadNotifications: 0,
+      unreadAttendance: 0,
+      unreadMessages: 7,
+      unreadByChild: { "stu-1": 4, "stu-2": 3 } as Record<string, number>,
+    };
+
+    const controller = new AbortController();
+    await runBadgeSummarySync({
+      targetRole: "parent",
+      skipMessages: true,
+      signal: controller.signal,
+      isCurrent: () => true,
+      fetcher: async (opts) => {
+        expect(opts?.skipMessages).toBe(true);
+        return {
+          unreadNotifications: 9,
+          unreadMessages: 0,
+          unreadAnnouncements: 3,
+          unreadByChild: {},
+        };
+      },
+      callbacks: {
+        setUnreadNotificationCount: (n) => {
+          state.unreadNotifications = n;
+        },
+        setUnreadAttendanceCount: (n) => {
+          state.unreadAttendance = n;
+        },
+        setUnreadMessageCount: (n) => {
+          state.unreadMessages = n;
+        },
+        setUnreadByChild: (next) => {
+          state.unreadByChild = next;
+        },
+      },
+    });
+
+    // Notifications and announcements update, while live message counters remain untouched.
+    expect(state.unreadNotifications).toBe(9);
+    expect(state.unreadAttendance).toBe(3);
+    expect(state.unreadMessages).toBe(7);
+    expect(state.unreadByChild).toEqual({ "stu-1": 4, "stu-2": 3 });
+
+    // Aborted in-flight request must not overwrite state even if the underlying promise resolves late.
+    let resolveLate!: (value: {
+      unreadNotifications: number;
+      unreadMessages: number;
+      unreadAnnouncements: number;
+      unreadByChild: Record<string, number>;
+    }) => void;
+    const lateController = new AbortController();
+    const pending = runBadgeSummarySync({
+      targetRole: "teacher",
+      skipMessages: false,
+      signal: lateController.signal,
+      isCurrent: () => true,
+      fetcher: () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+      callbacks: {
+        setUnreadNotificationCount: (n) => {
+          state.unreadNotifications = n;
+        },
+        setUnreadAttendanceCount: (n) => {
+          state.unreadAttendance = n;
+        },
+        setUnreadMessageCount: (n) => {
+          state.unreadMessages = n;
+        },
+        setUnreadByChild: (next) => {
+          state.unreadByChild = next;
+        },
+      },
+    });
+
+    lateController.abort();
+    clearInFlightRequests("badge-summary:");
+    resolveLate({
+      unreadNotifications: 99,
+      unreadMessages: 88,
+      unreadAnnouncements: 77,
+      unreadByChild: { "stu-x": 5 },
+    });
+    await pending;
+
+    expect(state.unreadNotifications).toBe(9);
+    expect(state.unreadAttendance).toBe(3);
+    expect(state.unreadMessages).toBe(7);
+    expect(state.unreadByChild).toEqual({ "stu-1": 4, "stu-2": 3 });
+  });
+
+  it("ensures App.tsx global polling uses fetchBadgeSummary instead of heavy list endpoints", () => {
+    const appSource = readFileSync(resolve(process.cwd(), "src/client/App.tsx"), "utf-8");
+    expect(appSource).toContain("fetchBadgeSummary");
+    expect(appSource).not.toContain("listAnnouncements");
+    expect(appSource).not.toContain("fetchTeacherMessageThreads");
+    expect(appSource).not.toContain("fetchParentUnreadSummary");
+    expect(appSource).not.toContain("fetchNotificationsApi");
   });
 });

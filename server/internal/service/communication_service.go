@@ -89,6 +89,14 @@ func (s *CommunicationService) ListNotifications(
 	return s.repo.ListNotifications(ctx, user.ID, unreadOnly, category, limit, offset)
 }
 
+func (s *CommunicationService) GetBadgeSummary(
+	ctx context.Context,
+	user *auth.AuthUser,
+	skipMessages bool,
+) (repository.BadgeSummaryResponse, error) {
+	return s.repo.GetBadgeSummary(ctx, user, skipMessages)
+}
+
 func (s *CommunicationService) MarkAllNotificationsRead(ctx context.Context, user *auth.AuthUser) (map[string]any, error) {
 	updated, err := s.repo.MarkAllNotificationsRead(ctx, user.ID)
 	if err != nil {

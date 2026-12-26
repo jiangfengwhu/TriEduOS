@@ -32,13 +32,10 @@ import { clearAllStoredTeacherClassIds } from "./components/teacher/useSelectedC
 import {
   ApiError,
   fetchAIProviders,
-  fetchNotificationsApi,
+  fetchBadgeSummary,
   fetchOptionalSession,
-  fetchParentUnreadSummary,
   fetchSavedAccounts,
-  fetchTeacherMessageThreads,
   fetchWorkspace,
-  listAnnouncements,
   loginDemoAccount,
   logoutAccount,
   logoutAllAccounts,
@@ -86,6 +83,94 @@ import {
   prefetchStudentHub,
 } from "./lib/workspace-prefetch";
 import { ThemeProvider } from "./theme/context";
+
+export interface BadgeSummaryPollCallbacks {
+  setUnreadNotificationCount: (count: number) => void;
+  setUnreadAttendanceCount: (count: number) => void;
+  setUnreadMessageCount: (count: number) => void;
+  setUnreadByChild: (next: Record<string, number>) => void;
+}
+
+export function buildBadgeSummaryDedupKey(
+  targetRole: WorkspaceRole,
+  skipMessages: boolean,
+): string {
+  return `badge-summary:${targetRole}:${skipMessages ? "no-msg" : "all"}`;
+}
+
+export async function runBadgeSummarySync(params: {
+  targetRole: WorkspaceRole;
+  skipMessages: boolean;
+  signal: AbortSignal;
+  isCurrent: () => boolean;
+  fetcher?: typeof fetchBadgeSummary;
+  callbacks: BadgeSummaryPollCallbacks;
+}): Promise<void> {
+  const { targetRole, skipMessages, signal, isCurrent, callbacks } = params;
+  const fetcher = params.fetcher ?? fetchBadgeSummary;
+  const dedupKey = buildBadgeSummaryDedupKey(targetRole, skipMessages);
+
+  const res = await runInFlightDedup(dedupKey, () => fetcher({ skipMessages }, signal));
+  if (signal.aborted || !isCurrent()) return;
+
+  callbacks.setUnreadNotificationCount(res.unreadNotifications ?? 0);
+
+  if (targetRole === "parent") {
+    callbacks.setUnreadAttendanceCount(res.unreadAnnouncements ?? 0);
+    if (!skipMessages) {
+      callbacks.setUnreadMessageCount(res.unreadMessages ?? 0);
+      callbacks.setUnreadByChild(res.unreadByChild ?? {});
+    }
+  } else if (targetRole === "teacher") {
+    callbacks.setUnreadAttendanceCount(0);
+    if (!skipMessages) {
+      callbacks.setUnreadMessageCount(res.unreadMessages ?? 0);
+    }
+  } else {
+    callbacks.setUnreadMessageCount(0);
+    callbacks.setUnreadAttendanceCount(0);
+    callbacks.setUnreadByChild({});
+  }
+}
+
+export function startBadgeSummaryPolling(params: {
+  role: WorkspaceRole;
+  skipMessages: boolean;
+  refresh: (
+    targetRole: WorkspaceRole,
+    options?: { skipMessages?: boolean },
+  ) => Promise<void> | void;
+  abortCurrent: () => void;
+  intervalMs?: number;
+  resumeDebounceMs?: number;
+}): () => void {
+  const {
+    role,
+    skipMessages,
+    refresh,
+    abortCurrent,
+    intervalMs = 30000,
+    resumeDebounceMs = 1500,
+  } = params;
+  const pollOptions = { skipMessages };
+  void refresh(role, pollOptions);
+
+  const intervalId = window.setInterval(() => {
+    if (document.hidden) return;
+    void refresh(role, pollOptions);
+  }, intervalMs);
+
+  const unsubscribeResume = subscribeWindowResume(() => {
+    void refresh(role, pollOptions);
+  }, resumeDebounceMs);
+
+  return () => {
+    abortCurrent();
+    clearInFlightRequests("badge-summary:");
+    window.clearInterval(intervalId);
+    unsubscribeResume();
+  };
+}
 
 const LazyAuthScreen = lazy(() =>
   import("./components/AuthScreen").then((m) => ({ default: m.AuthScreen })),
@@ -505,86 +590,41 @@ function TriEduOSAppInner() {
     };
   }, [authUserId, authUserRole, selectedChildId, loadWorkspace]);
 
-  // Load & sync unread notifications (all 3 roles), parent unacknowledged announcements,
-  // and home-school message badge (parent & teacher).
+  // Load & sync unread notifications (all roles), parent unacknowledged announcements,
+  // and home-school message badge (parent & teacher) via a single lightweight endpoint.
   const refreshUnreadCount = useCallback(
     async (targetRole: WorkspaceRole, options?: { skipMessages?: boolean }) => {
-      unreadAbortRef.current?.abort();
+      if (unreadAbortRef.current && !unreadAbortRef.current.signal.aborted) {
+        unreadAbortRef.current.abort();
+        clearInFlightRequests("badge-summary:");
+      }
       const controller = new AbortController();
       unreadAbortRef.current = controller;
       const seq = ++unreadSeqRef.current;
       const skipMessages = options?.skipMessages ?? false;
 
       try {
-        const notifPromise = runInFlightDedup("unread-notifications", () =>
-          fetchNotificationsApi({ unreadOnly: true, limit: 1 }, controller.signal),
-        )
-          .then((res) => {
-            if (!controller.signal.aborted && seq === unreadSeqRef.current) {
-              setUnreadNotificationCount(res.unreadCount);
-            }
-          })
-          .catch(() => {
-            // Ignore transient notification polling errors
-          });
-
-        const parentAnnouncementsPromise =
-          targetRole === "parent"
-            ? runInFlightDedup("parent-unack-announcements", () => listAnnouncements())
-                .then((res) => {
-                  if (!controller.signal.aborted && seq === unreadSeqRef.current) {
-                    const unackCount = (res.announcements ?? []).filter(
-                      (a) => !a.acknowledgedByMe,
-                    ).length;
-                    setUnreadAttendanceCount(unackCount);
-                  }
-                })
-                .catch(() => {
-                  // Ignore transient announcement polling errors
-                })
-            : Promise.resolve();
-
-        if (targetRole === "parent") {
-          if (skipMessages) {
-            await Promise.all([notifPromise, parentAnnouncementsPromise]);
-            return;
-          }
-          const [res] = await Promise.all([
-            runInFlightDedup("parent-unread-summary", () =>
-              fetchParentUnreadSummary(controller.signal),
-            ),
-            notifPromise,
-            parentAnnouncementsPromise,
-          ]);
-          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-          setUnreadMessageCount(res.totalUnread ?? 0);
-          const nextByChild = res.unreadByChild ?? {};
-          unreadByChildRef.current = nextByChild;
-          setUnreadByChild(nextByChild);
-        } else if (targetRole === "teacher") {
-          setUnreadAttendanceCount(0);
-          if (skipMessages) {
-            await notifPromise;
-            return;
-          }
-          const [res] = await Promise.all([
-            runInFlightDedup("teacher-threads:all", () =>
-              fetchTeacherMessageThreads(undefined, controller.signal),
-            ),
-            notifPromise,
-          ]);
-          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-          setUnreadMessageCount(res.totalUnread ?? 0);
-        } else {
-          await notifPromise;
-          if (controller.signal.aborted || seq !== unreadSeqRef.current) return;
-          setUnreadMessageCount(0);
-          setUnreadAttendanceCount(0);
-          unreadByChildRef.current = {};
-          setUnreadByChild({});
-        }
+        await runBadgeSummarySync({
+          targetRole,
+          skipMessages,
+          signal: controller.signal,
+          isCurrent: () => seq === unreadSeqRef.current,
+          callbacks: {
+            setUnreadNotificationCount,
+            setUnreadAttendanceCount,
+            setUnreadMessageCount,
+            setUnreadByChild: (nextByChild) => {
+              unreadByChildRef.current = nextByChild;
+              setUnreadByChild(nextByChild);
+            },
+          },
+        });
       } catch {
         // Ignore transient unread polling errors
+      } finally {
+        if (unreadAbortRef.current === controller) {
+          unreadAbortRef.current = null;
+        }
       }
     },
     [],
@@ -605,24 +645,15 @@ function TriEduOSAppInner() {
     }
 
     // Keep notification bell & parent unacknowledged announcement polling active even on
-    // messaging tabs; only skip message-thread polling when the messaging panel syncs live.
-    const pollOptions = { skipMessages: isMessagingTabActive };
-    void refreshUnreadCount(role, pollOptions);
-
-    const intervalId = window.setInterval(() => {
-      if (document.hidden) return;
-      void refreshUnreadCount(role, pollOptions);
-    }, 30000);
-
-    const unsubscribeResume = subscribeWindowResume(() => {
-      void refreshUnreadCount(role, pollOptions);
-    }, 1500);
-
-    return () => {
-      unreadAbortRef.current?.abort();
-      window.clearInterval(intervalId);
-      unsubscribeResume();
-    };
+    // messaging tabs; only skip message-thread counting when the messaging panel syncs live.
+    return startBadgeSummaryPolling({
+      role,
+      skipMessages: isMessagingTabActive,
+      refresh: refreshUnreadCount,
+      abortCurrent: () => {
+        unreadAbortRef.current?.abort();
+      },
+    });
   }, [authUser, reauthRequired, role, isMessagingTabActive, refreshUnreadCount]);
 
   // Load server-side AI provider health only when authenticated as teacher

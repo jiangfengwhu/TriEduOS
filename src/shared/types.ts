@@ -2086,6 +2086,13 @@ export interface ParentUnreadSummaryResponse {
   unreadByChild: Record<string, number>;
 }
 
+export interface BadgeSummaryResponse {
+  unreadNotifications: number;
+  unreadMessages: number;
+  unreadAnnouncements: number;
+  unreadByChild: Record<string, number>;
+}
+
 export interface TeacherThreadsResponse {
   contacts: HomeSchoolContactParent[];
   totalUnread: number;
