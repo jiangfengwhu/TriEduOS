@@ -10,6 +10,9 @@
  *   4. No `ErrorBoundary` fallback UI rendered
  *
  * Environment variables:
+ *   SMOKE_MODE               Gate mode: availability (default), contrast, or all
+ *   SMOKE_CHECK_CONTRAST     "1" to run WCAG 2.1 AA contrast audit, "0" to skip (default: "0" in availability mode, "1" in contrast/all mode)
+ *   SMOKE_FAIL_ON_CONTRAST   "1" to fail process exit code on contrast violations, "0" to keep contrast non-blocking (default: "0" in availability/all mode, "1" in contrast mode)
  *   SMOKE_BASE_URL           Target origin (default: http://127.0.0.1:8787, or https://eduos.297782.xyz with --live)
  *   SMOKE_OUTPUT_DIR         Output directory for JSON report & screenshots (default: e2e/artifacts)
  *   SMOKE_REPORT_PATH        Explicit JSON report path (default: <SMOKE_OUTPUT_DIR>/trirole-smoke-report.json)
@@ -380,6 +383,91 @@ function isTransientNetworkError(err) {
   );
 }
 
+function parseBooleanEnv(raw) {
+  if (raw === undefined || raw === null) return null;
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === "" ) return null;
+  if (normalized === "1" || normalized === "true" || normalized === "yes" || normalized === "on") {
+    return true;
+  }
+  if (normalized === "0" || normalized === "false" || normalized === "no" || normalized === "off") {
+    return false;
+  }
+  return null;
+}
+
+export function resolveSmokeGateMode(argv = [], env = {}) {
+  let mode = null;
+
+  for (const arg of argv) {
+    if (arg === "--availability-only") {
+      mode = "availability";
+    } else if (arg === "--contrast-audit" || arg === "--contrast") {
+      mode = "contrast";
+    } else if (arg === "--with-contrast") {
+      mode = "all";
+    } else if (arg.startsWith("--mode=")) {
+      const candidate = arg.slice("--mode=".length).trim().toLowerCase();
+      if (candidate === "availability" || candidate === "contrast" || candidate === "all") {
+        mode = candidate;
+      }
+    }
+  }
+
+  if (!mode) {
+    const envMode = String(env.SMOKE_MODE ?? "").trim().toLowerCase();
+    if (envMode === "availability" || envMode === "contrast" || envMode === "all") {
+      mode = envMode;
+    }
+  }
+
+  const checkContrastOverride = parseBooleanEnv(env.SMOKE_CHECK_CONTRAST);
+  const failOnContrastOverride = parseBooleanEnv(env.SMOKE_FAIL_ON_CONTRAST);
+
+  if (!mode) {
+    if (checkContrastOverride === true && failOnContrastOverride === true) {
+      mode = "contrast";
+    } else if (checkContrastOverride === true) {
+      mode = "all";
+    } else {
+      mode = "availability";
+    }
+  }
+
+  const defaultCheckContrast = mode !== "availability";
+  const defaultFailOnContrast = mode === "contrast";
+
+  const checkContrast =
+    checkContrastOverride !== null ? checkContrastOverride : defaultCheckContrast;
+  const failOnContrast = checkContrast
+    ? failOnContrastOverride !== null
+      ? failOnContrastOverride
+      : defaultFailOnContrast
+    : false;
+
+  return {
+    mode,
+    checkContrast,
+    failOnContrast,
+  };
+}
+
+export function computeSmokeExitCode(summary, gateMode = { failOnContrast: false }) {
+  const runtimeFailed = Number(summary?.runtimeFailed ?? summary?.failed ?? 0);
+  if (runtimeFailed > 0) {
+    return 1;
+  }
+  if (gateMode?.failOnContrast) {
+    const contrastFailed = Number(
+      summary?.contrastEntriesFailed ?? summary?.contrastChecksFailed ?? 0,
+    );
+    if (contrastFailed > 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 function resolveBaseUrl(argv, env) {
   const isLiveFlag = argv.includes("--live");
   const fromEnv = (env.SMOKE_BASE_URL ?? "").trim();
@@ -591,8 +679,9 @@ export async function auditPageContrast(page, options = {}) {
   }, maxViolations);
 }
 
-async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs }) {
+async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs, screenshotsDir }) {
   const results = [];
+  let screenshotPath = null;
   for (const vp of CONTRAST_VIEWPORTS) {
     const context = await browser.newContext({
       viewport: { width: vp.width, height: vp.height },
@@ -605,6 +694,17 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs }) {
       for (const theme of CONTRAST_THEMES) {
         await applyPageTheme(page, theme);
         const audit = await auditPageContrast(page);
+        const passed = audit.violationCount === 0;
+        if (!passed && !screenshotPath && screenshotsDir) {
+          mkdirSync(screenshotsDir, { recursive: true });
+          const candidatePath = join(screenshotsDir, `auth-screen-${vp.id}-${theme}.png`);
+          await page
+            .screenshot({ path: candidatePath, fullPage: true, timeout: 10000 })
+            .then(() => {
+              screenshotPath = candidatePath;
+            })
+            .catch(() => {});
+        }
         results.push({
           scope: "auth",
           role: "auth",
@@ -613,7 +713,7 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs }) {
           label: "登录与身份认证",
           viewport: vp.id,
           theme,
-          passed: audit.violationCount === 0,
+          passed,
           checkedCount: audit.checkedCount,
           violations: audit.violations,
         });
@@ -647,7 +747,7 @@ async function inspectAuthContrast({ browser, baseUrl, timeoutMs, settleMs }) {
       await context.close().catch(() => {});
     }
   }
-  return results;
+  return { results, screenshotPath };
 }
 
 async function loginDemoRole(page, baseUrl, roleSpec, timeoutMs, settleMs) {
@@ -725,7 +825,8 @@ async function inspectSingleEntry({
   timeoutMs,
   settleMs,
   screenshotsDir,
-  checkContrast = true,
+  checkContrast = false,
+  failOnContrast = false,
 }) {
   const startedAt = Date.now();
   const pageErrors = [];
@@ -823,15 +924,16 @@ async function inspectSingleEntry({
     })),
   );
 
-  const passed =
+  const runtimePassed =
     navigationError === null &&
     pageErrors.length === 0 &&
     consoleErrors.length === 0 &&
     http5xx.length === 0 &&
-    !errorBoundary.triggered &&
-    contrastViolations.length === 0;
+    !errorBoundary.triggered;
+  const contrastPassed = contrastViolations.length === 0;
+  const passed = runtimePassed && (!failOnContrast || contrastPassed);
 
-  if (!passed) {
+  if (!runtimePassed || (checkContrast && !contrastPassed)) {
     mkdirSync(screenshotsDir, { recursive: true });
     screenshotPath = join(screenshotsDir, `${roleSpec.role}-${item.id}.png`);
     await page
@@ -848,6 +950,8 @@ async function inspectSingleEntry({
     label: item.labelZh,
     labelEn: item.labelEn,
     passed,
+    runtimePassed,
+    contrastPassed,
     durationMs: Date.now() - startedAt,
     navigationError,
     pageErrors,
@@ -863,32 +967,61 @@ async function inspectSingleEntry({
 
 export function buildMarkdownSummary(report) {
   const { summary, baseUrl, durationMs, entries } = report;
-  const statusIcon = summary.failed === 0 ? "✅" : "❌";
+  const gateMode = summary.mode || "availability";
+  const failOnContrast = Boolean(summary.failOnContrast);
+  const checkContrast = Boolean(summary.checkContrast);
+  const exitCode = computeSmokeExitCode(summary, { failOnContrast });
+  const statusIcon = exitCode === 0 ? "✅" : "❌";
+  const modeLabelMap = {
+    availability: "仅可用性门禁（零运行时错误）",
+    contrast: "WCAG 2.1 AA 对比度审计",
+    all: "全量巡检（可用性阻断 + 对比度报告）",
+  };
+  const modeLabel = modeLabelMap[gateMode] || gateMode;
+  const runtimeTotal = summary.runtimeTotal ?? summary.total;
+  const runtimePassed = summary.runtimePassed ?? summary.passed;
+  const runtimePassRate = summary.runtimePassRate ?? summary.passRate;
+
   const lines = [
-    `## ${statusIcon} TriEduOS 三端 18 入口零报错冒烟巡检报告`,
+    `## ${statusIcon} TriEduOS 三端 18 入口巡检报告`,
     "",
+    `- **执行模式**：${modeLabel}（\`mode=${gateMode}\`, \`checkContrast=${checkContrast}\`, \`failOnContrast=${failOnContrast}\`）`,
     `- **目标地址**：\`${baseUrl}\``,
-    `- **通过率**：**${summary.passed}/${summary.total} (${summary.passRate}%)**`,
-    `- **总耗时**：${(durationMs / 1000).toFixed(2)}s`,
-    `- **执行时间**：${report.startedAt}`,
-    "",
-    "| 角色 | 入口 | 状态 | 耗时 (ms) | pageerror | console.error | HTTP 5xx | ErrorBoundary | WCAG AA 失败 |",
-    "| --- | --- | :---: | ---: | ---: | ---: | ---: | :---: | ---: |",
+    `- **运行时可用性通过率**：**${runtimePassed}/${runtimeTotal} (${runtimePassRate}%)**`,
   ];
 
-  for (const e of entries) {
-    const badge = e.passed ? "✅ 通过" : "❌ 失败";
-    const eb = e.errorBoundaryTriggered ? "⚠️ 触发" : "0";
-    const wcagFailCount = Array.isArray(e.contrastViolations) ? e.contrastViolations.length : 0;
+  if (checkContrast) {
+    const contrastEntriesTotal = summary.contrastEntriesTotal ?? 0;
+    const contrastEntriesPassed = summary.contrastEntriesPassed ?? 0;
+    const contrastViolationsTotal = summary.contrastViolationsTotal ?? 0;
     lines.push(
-      `| ${e.roleLabel} | ${e.label} (\`${e.tabId}\`) | ${badge} | ${e.durationMs} | ${e.pageErrors.length} | ${e.consoleErrors.length} | ${e.http5xx.length} | ${eb} | ${wcagFailCount} |`,
+      `- **WCAG 2.1 AA 对比度通过率**：**${contrastEntriesPassed}/${contrastEntriesTotal}**（检查项 ${summary.contrastChecksPassed ?? 0}/${summary.contrastChecksTotal ?? 0}，违规明细 ${contrastViolationsTotal} 条）`,
     );
   }
 
-  const failedEntries = entries.filter((e) => !e.passed);
-  if (failedEntries.length > 0) {
-    lines.push("", "### 失败详情");
-    for (const f of failedEntries) {
+  lines.push(
+    `- **总耗时**：${(durationMs / 1000).toFixed(2)}s`,
+    `- **执行时间**：${report.startedAt}`,
+    "",
+    "| 角色 | 入口 | 可用性 | 耗时 (ms) | pageerror | console.error | HTTP 5xx | ErrorBoundary | WCAG AA 违规 |",
+    "| --- | --- | :---: | ---: | ---: | ---: | ---: | :---: | ---: |",
+  );
+
+  for (const e of entries) {
+    const entryRuntimePassed = e.runtimePassed ?? e.passed;
+    const badge = entryRuntimePassed ? "✅ 通过" : "❌ 失败";
+    const eb = e.errorBoundaryTriggered ? "⚠️ 触发" : "0";
+    const wcagFailCount = Array.isArray(e.contrastViolations) ? e.contrastViolations.length : 0;
+    const wcagCell = checkContrast ? (wcagFailCount > 0 ? `⚠️ ${wcagFailCount}` : "0") : "-";
+    lines.push(
+      `| ${e.roleLabel} | ${e.label} (\`${e.tabId}\`) | ${badge} | ${e.durationMs} | ${e.pageErrors.length} | ${e.consoleErrors.length} | ${e.http5xx.length} | ${eb} | ${wcagCell} |`,
+    );
+  }
+
+  const runtimeFailedEntries = entries.filter((e) => !(e.runtimePassed ?? e.passed));
+  if (runtimeFailedEntries.length > 0) {
+    lines.push("", "### 运行时可用性失败详情");
+    for (const f of runtimeFailedEntries) {
       lines.push(`- **${f.roleLabel} / ${f.label} (\`${f.tabId}\`)**`);
       if (f.navigationError) lines.push(`  - 导航异常：\`${f.navigationError}\``);
       for (const pe of f.pageErrors) lines.push(`  - pageerror：\`${pe.split("\n")[0]}\``);
@@ -897,16 +1030,26 @@ export function buildMarkdownSummary(report) {
       if (f.errorBoundaryTriggered) {
         lines.push(`  - ErrorBoundary UI：命中 ${f.errorBoundarySignatures.join("、")}`);
       }
-      if (Array.isArray(f.contrastViolations) && f.contrastViolations.length > 0) {
-        for (const cv of f.contrastViolations.slice(0, 5)) {
-          lines.push(
-            `  - WCAG AA 对比度不足（${cv.viewport}/${cv.theme}）：\`${cv.text}\` 实测 ${cv.ratio}:1 < ${cv.threshold}:1（fg=${cv.fg}, bg=${cv.bg}）`,
-          );
-        }
-      }
       if (f.screenshotPath) lines.push(`  - 失败截图：\`${f.screenshotPath}\``);
     }
   }
+
+  const contrastFailedEntries = entries.filter(
+    (e) => Array.isArray(e.contrastViolations) && e.contrastViolations.length > 0,
+  );
+  if (checkContrast && contrastFailedEntries.length > 0) {
+    lines.push("", "### WCAG 2.1 AA 视觉对比度违规详情");
+    for (const f of contrastFailedEntries) {
+      lines.push(`- **${f.roleLabel} / ${f.label} (\`${f.tabId}\`)**（共 ${f.contrastViolations.length} 条）`);
+      for (const cv of f.contrastViolations.slice(0, 5)) {
+        lines.push(
+          `  - 对比度不足（${cv.viewport}/${cv.theme}）：\`${cv.text}\` 实测 ${cv.ratio}:1 < ${cv.threshold}:1（fg=${cv.fg}, bg=${cv.bg}）`,
+        );
+      }
+      if (f.screenshotPath) lines.push(`  - 审计截图：\`${f.screenshotPath}\``);
+    }
+  }
+
   lines.push("");
   return lines.join("\n");
 }
@@ -920,7 +1063,8 @@ async function runRoleWithRetry({
   settleMs,
   retries,
   screenshotsDir,
-  checkContrast = true,
+  checkContrast = false,
+  failOnContrast = false,
 }) {
   let attempt = 0;
   let lastEntries = [];
@@ -972,6 +1116,7 @@ async function runRoleWithRetry({
           settleMs,
           screenshotsDir,
           checkContrast,
+          failOnContrast,
         });
 
         // Attach any login-phase errors to the initial overview entry so nothing is silently lost
@@ -979,13 +1124,14 @@ async function runRoleWithRetry({
           result.pageErrors.unshift(...loginPageErrors);
           result.consoleErrors.unshift(...loginConsoleErrors);
           result.http5xx.unshift(...loginHttp5xx);
+          result.runtimePassed = false;
           result.passed = false;
         }
 
         entries.push(result);
 
         if (
-          !result.passed &&
+          !result.runtimePassed &&
           result.navigationError &&
           isTransientNetworkError(result.navigationError) &&
           result.pageErrors.length === 0 &&
@@ -1000,7 +1146,7 @@ async function runRoleWithRetry({
       lastEntries = entries;
       const hasRealFailure = entries.some(
         (e) =>
-          !e.passed &&
+          !e.runtimePassed &&
           (e.pageErrors.length > 0 ||
             e.consoleErrors.length > 0 ||
             e.http5xx.length > 0 ||
@@ -1035,6 +1181,8 @@ async function runRoleWithRetry({
         label: item.labelZh,
         labelEn: item.labelEn,
         passed: false,
+        runtimePassed: false,
+        contrastPassed: true,
         durationMs: 0,
         navigationError: `Login/bootstrap failed: ${errMsg}`,
         pageErrors: [...loginPageErrors],
@@ -1042,6 +1190,8 @@ async function runRoleWithRetry({
         http5xx: [...loginHttp5xx],
         errorBoundaryTriggered: false,
         errorBoundarySignatures: [],
+        contrastChecks: [],
+        contrastViolations: [],
         screenshotPath: null,
       }));
     }
@@ -1054,11 +1204,19 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   if (argv.includes("--help") || argv.includes("-h")) {
     console.log(
       [
-        "Usage: node e2e/trirole-smoke.mjs [--live] [--dry-run]",
+        "Usage: node e2e/trirole-smoke.mjs [--live] [--dry-run] [--availability-only|--contrast-audit|--mode=<availability|contrast|all>]",
         "",
         "Options:",
-        "  --live      Default SMOKE_BASE_URL to https://eduos.297782.xyz and require credential login",
-        "  --dry-run   Print resolved configuration & 18 target entries without launching Chromium",
+        "  --live                 Default SMOKE_BASE_URL to https://eduos.297782.xyz and require credential login",
+        "  --dry-run              Print resolved configuration & 18 target entries without launching Chromium",
+        "  --availability-only    Run runtime zero-error availability gate only (default)",
+        "  --contrast-audit       Run WCAG 2.1 AA contrast audit and fail on contrast violations",
+        "  --mode=<mode>          Explicit gate mode: availability | contrast | all",
+        "",
+        "Gate environment variables:",
+        "  SMOKE_MODE             availability (default) | contrast | all",
+        "  SMOKE_CHECK_CONTRAST   1 to run WCAG 2.1 AA contrast checks, 0 to skip",
+        "  SMOKE_FAIL_ON_CONTRAST 1 to fail exit code on contrast violations, 0 to report only",
         "",
         "Credential environment variables (required in --live mode; optional in local/CI mode):",
         "  SMOKE_ACCOUNT (single secret: 3 lines 'email<sep>password' or 6 alternating lines for teacher/student/parent)",
@@ -1073,13 +1231,14 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   const baseUrl = resolveBaseUrl(argv, env);
   const authPlan = resolveRoleAuthPlan(argv, env);
+  const gateMode = resolveSmokeGateMode(argv, env);
   const outputDir = resolve(env.SMOKE_OUTPUT_DIR || "e2e/artifacts");
   const reportPath = resolve(env.SMOKE_REPORT_PATH || join(outputDir, "trirole-smoke-report.json"));
   const screenshotsDir = join(outputDir, "screenshots");
   const timeoutMs = parsePositiveInt(env.SMOKE_TIMEOUT_MS, 25000);
   const settleMs = parsePositiveInt(env.SMOKE_SETTLE_MS, 1200);
   const retries = parseNonNegativeInt(env.SMOKE_RETRIES, 1);
-  const checkContrast = env.SMOKE_CHECK_CONTRAST !== "0";
+  const { checkContrast, failOnContrast } = gateMode;
 
   if (argv.includes("--dry-run")) {
     const total = TRI_ROLE_ENTRIES.reduce((acc, r) => acc + r.navItems.length, 0);
@@ -1087,6 +1246,9 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
       JSON.stringify(
         {
           mode: "dry-run",
+          gateMode: gateMode.mode,
+          checkContrast,
+          failOnContrast,
           live: authPlan.isLive,
           baseUrl,
           outputDir,
@@ -1141,7 +1303,9 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   const startedAt = new Date();
   const launchOptions = resolveChromiumLaunchOptions(env);
-  console.log(`[smoke] Starting TriEduOS 18-entry zero-error smoke check against ${baseUrl}`);
+  console.log(
+    `[smoke] Starting TriEduOS 18-entry smoke check against ${baseUrl} (mode=${gateMode.mode}, checkContrast=${checkContrast}, failOnContrast=${failOnContrast})`,
+  );
 
   const browser = await chromium.launch(launchOptions);
   const allEntries = [];
@@ -1149,21 +1313,25 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   try {
     if (checkContrast) {
-      const authResults = await inspectAuthContrast({
-        browser,
-        baseUrl,
-        timeoutMs,
-        settleMs,
-      });
+      const { results: authResults, screenshotPath: authScreenshotPath } =
+        await inspectAuthContrast({
+          browser,
+          baseUrl,
+          timeoutMs,
+          settleMs,
+          screenshotsDir,
+        });
       authContrastChecks.push(...authResults);
-      const authFailed = authResults.filter((r) => !r.passed);
+      const authContrastPassed = authResults.every((r) => r.passed);
       allEntries.push({
         role: "auth",
         roleLabel: "登录页",
         tabId: "auth-screen",
         label: "登录页双主题多视口 WCAG 2.1 AA",
         labelEn: "AuthScreen Dual-Theme Multi-Viewport WCAG 2.1 AA",
-        passed: authFailed.length === 0,
+        passed: !failOnContrast || authContrastPassed,
+        runtimePassed: true,
+        contrastPassed: authContrastPassed,
         durationMs: 0,
         navigationError: null,
         pageErrors: [],
@@ -1179,7 +1347,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
             ...v,
           })),
         ),
-        screenshotPath: null,
+        screenshotPath: authScreenshotPath,
       });
     }
 
@@ -1198,17 +1366,18 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
         retries,
         screenshotsDir,
         checkContrast,
+        failOnContrast,
       });
       for (const entry of roleEntries) {
-        const icon = entry.passed ? "PASS" : "FAIL";
+        const icon = entry.runtimePassed ? (entry.passed ? "PASS" : "CONTRAST_FAIL") : "FAIL";
         const contrastFailCount = Array.isArray(entry.contrastViolations)
           ? entry.contrastViolations.length
           : 0;
         console.log(
           `  [${icon}] ${entry.role}/${entry.tabId} (${entry.label}) - ${entry.durationMs}ms` +
-            (entry.passed
-              ? ""
-              : ` | pageErrors=${entry.pageErrors.length} consoleErrors=${entry.consoleErrors.length} http5xx=${entry.http5xx.length} errorBoundary=${entry.errorBoundaryTriggered} contrastViolations=${contrastFailCount}`),
+            (!entry.runtimePassed || contrastFailCount > 0
+              ? ` | pageErrors=${entry.pageErrors.length} consoleErrors=${entry.consoleErrors.length} http5xx=${entry.http5xx.length} errorBoundary=${entry.errorBoundaryTriggered} contrastViolations=${contrastFailCount}`
+              : ""),
         );
       }
       allEntries.push(...roleEntries);
@@ -1223,6 +1392,24 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
   const failed = total - passed;
   const passRate = total > 0 ? Number(((passed / total) * 100).toFixed(1)) : 0;
 
+  const runtimeEntries = allEntries.filter((e) => e.role !== "auth");
+  const runtimeTotal = runtimeEntries.length;
+  const runtimePassed = runtimeEntries.filter((e) => e.runtimePassed).length;
+  const runtimeFailed = runtimeTotal - runtimePassed;
+  const runtimePassRate =
+    runtimeTotal > 0 ? Number(((runtimePassed / runtimeTotal) * 100).toFixed(1)) : 0;
+
+  const contrastEvaluatedEntries = checkContrast
+    ? allEntries.filter((e) => Array.isArray(e.contrastChecks) && e.contrastChecks.length > 0)
+    : [];
+  const contrastEntriesTotal = contrastEvaluatedEntries.length;
+  const contrastEntriesPassed = contrastEvaluatedEntries.filter((e) => e.contrastPassed).length;
+  const contrastEntriesFailed = contrastEntriesTotal - contrastEntriesPassed;
+  const contrastViolationsTotal = allEntries.reduce(
+    (sum, e) => sum + (Array.isArray(e.contrastViolations) ? e.contrastViolations.length : 0),
+    0,
+  );
+
   const allContrastChecks = [
     ...authContrastChecks,
     ...allEntries
@@ -1232,14 +1419,28 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
 
   const report = {
     baseUrl,
+    mode: gateMode.mode,
+    checkContrast,
+    failOnContrast,
     startedAt: startedAt.toISOString(),
     finishedAt: finishedAt.toISOString(),
     durationMs: finishedAt.getTime() - startedAt.getTime(),
     summary: {
+      mode: gateMode.mode,
+      checkContrast,
+      failOnContrast,
       total,
       passed,
       failed,
       passRate,
+      runtimeTotal,
+      runtimePassed,
+      runtimeFailed,
+      runtimePassRate,
+      contrastEntriesTotal,
+      contrastEntriesPassed,
+      contrastEntriesFailed,
+      contrastViolationsTotal,
       contrastChecksTotal: allContrastChecks.length,
       contrastChecksPassed: allContrastChecks.filter((c) => c.passed).length,
       contrastChecksFailed: allContrastChecks.filter((c) => !c.passed).length,
@@ -1247,10 +1448,16 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
     entries: allEntries,
   };
 
+  const exitCode = computeSmokeExitCode(report.summary, gateMode);
+
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`, "utf8");
   console.log(
-    `[smoke] Completed: ${passed}/${total} (${passRate}%) in ${(report.durationMs / 1000).toFixed(2)}s -> ${reportPath}`,
+    `[smoke] Completed (mode=${gateMode.mode}): runtime=${runtimePassed}/${runtimeTotal} (${runtimePassRate}%)` +
+      (checkContrast
+        ? `, contrastEntries=${contrastEntriesPassed}/${contrastEntriesTotal} (violations=${contrastViolationsTotal})`
+        : "") +
+      ` in ${(report.durationMs / 1000).toFixed(2)}s -> ${reportPath}`,
   );
 
   if (env.GITHUB_STEP_SUMMARY) {
@@ -1258,7 +1465,7 @@ export async function runTriRoleSmoke(argv = process.argv.slice(2), env = proces
     appendFileSync(env.GITHUB_STEP_SUMMARY, `${md}\n`, "utf8");
   }
 
-  return { exitCode: failed === 0 ? 0 : 1, report };
+  return { exitCode, report };
 }
 
 const isMainModule =

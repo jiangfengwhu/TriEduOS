@@ -89,6 +89,9 @@ jobs:
     name: Deploy to Bare-Metal Host (eduos.297782.xyz -> /opt/trieduos)
     needs: build-and-test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - name: Check bare-metal SSH secrets
@@ -182,9 +185,13 @@ jobs:
           rsync -az -e "ssh ${SSH_OPTS}" \
             release-bundle/dist/trieduos-server "${TARGET}:/opt/trieduos/staging/trieduos-server"
 
-          # 远端自动备份上一版本至 /opt/trieduos/backups/prev/，原子切换二进制、dist/client 与 migrations，重启 systemd 并校验 /api/health
+          # 远端自动备份上一版本至多版本时间戳快照目录（维护 latest/prev 软链），原子切换二进制、dist/client 与 migrations，重启 systemd、校验 /api/health 并幂等同步宿主机配置
           ssh ${SSH_OPTS} "${TARGET}" \
-            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations"
+            "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz BACKUP_KEEP=5 SYNC_HOST_CONFIGS=1 /opt/trieduos/deploy/baremetal/deploy.sh --artifact /opt/trieduos/staging/trieduos-server --client-dir /opt/trieduos/staging/dist/client --migrations-dir /opt/trieduos/staging/migrations"
+
+      - name: Verify Production Security Headers Deduplication
+        if: steps.check_secrets.outputs.skip != 'true'
+        run: node scripts/check-security-headers.mjs https://eduos.297782.xyz/api/health
 
       - name: Post-Deploy Live Tri-Role Smoke
         id: post_deploy_smoke
@@ -193,6 +200,9 @@ jobs:
         env:
           SMOKE_BASE_URL: https://eduos.297782.xyz
           SMOKE_OUTPUT_DIR: e2e/artifacts
+          SMOKE_MODE: availability
+          SMOKE_CHECK_CONTRAST: "0"
+          SMOKE_FAIL_ON_CONTRAST: "0"
           SMOKE_ACCOUNT: ${{ secrets.SMOKE_ACCOUNT }}
           SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
           SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
@@ -241,11 +251,15 @@ jobs:
           path: e2e/artifacts
 
       - name: Auto-Rollback on Post-Deploy Smoke Failure
+        id: auto_rollback
         if: steps.check_secrets.outputs.skip != 'true' && steps.post_deploy_smoke.outcome == 'failure'
         env:
           BAREMETAL_HOST: ${{ secrets.BAREMETAL_HOST }}
           BAREMETAL_USER: ${{ secrets.BAREMETAL_USER }}
           BAREMETAL_PORT: ${{ secrets.BAREMETAL_PORT }}
+          SMOKE_MODE: availability
+          SMOKE_CHECK_CONTRAST: "0"
+          SMOKE_FAIL_ON_CONTRAST: "0"
           SMOKE_ACCOUNT: ${{ secrets.SMOKE_ACCOUNT }}
           SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
           SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
@@ -259,14 +273,22 @@ jobs:
           SSH_OPTS="-i ~/.ssh/id_baremetal -p ${PORT} -o StrictHostKeyChecking=yes"
           TARGET="${BAREMETAL_USER}@${BAREMETAL_HOST}"
 
-          echo "::error::发布后实机三端 18 入口冒烟失败，正在自动触发物理机回滚 (deploy.sh --rollback)..."
+          echo "rollback_status=failed" >> "${GITHUB_OUTPUT}"
+          echo "::error::发布后实机三端 18 入口可用性冒烟失败，正在自动触发物理机回滚 (deploy.sh --rollback)..."
           ssh ${SSH_OPTS} "${TARGET}" \
             "APP_DIR=/opt/trieduos APP_DOMAIN=eduos.297782.xyz /opt/trieduos/deploy/baremetal/deploy.sh --rollback"
 
-          echo "回滚健康检查已通过，正在复验线上三端 18 入口冒烟..."
-          SMOKE_BASE_URL=https://eduos.297782.xyz SMOKE_OUTPUT_DIR=e2e/artifacts-rollback npm run test:smoke:live || true
+          echo "rollback_status=reverify-failed" >> "${GITHUB_OUTPUT}"
+          echo "回滚健康检查已通过，正在严格复验线上三端 18 入口可用性冒烟（无 || true 吞错）..."
+          SMOKE_BASE_URL=https://eduos.297782.xyz \
+            SMOKE_OUTPUT_DIR=e2e/artifacts-rollback \
+            SMOKE_MODE=availability \
+            SMOKE_CHECK_CONTRAST=0 \
+            SMOKE_FAIL_ON_CONTRAST=0 \
+            npm run test:smoke:live
 
-          echo "::error::已自动回滚至上一可用版本，本次发布标记为失败，请排查 post-deploy-live-smoke-artifacts 报告与截图。"
+          echo "rollback_status=succeeded" >> "${GITHUB_OUTPUT}"
+          echo "::error::已自动回滚至上一可用版本且回滚后可用性复验通过，本次发布标记为失败，请排查 post-deploy-live-smoke-artifacts 报告与截图。"
           exit 1
 
       - name: Upload Post-Rollback Smoke Artifacts
@@ -277,3 +299,38 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
           path: e2e/artifacts-rollback
+
+      - name: Send Rollback & Failure Alert
+        if: steps.check_secrets.outputs.skip != 'true' && steps.post_deploy_smoke.outcome == 'failure' && always()
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_BASE_URL: https://eduos.297782.xyz
+          ROLLBACK_STATUS: ${{ steps.auto_rollback.outputs.rollback_status || 'failed' }}
+        run: |
+          REPORT_PATH="e2e/artifacts/trirole-smoke-report.json"
+          if [ "${ROLLBACK_STATUS}" = "reverify-failed" ] && [ -f "e2e/artifacts-rollback/trirole-smoke-report.json" ]; then
+            REPORT_PATH="e2e/artifacts-rollback/trirole-smoke-report.json"
+          fi
+          node scripts/smoke-alert.mjs \
+            --status failure \
+            --source deploy-baremetal \
+            --label incident/deploy-rollback \
+            --rollback-status "${ROLLBACK_STATUS}" \
+            --report "${REPORT_PATH}" \
+            --artifact post-deploy-live-smoke-artifacts \
+            --artifact post-rollback-live-smoke-artifacts
+
+      - name: Close Deploy Incident Issue on Recovery
+        if: steps.check_secrets.outputs.skip != 'true' && steps.post_deploy_smoke.outcome == 'success'
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_BASE_URL: https://eduos.297782.xyz
+        run: |
+          node scripts/smoke-alert.mjs \
+            --status recovered \
+            --source deploy-baremetal \
+            --label incident/deploy-rollback \
+            --report e2e/artifacts/trirole-smoke-report.json \
+            --artifact post-deploy-live-smoke-artifacts

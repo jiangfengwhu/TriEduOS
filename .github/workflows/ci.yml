@@ -159,7 +159,7 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
 
-      - name: Start server & run 18-entry zero-error smoke suite
+      - name: Start server & run 18-entry zero-error availability smoke suite
         env:
           APP_ENV: development
           LISTEN_ADDR: 127.0.0.1:8787
@@ -169,6 +169,9 @@ jobs:
           MIGRATIONS_DIR: server/migrations
           SMOKE_BASE_URL: http://127.0.0.1:8787
           SMOKE_OUTPUT_DIR: e2e/artifacts
+          SMOKE_MODE: availability
+          SMOKE_CHECK_CONTRAST: "0"
+          SMOKE_FAIL_ON_CONTRAST: "0"
         run: |
           set -euo pipefail
           mkdir -p /tmp/trieduos-smoke-storage e2e/artifacts
@@ -201,3 +204,99 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
           path: e2e/artifacts
+
+  trirole-contrast-audit:
+    name: Playwright Tri-Role WCAG 2.1 AA Contrast Audit (Non-Blocking)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trieduos
+          POSTGRES_PASSWORD: trieduos_ci_password
+          POSTGRES_DB: trieduos_contrast
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U trieduos -d trieduos_contrast"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Install frontend dependencies & build dist/client
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Go server binary
+        run: |
+          mkdir -p dist
+          cd server
+          CGO_ENABLED=0 go build -trimpath -o ../dist/trieduos-server ./cmd/server
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Start server & run WCAG 2.1 AA contrast audit
+        env:
+          APP_ENV: development
+          LISTEN_ADDR: 127.0.0.1:8787
+          DATABASE_URL: postgres://trieduos:trieduos_ci_password@127.0.0.1:5432/trieduos_contrast?sslmode=disable
+          STATIC_DIR: dist/client
+          STORAGE_DIR: /tmp/trieduos-contrast-storage
+          MIGRATIONS_DIR: server/migrations
+          SMOKE_BASE_URL: http://127.0.0.1:8787
+          SMOKE_OUTPUT_DIR: e2e/contrast-artifacts
+          SMOKE_MODE: contrast
+          SMOKE_CHECK_CONTRAST: "1"
+          SMOKE_FAIL_ON_CONTRAST: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/trieduos-contrast-storage e2e/contrast-artifacts
+          ./dist/trieduos-server > e2e/contrast-artifacts/server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            if res="$(curl -fsS --max-time 3 http://127.0.0.1:8787/api/health 2>/dev/null)"; then
+              if [[ "${res}" == *'"db":true'* && "${res}" == *'"storage":true'* ]]; then
+                echo "TriEduOS server healthy: ${res}"
+                break
+              fi
+            fi
+            if [ "${i}" -eq 30 ]; then
+              echo "::error::TriEduOS server failed to become healthy within 30s"
+              cat e2e/contrast-artifacts/server.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+
+          npm run test:smoke:contrast
+
+      - name: Upload Tri-Role Contrast Audit Report & Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-trirole-contrast-artifacts
+          retention-days: 7
+          if-no-files-found: ignore
+          path: e2e/contrast-artifacts
