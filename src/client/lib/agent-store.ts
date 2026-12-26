@@ -733,6 +733,10 @@ export function mergePendingActions(
     map.set(action.id, action);
   }
   for (const action of incoming) {
+    const prev = map.get(action.id);
+    if (prev && prev.updatedAt === action.updatedAt && prev.status === action.status) {
+      continue;
+    }
     map.set(action.id, action);
   }
   return Array.from(map.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));

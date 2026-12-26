@@ -46,6 +46,7 @@ import {
   shouldClearTransientOnTabChange,
   validateParentEntityAttachmentScope,
   type AgentContextLayer,
+  type AgentNotificationTarget,
   type AgentWorkspaceAction,
   type AgentWorkspaceActionHandler,
   type PendingWorkspaceDraft,
@@ -429,6 +430,12 @@ function isDocumentHidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
 }
 
+interface PendingNotificationIntent {
+  targetScopeKey: string;
+  item: NotificationItem;
+  target: AgentNotificationTarget;
+}
+
 interface GlobalAgentProviderProps {
   authUser: AuthUser;
   role: WorkspaceRole;
@@ -478,6 +485,16 @@ export function GlobalAgentProvider({
   const runAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const pollTimersRef = useRef<Map<string, number>>(new Map());
   const bootstrapAbortRef = useRef<AbortController | null>(null);
+  const sessionSelectSeqRef = useRef(0);
+  const sessionSelectAbortRef = useRef<AbortController | null>(null);
+  const sessionSearchSeqRef = useRef(0);
+  const sessionSearchAbortRef = useRef<AbortController | null>(null);
+  const notificationAbortRef = useRef<AbortController | null>(null);
+  const pendingNotificationIntentRef = useRef<PendingNotificationIntent | null>(null);
+  const notificationIntentInFlightRef = useRef<string | null>(null);
+  const executeNotificationTargetRef = useRef<
+    ((item: NotificationItem, target: AgentNotificationTarget) => Promise<void>) | null
+  >(null);
   const deltaBatcherRef = useRef<KeyedDeltaBatcher | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -633,6 +650,15 @@ export function GlobalAgentProvider({
     bootstrapAbortRef.current?.abort();
     bootstrapAbortRef.current = null;
     bootstrappingScopeRef.current = null;
+    sessionSelectSeqRef.current += 1;
+    sessionSelectAbortRef.current?.abort();
+    sessionSelectAbortRef.current = null;
+    sessionSearchSeqRef.current += 1;
+    sessionSearchAbortRef.current?.abort();
+    sessionSearchAbortRef.current = null;
+    notificationAbortRef.current?.abort();
+    notificationAbortRef.current = null;
+    notificationIntentInFlightRef.current = null;
     pauseAllRunStreams();
   }, [pauseAllRunStreams]);
 
@@ -752,7 +778,7 @@ export function GlobalAgentProvider({
       runAbortControllersRef.current.set(runId, controller);
 
       const setConnState = (state: AgentConnectionState) => {
-        if (scopeKeyRef.current !== capturedScope) return;
+        if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
         setConnectionStateByRunId((prev) =>
           prev[runId] === state ? prev : { ...prev, [runId]: state },
         );
@@ -774,7 +800,7 @@ export function GlobalAgentProvider({
           const result = await streamAgentRunEventsApi(runId, cursorSeq, {
             signal: controller.signal,
             onSnapshot: (snap) => {
-              if (scopeKeyRef.current !== capturedScope) return;
+              if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
               upsertRun(snap.run);
               if (snap.pendingActions?.length) mergeActions(snap.pendingActions);
               if (typeof snap.lastSeq === "number") {
@@ -788,7 +814,7 @@ export function GlobalAgentProvider({
               deltaBatcherRef.current?.push(runId, ev.delta);
             },
             onStep: (step) => {
-              if (scopeKeyRef.current !== capturedScope) return;
+              if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
               setConnState("streaming");
               const mergedSteps = mergeSteps(runId, [step]);
               if (step.stepType === "assistant_delta") {
@@ -820,7 +846,7 @@ export function GlobalAgentProvider({
               }
             },
             onSync: (sync) => {
-              if (scopeKeyRef.current !== capturedScope) return;
+              if (scopeKeyRef.current !== capturedScope || controller.signal.aborted) return;
               const isTerminalOrFinal = Boolean(
                 sync.run && (sync.run.finalOutput || !isRunActiveStatus(sync.run.status)),
               );
@@ -1088,11 +1114,21 @@ export function GlobalAgentProvider({
           roleRef.current === "parent"
             ? filterParentPendingActions(actRes.actions, selectedChildIdRef.current)
             : actRes.actions;
-        pendingActionsRef.current = scopedActions;
-        setPendingActions(scopedActions);
+        setPendingActions((prev) => {
+          const next =
+            notificationIntentInFlightRef.current === targetScope
+              ? mergePendingActions(prev, scopedActions)
+              : scopedActions;
+          pendingActionsRef.current = next;
+          return next;
+        });
 
-        // Do not clobber a session that was already opened or created by the user while bootstrapping
-        if (activeSessionIdRef.current || runsRef.current.length > 0) {
+        // Do not clobber a session that was already opened, created, or targeted by a notification while bootstrapping
+        if (
+          activeSessionIdRef.current ||
+          runsRef.current.length > 0 ||
+          notificationIntentInFlightRef.current === targetScope
+        ) {
           return;
         }
 
@@ -1105,7 +1141,13 @@ export function GlobalAgentProvider({
         if (targetSession && targetSession.lastRunId) {
           const detail = await fetchAgentSessionDetailApi(targetSession.id, controller.signal);
           if (controller.signal.aborted || scopeKeyRef.current !== targetScope) return;
-          if (activeSessionIdRef.current || runsRef.current.length > 0) return;
+          if (
+            activeSessionIdRef.current ||
+            runsRef.current.length > 0 ||
+            notificationIntentInFlightRef.current === targetScope
+          ) {
+            return;
+          }
 
           activeSessionIdRef.current = detail.session.id;
           setActiveSessionId(detail.session.id);
@@ -1216,7 +1258,8 @@ export function GlobalAgentProvider({
     abortAllActiveConnections();
 
     if (identityChanged) {
-      // Cross-account or cross-role switch: unconditionally wipe all queued actions, drafts, and caches
+      // Cross-account or cross-role switch: unconditionally wipe all queued actions, drafts, intents, and caches
+      pendingNotificationIntentRef.current = null;
       workspaceActionBusRef.current?.clearAll();
       if (draftExpiryTimerRef.current !== null) {
         clearTimeout(draftExpiryTimerRef.current);
@@ -1336,9 +1379,15 @@ export function GlobalAgentProvider({
     setFocusedActionId(null);
     sendingRef.current = false;
     setSending(false);
+    setLoadingSession(false);
+    setSearchingSessions(false);
 
-    // On-demand bootstrap: fetch Agent sessions & pending actions when drawer or inline host is active
-    if (drawerOpenRef.current || activeInlineHostsRef.current.size > 0) {
+    const pendingIntent = pendingNotificationIntentRef.current;
+    if (pendingIntent && pendingIntent.targetScopeKey === scopeKey) {
+      pendingNotificationIntentRef.current = null;
+      void executeNotificationTargetRef.current?.(pendingIntent.item, pendingIntent.target);
+    } else if (drawerOpenRef.current || activeInlineHostsRef.current.size > 0) {
+      // On-demand bootstrap: fetch Agent sessions & pending actions when drawer or inline host is active
       void ensureBootstrapped(scopeKey);
     }
   }, [
@@ -1551,11 +1600,25 @@ export function GlobalAgentProvider({
   const selectSession = useCallback(
     async (sessionId: string) => {
       const capturedScope = scopeKeyRef.current;
+      const requestSeq = ++sessionSelectSeqRef.current;
+      sessionSelectAbortRef.current?.abort();
+      const controller = new AbortController();
+      sessionSelectAbortRef.current = controller;
+
+      pauseAllRunStreams();
+      setStreamingDraftByRunId({});
+      setConnectionStateByRunId({});
       setLoadingSession(true);
       setError(null);
       try {
-        const detail = await fetchAgentSessionDetailApi(sessionId);
-        if (scopeKeyRef.current !== capturedScope) return;
+        const detail = await fetchAgentSessionDetailApi(sessionId, controller.signal);
+        if (
+          controller.signal.aborted ||
+          scopeKeyRef.current !== capturedScope ||
+          sessionSelectSeqRef.current !== requestSeq
+        ) {
+          return;
+        }
         activeSessionIdRef.current = detail.session.id;
         setActiveSessionId(detail.session.id);
 
@@ -1591,23 +1654,42 @@ export function GlobalAgentProvider({
           }
         }
       } catch (err) {
-        if (scopeKeyRef.current !== capturedScope) return;
+        if (
+          isAbortError(err) ||
+          controller.signal.aborted ||
+          scopeKeyRef.current !== capturedScope ||
+          sessionSelectSeqRef.current !== requestSeq
+        ) {
+          return;
+        }
         setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
       } finally {
-        if (scopeKeyRef.current === capturedScope) {
+        if (sessionSelectAbortRef.current === controller) {
+          sessionSelectAbortRef.current = null;
+        }
+        if (
+          scopeKeyRef.current === capturedScope &&
+          sessionSelectSeqRef.current === requestSeq
+        ) {
           setLoadingSession(false);
         }
       }
     },
-    [mergeActions, trackRun],
+    [mergeActions, pauseAllRunStreams, trackRun],
   );
 
   const startNewSession = useCallback(() => {
-    deltaBatcherRef.current?.cancel();
+    sessionSelectSeqRef.current += 1;
+    sessionSelectAbortRef.current?.abort();
+    sessionSelectAbortRef.current = null;
+    pauseAllRunStreams();
+    setLoadingSession(false);
     activeSessionIdRef.current = null;
     setActiveSessionId(null);
     runsRef.current = [];
     setRuns([]);
+    stepsByRunIdRef.current = {};
+    setStepsByRunId({});
     setStreamingDraftByRunId({});
     setConnectionStateByRunId({});
     setFocusedRunId(null);
@@ -1615,7 +1697,7 @@ export function GlobalAgentProvider({
     setRestoredNotice(null);
     setError(null);
     clearTransientContextLayer();
-  }, [clearTransientContextLayer]);
+  }, [clearTransientContextLayer, pauseAllRunStreams]);
 
   const archiveSession = useCallback(
     async (sessionId: string) => {
@@ -1663,22 +1745,49 @@ export function GlobalAgentProvider({
 
   const searchSessions = useCallback(async (q: string) => {
     const capturedScope = scopeKeyRef.current;
+    const requestSeq = ++sessionSearchSeqRef.current;
+    sessionSearchAbortRef.current?.abort();
+    const controller = new AbortController();
+    sessionSearchAbortRef.current = controller;
+
     setSessionSearchQuery(q);
     setSearchingSessions(true);
     try {
       const studentParam = roleRef.current === "parent" ? selectedChildIdRef.current : undefined;
-      const res = await listAgentSessionsApi({
-        studentId: studentParam,
-        q: q.trim() || undefined,
-        limit: 20,
-      });
-      if (scopeKeyRef.current !== capturedScope) return;
+      const res = await listAgentSessionsApi(
+        {
+          studentId: studentParam,
+          q: q.trim() || undefined,
+          limit: 20,
+        },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        scopeKeyRef.current !== capturedScope ||
+        sessionSearchSeqRef.current !== requestSeq
+      ) {
+        return;
+      }
       setSessions(res.sessions);
     } catch (err) {
-      if (scopeKeyRef.current !== capturedScope) return;
+      if (
+        isAbortError(err) ||
+        controller.signal.aborted ||
+        scopeKeyRef.current !== capturedScope ||
+        sessionSearchSeqRef.current !== requestSeq
+      ) {
+        return;
+      }
       setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
     } finally {
-      if (scopeKeyRef.current === capturedScope) {
+      if (sessionSearchAbortRef.current === controller) {
+        sessionSearchAbortRef.current = null;
+      }
+      if (
+        scopeKeyRef.current === capturedScope &&
+        sessionSearchSeqRef.current === requestSeq
+      ) {
         setSearchingSessions(false);
       }
     }
@@ -2563,6 +2672,68 @@ export function GlobalAgentProvider({
     }
   }, [clearTransientContextLayer]);
 
+  const executeNotificationTarget = useCallback(
+    async (item: NotificationItem, target: AgentNotificationTarget) => {
+      if (examLockStateRef.current.locked) {
+        return;
+      }
+      const capturedScope = scopeKeyRef.current;
+      notificationAbortRef.current?.abort();
+      const controller = new AbortController();
+      notificationAbortRef.current = controller;
+      notificationIntentInFlightRef.current = capturedScope;
+
+      setDrawerMode("agent");
+      drawerOpenRef.current = true;
+      setDrawerOpen(true);
+      setRestoredNotice(item.title || tRef.current.agent.notificationRestoredBanner);
+
+      try {
+        if (target.actionId) {
+          setFocusedActionId(target.actionId);
+          const { action } = await fetchAgentPendingActionApi(target.actionId, controller.signal);
+          if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+          mergeActions([action]);
+          setFocusedRunId(action.runId);
+          await selectSession(action.sessionId);
+          return;
+        }
+        if (target.runId) {
+          setFocusedRunId(target.runId);
+          const detail = await fetchAgentRunDetailApi(target.runId, 0, controller.signal);
+          if (controller.signal.aborted || scopeKeyRef.current !== capturedScope) return;
+          upsertRun(hydrateRunCards(detail.run, detail.steps));
+          mergeSteps(detail.run.id, detail.steps);
+          mergeActions(detail.pendingActions);
+          await selectSession(detail.run.sessionId);
+          return;
+        }
+        if (target.sessionId) {
+          activeSessionIdRef.current = target.sessionId;
+          await selectSession(target.sessionId);
+        }
+      } catch (err) {
+        if (
+          isAbortError(err) ||
+          controller.signal.aborted ||
+          scopeKeyRef.current !== capturedScope
+        ) {
+          return;
+        }
+        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
+      } finally {
+        if (notificationAbortRef.current === controller) {
+          notificationAbortRef.current = null;
+        }
+        if (notificationIntentInFlightRef.current === capturedScope) {
+          notificationIntentInFlightRef.current = null;
+        }
+      }
+    },
+    [mergeActions, mergeSteps, selectSession, upsertRun],
+  );
+  executeNotificationTargetRef.current = executeNotificationTarget;
+
   const openFromNotification = useCallback(
     async (item: NotificationItem) => {
       if (examLockStateRef.current.locked) {
@@ -2576,40 +2747,24 @@ export function GlobalAgentProvider({
         target.childStudentId &&
         target.childStudentId !== selectedChildIdRef.current
       ) {
+        const targetScopeKey = buildAgentScopeKey(
+          authUserIdRef.current,
+          roleRef.current,
+          target.childStudentId,
+        );
+        pendingNotificationIntentRef.current = {
+          targetScopeKey,
+          item,
+          target,
+        };
         onSelectChildRef.current?.(target.childStudentId);
+        return;
       }
 
-      setDrawerMode("agent");
-      drawerOpenRef.current = true;
-      setDrawerOpen(true);
-      setRestoredNotice(item.title || tRef.current.agent.notificationRestoredBanner);
-
-      try {
-        if (target.actionId) {
-          setFocusedActionId(target.actionId);
-          const { action } = await fetchAgentPendingActionApi(target.actionId);
-          mergeActions([action]);
-          setFocusedRunId(action.runId);
-          await selectSession(action.sessionId);
-          return;
-        }
-        if (target.runId) {
-          setFocusedRunId(target.runId);
-          const detail = await fetchAgentRunDetailApi(target.runId, 0);
-          upsertRun(hydrateRunCards(detail.run, detail.steps));
-          mergeSteps(detail.run.id, detail.steps);
-          mergeActions(detail.pendingActions);
-          await selectSession(detail.run.sessionId);
-          return;
-        }
-        if (target.sessionId) {
-          await selectSession(target.sessionId);
-        }
-      } catch (err) {
-        setError(getLocalizedErrorMessage(err, tRef.current, tRef.current.common.loadFailed));
-      }
+      pendingNotificationIntentRef.current = null;
+      await executeNotificationTarget(item, target);
     },
-    [mergeActions, mergeSteps, selectSession, upsertRun],
+    [executeNotificationTarget],
   );
 
   const expandToFocusMode = useCallback(() => {
