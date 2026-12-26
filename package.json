@@ -17,7 +17,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:smoke": "node e2e/trirole-smoke.mjs",
-    "test:smoke:live": "node e2e/trirole-smoke.mjs --live"
+    "test:smoke:live": "node e2e/trirole-smoke.mjs --live",
+    "test:smoke:contrast": "node e2e/trirole-smoke.mjs --contrast-audit",
+    "test:smoke:contrast:live": "node e2e/trirole-smoke.mjs --live --contrast-audit"
   },
   "dependencies": {
     "@assistant-ui/react": "^0.16.0",

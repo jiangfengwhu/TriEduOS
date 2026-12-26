@@ -16,8 +16,11 @@ concurrency:
 
 jobs:
   live-trirole-smoke:
-    name: Hourly Read-Only 18-Entry Smoke Monitor
+    name: Hourly Read-Only 18-Entry Availability Smoke Monitor
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
 
     steps:
       - name: Checkout repository
@@ -73,9 +76,13 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Run Live Tri-Role 18-Entry Smoke Check
+        id: live_smoke
         env:
           SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
           SMOKE_OUTPUT_DIR: e2e/artifacts
+          SMOKE_MODE: availability
+          SMOKE_CHECK_CONTRAST: "0"
+          SMOKE_FAIL_ON_CONTRAST: "0"
           SMOKE_ACCOUNT: ${{ secrets.SMOKE_ACCOUNT }}
           SMOKE_TEACHER_EMAIL: ${{ secrets.SMOKE_TEACHER_EMAIL }}
           SMOKE_TEACHER_PASSWORD: ${{ secrets.SMOKE_TEACHER_PASSWORD }}
@@ -93,3 +100,31 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
           path: e2e/artifacts
+
+      - name: Send Failure Alert (Webhook + Dedup GitHub Issue)
+        if: always() && steps.live_smoke.outcome == 'failure'
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
+        run: |
+          node scripts/smoke-alert.mjs \
+            --status failure \
+            --source live-smoke-monitor \
+            --label incident/live-smoke \
+            --report e2e/artifacts/trirole-smoke-report.json \
+            --artifact live-smoke-monitor-artifacts
+
+      - name: Close Live Smoke Incident Issue on Recovery
+        if: steps.live_smoke.outcome == 'success'
+        env:
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_BASE_URL: ${{ inputs.base_url || 'https://eduos.297782.xyz' }}
+        run: |
+          node scripts/smoke-alert.mjs \
+            --status recovered \
+            --source live-smoke-monitor \
+            --label incident/live-smoke \
+            --report e2e/artifacts/trirole-smoke-report.json \
+            --artifact live-smoke-monitor-artifacts
