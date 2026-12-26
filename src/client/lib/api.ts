@@ -2135,6 +2135,7 @@ export function fetchTextbooks(
     subject?: string;
     publisher?: string;
     q?: string;
+    hasPdf?: boolean;
   },
   signal?: AbortSignal,
 ): Promise<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }> {
@@ -2146,10 +2147,28 @@ export function fetchTextbooks(
   if (params?.subject) qs.set("subject", params.subject);
   if (params?.publisher) qs.set("publisher", params.publisher);
   if (params?.q) qs.set("q", params.q);
+  if (typeof params?.hasPdf === "boolean") qs.set("hasPdf", String(params.hasPdf));
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
   return requestJson<{ textbooks: TextbookSummary[]; facets?: TextbookCatalogFacets }>(
     `/textbooks${suffix}`,
     { signal },
+  );
+}
+
+export function buildTextbookPdfUrl(textbookId: string): string {
+  return `${API_BASE}/textbooks/${encodeURIComponent(textbookId)}/pdf`;
+}
+
+export function openBuiltinTextbookReaderApi(
+  textbookId: string,
+  signal?: AbortSignal,
+): Promise<TextbookDocumentDetailResponse> {
+  return requestJson<TextbookDocumentDetailResponse>(
+    `/textbooks/${encodeURIComponent(textbookId)}/open-reader`,
+    {
+      method: "POST",
+      signal,
+    },
   );
 }
 

@@ -20,7 +20,8 @@ import (
 
 const (
 	DefaultMaxUploadBytes     int64 = 10 * 1024 * 1024 // 10 MB default
-	MaxTextbookDocUploadBytes int64 = 25 * 1024 * 1024 // 25 MB for BYOD textbook PDFs/slides
+	MaxTextbookDocUploadBytes int64 = 40 * 1024 * 1024 // 40 MB for BYOD textbook PDFs/slides
+	BuiltinTextbookPrefix           = "builtin-textbooks/"
 	metaFileSuffix                  = ".meta.json"
 )
 
@@ -30,9 +31,11 @@ var (
 	ErrNotFound       = errors.New("storage object not found")
 	ErrEmptyFile      = errors.New("cannot upload an empty file")
 	ErrFileTooLarge   = errors.New("file exceeds maximum allowed size")
-	nonSafeFileChars  = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
-	multipleUnder     = regexp.MustCompile(`_+`)
-	nonSafeScopeChars = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+	nonSafeFileChars    = regexp.MustCompile(`[^a-zA-Z0-9._-]`)
+	multipleUnder       = regexp.MustCompile(`_+`)
+	nonSafeScopeChars   = regexp.MustCompile(`[^a-zA-Z0-9_-]`)
+	validBuiltinBookKey = regexp.MustCompile(`^builtin-textbooks/[a-zA-Z0-9_-]{3,80}\.pdf$`)
+	validBuiltinBookID  = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,80}$`)
 )
 
 // Category matches the attachment categories used in src/worker/storage/r2.ts.
@@ -205,13 +208,28 @@ func BuildStorageKey(schoolID string, category Category, scopeID, filename strin
 	return fmt.Sprintf("schools/%s/%s/%s/%d-%s", safeSchool, category, safeScope, timestampMs, safeName)
 }
 
+// IsBuiltinTextbookKey strictly validates system-managed built-in textbook keys
+// matching "builtin-textbooks/<textbookId>.pdf" without traversal or extra segments.
+func IsBuiltinTextbookKey(key string) bool {
+	return validBuiltinBookKey.MatchString(key)
+}
+
+// BuildBuiltinTextbookKey builds the canonical storage key for a built-in textbook PDF.
+func BuildBuiltinTextbookKey(textbookID string) (string, error) {
+	id := strings.TrimSpace(textbookID)
+	if !validBuiltinBookID.MatchString(id) {
+		return "", ErrInvalidKey
+	}
+	return BuiltinTextbookPrefix + id + ".pdf", nil
+}
+
 // ParseCategoryFromKey infers the storage category from an object key.
 func ParseCategoryFromKey(key string) Category {
 	switch {
+	case IsBuiltinTextbookKey(key) || strings.Contains(key, "/textbook-docs/"):
+		return CategoryTextbookDocs
 	case strings.Contains(key, "/homework/"):
 		return CategoryHomework
-	case strings.Contains(key, "/textbook-docs/"):
-		return CategoryTextbookDocs
 	case strings.Contains(key, "/avatars/"):
 		return CategoryAvatars
 	case strings.Contains(key, "/announcements/"):
@@ -422,6 +440,141 @@ func (s *LocalStorage) Put(_ context.Context, key string, data []byte, contentTy
 		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 	}
 
+	metaBytes, err := json.Marshal(summary)
+	if err == nil {
+		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)
+	}
+	s.setIndexEntry(cleanKey, *summary)
+
+	return summary, nil
+}
+
+// PutStream atomically streams r into the validated relative object key up to maxBytes,
+// optionally verifying leading magic bytes via prefixCheck before committing.
+func (s *LocalStorage) PutStream(
+	_ context.Context,
+	key string,
+	r io.Reader,
+	maxBytes int64,
+	contentType string,
+	filename string,
+	prefixCheck func(sample []byte) error,
+) (*ObjectSummary, error) {
+	if r == nil {
+		return nil, ErrEmptyFile
+	}
+	cleanKey, targetPath, err := s.resolveSafePath(key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.HasSuffix(cleanKey, metaFileSuffix) {
+		return nil, ErrInvalidKey
+	}
+
+	parentDir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(parentDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create object parent directory: %w", err)
+	}
+	if err := s.verifyPathInsideBase(parentDir); err != nil {
+		return nil, err
+	}
+
+	tmpFile, err := os.CreateTemp(parentDir, ".upload-*")
+	if err != nil {
+		return nil, fmt.Errorf("create temp upload file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanupTmp := true
+	defer func() {
+		if cleanupTmp {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	src := r
+	if maxBytes > 0 {
+		src = io.LimitReader(r, maxBytes+1)
+	}
+	buf := make([]byte, 32*1024)
+	var (
+		sniffBuf     [512]byte
+		sniffLen     int
+		totalWritten int64
+		checked      bool
+	)
+
+	for {
+		n, readErr := src.Read(buf)
+		if n > 0 {
+			if sniffLen < len(sniffBuf) {
+				copied := copy(sniffBuf[sniffLen:], buf[:n])
+				sniffLen += copied
+			}
+			if !checked && prefixCheck != nil && sniffLen >= 5 {
+				checked = true
+				if checkErr := prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
+					_ = tmpFile.Close()
+					return nil, checkErr
+				}
+			}
+			totalWritten += int64(n)
+			if maxBytes > 0 && totalWritten > maxBytes {
+				_ = tmpFile.Close()
+				return nil, fmt.Errorf("%w: max %d bytes", ErrFileTooLarge, maxBytes)
+			}
+			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
+				_ = tmpFile.Close()
+				return nil, fmt.Errorf("write object data: %w", writeErr)
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			_ = tmpFile.Close()
+			return nil, fmt.Errorf("read stream: %w", readErr)
+		}
+	}
+
+	if totalWritten == 0 {
+		_ = tmpFile.Close()
+		return nil, ErrEmptyFile
+	}
+	if !checked && prefixCheck != nil {
+		if checkErr := prefixCheck(sniffBuf[:sniffLen]); checkErr != nil {
+			_ = tmpFile.Close()
+			return nil, checkErr
+		}
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, fmt.Errorf("close temp upload file: %w", err)
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return nil, fmt.Errorf("commit object file: %w", err)
+	}
+	cleanupTmp = false
+
+	resolvedContentType := strings.TrimSpace(contentType)
+	if resolvedContentType == "" {
+		if sniffLen > 0 {
+			resolvedContentType = http.DetectContentType(sniffBuf[:sniffLen])
+		} else {
+			resolvedContentType = "application/octet-stream"
+		}
+	}
+	resolvedFilename := strings.TrimSpace(filename)
+	if resolvedFilename == "" {
+		resolvedFilename = filepath.Base(cleanKey)
+	}
+
+	summary := &ObjectSummary{
+		Key:         cleanKey,
+		Category:    ParseCategoryFromKey(cleanKey),
+		Filename:    resolvedFilename,
+		Size:        totalWritten,
+		ContentType: resolvedContentType,
+		UploadedAt:  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+	}
 	metaBytes, err := json.Marshal(summary)
 	if err == nil {
 		_ = os.WriteFile(targetPath+metaFileSuffix, metaBytes, 0o640)

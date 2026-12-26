@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// MaxMultipartUploadBodyBytes caps raw HTTP multipart upload bodies (25 MiB max file + 1 MiB form framing).
-	MaxMultipartUploadBodyBytes int64 = 26 << 20
+	// MaxMultipartUploadBodyBytes caps raw HTTP multipart upload bodies (40 MiB max file + 2 MiB form framing).
+	MaxMultipartUploadBodyBytes int64 = 42 << 20
 	// MaxJSONUploadBodyBytes caps JSON text/markdown upload request bodies (2 MiB).
 	MaxJSONUploadBodyBytes int64 = 2 << 20
 )

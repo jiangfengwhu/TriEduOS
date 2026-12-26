@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,13 +17,22 @@ import (
 )
 
 type TextbookService struct {
-	repo      *repository.TextbookRepository
-	classRepo *repository.ClassRepository
-	store     storage.Store
+	repo           *repository.TextbookRepository
+	classRepo      *repository.ClassRepository
+	store          storage.Store
+	pdfHTTPClient  *http.Client
+	gdriveBaseURL  string
+	warmupMu       sync.Mutex
+	warmupInFlight map[string]struct{}
 }
 
 func NewTextbookService(repo *repository.TextbookRepository, classRepo *repository.ClassRepository, store storage.Store) *TextbookService {
-	return &TextbookService{repo: repo, classRepo: classRepo, store: store}
+	return &TextbookService{
+		repo:           repo,
+		classRepo:      classRepo,
+		store:          store,
+		warmupInFlight: make(map[string]struct{}),
+	}
 }
 
 // ==================== Regions, Textbooks & Bindings ====================
@@ -717,8 +728,8 @@ func (s *TextbookService) RegisterAndParseDocument(ctx context.Context, user *au
 	)
 	checkErr := tx.QueryRow(
 		ctx,
-		`SELECT id, school_id, uploader_user_id FROM textbook_documents WHERE r2_key = $1 FOR UPDATE`,
-		r2Key,
+		`SELECT id, school_id, uploader_user_id FROM textbook_documents WHERE school_id = $1 AND r2_key = $2 FOR UPDATE`,
+		user.SchoolID, r2Key,
 	).Scan(&docID, &existingSchoolID, &existingUploaderID)
 	switch {
 	case checkErr == nil:
@@ -815,17 +826,24 @@ func (s *TextbookService) GetDocumentDetail(ctx context.Context, user *auth.Auth
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	res := map[string]any{
 		"document":    doc,
 		"chunks":      chunks,
 		"annotations": annotations,
-	}, nil
+	}
+	if doc.PDFURL != "" {
+		res["pdfUrl"] = doc.PDFURL
+	}
+	return res, nil
 }
 
 func (s *TextbookService) DeleteDocument(ctx context.Context, user *auth.AuthUser, docID string) error {
 	doc, err := s.repo.GetDocumentByID(ctx, docID)
 	if err != nil {
 		return err
+	}
+	if storage.IsBuiltinTextbookKey(doc.R2Key) {
+		return apierror.Forbidden("FORBIDDEN", "Built-in textbook documents cannot be deleted")
 	}
 	if doc.SchoolID != user.SchoolID || (user.Role != "admin" && doc.UploaderID != user.ID) {
 		return apierror.Forbidden("FORBIDDEN", "Not authorized to delete this document")

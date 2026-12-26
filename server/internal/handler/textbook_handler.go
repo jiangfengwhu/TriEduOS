@@ -34,6 +34,9 @@ func (h *TextbookHandler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/textbooks/bindings/:id", teacherOrAdmin, h.deleteBinding)
 	api.GET("/textbooks", anyAuth, h.listTextbooks)
 	api.GET("/textbooks/:id", anyAuth, h.getTextbookDetail)
+	api.GET("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
+	api.HEAD("/textbooks/:id/pdf", anyAuth, h.serveTextbookPDF)
+	api.POST("/textbooks/:id/open-reader", anyAuth, h.openTextbookReader)
 
 	// Student Textbook Reading Progress & Bookmarks
 	api.GET("/student/textbooks/:id/progress", studentOnly, h.getStudentTextbookProgress)
@@ -90,6 +93,11 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 	if schoolSys == "" {
 		schoolSys = c.Query("schoolSystem")
 	}
+	var hasPDF *bool
+	if rawHasPDF := strings.TrimSpace(c.Query("hasPdf")); rawHasPDF != "" {
+		v := strings.EqualFold(rawHasPDF, "true") || rawHasPDF == "1"
+		hasPDF = &v
+	}
 	items, facets, err := h.svc.ListTextbooks(c.Request.Context(), repository.TextbookFilter{
 		Region:       c.Query("region"),
 		Stage:        c.Query("stage"),
@@ -99,12 +107,25 @@ func (h *TextbookHandler) listTextbooks(c *gin.Context) {
 		Subject:      c.Query("subject"),
 		Publisher:    c.Query("publisher"),
 		Q:            c.Query("q"),
+		HasPDF:       hasPDF,
 	})
 	h.writeJSON(c, http.StatusOK, gin.H{"textbooks": items, "facets": facets}, err)
 }
 
 func (h *TextbookHandler) getTextbookDetail(c *gin.Context) {
 	detail, err := h.svc.GetTextbookDetail(c.Request.Context(), c.Param("id"))
+	h.writeJSON(c, http.StatusOK, detail, err)
+}
+
+func (h *TextbookHandler) serveTextbookPDF(c *gin.Context) {
+	if err := h.svc.ServeTextbookPDF(c.Request.Context(), c.Writer, c.Request, c.Param("id")); err != nil {
+		h.writeError(c, err)
+	}
+}
+
+func (h *TextbookHandler) openTextbookReader(c *gin.Context) {
+	user := h.currentUser(c)
+	detail, err := h.svc.OpenBuiltinTextbookReader(c.Request.Context(), user, c.Param("id"))
 	h.writeJSON(c, http.StatusOK, detail, err)
 }
 
