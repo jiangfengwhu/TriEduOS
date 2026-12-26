@@ -41,7 +41,10 @@ import type {
   TextbookDocumentDetailResponse,
   WorkspaceRole,
 } from "../../../shared/types";
-import { useOptionalGlobalAgentActions } from "../../agent/GlobalAgentProvider";
+import {
+  useOptionalGlobalAgentActions,
+  useOptionalGlobalAgentShell,
+} from "../../agent/GlobalAgentProvider";
 import { useAgentContextBridge } from "../../agent/useAgentContextBridge";
 import { getActiveProviderRequestConfig } from "../../lib/ai-settings";
 import {
@@ -408,6 +411,25 @@ export function PdfFallbackCard({
   );
 }
 
+// PDF 全屏研读弹窗层级保持在 z-[50]，严格低于全局 AI 伴读抽屉（z-[60]/z-[65]）与确认弹窗（z-[60]）
+export const PDF_VIEWER_DIALOG_Z_INDEX_CLASS = "z-[50]";
+export const PDF_DESKTOP_BREAKPOINT_PX = 1024;
+
+/**
+ * 计算右侧批注栏初始展开状态：
+ * - `< 1024px`（移动端与平板端）默认折叠，为 PDF 画布释放完整阅读空间；
+ * - `>= 1024px`（桌面端）及 SSR 环境默认展开。
+ */
+export function getDefaultRightSidebarOpen(viewportWidth?: number): boolean {
+  if (typeof viewportWidth === "number" && Number.isFinite(viewportWidth)) {
+    return viewportWidth >= PDF_DESKTOP_BREAKPOINT_PX;
+  }
+  if (typeof window !== "undefined" && Number.isFinite(window.innerWidth)) {
+    return window.innerWidth >= PDF_DESKTOP_BREAKPOINT_PX;
+  }
+  return true;
+}
+
 export interface PdfAnnotatorTextbookMeta {
   id?: string;
   title?: string;
@@ -442,6 +464,8 @@ export default function PdfAnnotatorViewer({
 }: PdfAnnotatorViewerProps) {
   const isEn = locale === "en";
   const agent = useOptionalGlobalAgentActions();
+  const agentShell = useOptionalGlobalAgentShell();
+  const isAgentDrawerOpen = Boolean(agentShell?.drawerOpen);
   const confirm = useConfirm();
 
   const matchesInitial = Boolean(initialDetail && initialDetail.document.id === documentId);
@@ -462,9 +486,14 @@ export default function PdfAnnotatorViewer({
   const [pdfLoadError, setPdfLoadError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // Desktop collapsible sidebars (Sioyek focus mode)
+  // 侧边栏折叠状态：桌面端默认展开，移动端/平板端（< 1024px）右侧批注栏默认收起
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(
+    () => !getDefaultRightSidebarOpen(),
+  );
   const [leftSidebarOpen, setLeftSidebarOpen] = useState(true);
-  const [rightSidebarOpen, setRightSidebarOpen] = useState(true);
+  const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(() =>
+    getDefaultRightSidebarOpen(),
+  );
 
   // Outline: embedded PDF bookmarks + DB outline + live search
   const [pdfBookmarks, setPdfBookmarks] = useState<DocumentOutlineItem[]>([]);
@@ -497,14 +526,42 @@ export default function PdfAnnotatorViewer({
   const [runningOcr, setRunningOcr] = useState(false);
   const [ocrNotice, setOcrNotice] = useState<string | null>(null);
 
-  // Mobile TOC drawer & PDF page filter mode (supports auto theme / original / eye-care / night)
+  // 移动端目录抽屉与批注覆盖抽屉（当全局 AI 抽屉打开时暂停响应 Esc，避免误关）
   const [tocDrawerOpen, setTocDrawerOpen] = useState(false);
   const tocDrawerRef = useRef<HTMLDivElement | null>(null);
+  const notesDrawerRef = useRef<HTMLDivElement | null>(null);
+  const isMobileNotesDrawerOpen = isCompactViewport && rightSidebarOpen;
   useOverlayA11y({
     open: tocDrawerOpen,
     onClose: () => setTocDrawerOpen(false),
     panelRef: tocDrawerRef,
+    closeOnEscape: !isAgentDrawerOpen,
   });
+  useOverlayA11y({
+    open: isMobileNotesDrawerOpen,
+    onClose: () => setRightSidebarOpen(false),
+    panelRef: notesDrawerRef,
+    closeOnEscape: !isAgentDrawerOpen,
+  });
+
+  // 监听 < 1024px 视口断点变化：切入移动端/平板端时自动收起右侧批注栏，保障阅读视野
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(`(max-width: ${PDF_DESKTOP_BREAKPOINT_PX - 1}px)`);
+    setIsCompactViewport(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => {
+      setIsCompactViewport(event.matches);
+      if (event.matches) {
+        setRightSidebarOpen(false);
+      }
+    };
+    if (typeof mql.addEventListener === "function") {
+      mql.addEventListener("change", onChange);
+      return () => mql.removeEventListener("change", onChange);
+    }
+    mql.addListener(onChange);
+    return () => mql.removeListener(onChange);
+  }, []);
   const [pageFilterMode, setPageFilterMode] = useState<"auto" | "original" | "eyecare" | "night">(
     "auto",
   );
@@ -698,10 +755,11 @@ export default function PdfAnnotatorViewer({
     setPageInput(String(clamped));
   }, [numPages, pageInput, pageNumber]);
 
-  // Sioyek-style keyboard shortcuts (ignored when focused inside inputs/textareas/selects)
+  // Sioyek-style keyboard shortcuts (ignored when AI drawer is open or focused inside inputs/textareas/selects)
   useEffect(() => {
     if (typeof window === "undefined") return;
     const handleKeyDown = (ev: KeyboardEvent) => {
+      if (isAgentDrawerOpen) return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (isEditableElement(ev.target)) return;
 
@@ -729,7 +787,7 @@ export default function PdfAnnotatorViewer({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isPdf, numPages]);
+  }, [isAgentDrawerOpen, isPdf, numPages]);
 
   const captureTextSelection = useCallback(() => {
     if (typeof window === "undefined") return;
@@ -1220,8 +1278,11 @@ export default function PdfAnnotatorViewer({
       open
       onClose={() => void handleRequestClose()}
       ariaLabel={displayTitle}
-      closeOnBackdropClick={!runningOcr}
-      closeOnEscape={!runningOcr}
+      zIndexClassName={PDF_VIEWER_DIALOG_Z_INDEX_CLASS}
+      closeOnBackdropClick={!runningOcr && !isAgentDrawerOpen}
+      closeOnEscape={
+        !runningOcr && !isAgentDrawerOpen && !tocDrawerOpen && !isMobileNotesDrawerOpen
+      }
       maxWidthClassName="max-w-[96vw]"
       backdropClassName="k12-backdrop-enter flex items-center justify-center bg-slate-950/65 p-1.5 backdrop-blur-xs sm:p-3"
       panelClassName="k12-modal-enter relative flex h-[94vh] w-full max-w-[1440px] flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
@@ -1408,20 +1469,25 @@ export default function PdfAnnotatorViewer({
             </button>
           )}
 
-          {/* Desktop right study panel toggle */}
+          {/* 全视口可见的右侧批注栏折叠/展开切换按钮 */}
           <button
             type="button"
             data-testid="pdf-toggle-right-sidebar"
+            aria-expanded={rightSidebarOpen}
             onClick={() => setRightSidebarOpen((v) => !v)}
             title={isEn ? "Toggle notes panel (])" : "折叠/展开右侧研读栏 (])"}
             aria-label={isEn ? "Toggle notes panel" : "折叠/展开右侧研读栏"}
-            className="hidden shrink-0 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-1.5 text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:inline-flex"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:p-1.5"
           >
             {rightSidebarOpen ? (
               <PanelRightClose className="h-4 w-4" />
             ) : (
               <PanelRightOpen className="h-4 w-4" />
             )}
+            <span className="text-[11px] font-semibold lg:hidden">
+              {isEn ? "Notes" : "批注"}
+              {totalAnnotationsCount > 0 ? ` (${totalAnnotationsCount})` : ""}
+            </span>
           </button>
 
           <button
@@ -1452,7 +1518,7 @@ export default function PdfAnnotatorViewer({
           <span>{isEn ? "Loading document..." : "正在按需加载电子教材…"}</span>
         </div>
       ) : !detail ? null : (
-        <div className="relative grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-12">
+        <div className="relative grid min-h-0 flex-1 grid-cols-1 overflow-x-hidden lg:grid-cols-12">
           {/* Mobile / Narrow-Screen Slide-out TOC Drawer */}
           {tocDrawerOpen && (
             <div
@@ -1688,36 +1754,67 @@ export default function PdfAnnotatorViewer({
             )}
           </main>
 
-          {/* Right Sidebar: Study Notes, Color Filter, Markdown Export & Annotation Form */}
+          {/* 右侧批注栏：移动端/平板端（< 1024px）以右侧覆盖抽屉展示，桌面端（>= 1024px）保持三栏网格布局 */}
           {rightSidebarOpen && (
-            <aside className="flex min-h-0 flex-col border-t border-[var(--surface-border)] bg-[var(--surface-card)] lg:col-span-3 lg:border-l lg:border-t-0">
-              <div className="space-y-2 border-b border-[var(--surface-border)] px-3.5 py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
-                    <Highlighter className="h-3.5 w-3.5 text-[var(--role-primary)]" />
-                    <span>
-                      {pageScope === "page"
-                        ? isEn
-                          ? `Page ${pageNumber} Notes`
-                          : `第 ${pageNumber} 页批注`
-                        : isEn
-                          ? "All Notes"
-                          : "全书批注"}{" "}
-                      ({visibleSidebarAnnotations.length})
-                    </span>
+            <div
+              ref={notesDrawerRef}
+              role={isCompactViewport ? "dialog" : undefined}
+              aria-modal={isCompactViewport ? true : undefined}
+              aria-label={isCompactViewport ? (isEn ? "Study Notes" : "研读批注") : undefined}
+              data-testid="pdf-notes-drawer-container"
+              className="absolute inset-0 z-30 flex justify-end overflow-hidden lg:static lg:inset-auto lg:z-auto lg:col-span-3 lg:flex lg:min-h-0"
+            >
+              <button
+                type="button"
+                data-testid="pdf-notes-drawer-backdrop"
+                aria-label={isEn ? "Close notes backdrop" : "关闭批注遮罩"}
+                onClick={() => setRightSidebarOpen(false)}
+                className="flex-1 bg-slate-950/45 backdrop-blur-[1px] lg:hidden"
+              />
+              <aside
+                data-testid="pdf-notes-sidebar"
+                className="flex h-full min-h-0 w-full max-w-[min(22rem,92vw)] flex-col border-l border-[var(--surface-border)] bg-[var(--surface-card)] shadow-2xl lg:w-full lg:max-w-none lg:shadow-none"
+              >
+                <div className="space-y-2 border-b border-[var(--surface-border)] px-3.5 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[var(--ink-primary)]">
+                      <Highlighter className="h-3.5 w-3.5 text-[var(--role-primary)]" />
+                      <span>
+                        {pageScope === "page"
+                          ? isEn
+                            ? `Page ${pageNumber} Notes`
+                            : `第 ${pageNumber} 页批注`
+                          : isEn
+                            ? "All Notes"
+                            : "全书批注"}{" "}
+                        ({visibleSidebarAnnotations.length})
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="pdf-export-markdown-button"
+                        disabled={totalAnnotationsCount === 0}
+                        onClick={() => void handleExportMarkdown()}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[10px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        title={
+                          isEn ? "Copy all annotations as Markdown" : "导出批注为 Markdown 并复制"
+                        }
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>{isEn ? "Export MD" : "导出笔记"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="pdf-close-notes-drawer"
+                        onClick={() => setRightSidebarOpen(false)}
+                        className="rounded-lg p-1 text-[var(--ink-muted)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] lg:hidden"
+                        aria-label={isEn ? "Close notes panel" : "收起批注栏"}
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="pdf-export-markdown-button"
-                    disabled={totalAnnotationsCount === 0}
-                    onClick={() => void handleExportMarkdown()}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] px-2 py-1 text-[10px] font-semibold text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                    title={isEn ? "Copy all annotations as Markdown" : "导出批注为 Markdown 并复制"}
-                  >
-                    <Download className="h-3 w-3" />
-                    <span>{isEn ? "Export MD" : "导出笔记"}</span>
-                  </button>
-                </div>
 
                 {/* Scope & Author Filters */}
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
@@ -1971,7 +2068,8 @@ export default function PdfAnnotatorViewer({
                       : `保存到第 ${pageNumber} 页批注`}
                 </button>
               </form>
-            </aside>
+              </aside>
+            </div>
           )}
         </div>
       )}
