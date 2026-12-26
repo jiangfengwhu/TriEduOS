@@ -119,7 +119,6 @@ func New(deps Dependencies) *gin.Engine {
 	if deps.Authenticator == nil {
 		sessionStore := auth.NewPostgresSessionStore(deps.DB)
 		deps.Authenticator = auth.NewAuthenticator(
-			deps.Config.JWTSecret,
 			deps.Config.SessionCookieName,
 			sessionStore,
 		)

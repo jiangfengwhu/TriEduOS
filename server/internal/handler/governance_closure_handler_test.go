@@ -52,7 +52,7 @@ func TestGovernanceClosure_MistakeSubmitAndAgentActionsBlockedWhenQuotaExhausted
 			Role:     "student",
 		},
 	}
-	authenticator := auth.NewAuthenticator("test-secret-for-governance-closure", "trieduos_session", sessionStore)
+	authenticator := auth.NewAuthenticator("trieduos_session", sessionStore)
 	gov := middleware.NewAIGovernor(middleware.AIGovernanceConfig{
 		QuotaProvider: exhaustedQuotaProvider{},
 	})

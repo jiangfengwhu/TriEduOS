@@ -21,8 +21,6 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/service"
 )
 
-const aiSecurityTestJWTSecret = "ai-security-test-jwt-secret"
-
 type aiSecurityStubSessionStore struct{}
 
 func (s *aiSecurityStubSessionStore) ResolveSession(_ context.Context, rawToken string) (*auth.AuthUser, error) {
@@ -47,7 +45,7 @@ func newAISecurityTestEngine(t *testing.T, isProd bool, aiCfg config.AIConfig) (
 	aiRepo := repository.NewAIRepository(nil)
 	aiSvc := service.NewAIService(reg, aiRepo, nil, nil, nil)
 	sessions := &aiSecurityStubSessionStore{}
-	authenticator := auth.NewAuthenticator(aiSecurityTestJWTSecret, auth.DefaultSessionCookieName, sessions)
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, sessions)
 	h := NewAIHandler(aiSvc, authenticator, isProd)
 
 	engine := gin.New()

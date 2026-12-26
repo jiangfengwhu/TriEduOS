@@ -85,7 +85,7 @@ func TestPEPGrade9Textbooks_PDFProxy_Cache_SSRF_And_MultiTenantReader(t *testing
 	}
 
 	sessionStore := auth.NewPostgresSessionStore(pool)
-	authenticator := auth.NewAuthenticator("pep-g9-test-secret", "trieduos_session", sessionStore)
+	authenticator := auth.NewAuthenticator("trieduos_session", sessionStore)
 
 	authRepo := repository.NewAuthRepository(pool)
 	classRepo := repository.NewClassRepository(pool)

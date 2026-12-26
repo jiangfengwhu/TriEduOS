@@ -154,7 +154,7 @@ func TestMultiAccountFlow_AddSwitchExpiredRemoveAndLogoutAll(t *testing.T) {
 	store.seedUser(parent, "Password456!")
 
 	authSvc := service.NewAuthServiceWithStores(store, &handlerTestClassStore{})
-	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", store)
+	authenticator := auth.NewAuthenticator("trieduos_session", store)
 	h := NewAuthHandler(authSvc, authenticator, false, nil, "https://eduos.example.com", nil)
 
 	engine := gin.New()

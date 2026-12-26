@@ -193,7 +193,7 @@ func setupAIAdminTestRouter(t *testing.T) (*gin.Engine, *memAIMeteringStore) {
 		_ = svc.Shutdown(ctx)
 	})
 
-	authenticator := auth.NewAuthenticator("unit-test-secret-key-32bytes-ok!!", auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
 	h := NewAIAdminHandler(svc, authenticator, false)
 
 	r := gin.New()
@@ -343,7 +343,7 @@ func TestVisionRouteAcceptsOver1MiBWhileChatRouteRejectsWith413(t *testing.T) {
 
 	reg := ai.NewRegistry(config.AIConfig{DefaultProvider: "mock"}, nil)
 	svc := service.NewAIService(reg, repository.NewAIRepository(nil), nil, nil, nil)
-	authenticator := auth.NewAuthenticator("unit-test-secret-key-32bytes-ok!!", auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, &multiSchoolStubSessionStore{})
 	h := NewAIHandler(svc, authenticator, false)
 
 	r := gin.New()

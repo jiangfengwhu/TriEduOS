@@ -63,7 +63,7 @@ func TestAuditHandlerAccessControlAndQueryValidation(t *testing.T) {
 			"tok-parent":  {ID: "usr_parent", Role: "parent", SchoolID: "sch_alpha"},
 		},
 	}
-	authenticator := auth.NewAuthenticator("test-secret", "trieduos_session", resolver)
+	authenticator := auth.NewAuthenticator("trieduos_session", resolver)
 	h := NewAuditHandler(auditSvc, authenticator, false)
 
 	engine := gin.New()

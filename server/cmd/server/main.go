@@ -90,7 +90,7 @@ func main() {
 	}
 
 	sessionStore := auth.NewPostgresSessionStore(pool)
-	authenticator := auth.NewAuthenticator(cfg.JWTSecret, cfg.SessionCookieName, sessionStore)
+	authenticator := auth.NewAuthenticator(cfg.SessionCookieName, sessionStore)
 
 	var agentRuntime *agent.RuntimeService
 	var obsService *service.ObservabilityService

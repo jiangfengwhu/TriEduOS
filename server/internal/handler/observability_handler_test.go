@@ -108,7 +108,6 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 	})
 	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
 
-	jwtSecret := "test-observability-jwt-secret"
 	obsSessions := &handlerTestSessionStore{
 		users: map[string]*auth.AuthUser{
 			auth.HashSessionToken("obs-teacher-tok"):   {ID: "usr_t1", Role: "teacher", SchoolID: "sch_1"},
@@ -118,7 +117,7 @@ func TestObservabilityHandlerIngestAndAdminRBAC(t *testing.T) {
 			auth.HashSessionToken("obs-admin-nosch"):   {ID: "usr_admin_3", Role: "admin", SchoolID: ""},
 		},
 	}
-	authenticator := auth.NewAuthenticator(jwtSecret, auth.DefaultSessionCookieName, obsSessions)
+	authenticator := auth.NewAuthenticator(auth.DefaultSessionCookieName, obsSessions)
 	h := NewObservabilityHandler(svc, authenticator, true)
 
 	r := gin.New()
