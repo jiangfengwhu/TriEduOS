@@ -2,9 +2,11 @@ import {
   Activity,
   BarChart3,
   CheckCircle2,
+  Coins,
   Cpu,
   Filter,
   Gauge,
+  Info,
   KeyRound,
   Layers,
   Loader2,
@@ -13,6 +15,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Zap,
 } from "lucide-react";
@@ -76,6 +79,20 @@ function formatTokenCount(n: number): string {
 function formatPercent(ratio: number): string {
   if (!Number.isFinite(ratio) || ratio <= 0) return "0.0%";
   return `${(ratio * 100).toFixed(1)}%`;
+}
+
+export function formatCostMicros(micros?: number): string {
+  if (typeof micros !== "number" || !Number.isFinite(micros) || micros <= 0) {
+    return "$0.00";
+  }
+  const usd = micros / 1_000_000;
+  if (usd < 0.01) {
+    return `$${usd.toFixed(4)}`;
+  }
+  if (usd < 1) {
+    return `$${usd.toFixed(3)}`;
+  }
+  return `$${usd.toFixed(2)}`;
 }
 
 export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps) {
@@ -519,7 +536,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
         />
       )}
 
-      {/* 5 KPI Cards */}
+      {/* 5 Core KPI Cards */}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs">
           <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
@@ -613,6 +630,69 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
         </div>
       </div>
 
+      {/* Cost & Cache/Reasoning Token KPI Row */}
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div
+          data-testid="governance-kpi-estimated-cost"
+          className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+            <span>{g.kpiEstimatedCost}</span>
+            <Coins className="h-4 w-4 text-[var(--role-primary)]" />
+          </div>
+          <p className="mt-2 text-2xl font-bold tabular-nums text-[var(--ink-primary)]">
+            {formatCostMicros(summary?.estimatedCostMicros)}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+            {(summary?.estimatedCostMicros ?? 0) > 0
+              ? g.kpiCostPlatformByokSub
+                  .replace("{platform}", formatCostMicros(summary?.platformEstimatedCostMicros))
+                  .replace("{byok}", formatCostMicros(summary?.byokEstimatedCostMicros))
+              : g.kpiCostNoDataHint}
+          </p>
+        </div>
+
+        <div
+          data-testid="governance-kpi-cache-reasoning"
+          className="rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-4 shadow-2xs"
+        >
+          <div className="flex items-center justify-between text-xs text-[var(--ink-muted)]">
+            <span>{g.kpiCacheReasoning}</span>
+            <Sparkles className="h-4 w-4 text-[var(--role-primary)]" />
+          </div>
+          <p className="mt-2 text-lg font-bold tabular-nums text-[var(--ink-primary)]">
+            {formatTokenCount(summary?.cachedTokens ?? 0)}{" "}
+            <span className="text-xs font-normal text-[var(--ink-muted)]">/</span>{" "}
+            {formatTokenCount(summary?.reasoningTokens ?? 0)}
+          </p>
+          <p className="mt-1 text-[11px] text-[var(--ink-muted)]">
+            {g.kpiCacheShareSub
+              .replace("{cached}", formatTokenCount(summary?.cachedTokens ?? 0))
+              .replace("{ratio}", formatPercent(summary?.cachedTokenRatio ?? 0))
+              .replace("{creation}", formatTokenCount(summary?.cacheCreationTokens ?? 0))}
+          </p>
+          <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+            {g.kpiReasoningShareSub
+              .replace("{reasoning}", formatTokenCount(summary?.reasoningTokens ?? 0))
+              .replace("{ratio}", formatPercent(summary?.reasoningTokenRatio ?? 0))}
+          </p>
+        </div>
+      </div>
+
+      {(summary?.unpricedRequests ?? 0) > 0 && (
+        <div
+          data-testid="governance-unpriced-models-notice"
+          className="flex items-start gap-2 rounded-2xl border border-[var(--tone-warning-border)] bg-[var(--tone-warning-bg)] px-4 py-3 text-xs text-[var(--tone-warning-ink)]"
+        >
+          <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            {g.unpricedModelsNotice
+              .replace("{count}", formatTokenCount(summary?.unpricedRequests ?? 0))
+              .replace("{models}", (summary?.unpricedModels ?? []).slice(0, 5).join(", "))}
+          </span>
+        </div>
+      )}
+
       {/* Daily Trend & Dimensional Breakdown */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* Daily Trend */}
@@ -658,6 +738,9 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                       <span className="tabular-nums text-[11px] text-[var(--ink-muted)]">
                         {formatTokenCount(point.totalTokens)} tokens ·{" "}
                         {formatTokenCount(point.requests)} req
+                        {(point.estimatedCostMicros ?? 0) > 0
+                          ? ` · ${formatCostMicros(point.estimatedCostMicros)}`
+                          : ""}
                         {point.errorCount > 0 ? ` · ${point.errorCount} err` : ""}
                       </span>
                     </div>
@@ -769,24 +852,45 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     <tr className="border-b border-[var(--surface-border)] text-[11px] text-[var(--ink-muted)]">
                       <th className="py-2 pr-2 font-medium">{g.colModel}</th>
                       <th className="px-2 py-2 text-right font-medium">{g.colRequests}</th>
-                      <th className="px-2 py-2 text-right font-medium">{g.colErrors}</th>
-                      <th className="py-2 pl-2 text-right font-medium">{g.colTokens}</th>
+                      <th className="px-2 py-2 text-right font-medium">{g.colTokens}</th>
+                      <th className="px-2 py-2 text-right font-medium">{g.colCachedTokens}</th>
+                      <th className="px-2 py-2 text-right font-medium">{g.colReasoningTokens}</th>
+                      <th className="py-2 pl-2 text-right font-medium">{g.colEstimatedCost}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--surface-border)]">
                     {(usageReport?.byModel ?? []).map((row) => (
                       <tr key={`${row.provider}:${row.model}`}>
                         <td className="py-2 pr-2 font-mono text-[11px] text-[var(--ink-primary)]">
-                          {row.provider}/{row.model}
+                          <span>
+                            {row.provider}/{row.model}
+                          </span>
+                          {row.errorCount > 0 && (
+                            <span className="ml-1.5 text-[10px] text-[var(--tone-danger-ink)]">
+                              ({row.errorCount} err)
+                            </span>
+                          )}
                         </td>
                         <td className="px-2 py-2 text-right tabular-nums text-[var(--ink-secondary)]">
                           {formatTokenCount(row.requests)}
                         </td>
+                        <td className="px-2 py-2 text-right tabular-nums font-medium text-[var(--ink-primary)]">
+                          {formatTokenCount(row.totalTokens)}
+                        </td>
                         <td className="px-2 py-2 text-right tabular-nums text-[var(--ink-secondary)]">
-                          {formatTokenCount(row.errorCount)}
+                          {formatTokenCount(row.cachedTokens ?? 0)}
+                        </td>
+                        <td className="px-2 py-2 text-right tabular-nums text-[var(--ink-secondary)]">
+                          {formatTokenCount(row.reasoningTokens ?? 0)}
                         </td>
                         <td className="py-2 pl-2 text-right tabular-nums font-medium text-[var(--ink-primary)]">
-                          {formatTokenCount(row.totalTokens)}
+                          {row.pricingConfigured === false && row.provider !== "mock" ? (
+                            <span className="inline-flex rounded-full bg-[var(--surface-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                              {g.unpricedModelBadge}
+                            </span>
+                          ) : (
+                            formatCostMicros(row.estimatedCostMicros)
+                          )}
                         </td>
                       </tr>
                     ))}

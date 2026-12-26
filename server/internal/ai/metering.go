@@ -141,10 +141,14 @@ type UsageEvent struct {
 	Title             string
 	KeySource         string // "platform" | "byok" | "mock"
 	AgentRunID        string
-	PromptTokens      int
-	CompletionTokens  int
-	TotalTokens       int
-	TTFTMs            int64
+	PromptTokens        int
+	CompletionTokens    int
+	TotalTokens         int
+	CachedTokens        int
+	CacheCreationTokens int
+	ReasoningTokens     int
+	EstimatedCostMicros int64
+	TTFTMs              int64
 	LatencyMs         int64
 	IsEstimated       bool
 	UsedFallback      bool

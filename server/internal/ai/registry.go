@@ -441,31 +441,48 @@ func (r *Registry) buildChatUsageEvent(
 		effectiveReqKey = ""
 	}
 
+	costMicros := resp.Usage.EstimatedCostMicros
+	if costMicros <= 0 && (resp.Usage.TotalTokens > 0 || resp.Usage.CachedTokens > 0 || resp.Usage.CacheCreationTokens > 0 || resp.Usage.ReasoningTokens > 0) {
+		costMicros, _ = EstimateUsageCostMicros(
+			provider,
+			model,
+			resp.Usage.PromptTokens,
+			resp.Usage.CompletionTokens,
+			resp.Usage.CachedTokens,
+			resp.Usage.CacheCreationTokens,
+			resp.Usage.ReasoningTokens,
+		)
+	}
+
 	return UsageEvent{
-		SessionID:         sessionID,
-		SchoolID:          meta.SchoolID,
-		UserID:            meta.UserID,
-		Role:              role,
-		Endpoint:          endpoint,
-		Provider:          provider,
-		RequestedProvider: requested,
-		Model:             model,
-		Locale:            locale,
-		Title:             meta.Title,
-		KeySource:         ResolveKeySource(provider, effectiveReqKey),
-		AgentRunID:        meta.AgentRunID,
-		PromptTokens:      resp.Usage.PromptTokens,
-		CompletionTokens:  resp.Usage.CompletionTokens,
-		TotalTokens:       resp.Usage.TotalTokens,
-		TTFTMs:            resp.Usage.TTFTMs,
-		LatencyMs:         latencyMs,
-		IsEstimated:       resp.Usage.IsEstimated,
-		UsedFallback:      resp.UsedFallback,
-		Status:            status,
-		ErrorCode:         errCode,
-		ErrorMessage:      errMsg,
-		LLMCallsCount:     llmCalls,
-		CreatedAt:         time.Now().UTC(),
+		SessionID:           sessionID,
+		SchoolID:            meta.SchoolID,
+		UserID:              meta.UserID,
+		Role:                role,
+		Endpoint:            endpoint,
+		Provider:            provider,
+		RequestedProvider:   requested,
+		Model:               model,
+		Locale:              locale,
+		Title:               meta.Title,
+		KeySource:           ResolveKeySource(provider, effectiveReqKey),
+		AgentRunID:          meta.AgentRunID,
+		PromptTokens:        resp.Usage.PromptTokens,
+		CompletionTokens:    resp.Usage.CompletionTokens,
+		TotalTokens:         resp.Usage.TotalTokens,
+		CachedTokens:        resp.Usage.CachedTokens,
+		CacheCreationTokens: resp.Usage.CacheCreationTokens,
+		ReasoningTokens:     resp.Usage.ReasoningTokens,
+		EstimatedCostMicros: costMicros,
+		TTFTMs:              resp.Usage.TTFTMs,
+		LatencyMs:           latencyMs,
+		IsEstimated:         resp.Usage.IsEstimated,
+		UsedFallback:        resp.UsedFallback,
+		Status:              status,
+		ErrorCode:           errCode,
+		ErrorMessage:        errMsg,
+		LLMCallsCount:       llmCalls,
+		CreatedAt:           time.Now().UTC(),
 	}
 }
 
@@ -701,6 +718,15 @@ func buildChatResponse(
 	startedAt time.Time,
 	toolTrace []ToolExecutionTraceStep,
 ) ChatResponse {
+	costMicros, _ := EstimateUsageCostMicros(
+		provider,
+		res.Model,
+		res.PromptTokens,
+		res.CompletionTokens,
+		res.CachedTokens,
+		res.CacheCreationTokens,
+		res.ReasoningTokens,
+	)
 	latencyMs := max(time.Since(startedAt).Milliseconds(), 1)
 	return ChatResponse{
 		ID:                "msg_" + RandomHex(6),
@@ -718,13 +744,17 @@ func buildChatResponse(
 		Degraded:          usedFallback,
 		DegradeReason:     fallbackReason,
 		Usage: UsageMetrics{
-			PromptTokens:     res.PromptTokens,
-			CompletionTokens: res.CompletionTokens,
-			TotalTokens:      res.TotalTokens,
-			TTFTMs:           res.TTFTMs,
-			LatencyMs:        latencyMs,
-			IsEstimated:      res.IsEstimated,
-			LLMCallsCount:    1,
+			PromptTokens:        res.PromptTokens,
+			CompletionTokens:    res.CompletionTokens,
+			TotalTokens:         res.TotalTokens,
+			CachedTokens:        res.CachedTokens,
+			CacheCreationTokens: res.CacheCreationTokens,
+			ReasoningTokens:     res.ReasoningTokens,
+			EstimatedCostMicros: costMicros,
+			TTFTMs:              res.TTFTMs,
+			LatencyMs:           latencyMs,
+			IsEstimated:         res.IsEstimated,
+			LLMCallsCount:       1,
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}
@@ -963,9 +993,14 @@ func (r *Registry) ChatStream(
 		schoolSecret       string
 		effectiveKey       = strings.TrimSpace(req.APIKey)
 		effectiveRequested = req.Provider
+		partialUsageResp   ChatResponse
 	)
 	defer func() {
-		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, resp, err, startedAt, effectiveRequested, effectiveKey)
+		respForEvent := resp
+		if err != nil && partialUsageResp.Provider != "" {
+			respForEvent = partialUsageResp
+		}
+		ev := r.buildChatUsageEvent(ctx, "ai.chat.stream", req, respForEvent, err, startedAt, effectiveRequested, effectiveKey)
 		r.emitUsage(ctx, ev, req.APIKey, schoolSecret)
 		if schoolSecret != "" && err != nil {
 			err = fmt.Errorf("%s", r.sanitizeErrorText(err.Error(), req.APIKey, schoolSecret))
@@ -1012,9 +1047,16 @@ func (r *Registry) ChatStream(
 		}
 
 		emitted := false
+		var emittedText strings.Builder
+		var firstDeltaTTFTMs int64
+		candStartedAt := time.Now()
 		emitChunk := func(chunk string) {
 			if chunk != "" {
 				emitted = true
+				if firstDeltaTTFTMs == 0 {
+					firstDeltaTTFTMs = elapsedTTFTMs(candStartedAt)
+				}
+				emittedText.WriteString(chunk)
 				if onDelta != nil {
 					onDelta(chunk, StreamDeltaMeta{Provider: cand.adapter.ID()})
 				}
@@ -1074,6 +1116,42 @@ func (r *Registry) ChatStream(
 		}
 		// Once any non-empty delta has been emitted, forbid same-provider retry or cross-provider failover.
 		if emitted || !prep.allowFallback || cand.adapter.ID() == ProviderMock || ctx.Err() != nil {
+			hasPartial := emitted || res.Reply != "" || res.PromptTokens > 0 || res.CompletionTokens > 0 || res.TotalTokens > 0 || res.CachedTokens > 0 || res.CacheCreationTokens > 0 || res.ReasoningTokens > 0 || res.TTFTMs > 0
+			if hasPartial {
+				if strings.TrimSpace(res.Reply) == "" {
+					res.Reply = strings.TrimSpace(emittedText.String())
+				}
+				if strings.TrimSpace(res.Model) == "" {
+					res.Model = strings.TrimSpace(cand.req.Model)
+					if res.Model == "" {
+						res.Model = cand.adapter.DefaultModel()
+					}
+				}
+				if res.PromptTokens <= 0 {
+					res.PromptTokens = EstimatePromptTokens(cand.req.Messages)
+					res.IsEstimated = true
+				}
+				if res.CompletionTokens <= 0 && res.Reply != "" {
+					res.CompletionTokens = EstimateTokens(res.Reply)
+					res.IsEstimated = true
+				}
+				if res.TotalTokens < res.PromptTokens+res.CompletionTokens {
+					res.TotalTokens = res.PromptTokens + res.CompletionTokens
+				}
+				if res.TTFTMs <= 0 && firstDeltaTTFTMs > 0 {
+					res.TTFTMs = firstDeltaTTFTMs
+				}
+				partialUsageResp = buildChatResponse(
+					prep.sessionID,
+					cand.adapter.ID(),
+					prep.requestedProvider,
+					res,
+					!cand.isPrimary,
+					"",
+					prep.startedAt,
+					nil,
+				)
+			}
 			return ChatResponse{}, fmt.Errorf("%s", safeReason)
 		}
 		failureReasons = append(failureReasons, safeReason)
@@ -1123,9 +1201,10 @@ func (r *Registry) ChatStream(
 func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest) (out TestConnectionResponse) {
 	startedAt := time.Now()
 	var (
-		promptTokens, completionTokens, totalTokens int
-		isEstimated                                 bool
-		testErr                                     error
+		promptTokens, completionTokens, totalTokens        int
+		cachedTokens, cacheCreationTokens, reasoningTokens int
+		isEstimated                                        bool
+		testErr                                            error
 	)
 	defer func() {
 		status := "success"
@@ -1144,22 +1223,35 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 		if prov == "" {
 			prov = ProviderID(req.Provider)
 		}
+		costMicros, _ := EstimateUsageCostMicros(
+			prov,
+			out.Model,
+			promptTokens,
+			completionTokens,
+			cachedTokens,
+			cacheCreationTokens,
+			reasoningTokens,
+		)
 		r.emitUsage(ctx, UsageEvent{
-			Endpoint:          "ai.test",
-			Provider:          prov,
-			RequestedProvider: prov,
-			Model:             out.Model,
-			KeySource:         ResolveKeySource(prov, req.APIKey),
-			PromptTokens:      promptTokens,
-			CompletionTokens:  completionTokens,
-			TotalTokens:       totalTokens,
-			LatencyMs:         out.LatencyMs,
-			IsEstimated:       isEstimated,
-			Status:            status,
-			ErrorCode:         errCode,
-			ErrorMessage:      errMsg,
-			LLMCallsCount:     1,
-			CreatedAt:         time.Now().UTC(),
+			Endpoint:            "ai.test",
+			Provider:            prov,
+			RequestedProvider:   prov,
+			Model:               out.Model,
+			KeySource:           ResolveKeySource(prov, req.APIKey),
+			PromptTokens:        promptTokens,
+			CompletionTokens:    completionTokens,
+			TotalTokens:         totalTokens,
+			CachedTokens:        cachedTokens,
+			CacheCreationTokens: cacheCreationTokens,
+			ReasoningTokens:     reasoningTokens,
+			EstimatedCostMicros: costMicros,
+			LatencyMs:           out.LatencyMs,
+			IsEstimated:         isEstimated,
+			Status:              status,
+			ErrorCode:           errCode,
+			ErrorMessage:        errMsg,
+			LLMCallsCount:       1,
+			CreatedAt:           time.Now().UTC(),
 		}, req.APIKey)
 	}()
 
@@ -1247,6 +1339,9 @@ func (r *Registry) TestConnection(ctx context.Context, req TestConnectionRequest
 	promptTokens = res.PromptTokens
 	completionTokens = res.CompletionTokens
 	totalTokens = res.TotalTokens
+	cachedTokens = res.CachedTokens
+	cacheCreationTokens = res.CacheCreationTokens
+	reasoningTokens = res.ReasoningTokens
 	isEstimated = res.IsEstimated
 
 	msg := res.Reply
@@ -1601,6 +1696,8 @@ func (r *Registry) ChatWithToolsStream(
 
 	var trace []ToolExecutionTraceStep
 	var totalPrompt, totalCompletion, totalTokens int
+	var totalCached, totalCacheCreation, totalReasoning int
+	var totalCostMicros int64
 	var firstTTFTMs int64
 	var anyEstimated bool
 	var llmCallsCount int
@@ -1624,13 +1721,17 @@ func (r *Registry) ChatWithToolsStream(
 				Model:             lastModel,
 				UsedFallback:      usedFallback,
 				Usage: UsageMetrics{
-					PromptTokens:     totalPrompt,
-					CompletionTokens: totalCompletion,
-					TotalTokens:      totalTokens,
-					TTFTMs:           firstTTFTMs,
-					LatencyMs:        maxLatency(startedAt),
-					IsEstimated:      anyEstimated,
-					LLMCallsCount:    llmCallsCount,
+					PromptTokens:        totalPrompt,
+					CompletionTokens:    totalCompletion,
+					TotalTokens:         totalTokens,
+					CachedTokens:        totalCached,
+					CacheCreationTokens: totalCacheCreation,
+					ReasoningTokens:     totalReasoning,
+					EstimatedCostMicros: totalCostMicros,
+					TTFTMs:              firstTTFTMs,
+					LatencyMs:           maxLatency(startedAt),
+					IsEstimated:         anyEstimated,
+					LLMCallsCount:       llmCallsCount,
 				},
 			}
 		}
@@ -1657,6 +1758,10 @@ func (r *Registry) ChatWithToolsStream(
 		totalPrompt += stepResp.Usage.PromptTokens
 		totalCompletion += stepResp.Usage.CompletionTokens
 		totalTokens += stepResp.Usage.TotalTokens
+		totalCached += stepResp.Usage.CachedTokens
+		totalCacheCreation += stepResp.Usage.CacheCreationTokens
+		totalReasoning += stepResp.Usage.ReasoningTokens
+		totalCostMicros += stepResp.Usage.EstimatedCostMicros
 		if firstTTFTMs == 0 && stepResp.Usage.TTFTMs > 0 {
 			firstTTFTMs = stepResp.Usage.TTFTMs
 		}
@@ -1693,13 +1798,17 @@ func (r *Registry) ChatWithToolsStream(
 				})
 			}
 			stepResp.Usage = UsageMetrics{
-				PromptTokens:     totalPrompt,
-				CompletionTokens: totalCompletion,
-				TotalTokens:      totalTokens,
-				TTFTMs:           firstTTFTMs,
-				LatencyMs:        maxLatency(startedAt),
-				IsEstimated:      anyEstimated,
-				LLMCallsCount:    llmCallsCount,
+				PromptTokens:        totalPrompt,
+				CompletionTokens:    totalCompletion,
+				TotalTokens:         totalTokens,
+				CachedTokens:        totalCached,
+				CacheCreationTokens: totalCacheCreation,
+				ReasoningTokens:     totalReasoning,
+				EstimatedCostMicros: totalCostMicros,
+				TTFTMs:              firstTTFTMs,
+				LatencyMs:           maxLatency(startedAt),
+				IsEstimated:         anyEstimated,
+				LLMCallsCount:       llmCallsCount,
 			}
 			return stepResp, nil
 		}
@@ -1718,13 +1827,17 @@ func (r *Registry) ChatWithToolsStream(
 				UsedFallback:      usedFallback,
 				FallbackReason:    fallbackReason,
 				Usage: UsageMetrics{
-					PromptTokens:     totalPrompt,
-					CompletionTokens: totalCompletion,
-					TotalTokens:      totalTokens,
-					TTFTMs:           firstTTFTMs,
-					LatencyMs:        maxLatency(startedAt),
-					IsEstimated:      anyEstimated,
-					LLMCallsCount:    llmCallsCount,
+					PromptTokens:        totalPrompt,
+					CompletionTokens:    totalCompletion,
+					TotalTokens:         totalTokens,
+					CachedTokens:        totalCached,
+					CacheCreationTokens: totalCacheCreation,
+					ReasoningTokens:     totalReasoning,
+					EstimatedCostMicros: totalCostMicros,
+					TTFTMs:              firstTTFTMs,
+					LatencyMs:           maxLatency(startedAt),
+					IsEstimated:         anyEstimated,
+					LLMCallsCount:       llmCallsCount,
 				},
 				CreatedAt: time.Now().UTC().Format(time.RFC3339),
 			}, nil
@@ -1759,13 +1872,17 @@ func (r *Registry) ChatWithToolsStream(
 				stepResp.UsedFallback = usedFallback
 				stepResp.FallbackReason = fallbackReason
 				stepResp.Usage = UsageMetrics{
-					PromptTokens:     totalPrompt,
-					CompletionTokens: totalCompletion,
-					TotalTokens:      totalTokens,
-					TTFTMs:           firstTTFTMs,
-					LatencyMs:        maxLatency(startedAt),
-					IsEstimated:      anyEstimated,
-					LLMCallsCount:    llmCallsCount,
+					PromptTokens:        totalPrompt,
+					CompletionTokens:    totalCompletion,
+					TotalTokens:         totalTokens,
+					CachedTokens:        totalCached,
+					CacheCreationTokens: totalCacheCreation,
+					ReasoningTokens:     totalReasoning,
+					EstimatedCostMicros: totalCostMicros,
+					TTFTMs:              firstTTFTMs,
+					LatencyMs:           maxLatency(startedAt),
+					IsEstimated:         anyEstimated,
+					LLMCallsCount:       llmCallsCount,
 				}
 				return stepResp, nil
 			}
@@ -1799,13 +1916,17 @@ func (r *Registry) ChatWithToolsStream(
 				anyEstimated = true
 			}
 			finalResp.Usage = UsageMetrics{
-				PromptTokens:     totalPrompt + finalResp.Usage.PromptTokens,
-				CompletionTokens: totalCompletion + finalResp.Usage.CompletionTokens,
-				TotalTokens:      totalTokens + finalResp.Usage.TotalTokens,
-				TTFTMs:           firstTTFTMs,
-				LatencyMs:        maxLatency(startedAt),
-				IsEstimated:      anyEstimated,
-				LLMCallsCount:    llmCallsCount,
+				PromptTokens:        totalPrompt + finalResp.Usage.PromptTokens,
+				CompletionTokens:    totalCompletion + finalResp.Usage.CompletionTokens,
+				TotalTokens:         totalTokens + finalResp.Usage.TotalTokens,
+				CachedTokens:        totalCached + finalResp.Usage.CachedTokens,
+				CacheCreationTokens: totalCacheCreation + finalResp.Usage.CacheCreationTokens,
+				ReasoningTokens:     totalReasoning + finalResp.Usage.ReasoningTokens,
+				EstimatedCostMicros: totalCostMicros + finalResp.Usage.EstimatedCostMicros,
+				TTFTMs:              firstTTFTMs,
+				LatencyMs:           maxLatency(startedAt),
+				IsEstimated:         anyEstimated,
+				LLMCallsCount:       llmCallsCount,
 			}
 			return finalResp, nil
 		}
@@ -1823,13 +1944,17 @@ func (r *Registry) ChatWithToolsStream(
 		UsedFallback:      usedFallback,
 		FallbackReason:    fallbackReason,
 		Usage: UsageMetrics{
-			PromptTokens:     totalPrompt,
-			CompletionTokens: totalCompletion,
-			TotalTokens:      totalTokens,
-			TTFTMs:           firstTTFTMs,
-			LatencyMs:        maxLatency(startedAt),
-			IsEstimated:      anyEstimated,
-			LLMCallsCount:    llmCallsCount,
+			PromptTokens:        totalPrompt,
+			CompletionTokens:    totalCompletion,
+			TotalTokens:         totalTokens,
+			CachedTokens:        totalCached,
+			CacheCreationTokens: totalCacheCreation,
+			ReasoningTokens:     totalReasoning,
+			EstimatedCostMicros: totalCostMicros,
+			TTFTMs:              firstTTFTMs,
+			LatencyMs:           maxLatency(startedAt),
+			IsEstimated:         anyEstimated,
+			LLMCallsCount:       llmCallsCount,
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil

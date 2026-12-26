@@ -148,18 +148,21 @@ func TestAIRepository_QueryUsageReportSingleCTEAndMeteringCache_Postgres(t *test
 			SchoolID: schoolID, Role: "student", Endpoint: "ai.chat",
 			Provider: ai.ProviderOpenAI, Model: "gpt-4o-mini", KeySource: ai.KeySourcePlatform,
 			PromptTokens: 100, CompletionTokens: 200, TotalTokens: 300,
+			CachedTokens: 40, ReasoningTokens: 20, EstimatedCostMicros: 1200,
 			TTFTMs: 120, LatencyMs: 400, Status: "success", CreatedAt: day1,
 		},
 		{
 			SchoolID: schoolID, Role: "teacher", Endpoint: "agent.run",
 			Provider: ai.ProviderOpenAI, Model: "gpt-4o", KeySource: ai.KeySourcePlatform,
 			PromptTokens: 200, CompletionTokens: 300, TotalTokens: 500,
+			CachedTokens: 60, CacheCreationTokens: 30, EstimatedCostMicros: 3800,
 			TTFTMs: 200, LatencyMs: 800, Status: "fallback", UsedFallback: true, CreatedAt: day1,
 		},
 		{
 			SchoolID: schoolID, Role: "student", Endpoint: "ai.chat",
 			Provider: ai.ProviderGemini, Model: "gemini-2.5-flash", KeySource: ai.KeySourceBYOK,
 			PromptTokens: 50, CompletionTokens: 150, TotalTokens: 200,
+			ReasoningTokens: 50, EstimatedCostMicros: 500,
 			TTFTMs: 0, LatencyMs: 1200, IsEstimated: true, Status: "error", ErrorCode: "UPSTREAM_500", CreatedAt: day2,
 		},
 	}
@@ -178,13 +181,25 @@ func TestAIRepository_QueryUsageReportSingleCTEAndMeteringCache_Postgres(t *test
 		report.Summary.FallbackCount != 1 ||
 		report.Summary.ErrorCount != 1 ||
 		report.Summary.TotalTokens != 1000 ||
+		report.Summary.CachedTokens != 100 ||
+		report.Summary.CacheCreationTokens != 30 ||
+		report.Summary.ReasoningTokens != 70 ||
 		report.Summary.PlatformTokens != 800 ||
 		report.Summary.BYOKTokens != 200 ||
+		report.Summary.EstimatedCostMicros != 5500 ||
+		report.Summary.PlatformEstimatedCostMicros != 5000 ||
+		report.Summary.BYOKEstimatedCostMicros != 500 ||
 		report.Summary.EstimatedCount != 1 {
 		t.Fatalf("unexpected summary: %+v", report.Summary)
 	}
 	if report.Summary.BYOKRatio != 0.2 {
 		t.Fatalf("expected BYOKRatio=0.2, got %v", report.Summary.BYOKRatio)
+	}
+	if report.Summary.CachedTokenRatio != 0.1 || report.Summary.ReasoningTokenRatio != 0.07 {
+		t.Fatalf("unexpected cache/reasoning ratios: cached=%v reasoning=%v", report.Summary.CachedTokenRatio, report.Summary.ReasoningTokenRatio)
+	}
+	if report.Summary.UnpricedRequests != 0 || len(report.Summary.UnpricedModels) != 0 {
+		t.Fatalf("expected all 3 seeded models to be priced, got unpriced=%d models=%v", report.Summary.UnpricedRequests, report.Summary.UnpricedModels)
 	}
 	if report.Summary.AvgLatencyMs != 800 || report.Summary.P95LatencyMs <= 1000 {
 		t.Fatalf("unexpected latency metrics: avg=%v p95=%v", report.Summary.AvgLatencyMs, report.Summary.P95LatencyMs)
@@ -196,8 +211,30 @@ func TestAIRepository_QueryUsageReportSingleCTEAndMeteringCache_Postgres(t *test
 		t.Fatalf("unexpected breakdown lengths: ep=%d model=%d role=%d ks=%d daily=%d",
 			len(report.ByEndpoint), len(report.ByModel), len(report.ByRole), len(report.ByKeySource), len(report.DailyTrend))
 	}
-	if report.DailyTrend[0].Date != "2026-12-24" || report.DailyTrend[0].PlatformTokens != 800 || report.DailyTrend[1].Date != "2026-12-25" || report.DailyTrend[1].BYOKTokens != 200 {
+	if report.ByModel[0].Model != "gpt-4o" || report.ByModel[0].EstimatedCostMicros != 3800 || !report.ByModel[0].PricingConfigured {
+		t.Fatalf("expected ByModel ordered by estimatedCostMicros DESC with gpt-4o first, got %+v", report.ByModel)
+	}
+	if report.DailyTrend[0].Date != "2026-12-24" || report.DailyTrend[0].PlatformTokens != 800 || report.DailyTrend[0].EstimatedCostMicros != 5000 ||
+		report.DailyTrend[1].Date != "2026-12-25" || report.DailyTrend[1].BYOKTokens != 200 || report.DailyTrend[1].BYOKEstimatedCostMicros != 500 {
 		t.Fatalf("unexpected dailyTrend: %+v", report.DailyTrend)
+	}
+
+	// Verify unknown/custom model safely records 0 cost and surfaces in UnpricedModels
+	if err := repo.RecordUsageEvent(ctx, ai.UsageEvent{
+		SchoolID: schoolID, Role: "student", Endpoint: "ai.chat",
+		Provider: ai.ProviderCustom, Model: "private-local-qwen", KeySource: ai.KeySourceBYOK,
+		PromptTokens: 100, CompletionTokens: 100, TotalTokens: 200, LatencyMs: 150, Status: "success", CreatedAt: day2,
+	}); err != nil {
+		t.Fatalf("RecordUsageEvent(unpriced custom model) failed: %v", err)
+	}
+	reportWithUnpriced, err := repo.QueryUsageReport(ctx, AIUsageFilter{SchoolID: schoolID})
+	if err != nil {
+		t.Fatalf("QueryUsageReport(with unpriced) failed: %v", err)
+	}
+	if reportWithUnpriced.Summary.UnpricedRequests != 1 || len(reportWithUnpriced.Summary.UnpricedModels) != 1 ||
+		reportWithUnpriced.Summary.UnpricedModels[0] != "custom/private-local-qwen" {
+		t.Fatalf("expected unpriced model custom/private-local-qwen, got count=%d models=%v",
+			reportWithUnpriced.Summary.UnpricedRequests, reportWithUnpriced.Summary.UnpricedModels)
 	}
 
 	// 3. Verify daily platform tokens cache + RecordUsageEvent atomic increment

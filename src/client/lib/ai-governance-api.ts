@@ -38,9 +38,19 @@ export interface AIUsageSummary {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  cachedTokenRatio?: number;
+  reasoningTokenRatio?: number;
   platformTokens: number;
   byokTokens: number;
   byokRatio: number;
+  estimatedCostMicros?: number;
+  platformEstimatedCostMicros?: number;
+  byokEstimatedCostMicros?: number;
+  unpricedRequests?: number;
+  unpricedModels?: string[];
   estimatedCount: number;
   avgLatencyMs: number;
   p95LatencyMs: number;
@@ -62,7 +72,14 @@ export interface AIUsageModelBreakdown {
   model: string;
   requests: number;
   errorCount: number;
+  promptTokens?: number;
+  completionTokens?: number;
   totalTokens: number;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
+  estimatedCostMicros?: number;
+  pricingConfigured?: boolean;
 }
 
 export interface AIUsageRoleBreakdown {
@@ -83,8 +100,14 @@ export interface AIUsageDailyPoint {
   requests: number;
   errorCount: number;
   totalTokens: number;
+  cachedTokens?: number;
+  cacheCreationTokens?: number;
+  reasoningTokens?: number;
   platformTokens: number;
   byokTokens: number;
+  estimatedCostMicros?: number;
+  platformEstimatedCostMicros?: number;
+  byokEstimatedCostMicros?: number;
 }
 
 export interface AIUsageReport {
