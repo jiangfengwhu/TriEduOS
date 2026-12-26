@@ -64,19 +64,23 @@ func TestClassCollaboratorCrossModuleServices_PGIntegration(t *testing.T) {
 		}
 	}
 
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolA, "服务测试学校A", schoolA+".local")
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolB, "服务测试学校B", schoolB+".local")
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolA, "服务测试学校A", "Service Test School A", "SCH-SA-"+suffix)
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolB, "服务测试学校B", "Service Test School B", "SCH-SB-"+suffix)
 
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanCancel()
-		_, _ = pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB})
+		// 先清理引用 users(id) ON DELETE RESTRICT 的公告记录，再级联删除 schools
+		_, _ = pool.Exec(cleanCtx, `DELETE FROM announcements WHERE school_id = ANY($1)`, []string{schoolA, schoolB})
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB}); err != nil {
+			t.Logf("清理测试学校失败: %v", err)
+		}
 	})
 
 	insertUser := func(id, schoolID, role, name string) {
 		mustExec(
-			`INSERT INTO users (id, school_id, email, password_hash, role, display_name, display_name_en, status)
-			 VALUES ($1, $2, $3, 'hash', $4, $5, $5, 'active')`,
+			`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'active')`,
 			id, schoolID, id+"@test.local", role, name,
 		)
 	}

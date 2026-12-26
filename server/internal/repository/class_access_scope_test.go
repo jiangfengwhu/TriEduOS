@@ -179,19 +179,25 @@ func TestClassAccessScopeAndRepositories_PGIntegration(t *testing.T) {
 	}
 
 	// 初始化两所学校与 5 类教师 + 存量课程教师 + 学生 + 家长
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolA, "测试学校A", schoolA+".local")
-	mustExec(`INSERT INTO schools (id, name, domain, plan) VALUES ($1, $2, $3, 'enterprise')`, schoolB, "测试学校B", schoolB+".local")
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolA, "测试学校A", "Test School A", "SCH-A-"+suffix)
+	mustExec(`INSERT INTO schools (id, name, name_en, code) VALUES ($1, $2, $3, $4)`, schoolB, "测试学校B", "Test School B", "SCH-B-"+suffix)
 
 	t.Cleanup(func() {
 		cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cleanCancel()
-		_, _ = pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB})
+		// 先清理引用 users(id) ON DELETE RESTRICT 的子表记录，再级联删除 schools
+		_, _ = pool.Exec(cleanCtx, `DELETE FROM assignments WHERE class_id = ANY($1)`, []string{classA, classOtherA})
+		_, _ = pool.Exec(cleanCtx, `DELETE FROM announcements WHERE school_id = ANY($1)`, []string{schoolA, schoolB})
+		_, _ = pool.Exec(cleanCtx, `DELETE FROM subjects_courses WHERE school_id = ANY($1)`, []string{schoolA, schoolB})
+		if _, err := pool.Exec(cleanCtx, `DELETE FROM schools WHERE id = ANY($1)`, []string{schoolA, schoolB}); err != nil {
+			t.Logf("清理测试学校失败: %v", err)
+		}
 	})
 
 	insertUser := func(id, schoolID, role, name string) {
 		mustExec(
-			`INSERT INTO users (id, school_id, email, password_hash, role, display_name, display_name_en, status)
-			 VALUES ($1, $2, $3, 'hash', $4, $5, $5, 'active')`,
+			`INSERT INTO users (id, school_id, email, role, display_name, display_name_en, status)
+			 VALUES ($1, $2, $3, $4, $5, $5, 'active')`,
 			id, schoolID, id+"@test.local", role, name,
 		)
 	}
