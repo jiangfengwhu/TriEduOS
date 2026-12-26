@@ -541,8 +541,8 @@ func (s *AIService) GenerateSubmissionAIGrade(ctx context.Context, user *auth.Au
 
 // ==================== Student Mistake & Practice AI Endpoints ====================
 
-func (s *AIService) RecognizeMistakePhoto(ctx context.Context, in ai.RecognizeMistakePhotoInput) ai.RecognizeMistakePhotoResult {
-	ctx = ai.WithCallMeta(ctx, ai.CallMeta{Endpoint: "student.mistake_photo"})
+func (s *AIService) RecognizeMistakePhoto(ctx context.Context, user *auth.AuthUser, in ai.RecognizeMistakePhotoInput) ai.RecognizeMistakePhotoResult {
+	ctx = withUserCallMeta(ctx, user, "student.mistake_photo")
 	return ai.RecognizeMistakePhoto(ctx, s.registry, in)
 }
 
@@ -1905,8 +1905,9 @@ func (s *AIService) SubmitDocumentOCRPage(ctx context.Context, user *auth.AuthUs
 		provID, _ := ai.NormalizeProviderID(in.Provider)
 		activeProvider := s.registry.GetActiveProviderID()
 		hasCustomKey := strings.TrimSpace(in.APIKey) != ""
+		_, hasSchoolVision := s.registry.ResolveSchoolVisionProvider(ctx)
 		explicitMock := s.registry.ExplicitMockMode() || provID == ai.ProviderMock
-		if activeProvider == ai.ProviderMock && !explicitMock && !hasCustomKey {
+		if activeProvider == ai.ProviderMock && !explicitMock && !hasCustomKey && !hasSchoolVision {
 			return nil, apierror.New(503, "VISION_NOT_CONFIGURED", "Vision OCR service is not configured in this environment")
 		}
 

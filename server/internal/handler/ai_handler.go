@@ -555,11 +555,15 @@ func (h *AIHandler) upsertSchoolAISettings(c *gin.Context) {
 		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
 		return
 	}
+	user := h.currentUser(c)
 	var in service.UpsertSchoolAISettingsInput
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	view, err := h.schoolSettingsSvc.UpsertSchoolSettings(c.Request.Context(), h.currentUser(c), in)
+	view, err := h.schoolSettingsSvc.UpsertSchoolSettings(c.Request.Context(), user, in)
+	if err == nil && h.governor != nil && user != nil {
+		h.governor.InvalidateSchoolBYOK(user.SchoolID)
+	}
 	h.writeJSON(c, http.StatusOK, view, mapAISecurityError(err))
 }
 
@@ -568,7 +572,11 @@ func (h *AIHandler) deleteSchoolAISettings(c *gin.Context) {
 		h.writeError(c, apierror.Internal("学校级 AI 配置服务未启用。"))
 		return
 	}
-	err := h.schoolSettingsSvc.DeleteSchoolSettings(c.Request.Context(), h.currentUser(c))
+	user := h.currentUser(c)
+	err := h.schoolSettingsSvc.DeleteSchoolSettings(c.Request.Context(), user)
+	if err == nil && h.governor != nil && user != nil {
+		h.governor.InvalidateSchoolBYOK(user.SchoolID)
+	}
 	h.writeJSON(c, http.StatusOK, gin.H{"deleted": true}, err)
 }
 
@@ -732,6 +740,7 @@ func (h *AIHandler) aiGradeSubmission(c *gin.Context) {
 // ==================== Student Mistake & Practice AI Handlers ====================
 
 func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
+	user := h.currentUser(c)
 	var in ai.RecognizeMistakePhotoInput
 	if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
 		return
@@ -740,7 +749,7 @@ func (h *AIHandler) recognizeMistakePhoto(c *gin.Context) {
 		h.writeError(c, err)
 		return
 	}
-	res := h.svc.RecognizeMistakePhoto(c.Request.Context(), in)
+	res := h.svc.RecognizeMistakePhoto(c.Request.Context(), user, in)
 	c.JSON(http.StatusOK, res)
 }
 

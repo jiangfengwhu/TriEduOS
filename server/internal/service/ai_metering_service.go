@@ -30,6 +30,68 @@ type AIMeteringService struct {
 	doneCh  chan struct{}
 	closeMu sync.Mutex
 	closed  bool
+
+	cbMu                     sync.RWMutex
+	onQuotaPolicyChanged     func(schoolID string)
+	onPlatformTokensRecorded func(schoolID, role string, date time.Time, delta int64)
+	onDailyUsageInvalidate   func(schoolID string)
+}
+
+// SetGovernanceCallbacks wires real-time cache invalidation and incremental token callbacks
+// from AIMeteringService to AIGovernor so policy edits and token usage take effect immediately.
+func (s *AIMeteringService) SetGovernanceCallbacks(
+	onPolicyChanged func(schoolID string),
+	onPlatformTokens func(schoolID, role string, date time.Time, delta int64),
+	onDailyUsageInvalidate func(schoolID string),
+) {
+	if s == nil {
+		return
+	}
+	s.cbMu.Lock()
+	s.onQuotaPolicyChanged = onPolicyChanged
+	s.onPlatformTokensRecorded = onPlatformTokens
+	s.onDailyUsageInvalidate = onDailyUsageInvalidate
+	s.cbMu.Unlock()
+}
+
+func (s *AIMeteringService) notifyPolicyChanged(schoolID string) {
+	if s == nil || strings.TrimSpace(schoolID) == "" {
+		return
+	}
+	s.cbMu.RLock()
+	fn := s.onQuotaPolicyChanged
+	s.cbMu.RUnlock()
+	if fn != nil {
+		fn(schoolID)
+	}
+}
+
+func (s *AIMeteringService) notifyPlatformTokens(ev ai.UsageEvent) {
+	if s == nil || ev.KeySource != ai.KeySourcePlatform || ev.TotalTokens <= 0 || strings.TrimSpace(ev.SchoolID) == "" {
+		return
+	}
+	s.cbMu.RLock()
+	fn := s.onPlatformTokensRecorded
+	s.cbMu.RUnlock()
+	if fn != nil {
+		ts := ev.CreatedAt
+		if ts.IsZero() {
+			ts = s.now()
+		}
+		fn(ev.SchoolID, ev.Role, ts, int64(ev.TotalTokens))
+	}
+}
+
+func (s *AIMeteringService) notifyDailyUsageInvalidate(schoolID string) {
+	if s == nil || strings.TrimSpace(schoolID) == "" {
+		return
+	}
+	s.cbMu.RLock()
+	fn := s.onDailyUsageInvalidate
+	s.cbMu.RUnlock()
+	if fn != nil {
+		fn(schoolID)
+	}
 }
 
 func NewAIMeteringService(store repository.AIMeteringStore) *AIMeteringService {
@@ -79,6 +141,9 @@ func (s *AIMeteringService) persistEvent(ev ai.UsageEvent) {
 			slog.String("provider", string(ev.Provider)),
 			slog.String("error", err.Error()),
 		)
+		if ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
+			s.notifyDailyUsageInvalidate(ev.SchoolID)
+		}
 	}
 }
 
@@ -97,12 +162,16 @@ func (s *AIMeteringService) UsageHook() ai.UsageHook {
 		}
 		select {
 		case s.queue <- ev:
+			s.notifyPlatformTokens(ev)
 		default:
 			slog.WarnContext(ctx, "ai_metering_queue_full_dropped",
 				slog.String("school_id", ev.SchoolID),
 				slog.String("endpoint", ev.Endpoint),
 				slog.String("provider", string(ev.Provider)),
 			)
+			if ev.KeySource == ai.KeySourcePlatform && ev.TotalTokens > 0 {
+				s.notifyDailyUsageInvalidate(ev.SchoolID)
+			}
 		}
 	}
 }
@@ -259,7 +328,7 @@ func (s *AIMeteringService) UpsertQuotaPolicy(
 		enabled = *req.Enabled
 	}
 
-	return s.store.UpsertQuotaPolicy(ctx, repository.UpsertAIQuotaPolicyInput{
+	policy, err := s.store.UpsertQuotaPolicy(ctx, repository.UpsertAIQuotaPolicyInput{
 		SchoolID:        schoolID,
 		Role:            role,
 		DailyTokenLimit: req.DailyTokenLimit,
@@ -268,6 +337,11 @@ func (s *AIMeteringService) UpsertQuotaPolicy(
 		Enabled:         enabled,
 		UpdatedBy:       admin.ID,
 	})
+	if err != nil {
+		return nil, err
+	}
+	s.notifyPolicyChanged(schoolID)
+	return policy, nil
 }
 
 func (s *AIMeteringService) DeleteQuotaPolicy(
@@ -288,5 +362,9 @@ func (s *AIMeteringService) DeleteQuotaPolicy(
 	default:
 		return apierror.BadRequest("INVALID_ROLE", "配额策略角色仅支持 *、teacher、student、parent、admin")
 	}
-	return s.store.DeleteQuotaPolicy(ctx, schoolID, rl)
+	if err := s.store.DeleteQuotaPolicy(ctx, schoolID, rl); err != nil {
+		return err
+	}
+	s.notifyPolicyChanged(schoolID)
+	return nil
 }

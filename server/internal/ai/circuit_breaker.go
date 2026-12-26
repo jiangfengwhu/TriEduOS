@@ -1,6 +1,10 @@
 package ai
 
 import (
+	"container/list"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 	"sync"
 	"time"
 )
@@ -8,6 +12,7 @@ import (
 const (
 	DefaultCircuitFailureThreshold = 3
 	DefaultCircuitCooldown         = 30 * time.Second
+	DefaultMaxScopedBreakers       = 1024
 )
 
 // CircuitState represents the runtime state of a provider-scoped circuit breaker.
@@ -19,10 +24,11 @@ const (
 	CircuitHalfOpen CircuitState = "half-open"
 )
 
-// CircuitBreakerConfig configures provider-level circuit breaking.
+// CircuitBreakerConfig configures provider-level and tenant-scoped circuit breaking.
 type CircuitBreakerConfig struct {
 	FailureThreshold int
 	Cooldown         time.Duration
+	MaxScopedEntries int
 	Now              func() time.Time
 }
 
@@ -48,6 +54,9 @@ func normalizeCircuitBreakerConfig(cfg *CircuitBreakerConfig) CircuitBreakerConf
 	}
 	if out.Cooldown <= 0 {
 		out.Cooldown = DefaultCircuitCooldown
+	}
+	if out.MaxScopedEntries <= 0 {
+		out.MaxScopedEntries = DefaultMaxScopedBreakers
 	}
 	if out.Now == nil {
 		out.Now = time.Now
@@ -178,17 +187,44 @@ func (cb *ProviderCircuitBreaker) Snapshot() CircuitSnapshot {
 	}
 }
 
-// CircuitBreakerManager maintains isolated ProviderCircuitBreaker instances keyed by ProviderID.
+type scopedBreakerEntry struct {
+	key  string
+	cb   *ProviderCircuitBreaker
+	elem *list.Element
+}
+
+// ScopedBreakerKey builds a tenant- and credential-fingerprint-isolated circuit breaker key.
+// It hashes credentials with SHA-256 so raw API keys are never retained in memory keys or logs.
+func ScopedBreakerKey(provider ProviderID, schoolID, apiKey, baseURL string) string {
+	sid := strings.TrimSpace(schoolID)
+	key := strings.TrimSpace(apiKey)
+	if provider == "" || provider == ProviderMock || sid == "" || key == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(key + "|" + NormalizeBaseURL(baseURL)))
+	return "tenant:" + string(provider) + ":" + sid + ":" + hex.EncodeToString(sum[:8])
+}
+
+// CircuitBreakerManager maintains isolated ProviderCircuitBreaker instances keyed by ProviderID
+// as well as bounded LRU tenant/credential-scoped breakers for school BYOK isolation.
 type CircuitBreakerManager struct {
-	mu       sync.RWMutex
-	cfg      CircuitBreakerConfig
-	breakers map[ProviderID]*ProviderCircuitBreaker
+	mu             sync.RWMutex
+	cfg            CircuitBreakerConfig
+	breakers       map[ProviderID]*ProviderCircuitBreaker
+	scopedMu       sync.Mutex
+	scopedBreakers map[string]*scopedBreakerEntry
+	scopedLRU      *list.List
+	maxScoped      int
 }
 
 func NewCircuitBreakerManager(cfg CircuitBreakerConfig) *CircuitBreakerManager {
+	norm := normalizeCircuitBreakerConfig(&cfg)
 	return &CircuitBreakerManager{
-		cfg:      normalizeCircuitBreakerConfig(&cfg),
-		breakers: make(map[ProviderID]*ProviderCircuitBreaker),
+		cfg:            norm,
+		breakers:       make(map[ProviderID]*ProviderCircuitBreaker),
+		scopedBreakers: make(map[string]*scopedBreakerEntry),
+		scopedLRU:      list.New(),
+		maxScoped:      norm.MaxScopedEntries,
 	}
 }
 
@@ -242,4 +278,113 @@ func (m *CircuitBreakerManager) Snapshot(id ProviderID) CircuitSnapshot {
 		return CircuitSnapshot{State: CircuitClosed}
 	}
 	return m.get(id).Snapshot()
+}
+
+func (m *CircuitBreakerManager) getScoped(scope string) *ProviderCircuitBreaker {
+	m.scopedMu.Lock()
+	defer m.scopedMu.Unlock()
+
+	if m.scopedBreakers == nil {
+		m.scopedBreakers = make(map[string]*scopedBreakerEntry)
+	}
+	if m.scopedLRU == nil {
+		m.scopedLRU = list.New()
+	}
+	maxEntries := m.maxScoped
+	if maxEntries <= 0 {
+		maxEntries = DefaultMaxScopedBreakers
+	}
+
+	if entry, ok := m.scopedBreakers[scope]; ok {
+		if entry.elem != nil {
+			m.scopedLRU.MoveToFront(entry.elem)
+		}
+		return entry.cb
+	}
+
+	for len(m.scopedBreakers) >= maxEntries {
+		back := m.scopedLRU.Back()
+		if back == nil {
+			break
+		}
+		oldest := back.Value.(*scopedBreakerEntry)
+		m.scopedLRU.Remove(back)
+		delete(m.scopedBreakers, oldest.key)
+	}
+
+	entry := &scopedBreakerEntry{
+		key: scope,
+		cb:  NewProviderCircuitBreaker(m.cfg),
+	}
+	entry.elem = m.scopedLRU.PushFront(entry)
+	m.scopedBreakers[scope] = entry
+	return entry.cb
+}
+
+func (m *CircuitBreakerManager) AllowScoped(id ProviderID, scope string) (bool, bool) {
+	if m == nil || id == ProviderMock {
+		return true, false
+	}
+	if strings.TrimSpace(scope) == "" {
+		return m.Allow(id)
+	}
+	return m.getScoped(scope).Allow()
+}
+
+func (m *CircuitBreakerManager) RecordSuccessScoped(id ProviderID, scope string) {
+	if m == nil || id == ProviderMock {
+		return
+	}
+	if strings.TrimSpace(scope) == "" {
+		m.RecordSuccess(id)
+		return
+	}
+	m.getScoped(scope).RecordSuccess()
+}
+
+func (m *CircuitBreakerManager) RecordFailureScoped(id ProviderID, scope string, reason string) {
+	if m == nil || id == ProviderMock {
+		return
+	}
+	if strings.TrimSpace(scope) == "" {
+		m.RecordFailure(id, reason)
+		return
+	}
+	m.getScoped(scope).RecordFailure(reason)
+}
+
+func (m *CircuitBreakerManager) CancelProbeScoped(id ProviderID, scope string) {
+	if m == nil || id == ProviderMock {
+		return
+	}
+	if strings.TrimSpace(scope) == "" {
+		m.CancelProbe(id)
+		return
+	}
+	m.getScoped(scope).CancelProbe()
+}
+
+func (m *CircuitBreakerManager) SnapshotScoped(id ProviderID, scope string) CircuitSnapshot {
+	if m == nil || id == ProviderMock {
+		return CircuitSnapshot{State: CircuitClosed}
+	}
+	if strings.TrimSpace(scope) == "" {
+		return m.Snapshot(id)
+	}
+	m.scopedMu.Lock()
+	entry, ok := m.scopedBreakers[scope]
+	m.scopedMu.Unlock()
+	if !ok || entry == nil {
+		return CircuitSnapshot{State: CircuitClosed}
+	}
+	return entry.cb.Snapshot()
+}
+
+func (m *CircuitBreakerManager) ScopedEntryCount() int {
+	if m == nil {
+		return 0
+	}
+	m.scopedMu.Lock()
+	defer m.scopedMu.Unlock()
+	return len(m.scopedBreakers)
 }

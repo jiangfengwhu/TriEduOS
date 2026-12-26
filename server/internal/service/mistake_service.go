@@ -893,6 +893,12 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 	if sess.StudentUserID != student.ID {
 		return nil, apierror.Forbidden("FORBIDDEN", "Not authorized to submit this practice session")
 	}
+	if strings.EqualFold(strings.TrimSpace(sess.Status), "completed") {
+		return map[string]any{
+			"session":          repository.FormatPracticeSessionJSON(*sess),
+			"alreadyCompleted": true,
+		}, nil
+	}
 
 	var questions []PracticeQuestionItem
 	_ = json.Unmarshal([]byte(sess.QuestionsJSON), &questions)
@@ -971,15 +977,25 @@ func (s *MistakeService) SubmitPracticeSession(ctx context.Context, student *aut
 
 	ansJSON, _ := json.Marshal(gradedAnswers)
 	now := time.Now().UTC()
-	_, err = s.repo.Pool().Exec(
+	tag, err := s.repo.Pool().Exec(
 		ctx,
 		`UPDATE student_practice_sessions
 		 SET answers_json = $1, score = $2, status = 'completed', completed_at = $3
-		 WHERE id = $4`,
+		 WHERE id = $4 AND status <> 'completed'`,
 		string(ansJSON), score, now, sessionID,
 	)
 	if err != nil {
 		return nil, apierror.Internal("Failed to submit practice session")
+	}
+	if tag.RowsAffected() == 0 {
+		existing, fetchErr := s.repo.GetPracticeSessionByID(ctx, sessionID)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		return map[string]any{
+			"session":          repository.FormatPracticeSessionJSON(*existing),
+			"alreadyCompleted": true,
+		}, nil
 	}
 
 	// If linked to a mistake, automatically apply FSRS review based on score ratio.
