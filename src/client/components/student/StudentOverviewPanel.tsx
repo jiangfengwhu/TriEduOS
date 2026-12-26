@@ -631,7 +631,7 @@ export function StudentOverviewPanel({
 
                     {needsAction ? (
                       <>
-                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-slate-500 tabular-nums">
+                        <p className="mt-1.5 inline-flex items-center gap-1 text-xs text-[var(--ink-secondary)] tabular-nums">
                           <Clock className="h-3.5 w-3.5" />
                           {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}
                         </p>
@@ -671,7 +671,7 @@ export function StudentOverviewPanel({
                         </div>
                       </>
                     ) : (
-                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-secondary)]">
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Clock className="h-3.5 w-3.5" />
                           {t.common.dueDate}: {formatLocalDate(asg.dueAt, locale)}

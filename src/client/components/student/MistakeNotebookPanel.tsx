@@ -702,7 +702,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
             type="button"
             disabled={isGeneratingPractice}
             onClick={() => onGeneratePractice(mst)}
-            className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)] disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
             {isGeneratingPractice ? labels.generatingPractice : labels.generatePracticeBtn}
@@ -1150,7 +1150,7 @@ function ReviewClearedCelebration({
           <button
             type="button"
             onClick={onStartPractice}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-teal-600 px-4 py-2 text-xs font-semibold text-white hover:bg-teal-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)]"
           >
             <Sparkles className="h-3.5 w-3.5" />
             {locale === "en" ? "Try Variant Practice" : "发起举一反三练习"}

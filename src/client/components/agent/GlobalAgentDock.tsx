@@ -52,7 +52,7 @@ export function GlobalAgentDock({
         onClick={toggleDrawer}
         aria-label={t.agent.dockAriaLabel}
         title={`${t.agent.drawerTitle} (${t.agent.shortcutHint})`}
-        className="pointer-events-auto group flex w-full max-w-[440px] items-center gap-2.5 rounded-full border border-[var(--surface-border-strong)] bg-[var(--surface-elevated)]/95 px-3 py-2 text-left text-xs text-[var(--ink-secondary)] shadow-[var(--shadow-elevated)] backdrop-blur-md transition duration-150 hover:border-[var(--role-border)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] motion-reduce:transition-none"
+        className="pointer-events-auto group flex w-full max-w-[440px] items-center gap-2.5 rounded-full border border-[var(--surface-border)] bg-[var(--surface-elevated)] px-3 py-2 text-left text-xs text-[var(--ink-secondary)] shadow-[var(--shadow-elevated)] transition duration-150 hover:border-[var(--role-border)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)] motion-reduce:transition-none"
       >
         <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--role-primary)] text-[var(--role-primary-ink)]">
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -94,7 +94,7 @@ export function GlobalAgentDock({
           </span>
         )}
 
-        <kbd className="hidden shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--ink-muted)] sm:inline-block">
+        <kbd className="hidden shrink-0 rounded-md border border-[var(--surface-border)] bg-[var(--surface-muted)] px-1.5 py-0.5 font-sans text-[10px] font-semibold text-[var(--ink-secondary)] sm:inline-block">
           ⌘J
         </kbd>
       </button>

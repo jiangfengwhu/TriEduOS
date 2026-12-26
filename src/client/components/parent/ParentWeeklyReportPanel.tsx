@@ -1484,7 +1484,7 @@ export function ParentWeeklyReportPanel({
                                     {isEn ? "Checked off — nicely done!" : "已打卡完成，给今晚的陪伴点个赞"}
                                   </span>
                                 ) : (
-                                  <span className="text-[11px] text-[var(--ink-muted)]">
+                                  <span className="text-[11px] text-[var(--ink-secondary)]">
                                     {isEn ? "Tap the box when done" : "完成后勾选记录本次陪伴"}
                                   </span>
                                 )}
