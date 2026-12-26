@@ -15,6 +15,15 @@ func TestStorageAuthRepository_NilPoolSafety(t *testing.T) {
 	if rec, err := repo.FindAssignmentByAttachmentKey(ctx, "k"); err != nil || rec != nil {
 		t.Fatalf("expected (nil, nil), got (%v, %v)", rec, err)
 	}
+	if recs, err := repo.FindAssignmentsByAttachmentKey(ctx, "k"); err != nil || recs != nil {
+		t.Fatalf("expected (nil, nil), got (%v, %v)", recs, err)
+	}
+	if bindings, err := repo.FindAttachmentBindingsByKey(ctx, "k"); err != nil || bindings != nil {
+		t.Fatalf("expected (nil, nil), got (%v, %v)", bindings, err)
+	}
+	if kids, err := repo.ListParentLinkedStudentsInClass(ctx, "p", "c"); err != nil || kids != nil {
+		t.Fatalf("expected (nil, nil), got (%v, %v)", kids, err)
+	}
 	if rec, err := repo.FindLessonPlanByAttachmentKey(ctx, "k"); err != nil || rec != nil {
 		t.Fatalf("expected (nil, nil), got (%v, %v)", rec, err)
 	}
@@ -41,9 +50,9 @@ func TestStorageAuthRepository_PostgresQueries(t *testing.T) {
 	annKey := "schools/sch_triedu_01/announcements/cls_mid_8a/1700000004-notice.pdf"
 
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, attachment_key, due_at, status)
-		VALUES ('asg_storage_auth_1', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '存储鉴权作业', 'Storage Auth HW', $1, NOW() + INTERVAL '2 days', 'published')
-		ON CONFLICT (id) DO UPDATE SET attachment_key = EXCLUDED.attachment_key
+		INSERT INTO assignments (id, course_id, class_id, teacher_user_id, title_zh, title_en, attachment_key, target_student_ids_json, due_at, status)
+		VALUES ('asg_storage_auth_1', 'crs_math_8a', 'cls_mid_8a', 'usr_teacher_01', '存储鉴权作业', 'Storage Auth HW', $1, '["usr_student_01"]', NOW() + INTERVAL '2 days', 'published')
+		ON CONFLICT (id) DO UPDATE SET attachment_key = EXCLUDED.attachment_key, target_student_ids_json = EXCLUDED.target_student_ids_json
 	`, asgKey); err != nil {
 		t.Fatalf("seed assignment: %v", err)
 	}
@@ -84,8 +93,20 @@ func TestStorageAuthRepository_PostgresQueries(t *testing.T) {
 	if err != nil || asgRec == nil {
 		t.Fatalf("FindAssignmentByAttachmentKey failed: rec=%v err=%v", asgRec, err)
 	}
-	if asgRec.SchoolID != "sch_triedu_01" || asgRec.ClassID != "cls_mid_8a" || asgRec.Status != "published" {
+	if asgRec.SchoolID != "sch_triedu_01" || asgRec.ClassID != "cls_mid_8a" || asgRec.Status != "published" || asgRec.TargetStudentIDsJSON != `["usr_student_01"]` {
 		t.Fatalf("unexpected assignment auth record: %+v", asgRec)
+	}
+	asgList, err := repo.FindAssignmentsByAttachmentKey(ctx, asgKey)
+	if err != nil || len(asgList) != 1 || asgList[0].TargetStudentIDsJSON != `["usr_student_01"]` {
+		t.Fatalf("FindAssignmentsByAttachmentKey failed: list=%+v err=%v", asgList, err)
+	}
+	bindings, err := repo.FindAttachmentBindingsByKey(ctx, asgKey)
+	if err != nil || len(bindings) != 1 || bindings[0].EntityType != AttachmentEntityAssignment || bindings[0].OwnerUserID != "usr_teacher_01" {
+		t.Fatalf("FindAttachmentBindingsByKey failed: bindings=%+v err=%v", bindings, err)
+	}
+	kids, err := repo.ListParentLinkedStudentsInClass(ctx, "usr_parent_01", "cls_mid_8a")
+	if err != nil || len(kids) == 0 {
+		t.Fatalf("ListParentLinkedStudentsInClass failed: kids=%+v err=%v", kids, err)
 	}
 
 	lpRec, err := repo.FindLessonPlanByAttachmentKey(ctx, lpKey)

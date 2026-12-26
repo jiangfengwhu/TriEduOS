@@ -35,31 +35,40 @@ func assertAPIErrorStatus(t *testing.T, err error, wantStatus int, label string)
 }
 
 func TestValidateDocumentR2Key(t *testing.T) {
+	teacherA := &auth.AuthUser{ID: "usr_1", Role: "teacher", SchoolID: "sch_a"}
+	adminA := &auth.AuthUser{ID: "adm_1", Role: "admin", SchoolID: "sch_a"}
+	emptySchool := &auth.AuthUser{ID: "usr_1", Role: "teacher", SchoolID: ""}
+
 	cases := []struct {
-		name     string
-		schoolID string
-		key      string
-		want     bool
+		name string
+		user *auth.AuthUser
+		key  string
+		want bool
 	}{
-		{"valid 4-segment textbook-docs", "sch_a", "schools/sch_a/textbook-docs/unit1.pdf", true},
-		{"valid 5-segment textbook-docs", "sch_a", "schools/sch_a/textbook-docs/usr_1/unit1.pdf", true},
-		{"valid 5-segment lesson-materials", "sch_a", "schools/sch_a/lesson-materials/cls_1/slides.pdf", true},
-		{"cross-school rejected", "sch_a", "schools/sch_b/textbook-docs/unit1.pdf", false},
-		{"path traversal rejected", "sch_a", "schools/sch_a/textbook-docs/../sch_b/unit1.pdf", false},
-		{"dot segment rejected", "sch_a", "schools/sch_a/textbook-docs/./unit1.pdf", false},
-		{"backslash rejected", "sch_a", `schools/sch_a/textbook-docs\unit1.pdf`, false},
-		{"leading slash rejected", "sch_a", "/schools/sch_a/textbook-docs/unit1.pdf", false},
-		{"empty segment rejected", "sch_a", "schools/sch_a/textbook-docs//unit1.pdf", false},
-		{"colon rejected", "sch_a", "schools/sch_a/textbook-docs/c:unit1.pdf", false},
-		{"disallowed category messages", "sch_a", "schools/sch_a/messages/usr_1/att.pdf", false},
-		{"disallowed category homework", "sch_a", "schools/sch_a/homework/usr_1/sub.pdf", false},
-		{"legacy unprefixed key rejected", "sch_a", "textbook-docs/unit1.pdf", false},
-		{"empty schoolID rejected", "", "schools/sch_a/textbook-docs/unit1.pdf", false},
+		{"4-segment textbook-docs rejected", teacherA, "schools/sch_a/textbook-docs/unit1.pdf", false},
+		{"valid 5-segment textbook-docs own scope", teacherA, "schools/sch_a/textbook-docs/usr_1/unit1.pdf", true},
+		{"5-segment textbook-docs other user scope rejected for teacher", teacherA, "schools/sch_a/textbook-docs/usr_2/unit1.pdf", false},
+		{"5-segment textbook-docs other scope allowed for same-school admin", adminA, "schools/sch_a/textbook-docs/usr_2/unit1.pdf", true},
+		{"5-segment lesson-materials own scope", teacherA, "schools/sch_a/lesson-materials/usr_1/slides.pdf", true},
+		{"5-segment lesson-materials other scope rejected for teacher", teacherA, "schools/sch_a/lesson-materials/cls_1/slides.pdf", false},
+		{"cross-school rejected for teacher", teacherA, "schools/sch_b/textbook-docs/usr_1/unit1.pdf", false},
+		{"cross-school rejected for admin", adminA, "schools/sch_b/textbook-docs/adm_1/unit1.pdf", false},
+		{"path traversal rejected", teacherA, "schools/sch_a/textbook-docs/../sch_b/unit1.pdf", false},
+		{"dot segment rejected", teacherA, "schools/sch_a/textbook-docs/./unit1.pdf", false},
+		{"backslash rejected", teacherA, `schools/sch_a/textbook-docs\usr_1\unit1.pdf`, false},
+		{"leading slash rejected", teacherA, "/schools/sch_a/textbook-docs/usr_1/unit1.pdf", false},
+		{"empty segment rejected", teacherA, "schools/sch_a/textbook-docs//unit1.pdf", false},
+		{"colon rejected", teacherA, "schools/sch_a/textbook-docs/usr_1/c:unit1.pdf", false},
+		{"disallowed category messages", teacherA, "schools/sch_a/messages/usr_1/att.pdf", false},
+		{"disallowed category homework", teacherA, "schools/sch_a/homework/usr_1/sub.pdf", false},
+		{"legacy unprefixed key rejected", teacherA, "textbook-docs/usr_1/unit1.pdf", false},
+		{"empty schoolID rejected", emptySchool, "schools/sch_a/textbook-docs/usr_1/unit1.pdf", false},
+		{"nil user rejected", nil, "schools/sch_a/textbook-docs/usr_1/unit1.pdf", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := validateDocumentR2Key(tc.schoolID, tc.key); got != tc.want {
-				t.Fatalf("validateDocumentR2Key(%q, %q) = %v, want %v", tc.schoolID, tc.key, got, tc.want)
+			if got := validateDocumentR2Key(tc.user, tc.key); got != tc.want {
+				t.Fatalf("validateDocumentR2Key(%+v, %q) = %v, want %v", tc.user, tc.key, got, tc.want)
 			}
 		})
 	}
@@ -333,7 +342,7 @@ func TestMultiTenantAndRoleAuthzGuards(t *testing.T) {
 		assertAPIErrorStatus(t, err, http.StatusForbidden, "teacherA1 unauthorized classA2")
 
 		// TeacherA1 registers class-scoped textbook doc with 2 chunks
-		keyClassA1 := "schools/" + schoolA + "/textbook-docs/class_a1_" + sfx + ".pdf"
+		keyClassA1 := "schools/" + schoolA + "/textbook-docs/" + teacherA1.ID + "/class_a1_" + sfx + ".pdf"
 		docRes, err := tbSvc.RegisterAndParseDocument(ctx, teacherA1, ParseDocumentInput{
 			R2Key:      keyClassA1,
 			Filename:   "class_a1.pdf",

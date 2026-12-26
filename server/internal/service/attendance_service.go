@@ -11,6 +11,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 var (
@@ -76,11 +77,22 @@ func LeaveRequestsOverlap(startA, endA, slotA, startB, endB, slotB string) bool 
 // AttendanceService handles class attendance queries/bulk upserts, teacher leave reviews
 // (with automatic attendance excused sync), and parent leave requests.
 type AttendanceService struct {
-	attRepo   *repository.AttendanceRepository
-	classRepo *repository.ClassRepository
-	authRepo  *repository.AuthRepository
-	ttRepo    *repository.TimetableRepository
-	now       func() time.Time
+	attRepo          *repository.AttendanceRepository
+	classRepo        *repository.ClassRepository
+	authRepo         *repository.AuthRepository
+	ttRepo           *repository.TimetableRepository
+	attachmentFinder attachmentBindingFinder
+	now              func() time.Time
+}
+
+func (s *AttendanceService) attachmentBindingFinder() attachmentBindingFinder {
+	if s != nil && s.attachmentFinder != nil {
+		return s.attachmentFinder
+	}
+	if s != nil && s.attRepo != nil && s.attRepo.Pool() != nil {
+		return repository.NewStorageAuthRepository(s.attRepo.Pool())
+	}
+	return nil
 }
 
 func NewAttendanceService(
@@ -633,11 +645,16 @@ func (s *AttendanceService) CreateParentLeaveRequest(
 	if input.AttachmentKey != nil {
 		trimmed := strings.TrimSpace(*input.AttachmentKey)
 		if trimmed != "" {
-			expectedPrefix := "schools/" + parent.SchoolID + "/leave-attachments/"
-			if !strings.HasPrefix(trimmed, expectedPrefix) || strings.Contains(trimmed, "..") {
-				return nil, apierror.BadRequest("VALIDATION_ERROR", "Invalid leave attachment key")
+			validated, err := validateAttachmentKeyForWrite(ctx, trimmed, attachmentWritePolicy{
+				User:              parent,
+				AllowedCategories: []storage.Category{storage.CategoryLeaveAttachments},
+				EntityType:        repository.AttachmentEntityLeaveRequest,
+				Finder:            s.attachmentBindingFinder(),
+			})
+			if err != nil {
+				return nil, err
 			}
-			attachmentKey = &trimmed
+			attachmentKey = &validated
 			if input.AttachmentName != nil {
 				trimmedName := strings.TrimSpace(*input.AttachmentName)
 				if trimmedName != "" {

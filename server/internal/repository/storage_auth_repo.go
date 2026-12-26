@@ -46,10 +46,30 @@ type HomeworkSubmissionAuthRecord struct {
 }
 
 type AssignmentAttachmentAuthRecord struct {
-	SchoolID      string
-	ClassID       string
-	TeacherUserID string
-	Status        string
+	SchoolID             string
+	ClassID              string
+	TeacherUserID        string
+	Status               string
+	TargetStudentIDsJSON string
+}
+
+type AttachmentEntityType string
+
+const (
+	AttachmentEntityAssignment       AttachmentEntityType = "assignment"
+	AttachmentEntitySubmission       AttachmentEntityType = "submission"
+	AttachmentEntityLeaveRequest     AttachmentEntityType = "leave_request"
+	AttachmentEntityMessage          AttachmentEntityType = "message"
+	AttachmentEntityAnnouncement     AttachmentEntityType = "announcement"
+	AttachmentEntityTextbookDocument AttachmentEntityType = "textbook_document"
+	AttachmentEntityLessonPlan       AttachmentEntityType = "lesson_plan"
+)
+
+type AttachmentBinding struct {
+	EntityType  AttachmentEntityType
+	EntityID    string
+	OwnerUserID string
+	SchoolID    string
 }
 
 type LessonPlanAttachmentAuthRecord struct {
@@ -66,13 +86,17 @@ type AnnouncementAttachmentAuthRecord struct {
 }
 
 func (r *StorageAuthRepository) FindLeaveByAttachmentKey(ctx context.Context, key string) (*LeaveAttachmentRecord, error) {
-	if r.pool == nil {
+	if r == nil || r.pool == nil {
 		return nil, nil
 	}
 	var rec LeaveAttachmentRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT parent_id, class_id FROM leave_requests WHERE attachment_key = $1 LIMIT 1`,
+		`SELECT parent_id, class_id
+		 FROM leave_requests
+		 WHERE attachment_key = $1
+		 ORDER BY created_at ASC, id ASC
+		 LIMIT 1`,
 		key,
 	).Scan(&rec.ParentID, &rec.ClassID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -85,7 +109,7 @@ func (r *StorageAuthRepository) FindLeaveByAttachmentKey(ctx context.Context, ke
 }
 
 func (r *StorageAuthRepository) FindMessageByAttachmentKey(ctx context.Context, key string) (*MessageAttachmentRecord, error) {
-	if r.pool == nil {
+	if r == nil || r.pool == nil {
 		return nil, nil
 	}
 	var rec MessageAttachmentRecord
@@ -94,6 +118,7 @@ func (r *StorageAuthRepository) FindMessageByAttachmentKey(ctx context.Context, 
 		`SELECT school_id, sender_user_id, recipient_user_id, recalled_at
 		 FROM home_school_messages
 		 WHERE attachment_key = $1
+		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
 	).Scan(&rec.SchoolID, &rec.SenderUserID, &rec.RecipientUserID, &rec.RecalledAt)
@@ -107,7 +132,7 @@ func (r *StorageAuthRepository) FindMessageByAttachmentKey(ctx context.Context, 
 }
 
 func (r *StorageAuthRepository) FindTextbookDocumentByKey(ctx context.Context, key string) (*TextbookDocumentAuthRecord, error) {
-	if r.pool == nil {
+	if r == nil || r.pool == nil {
 		return nil, nil
 	}
 	var rec TextbookDocumentAuthRecord
@@ -116,6 +141,7 @@ func (r *StorageAuthRepository) FindTextbookDocumentByKey(ctx context.Context, k
 		`SELECT school_id, uploader_user_id, class_id, source_type
 		 FROM textbook_documents
 		 WHERE r2_key = $1
+		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
 	).Scan(&rec.SchoolID, &rec.UploaderUserID, &rec.ClassID, &rec.SourceType)
@@ -140,6 +166,7 @@ func (r *StorageAuthRepository) FindHomeworkSubmissionByAttachmentKey(ctx contex
 		 JOIN assignments a ON a.id = sub.assignment_id
 		 JOIN subjects_courses sc ON sc.id = a.course_id
 		 WHERE sub.attachment_key = $1
+		 ORDER BY sub.submitted_at ASC NULLS LAST, sub.id ASC
 		 LIMIT 1`,
 		key,
 	).Scan(&rec.SchoolID, &rec.ClassID, &rec.AssignmentID, &rec.StudentUserID, &rec.TeacherUserID)
@@ -159,13 +186,14 @@ func (r *StorageAuthRepository) FindAssignmentByAttachmentKey(ctx context.Contex
 	var rec AssignmentAttachmentAuthRecord
 	err := r.pool.QueryRow(
 		ctx,
-		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status
+		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status, COALESCE(a.target_student_ids_json, '[]')
 		 FROM assignments a
 		 JOIN subjects_courses sc ON sc.id = a.course_id
 		 WHERE a.attachment_key = $1
+		 ORDER BY a.created_at ASC, a.id ASC
 		 LIMIT 1`,
 		key,
-	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID, &rec.Status)
+	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID, &rec.Status, &rec.TargetStudentIDsJSON)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -173,6 +201,38 @@ func (r *StorageAuthRepository) FindAssignmentByAttachmentKey(ctx context.Contex
 		return nil, err
 	}
 	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindAssignmentsByAttachmentKey(ctx context.Context, key string) ([]AssignmentAttachmentAuthRecord, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT sc.school_id, a.class_id, a.teacher_user_id, a.status, COALESCE(a.target_student_ids_json, '[]')
+		 FROM assignments a
+		 JOIN subjects_courses sc ON sc.id = a.course_id
+		 WHERE a.attachment_key = $1
+		 ORDER BY a.created_at ASC, a.id ASC`,
+		key,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AssignmentAttachmentAuthRecord, 0)
+	for rows.Next() {
+		var rec AssignmentAttachmentAuthRecord
+		if err := rows.Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID, &rec.Status, &rec.TargetStudentIDsJSON); err != nil {
+			return nil, err
+		}
+		out = append(out, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Context, key string) (*LessonPlanAttachmentAuthRecord, error) {
@@ -192,6 +252,7 @@ func (r *StorageAuthRepository) FindLessonPlanByAttachmentKey(ctx context.Contex
 		     ) AS elem(val)
 		     WHERE elem.val = $1
 		   )
+		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
 	).Scan(&rec.SchoolID, &rec.ClassID, &rec.TeacherUserID)
@@ -214,6 +275,7 @@ func (r *StorageAuthRepository) FindAnnouncementByAttachmentKey(ctx context.Cont
 		`SELECT school_id, class_id, author_user_id, audience
 		 FROM announcements
 		 WHERE attachment_key = $1
+		 ORDER BY created_at ASC, id ASC
 		 LIMIT 1`,
 		key,
 	).Scan(&rec.SchoolID, &rec.ClassID, &rec.AuthorUserID, &rec.Audience)
@@ -224,6 +286,107 @@ func (r *StorageAuthRepository) FindAnnouncementByAttachmentKey(ctx context.Cont
 		return nil, err
 	}
 	return &rec, nil
+}
+
+func (r *StorageAuthRepository) FindAttachmentBindingsByKey(ctx context.Context, key string) ([]AttachmentBinding, error) {
+	if r == nil || r.pool == nil || key == "" {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT entity_type, entity_id, owner_user_id, school_id FROM (
+		   SELECT 'assignment' AS entity_type, a.id AS entity_id, a.teacher_user_id AS owner_user_id, sc.school_id, a.created_at AS sort_ts
+		   FROM assignments a
+		   JOIN subjects_courses sc ON sc.id = a.course_id
+		   WHERE a.attachment_key = $1
+		   UNION ALL
+		   SELECT 'submission' AS entity_type, sub.id AS entity_id, sub.student_user_id AS owner_user_id, sc.school_id, sub.submitted_at AS sort_ts
+		   FROM submissions sub
+		   JOIN assignments a ON a.id = sub.assignment_id
+		   JOIN subjects_courses sc ON sc.id = a.course_id
+		   WHERE sub.attachment_key = $1
+		   UNION ALL
+		   SELECT 'leave_request' AS entity_type, lr.id AS entity_id, lr.parent_id AS owner_user_id, lr.school_id, lr.created_at AS sort_ts
+		   FROM leave_requests lr
+		   WHERE lr.attachment_key = $1
+		   UNION ALL
+		   SELECT 'message' AS entity_type, m.id AS entity_id, m.sender_user_id AS owner_user_id, m.school_id, m.created_at AS sort_ts
+		   FROM home_school_messages m
+		   WHERE m.attachment_key = $1
+		   UNION ALL
+		   SELECT 'announcement' AS entity_type, an.id AS entity_id, an.author_user_id AS owner_user_id, an.school_id, an.created_at AS sort_ts
+		   FROM announcements an
+		   WHERE an.attachment_key = $1
+		   UNION ALL
+		   SELECT 'textbook_document' AS entity_type, td.id AS entity_id, td.uploader_user_id AS owner_user_id, td.school_id, td.created_at AS sort_ts
+		   FROM textbook_documents td
+		   WHERE td.r2_key = $1
+		   UNION ALL
+		   SELECT 'lesson_plan' AS entity_type, lp.id AS entity_id, lp.teacher_user_id AS owner_user_id, lp.school_id, lp.created_at AS sort_ts
+		   FROM lesson_plans lp
+		   WHERE lp.attachment_keys_json LIKE '%' || $1 || '%'
+		     AND EXISTS (
+		       SELECT 1
+		       FROM jsonb_array_elements_text(
+		         CASE WHEN lp.attachment_keys_json ~ '^\s*\[' THEN lp.attachment_keys_json::jsonb ELSE '[]'::jsonb END
+		       ) AS elem(val)
+		       WHERE elem.val = $1
+		     )
+		 ) AS bindings
+		 ORDER BY sort_ts ASC NULLS LAST, entity_type ASC, entity_id ASC`,
+		key,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]AttachmentBinding, 0)
+	for rows.Next() {
+		var entityType string
+		var b AttachmentBinding
+		if err := rows.Scan(&entityType, &b.EntityID, &b.OwnerUserID, &b.SchoolID); err != nil {
+			return nil, err
+		}
+		b.EntityType = AttachmentEntityType(entityType)
+		out = append(out, b)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *StorageAuthRepository) ListParentLinkedStudentsInClass(ctx context.Context, parentUserID, classID string) ([]string, error) {
+	if r == nil || r.pool == nil {
+		return nil, nil
+	}
+	rows, err := r.pool.Query(
+		ctx,
+		`SELECT psl.student_user_id
+		 FROM parent_student_links psl
+		 JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+		 WHERE psl.parent_user_id = $1 AND ce.class_id = $2
+		 ORDER BY psl.student_user_id ASC`,
+		parentUserID, classID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]string, 0)
+	for rows.Next() {
+		var sid string
+		if err := rows.Scan(&sid); err != nil {
+			return nil, err
+		}
+		out = append(out, sid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (r *StorageAuthRepository) IsParentOfStudent(ctx context.Context, parentUserID, studentUserID string) (bool, error) {
