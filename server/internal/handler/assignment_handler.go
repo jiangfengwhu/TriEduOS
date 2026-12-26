@@ -255,15 +255,38 @@ func (h *AssignmentHandler) gradeSubmission(c *gin.Context) {
 	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 
+func resolveSubmissionGradeReleaseInput(release *bool, status *string) (bool, error) {
+	if release != nil {
+		return *release, nil
+	}
+	if status != nil {
+		switch strings.ToLower(strings.TrimSpace(*status)) {
+		case "released":
+			return true, nil
+		case "draft":
+			return false, nil
+		default:
+			return false, apierror.BadRequest("VALIDATION_ERROR", "status 仅支持 released 或 draft")
+		}
+	}
+	return false, apierror.BadRequest("VALIDATION_ERROR", "请提供 release（布尔值）或 status（released/draft）参数")
+}
+
 func (h *AssignmentHandler) setSubmissionGradeRelease(c *gin.Context) {
 	user := h.currentUser(c)
 	var in struct {
-		Release bool `json:"release"`
+		Release *bool   `json:"release"`
+		Status  *string `json:"status"`
 	}
 	if !h.bindJSON(c, &in, false) {
 		return
 	}
-	sub, err := h.svc.SetSubmissionGradeRelease(c.Request.Context(), user, c.Param("submissionId"), in.Release)
+	release, err := resolveSubmissionGradeReleaseInput(in.Release, in.Status)
+	if err != nil {
+		h.writeError(c, err)
+		return
+	}
+	sub, err := h.svc.SetSubmissionGradeRelease(c.Request.Context(), user, c.Param("submissionId"), release)
 	h.writeJSON(c, http.StatusOK, gin.H{"submission": sub}, err)
 }
 

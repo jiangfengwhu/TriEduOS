@@ -479,6 +479,7 @@ func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher
 	now := time.Now().UTC()
 	newlyReleased := make([]releasedSubmissionSideEffect, 0)
 	releasedIDs := make([]string, 0)
+	totalGradedCount := 0
 
 	if err := repository.WithTxInternal(
 		ctx,
@@ -539,55 +540,65 @@ func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher
 			}
 			rows.Close()
 
-			if len(releasedIDs) == 0 {
-				return nil
-			}
-
-			if _, err := tx.Exec(
-				ctx,
-				`UPDATE submissions
-				 SET grade_release_status = 'released',
-				     grade_released_at = $1,
-				     grade_released_by = $2
-				 WHERE id = ANY($3)
-				   AND COALESCE(grade_release_status, 'released') = 'draft'`,
-				now, teacher.ID, releasedIDs,
-			); err != nil {
-				return apierror.Internal("批量更新成绩发布状态失败")
-			}
-
-			if _, err := tx.Exec(
-				ctx,
-				`UPDATE assignments SET grades_released_at = $1 WHERE id = $2`,
-				now, assignmentID,
-			); err != nil {
-				return apierror.Internal("更新作业批量放分时间失败")
-			}
-
-			if s.auditSvc != nil {
-				if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
-					SchoolID:     teacher.SchoolID,
-					ActorID:      teacher.ID,
-					ActorRole:    teacher.Role,
-					Action:       "assignment.release_grades_batch",
-					ResourceType: "assignment",
-					ResourceID:   assignmentID,
-					BeforeSnapshot: map[string]any{
-						"assignmentId":    assignmentID,
-						"classId":         rec.ClassID,
-						"draftCount":      len(releasedIDs),
-						"gradesReleasedAt": repository.FormatISOPtr(rec.GradesReleasedAt),
-					},
-					AfterSnapshot: map[string]any{
-						"assignmentId":         assignmentID,
-						"classId":              rec.ClassID,
-						"releasedCount":        len(releasedIDs),
-						"releasedSubmissionIds": releasedIDs,
-						"gradesReleasedAt":     repository.FormatISO(now),
-					},
-				}); err != nil {
-					return err
+			if len(releasedIDs) > 0 {
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE submissions
+					 SET grade_release_status = 'released',
+					     grade_released_at = $1,
+					     grade_released_by = $2
+					 WHERE id = ANY($3)
+					   AND COALESCE(grade_release_status, 'released') = 'draft'`,
+					now, teacher.ID, releasedIDs,
+				); err != nil {
+					return apierror.Internal("批量更新成绩发布状态失败")
 				}
+
+				if _, err := tx.Exec(
+					ctx,
+					`UPDATE assignments SET grades_released_at = $1 WHERE id = $2`,
+					now, assignmentID,
+				); err != nil {
+					return apierror.Internal("更新作业批量放分时间失败")
+				}
+
+				if s.auditSvc != nil {
+					if err := s.auditSvc.RecordTx(ctx, tx, AuditRecordInput{
+						SchoolID:     teacher.SchoolID,
+						ActorID:      teacher.ID,
+						ActorRole:    teacher.Role,
+						Action:       "assignment.release_grades_batch",
+						ResourceType: "assignment",
+						ResourceID:   assignmentID,
+						BeforeSnapshot: map[string]any{
+							"assignmentId":     assignmentID,
+							"classId":          rec.ClassID,
+							"draftCount":       len(releasedIDs),
+							"gradesReleasedAt": repository.FormatISOPtr(rec.GradesReleasedAt),
+						},
+						AfterSnapshot: map[string]any{
+							"assignmentId":          assignmentID,
+							"classId":               rec.ClassID,
+							"releasedCount":         len(releasedIDs),
+							"releasedSubmissionIds": releasedIDs,
+							"gradesReleasedAt":      repository.FormatISO(now),
+						},
+					}); err != nil {
+						return err
+					}
+				}
+			}
+
+			if err := tx.QueryRow(
+				ctx,
+				`SELECT COUNT(*)
+				 FROM submissions
+				 WHERE assignment_id = $1
+				   AND status = 'graded'
+				   AND score IS NOT NULL`,
+				assignmentID,
+			).Scan(&totalGradedCount); err != nil {
+				return apierror.Internal("统计已批改成绩总数失败")
 			}
 			return nil
 		},
@@ -595,14 +606,22 @@ func (s *AssignmentService) ReleaseAssignmentGrades(ctx context.Context, teacher
 		return nil, err
 	}
 
+	alreadyReleasedCount := max(totalGradedCount-len(releasedIDs), 0)
+	gradesReleasedAtOut := repository.FormatISO(now)
+	if len(releasedIDs) == 0 && rec.GradesReleasedAt != nil {
+		gradesReleasedAtOut = repository.FormatISO(*rec.GradesReleasedAt)
+	}
+
 	studentNotifs, parentNotifs := s.dispatchReleasedGradeSideEffects(ctx, teacher, newlyReleased)
 	return map[string]any{
 		"assignmentId":          assignmentID,
 		"releasedCount":         len(releasedIDs),
+		"alreadyReleasedCount":  alreadyReleasedCount,
+		"totalGradedCount":      totalGradedCount,
 		"releasedSubmissionIds": releasedIDs,
 		"notifiedStudents":      studentNotifs,
 		"notifiedParents":       parentNotifs,
-		"gradesReleasedAt":      repository.FormatISO(now),
+		"gradesReleasedAt":      gradesReleasedAtOut,
 		"idempotentNoop":        len(releasedIDs) == 0,
 	}, nil
 }

@@ -1517,7 +1517,7 @@ export function AssignmentsGradingPanel({
         assignmentId: editingId,
         title: titleZh.trim() ? `${titleZh.trim()}·量规` : undefined,
         scope: "personal",
-        subject: selectedClass?.subject || "",
+        subjectCode: selectedClass?.subject || "",
       });
       toast.success(`已将量规收藏到模板库：「${res.template.title}」`);
       setAsgNotice(`已收藏到个人量规库：「${res.template.title}」`);
@@ -5875,7 +5875,11 @@ export function AssignmentsGradingPanel({
         onClose={() => setRubricLibraryOpen(false)}
         defaultSubject={selectedClass?.subject}
         currentUserId={currentUserId}
-        isSchoolAdmin={currentUserRole === "school_admin" || currentUserRole === "platform_admin"}
+        isSchoolAdmin={
+          currentUserRole === "admin" ||
+          currentUserRole === "school_admin" ||
+          currentUserRole === "platform_admin"
+        }
         onImport={(importedItems, tplTitle) => {
           const normalized = normalizeRubricItems(importedItems);
           setRubric(normalized);

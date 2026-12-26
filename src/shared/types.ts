@@ -1028,20 +1028,31 @@ export interface SubmissionVersionItem {
   assignmentId: string;
   studentUserId: string;
   versionNumber: number;
-  triggerEvent: "resubmit" | "return" | "manual_snapshot" | string;
+  triggerEvent:
+    | "current"
+    | "submit"
+    | "resubmit"
+    | "return"
+    | "regrade_snapshot"
+    | "manual_snapshot"
+    | string;
+  submissionStatus?: string;
   content: string;
   attachmentKey?: string | null;
-  quizAnswers?: QuizAnswerItem[];
+  answers?: QuizAnswerItem[];
   score: number | null;
   feedback: string | null;
   rubricScores?: RubricScoreItem[];
   questionScores?: QuestionScoreItem[];
   gradeReleaseStatus: GradeReleaseStatus;
   returnReason?: string | null;
+  revisionCount?: number;
   submittedAt: string | null;
   gradedAt: string | null;
+  returnedAt?: string | null;
   createdBy?: string | null;
   createdAt: string;
+  isCurrent?: boolean;
 }
 
 export interface ReleaseAssignmentGradesResponse {
@@ -1049,7 +1060,11 @@ export interface ReleaseAssignmentGradesResponse {
   releasedCount: number;
   alreadyReleasedCount: number;
   totalGradedCount: number;
+  releasedSubmissionIds?: string[];
+  notifiedStudents?: number;
+  notifiedParents?: number;
   gradesReleasedAt: string | null;
+  idempotentNoop?: boolean;
 }
 
 export interface ClassStudentSummary {
@@ -3427,14 +3442,16 @@ export type RubricTemplateScope = "personal" | "school";
 export interface RubricTemplateItem {
   id: string;
   schoolId: string;
-  teacherUserId: string;
+  creatorUserId: string;
+  creatorName?: string;
   scope: RubricTemplateScope;
+  subjectCode: string;
+  gradeLevel?: number | null;
   title: string;
-  subject: string;
-  gradeBand: string;
   description: string;
-  rubricItems: AssignmentRubricItem[];
+  items: AssignmentRubricItem[];
   totalPoints: number;
+  sourceAssignmentId?: string | null;
   usageCount: number;
   createdAt: string;
   updatedAt: string;
@@ -3442,11 +3459,12 @@ export interface RubricTemplateItem {
 
 export interface RubricTemplateInput {
   scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
   title: string;
-  subject?: string;
-  gradeBand?: string;
   description?: string;
-  rubricItems: AssignmentRubricItem[];
+  items: AssignmentRubricItem[];
+  sourceAssignmentId?: string | null;
 }
 
 export interface QuestionAnalyticsOptionItem {

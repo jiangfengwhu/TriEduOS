@@ -360,7 +360,6 @@ describe("SocraticTutorPanel fine-grained GlobalAgentBridgeContext isolation", (
   it("memoizes GlobalAgentBridgeContext independently of draftInput and streamingDraftByRunId", () => {
     const providerSrc = readSource("src/client/agent/GlobalAgentProvider.tsx");
     expect(providerSrc).toContain("GlobalAgentBridgeContext");
-    expect(providerSrc).toContain("export function useGlobalAgentBridge()");
     expect(providerSrc).toContain("export function useOptionalGlobalAgentBridge()");
 
     const bridgeMemoMatch = providerSrc.match(

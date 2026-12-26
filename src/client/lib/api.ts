@@ -1538,7 +1538,7 @@ export function setSubmissionGradeRelease(
     `/submissions/${encodeURIComponent(submissionId)}/release`,
     {
       method: "PUT",
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ release: status === "released" }),
     },
   );
 }
@@ -1786,12 +1786,6 @@ export function deleteTimetableOverride(overrideId: string): Promise<{ deleted: 
   return requestJson<{ deleted: boolean }>(
     `/timetable/overrides/${encodeURIComponent(overrideId)}`,
     { method: "DELETE" },
-  );
-}
-
-export function listBehaviorRules(classId: string): Promise<{ rules: BehaviorRule[] }> {
-  return requestJson<{ rules: BehaviorRule[] }>(
-    `/classes/${encodeURIComponent(classId)}/behavior/rules`,
   );
 }
 
@@ -2437,10 +2431,6 @@ export function fetchTextbooks(
     `/textbooks${suffix}`,
     { signal },
   );
-}
-
-export function buildTextbookPdfUrl(textbookId: string): string {
-  return `${API_BASE}/textbooks/${encodeURIComponent(textbookId)}/pdf`;
 }
 
 export function openBuiltinTextbookReaderApi(
@@ -3404,19 +3394,6 @@ export function createSchoolQuestionApi(
   });
 }
 
-export function updateSchoolQuestionApi(
-  id: string,
-  payload: Partial<CreateSchoolQuestionRequest>,
-): Promise<{ question: SchoolQuestionItem }> {
-  return requestJson<{ question: SchoolQuestionItem }>(
-    `/teacher/question-bank/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      body: JSON.stringify(payload),
-    },
-  );
-}
-
 export function deleteSchoolQuestionApi(id: string): Promise<{ deleted: boolean }> {
   return requestJson<{ deleted: boolean }>(
     `/teacher/question-bank/${encodeURIComponent(id)}`,
@@ -3499,16 +3476,14 @@ export function deleteCommentTemplateApi(id: string): Promise<{ deleted: boolean
 export function listRubricTemplatesApi(
   params?: {
     scope?: RubricTemplateScope | "all";
-    subject?: string;
-    gradeBand?: string;
+    subjectCode?: string;
     q?: string;
   },
   signal?: AbortSignal,
 ): Promise<{ templates: RubricTemplateItem[] }> {
   const query = new URLSearchParams();
   if (params?.scope && params.scope !== "all") query.set("scope", params.scope);
-  if (params?.subject) query.set("subject", params.subject);
-  if (params?.gradeBand) query.set("gradeBand", params.gradeBand);
+  if (params?.subjectCode) query.set("subjectCode", params.subjectCode);
   if (params?.q) query.set("q", params.q);
   const qs = query.toString();
   return requestJson<{ templates: RubricTemplateItem[] }>(
@@ -3551,10 +3526,10 @@ export function deleteRubricTemplateApi(id: string): Promise<{ deleted: boolean 
 export function collectRubricFromAssignmentApi(payload: {
   assignmentId: string;
   title?: string;
-  scope?: RubricTemplateScope;
-  subject?: string;
-  gradeBand?: string;
   description?: string;
+  scope?: RubricTemplateScope;
+  subjectCode?: string;
+  gradeLevel?: number | null;
 }): Promise<{ template: RubricTemplateItem }> {
   return requestJson<{ template: RubricTemplateItem }>(
     "/teacher/rubric-templates/from-assignment",
@@ -3564,17 +3539,6 @@ export function collectRubricFromAssignmentApi(payload: {
     },
   );
 }
-
-export function fetchGradebookWeightsApi(
-  classId: string,
-  signal?: AbortSignal,
-): Promise<{ weightConfig: GradebookWeightConfig }> {
-  return requestJson<{ weightConfig: GradebookWeightConfig }>(
-    `/classes/${encodeURIComponent(classId)}/gradebook/weights`,
-    { signal },
-  );
-}
-
 export function updateGradebookWeightsApi(
   classId: string,
   payload: {

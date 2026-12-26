@@ -39,92 +39,9 @@ export function classifyMasteryBand(pKnow: number): MasteryBand {
   return "weak";
 }
 
-function clampProb(value: number): number {
-  if (!Number.isFinite(value)) return 0.25;
-  return Math.max(0.001, Math.min(0.999, value));
-}
-
-export function createInitialBktState(params: Partial<BktParameters> = {}): BktState {
-  const merged: BktParameters = {
-    pInit: clampProb(params.pInit ?? DEFAULT_BKT_PARAMS.pInit),
-    pTransit: clampProb(params.pTransit ?? DEFAULT_BKT_PARAMS.pTransit),
-    pGuess: clampProb(params.pGuess ?? DEFAULT_BKT_PARAMS.pGuess),
-    pSlip: clampProb(params.pSlip ?? DEFAULT_BKT_PARAMS.pSlip),
-  };
-  return {
-    ...merged,
-    pKnow: merged.pInit,
-    attempts: 0,
-    correctCount: 0,
-  };
-}
-
-export function updateBktMastery(state: BktState, isCorrect: boolean): BktState {
-  const pL = clampProb(state.pKnow);
-  const pT = clampProb(state.pTransit);
-  const pG = clampProb(state.pGuess);
-  const pS = clampProb(state.pSlip);
-
-  let pLGivenObs: number;
-  if (isCorrect) {
-    const num = pL * (1 - pS);
-    const den = num + (1 - pL) * pG;
-    pLGivenObs = den > 0 ? num / den : pL;
-  } else {
-    const num = pL * pS;
-    const den = num + (1 - pL) * (1 - pG);
-    pLGivenObs = den > 0 ? num / den : pL;
-  }
-
-  const pNext = clampProb(pLGivenObs + (1 - pLGivenObs) * pT);
-
-  return {
-    ...state,
-    pKnow: Math.round(pNext * 100000) / 100000,
-    attempts: state.attempts + 1,
-    correctCount: state.correctCount + (isCorrect ? 1 : 0),
-  };
-}
-
 export interface DagEdgeLike {
   sourceNodeId: string;
   targetNodeId: string;
-}
-
-/**
- * Checks whether adding directed edge (newSource -> newTarget) would introduce a cycle in the DAG.
- */
-export function detectDagCycle(
-  existingEdges: DagEdgeLike[],
-  newSource: string,
-  newTarget: string,
-): boolean {
-  if (newSource === newTarget) return true;
-
-  const adj = new Map<string, string[]>();
-  for (const edge of existingEdges) {
-    const list = adj.get(edge.sourceNodeId) ?? [];
-    list.push(edge.targetNodeId);
-    adj.set(edge.sourceNodeId, list);
-  }
-
-  // If newSource is reachable from newTarget, adding newSource -> newTarget forms a cycle
-  const visited = new Set<string>();
-  const stack = [newTarget];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (current === newSource) return true;
-    if (visited.has(current)) continue;
-    visited.add(current);
-    const neighbors = adj.get(current) ?? [];
-    for (const next of neighbors) {
-      if (!visited.has(next)) {
-        stack.push(next);
-      }
-    }
-  }
-
-  return false;
 }
 
 /**

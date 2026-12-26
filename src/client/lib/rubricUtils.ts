@@ -137,13 +137,34 @@ export function getGradeReleasePolicyLabel(policy?: GradeReleasePolicy): string 
  */
 export function getSubmissionVersionEventLabel(triggerEvent: string): string {
   switch (triggerEvent) {
+    case "current":
+      return "当前版本";
+    case "submit":
+      return "首次提交归档";
     case "return":
       return "退回订正前归档";
     case "resubmit":
       return "重新提交前归档";
+    case "regrade_snapshot":
+      return "重评前快照";
     case "manual_snapshot":
       return "手动快照";
     default:
       return "历史版本";
   }
+}
+
+/**
+ * 过滤可展示的提交版本列表：
+ * - 教师端并排对比模式（右侧已展示当前最新版本）下，过滤掉 isCurrent / triggerEvent === "current" 条目，
+ *   避免左侧「历史版本」选择器出现当前版本导致“当前版本与自己对比”；
+ * - 学生端完整保留所有版本（含当前版本）。
+ */
+export function filterDisplaySubmissionVersions<
+  T extends { isCurrent?: boolean; triggerEvent?: string },
+>(versions: T[], mode: "teacher" | "student", hasCurrentCompare: boolean): T[] {
+  if (mode === "teacher" && hasCurrentCompare) {
+    return versions.filter((v) => v.isCurrent !== true && v.triggerEvent !== "current");
+  }
+  return versions;
 }

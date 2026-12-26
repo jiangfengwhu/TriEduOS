@@ -65,8 +65,8 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [scope, setScope] = useState<RubricTemplateScope>("personal");
-  const [subject, setSubject] = useState(defaultSubject);
-  const [gradeBand, setGradeBand] = useState("");
+  const [subjectCode, setSubjectCode] = useState(defaultSubject);
+  const [gradeLevel, setGradeLevel] = useState<string>("");
   const [description, setDescription] = useState("");
   const [rubricItems, setRubricItems] = useState<AssignmentRubricItem[]>([EMPTY_CRITERION()]);
   const [saving, setSaving] = useState(false);
@@ -99,8 +99,8 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
     setEditingId(null);
     setTitle("");
     setScope("personal");
-    setSubject(defaultSubject);
-    setGradeBand("");
+    setSubjectCode(defaultSubject);
+    setGradeLevel("");
     setDescription("");
     setRubricItems([EMPTY_CRITERION()]);
     setError(null);
@@ -111,12 +111,13 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
     setEditingId(tpl.id);
     setTitle(tpl.title);
     setScope(tpl.scope);
-    setSubject(tpl.subject || "");
-    setGradeBand(tpl.gradeBand || "");
+    setSubjectCode(tpl.subjectCode && tpl.subjectCode !== "general" ? tpl.subjectCode : "");
+    setGradeLevel(tpl.gradeLevel != null ? String(tpl.gradeLevel) : "");
     setDescription(tpl.description || "");
+    const tplItems = Array.isArray(tpl.items) ? tpl.items : [];
     setRubricItems(
-      tpl.rubricItems.length > 0
-        ? tpl.rubricItems.map((item) => ({
+      tplItems.length > 0
+        ? tplItems.map((item) => ({
             ...item,
             levels: item.levels ? item.levels.map((l) => ({ ...l })) : undefined,
           }))
@@ -136,16 +137,25 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
       setError("请至少添加一个有效的评分维度");
       return;
     }
+    const parsedGradeLevel =
+      gradeLevel.trim() === "" ? null : Number.parseInt(gradeLevel.trim(), 10);
+    if (
+      parsedGradeLevel !== null &&
+      (!Number.isInteger(parsedGradeLevel) || parsedGradeLevel < 1 || parsedGradeLevel > 12)
+    ) {
+      setError("年级必须在 1-12 之间");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
       const payload = {
         title: title.trim(),
         scope,
-        subject: subject.trim(),
-        gradeBand: gradeBand.trim(),
+        subjectCode: subjectCode.trim(),
+        gradeLevel: parsedGradeLevel,
         description: description.trim(),
-        rubricItems: cleaned,
+        items: cleaned,
       };
       if (editorMode === "edit" && editingId) {
         await updateRubricTemplateApi(editingId, payload);
@@ -173,7 +183,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
 
   const canModify = (tpl: RubricTemplateItem) => {
     if (!currentUserId) return true;
-    if (tpl.teacherUserId === currentUserId) return true;
+    if (tpl.creatorUserId === currentUserId) return true;
     return tpl.scope === "school" && isSchoolAdmin;
   };
 
@@ -320,10 +330,12 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               </span>
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--ink-secondary)]">
-                              {tpl.subject && <span>学科：{tpl.subject}</span>}
-                              {tpl.gradeBand && <span>学段：{tpl.gradeBand}</span>}
+                              {tpl.subjectCode && tpl.subjectCode !== "general" && (
+                                <span>学科：{tpl.subjectCode}</span>
+                              )}
+                              {tpl.gradeLevel != null && <span>年级：{tpl.gradeLevel}年级</span>}
                               <span>
-                                {tpl.rubricItems.length} 个维度 · 总分 {tpl.totalPoints} 分
+                                {(tpl.items ?? []).length} 个维度 · 总分 {tpl.totalPoints} 分
                               </span>
                             </div>
                           </div>
@@ -336,7 +348,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                         )}
 
                         <div className="space-y-1 pt-1">
-                          {tpl.rubricItems.slice(0, 3).map((item, idx) => (
+                          {(tpl.items ?? []).slice(0, 3).map((item, idx) => (
                             <div
                               key={`${tpl.id}-item-${idx}`}
                               className="rounded-lg bg-[var(--surface-muted)] px-2.5 py-1.5 text-[11px]"
@@ -361,9 +373,9 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                               )}
                             </div>
                           ))}
-                          {tpl.rubricItems.length > 3 && (
+                          {(tpl.items ?? []).length > 3 && (
                             <div className="text-[11px] text-[var(--ink-muted)]">
-                              还有 {tpl.rubricItems.length - 3} 个评分维度...
+                              还有 {(tpl.items ?? []).length - 3} 个评分维度...
                             </div>
                           )}
                         </div>
@@ -395,7 +407,7 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            onImport(normalizeRubricItems(tpl.rubricItems), tpl.title);
+                            onImport(normalizeRubricItems(tpl.items ?? []), tpl.title);
                             onClose();
                           }}
                           className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
@@ -444,23 +456,28 @@ export const RubricLibraryModal: React.FC<RubricLibraryModalProps> = ({
                   </label>
                   <input
                     type="text"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
+                    value={subjectCode}
+                    onChange={(e) => setSubjectCode(e.target.value)}
                     placeholder="如：语文、数学、物理"
                     className={INPUT_CLS}
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[var(--ink-primary)]">
-                    学段/年级
+                    适用年级（可选）
                   </label>
-                  <input
-                    type="text"
-                    value={gradeBand}
-                    onChange={(e) => setGradeBand(e.target.value)}
-                    placeholder="如：初中、高中"
+                  <select
+                    value={gradeLevel}
+                    onChange={(e) => setGradeLevel(e.target.value)}
                     className={INPUT_CLS}
-                  />
+                  >
+                    <option value="">不限年级</option>
+                    {Array.from({ length: 12 }, (_, idx) => idx + 1).map((lvl) => (
+                      <option key={lvl} value={String(lvl)}>
+                        {lvl} 年级
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 

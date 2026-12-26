@@ -2,7 +2,10 @@ import React, { useEffect, useState } from "react";
 import { ChevronDown, ChevronUp, Clock, FileText, GitCompare, History } from "lucide-react";
 import type { RubricScoreItem, SubmissionVersionItem } from "../../../shared/types";
 import { listSubmissionVersions } from "../../lib/api";
-import { getSubmissionVersionEventLabel } from "../../lib/rubricUtils";
+import {
+  filterDisplaySubmissionVersions,
+  getSubmissionVersionEventLabel,
+} from "../../lib/rubricUtils";
 
 interface CurrentSubmissionSnapshot {
   content: string;
@@ -46,7 +49,10 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [versions, setVersions] = useState<SubmissionVersionItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+
+  const hasCurrentCompare = mode === "teacher" && Boolean(current);
 
   useEffect(() => {
     if (!expanded) return;
@@ -58,8 +64,14 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
         if (cancelled) return;
         const list = res.versions ?? [];
         setVersions(list);
-        if (list.length > 0) {
-          setSelectedVersionId((prev) => prev ?? list[0].id);
+        setLoaded(true);
+        const filtered = filterDisplaySubmissionVersions(list, mode, hasCurrentCompare);
+        if (filtered.length > 0) {
+          setSelectedVersionId((prev) =>
+            prev && filtered.some((v) => v.id === prev) ? prev : filtered[0].id,
+          );
+        } else {
+          setSelectedVersionId(null);
         }
       })
       .catch((err) => {
@@ -72,10 +84,12 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
     return () => {
       cancelled = true;
     };
-  }, [expanded, submissionId]);
+  }, [expanded, submissionId, mode, hasCurrentCompare]);
 
-  const effectiveCount = Math.max(versionCount, versions.length);
-  const selectedVersion = versions.find((v) => v.id === selectedVersionId) ?? versions[0] ?? null;
+  const displayVersions = filterDisplaySubmissionVersions(versions, mode, hasCurrentCompare);
+  const effectiveCount = loaded ? displayVersions.length : versionCount;
+  const selectedVersion =
+    displayVersions.find((v) => v.id === selectedVersionId) ?? displayVersions[0] ?? null;
 
   return (
     <div className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60">
@@ -111,7 +125,7 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
             <div className="rounded-lg bg-[var(--tone-danger-bg)] px-3 py-2 text-[var(--tone-danger-ink)]">
               {error}
             </div>
-          ) : versions.length === 0 ? (
+          ) : displayVersions.length === 0 ? (
             <div className="py-3 text-center text-[var(--ink-secondary)]">
               暂无历史提交归档（退回订正或重新提交后会自动保留不可变历史版本）
             </div>
@@ -119,7 +133,7 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
             <>
               {/* 版本选择器 */}
               <div className="flex flex-wrap items-center gap-1.5">
-                {versions.map((ver) => {
+                {displayVersions.map((ver) => {
                   const active = selectedVersion?.id === ver.id;
                   return (
                     <button
@@ -144,16 +158,18 @@ export const SubmissionVersionComparePanel: React.FC<SubmissionVersionComparePan
               {selectedVersion && (
                 <div
                   className={
-                    mode === "teacher" && current
+                    hasCurrentCompare
                       ? "grid grid-cols-1 gap-3 md:grid-cols-2"
                       : "space-y-2"
                   }
                 >
-                  {/* 左侧：选中的历史版本 */}
+                  {/* 左侧：选中的历史版本（学生模式下也可能为当前版本） */}
                   <div className="space-y-2 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] p-3">
                     <div className="flex items-center justify-between border-b border-[var(--surface-border)] pb-1.5">
                       <span className="font-semibold text-[var(--ink-primary)]">
-                        历史版本 v{selectedVersion.versionNumber}
+                        {selectedVersion.isCurrent || selectedVersion.triggerEvent === "current"
+                          ? `当前版本 v${selectedVersion.versionNumber}`
+                          : `历史版本 v${selectedVersion.versionNumber}`}
                       </span>
                       <span className="inline-flex items-center gap-1 text-[11px] text-[var(--ink-secondary)]">
                         <Clock className="h-3 w-3" />

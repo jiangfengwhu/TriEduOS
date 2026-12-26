@@ -1,7 +1,5 @@
 import type { HomeSchoolContactParent } from "../../shared/types";
 
-export type SemanticTone = "danger" | "warning" | "info" | "success" | "neutral";
-
 /**
  * Classifies FSRS memory retrievability (0..1) into a semantic status tone.
  * - < 40% (including 0%): danger (urgent review needed)

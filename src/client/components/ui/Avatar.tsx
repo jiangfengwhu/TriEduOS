@@ -1,5 +1,5 @@
 import { cva, type VariantProps } from "class-variance-authority";
-import { forwardRef, useState, type HTMLAttributes, type ImgHTMLAttributes } from "react";
+import { forwardRef, type HTMLAttributes } from "react";
 import { cn } from "../../lib/utils";
 
 export const avatarVariants = cva(
@@ -35,26 +35,6 @@ export const Avatar = forwardRef<HTMLSpanElement, AvatarProps>(
   ),
 );
 Avatar.displayName = "Avatar";
-
-export const AvatarImage = forwardRef<HTMLImageElement, ImgHTMLAttributes<HTMLImageElement>>(
-  ({ className, onError, alt = "", ...props }, ref) => {
-    const [failed, setFailed] = useState(false);
-    if (failed || !props.src) return null;
-    return (
-      <img
-        ref={ref}
-        alt={alt}
-        onError={(e) => {
-          setFailed(true);
-          onError?.(e);
-        }}
-        className={cn("aspect-square h-full w-full object-cover", className)}
-        {...props}
-      />
-    );
-  },
-);
-AvatarImage.displayName = "AvatarImage";
 
 export const AvatarFallback = forwardRef<HTMLSpanElement, HTMLAttributes<HTMLSpanElement>>(
   ({ className, ...props }, ref) => (

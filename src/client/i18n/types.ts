@@ -77,7 +77,6 @@ export interface TranslationDictionary {
     };
   };
   ai: {
-    fallbackBadge: string;
     configuredBadge: string;
     unconfiguredBadge: string;
     modalTitle: string;
@@ -91,9 +90,6 @@ export interface TranslationDictionary {
     chatPlaceholderParent: string;
     send: string;
     sending: string;
-    emptyStateTeacher: string;
-    emptyStateStudent: string;
-    emptyStateParent: string;
     quickPromptTeacher1: string;
     quickPromptTeacher2: string;
     quickPromptStudent1: string;
@@ -125,7 +121,6 @@ export interface TranslationDictionary {
     friendlyEngineName: string;
     customBaseUrlRequired: string;
     customBaseUrlInvalid: string;
-    newChatBtn: string;
     thinkingLabel: string;
     retrySendBtn: string;
     restoreDraftBtn: string;
@@ -178,7 +173,6 @@ export interface TranslationDictionary {
     quotaSourcePlatformBadge: string;
     quotaByokExemptHint: string;
     quotaExceededByokCta: string;
-    openByokSettingsCta: string;
   };
   auth: {
     signInTab: string;
@@ -222,8 +216,6 @@ export interface TranslationDictionary {
     registerButton: string;
     registering: string;
     signOut: string;
-    demoSectionTitle: string;
-    demoSectionSubtitle: string;
     demoBadge: string;
     demoTeacherBtn: string;
     demoStudentBtn: string;
@@ -306,7 +298,6 @@ export interface TranslationDictionary {
     roleMismatchLinkBanner: string;
     roleMismatchSwitchAccountBtn: string;
     roleMismatchDismissBtn: string;
-    rolePerspectiveLabel: string;
     quickDemoCompactTitle: string;
     sandboxTourTitle: string;
     sandboxTourBadge: string;
@@ -516,8 +507,6 @@ export interface TranslationDictionary {
     asgCreateTitle: string;
     asgEditTitle: string;
     asgTypeLabel: string;
-    asgTypeHomework: string;
-    asgTypeQuiz: string;
     asgTitleLabel: string;
     asgTitlePlaceholder: string;
     asgInstructionsLabel: string;
@@ -557,7 +546,6 @@ export interface TranslationDictionary {
     subStrengthsLabel: string;
     subWeaknessesLabel: string;
     subKnowledgeGapsLabel: string;
-    subAiSuggestionBadge: string;
     subEmptyList: string;
     // Gradebook
     gbTitle: string;
@@ -663,7 +651,6 @@ export interface TranslationDictionary {
     lpExercisePromptLabel: string;
     lpExerciseHintLabel: string;
     uploadDropzoneHint: string;
-    uploadFileTooLarge: string;
     uploadQuickTextToggle: string;
     uploadFileModeToggle: string;
     // Batch 2: Grading Split-Pane, Batch AI, Quiz Inspection & Rubric Editor
@@ -727,7 +714,6 @@ export interface TranslationDictionary {
     chapterSyncPrompt: string;
     chapterSyncBtn: string;
     gbCreateRemediationBtn: string;
-    gbScoreDistributionTitle: string;
     // Batch 2: Attendance Range & Timetable 2D Grid
     attRangeFromLabel: string;
     attRangeToLabel: string;
@@ -798,7 +784,6 @@ export interface TranslationDictionary {
     quizQuestionsTitle: string;
     quizAnswerPlaceholder: string;
     attachFileTitle: string;
-    uploadingAttach: string;
     attachedFileLabel: string;
     aiFeedbackTitle: string;
     aiStrengthsLabel: string;
@@ -856,7 +841,6 @@ export interface TranslationDictionary {
     tutorContextMistake: string;
     tutorNoneOption: string;
     tutorCreateSessionBtn: string;
-    tutorSocraticBadge: string;
     tutorSocraticNotice: string;
     tutorInputPlaceholder: string;
     tutorNeedHintBtn: string;
@@ -924,7 +908,6 @@ export interface TranslationDictionary {
     clearResubmitTitle: string;
     clearResubmitDesc: string;
     takePhotoBtn: string;
-    selectFileBtn: string;
     alreadyImportedBadge: string;
     importDuplicateNotice: string;
     importSplitNotice: string;
@@ -937,8 +920,6 @@ export interface TranslationDictionary {
     tutorScaffoldIdea: string;
     tutorScaffoldFirstStep: string;
     tutorScaffoldCheckWork: string;
-    tutorContextBadgeAsg: string;
-    tutorContextBadgeMistake: string;
     radarChartTitle: string;
     radarChartSubtitle: string;
     scoreTrendChartSubtitle: string;
@@ -1131,7 +1112,6 @@ export interface TranslationDictionary {
     title: string;
     subtitle: string;
     copyrightNotice: string;
-    regionsTitle: string;
     allRegions: string;
     stageLabel: string;
     allStages: string;
@@ -1144,7 +1124,6 @@ export interface TranslationDictionary {
     gradeLabel: string;
     allGrades: string;
     gradeFormat: string;
-    subjectLabel: string;
     allSubjects: string;
     searchPlaceholder: string;
     catalogTitle: string;
@@ -1254,7 +1233,6 @@ export interface TranslationDictionary {
     csvImporting: string;
     csvResultEnrolled: string;
     csvResultAlready: string;
-    csvResultNotFound: string;
     csvResultPreInvited: string;
     csvResultErrors: string;
     csvUploadHint: string;
@@ -1291,7 +1269,6 @@ export interface TranslationDictionary {
     batchParentInvitesTitle: string;
     batchParentInvitesSubtitle: string;
     batchParentMaxUsesLabel: string;
-    batchParentGenerateBtn: string;
     batchParentPrintBtn: string;
     batchParentCardHint: string;
     batchParentRemainingLabel: string;
@@ -1337,14 +1314,12 @@ export interface TranslationDictionary {
     filterReturned: string;
     remindMissingBtn: string;
     remindingMissing: string;
-    remindMissingSuccess: string;
     remindMissingNone: string;
 
     // 4. Announcement Enhancements & Attachments
     announcementAttachmentLabel: string;
     announcementAttachmentHint: string;
     announcementUploadBtn: string;
-    announcementUploading: string;
     announcementRemoveAttachment: string;
     announcementDownloadAttachment: string;
     editAnnouncementBtn: string;
@@ -1403,7 +1378,6 @@ export interface TranslationDictionary {
     autoScheduleRunning: string;
     autoSchedulePhaseConstruct: string;
     autoSchedulePhaseOptimize: string;
-    autoScheduleHardScore: string;
     autoScheduleSoftScore: string;
     autoScheduleConflictCount: string;
     autoScheduleBalanceGood: string;
@@ -1444,7 +1418,6 @@ export interface TranslationDictionary {
     leaveReasonPlaceholder: string;
     leaveAttachmentLabel: string;
     leaveUploadBtn: string;
-    leaveUploading: string;
     leaveRemoveAttachment: string;
     leaveSubmitBtn: string;
     leaveSubmitting: string;
@@ -1557,7 +1530,6 @@ export interface TranslationDictionary {
     leaveStepApproved: string;
     leaveStepRejected: string;
     leaveStepCancelled: string;
-    leaveAttachmentUnsupported: string;
     msgAttachmentUnsupported: string;
     msgTranslateSwitchToEn: string;
     msgTranslateSwitchToZh: string;
@@ -1869,7 +1841,6 @@ export interface TranslationDictionary {
     uploadingLabel: string;
     cancelBtn: string;
     retryBtn: string;
-    replaceBtn: string;
     cancelledNotice: string;
     emptyFileError: string;
     fileTooLargeError: string;
@@ -1915,7 +1886,6 @@ export interface TranslationDictionary {
     targetingNoGroupsHint: string;
     targetingSelectedCount: string;
     targetingBadge: string;
-    targetingWholeClassBadge: string;
     deadlinePresetsLabel: string;
     presetTonight2130: string;
     presetTomorrow2000: string;
@@ -1947,9 +1917,7 @@ export interface TranslationDictionary {
     leaveOverwriteWarning: string;
     ttTeacherLabel: string;
     ttTeacherDefaultSelf: string;
-    ttWeekRangeLabel: string;
     ttPrevWeek: string;
-    ttThisWeek: string;
     ttNextWeek: string;
     ttQuickAttendance: string;
     ttQuickLessonPrep: string;
@@ -1959,7 +1927,6 @@ export interface TranslationDictionary {
     ttQuickOverrideShort: string;
     ttWeekendScrollHint: string;
     ttOverrideModalTitle: string;
-    ttOverrideDateLabel: string;
     ttOverrideTypeLabel: string;
     ttOverrideTypeSubstitute: string;
     ttOverrideTypeReschedule: string;
@@ -2010,14 +1977,12 @@ export interface TranslationDictionary {
     timerMinutesShort: string;
     timerCustomMinutes: string;
     timerFinished: string;
-    behaviorTitle: string;
     behaviorPositiveTab: string;
     behaviorNeedsWorkTab: string;
     behaviorSelectAll: string;
     behaviorClearSelection: string;
     behaviorSelectedCount: string;
     behaviorCommentPlaceholder: string;
-    behaviorAwardBtn: string;
     behaviorAwardSuccess: string;
     behaviorRecentLogs: string;
     behaviorEmptyLogs: string;
