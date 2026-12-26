@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"reflect"
 	"syscall"
 	"time"
 
@@ -156,29 +157,69 @@ func main() {
 	<-ctx.Done()
 	logger.Info("shutting down TriEduOS server gracefully...")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	runGracefulShutdown(logger, 10*time.Second, 3*time.Second, srv, agentRuntime, aiMeteringService, assignmentService, obsService)
+}
+
+type shutdownable interface {
+	Shutdown(ctx context.Context) error
+}
+
+func isNilShutdownable(s shutdownable) bool {
+	if s == nil {
+		return true
+	}
+	v := reflect.ValueOf(s)
+	return v.Kind() == reflect.Pointer && v.IsNil()
+}
+
+func runGracefulShutdown(
+	logger *slog.Logger,
+	businessTimeout time.Duration,
+	obsTimeout time.Duration,
+	httpSrv shutdownable,
+	agentRuntime shutdownable,
+	aiMeteringService shutdownable,
+	assignmentService shutdownable,
+	obsService shutdownable,
+) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	if businessTimeout <= 0 {
+		businessTimeout = 10 * time.Second
+	}
+	if obsTimeout <= 0 {
+		obsTimeout = 3 * time.Second
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), businessTimeout)
 	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("graceful shutdown failed", slog.String("error", err.Error()))
+
+	steps := []struct {
+		name string
+		svc  shutdownable
+	}{
+		{name: "http server", svc: httpSrv},
+		{name: "agent runtime", svc: agentRuntime},
+		{name: "ai metering service", svc: aiMeteringService},
+		{name: "assignment service", svc: assignmentService},
 	}
-	if agentRuntime != nil {
-		if err := agentRuntime.Shutdown(shutdownCtx); err != nil {
-			logger.Error("agent runtime graceful shutdown failed", slog.String("error", err.Error()))
+	for _, step := range steps {
+		if isNilShutdownable(step.svc) {
+			continue
+		}
+		if err := step.svc.Shutdown(shutdownCtx); err != nil {
+			logger.Error(step.name+" graceful shutdown failed", slog.String("error", err.Error()))
 		}
 	}
-	if obsService != nil {
-		if err := obsService.Shutdown(shutdownCtx); err != nil {
+
+	// Shut down ObservabilityService last with an independent timeout so trailing errors
+	// emitted while draining HTTP requests and background workers can still flush to PostgreSQL.
+	if !isNilShutdownable(obsService) {
+		obsCtx, obsCancel := context.WithTimeout(context.Background(), obsTimeout)
+		defer obsCancel()
+		if err := obsService.Shutdown(obsCtx); err != nil {
 			logger.Error("observability service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-	}
-	if aiMeteringService != nil {
-		if err := aiMeteringService.Shutdown(shutdownCtx); err != nil {
-			logger.Error("ai metering service graceful shutdown failed", slog.String("error", err.Error()))
-		}
-	}
-	if assignmentService != nil {
-		if err := assignmentService.Shutdown(shutdownCtx); err != nil {
-			logger.Error("assignment service graceful shutdown failed", slog.String("error", err.Error()))
 		}
 	}
 }

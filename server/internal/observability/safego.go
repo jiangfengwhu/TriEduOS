@@ -6,7 +6,40 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"sync"
 )
+
+// ErrorRecorderFunc adapts a function to the ErrorRecorder interface.
+type ErrorRecorderFunc func(ctx context.Context, rec ServerErrorRecord)
+
+// RecordBackendError invokes f(ctx, rec).
+func (f ErrorRecorderFunc) RecordBackendError(ctx context.Context, rec ServerErrorRecord) {
+	if f != nil {
+		f(ctx, rec)
+	}
+}
+
+var (
+	defaultErrorRecorderMu sync.RWMutex
+	defaultErrorRecorder   ErrorRecorder
+)
+
+// SetDefaultErrorRecorder registers the process-wide default ErrorRecorder used by
+// SafeGroup and background helpers that do not hold an explicit per-instance recorder.
+// Passing nil clears the default recorder.
+func SetDefaultErrorRecorder(recorder ErrorRecorder) {
+	defaultErrorRecorderMu.Lock()
+	defaultErrorRecorder = recorder
+	defaultErrorRecorderMu.Unlock()
+}
+
+// DefaultErrorRecorder returns the currently registered process-wide ErrorRecorder, or nil.
+func DefaultErrorRecorder() ErrorRecorder {
+	defaultErrorRecorderMu.RLock()
+	rec := defaultErrorRecorder
+	defaultErrorRecorderMu.RUnlock()
+	return rec
+}
 
 // SafeGo launches fn in a background goroutine wrapped with panic recovery,
 // redacted stack logging via slog, and optional ErrorRecorder persistence.

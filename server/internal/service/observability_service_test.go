@@ -413,3 +413,198 @@ func TestEventSamplerFullCapacityO1LRUEvictionAndConcurrency(t *testing.T) {
 		t.Fatalf("expected map size (%d) == lru size (%d)", mapLen, lruLen)
 	}
 }
+
+type blockingObservabilityStore struct {
+	*memObservabilityStore
+	blockCh      chan struct{}
+	cleanupDone  atomic.Int32
+}
+
+func (b *blockingObservabilityStore) RecordError(ctx context.Context, in repository.RecordErrorInput) (string, error) {
+	select {
+	case <-b.blockCh:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return b.memObservabilityStore.RecordError(ctx, in)
+}
+
+func (b *blockingObservabilityStore) CleanupExpired(ctx context.Context, eventBefore, groupBefore time.Time, batchSize int) (repository.CleanupResult, error) {
+	b.cleanupDone.Add(1)
+	return b.memObservabilityStore.CleanupExpired(ctx, eventBefore, groupBefore, batchSize)
+}
+
+type serviceSpyRecorder struct {
+	mu      sync.Mutex
+	records []observability.ServerErrorRecord
+	notify  chan struct{}
+}
+
+func (s *serviceSpyRecorder) RecordBackendError(_ context.Context, rec observability.ServerErrorRecord) {
+	s.mu.Lock()
+	s.records = append(s.records, rec)
+	s.mu.Unlock()
+	if s.notify != nil {
+		select {
+		case s.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *serviceSpyRecorder) snapshot() []observability.ServerErrorRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]observability.ServerErrorRecord, len(s.records))
+	copy(out, s.records)
+	return out
+}
+
+type serviceSyncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *serviceSyncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *serviceSyncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestObservabilityServiceQueueOverflowDropCounterAndRateLimitedWarn(t *testing.T) {
+	logBuf := &serviceSyncBuffer{}
+	observability.InitLogger("production", "info", logBuf)
+
+	store := &blockingObservabilityStore{
+		memObservabilityStore: newMemObservabilityStore(),
+		blockCh:               make(chan struct{}),
+	}
+	svc := NewObservabilityService(store, ObservabilityOptions{})
+	nowMu := sync.Mutex{}
+	fakeNow := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	svc.now = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return fakeNow
+	}
+	svc.dropWarnInterval = time.Minute
+	t.Cleanup(func() {
+		close(store.blockCh)
+		_ = svc.Shutdown(context.Background())
+	})
+
+	// Send one item so worker blocks on store.RecordError, then saturate the 256-slot buffer + overflow 10 items.
+	svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{ErrorType: "SeedBlock", Message: "seed"})
+	time.Sleep(20 * time.Millisecond)
+
+	for i := range defaultObsQueueSize + 10 {
+		svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+			ErrorType: "OverflowErr",
+			Message:   fmt.Sprintf("overflow %d", i),
+		})
+	}
+
+	dropped1 := svc.DroppedBackendErrors()
+	if dropped1 < 10 {
+		t.Fatalf("expected at least 10 dropped backend errors, got %d", dropped1)
+	}
+	warnCount1 := strings.Count(logBuf.String(), `"msg":"observability_backend_queue_dropped"`)
+	if warnCount1 != 1 {
+		t.Fatalf("expected rate-limited drop warning emitted exactly once within 1m window, got %d (logs=%s)", warnCount1, logBuf.String())
+	}
+
+	// Advance clock past dropWarnInterval and trigger another overflow -> second WARN should emit.
+	nowMu.Lock()
+	fakeNow = fakeNow.Add(61 * time.Second)
+	nowMu.Unlock()
+
+	svc.RecordBackendError(context.Background(), observability.ServerErrorRecord{
+		ErrorType: "OverflowErr",
+		Message:   "overflow after interval",
+	})
+	if svc.DroppedBackendErrors() != dropped1+1 {
+		t.Fatalf("expected dropped count to increment to %d, got %d", dropped1+1, svc.DroppedBackendErrors())
+	}
+	warnCount2 := strings.Count(logBuf.String(), `"msg":"observability_backend_queue_dropped"`)
+	if warnCount2 != 2 {
+		t.Fatalf("expected second drop warning after interval elapsed, got %d", warnCount2)
+	}
+}
+
+func TestObservabilityServiceCleanupLoopTrackedByShutdown(t *testing.T) {
+	store := &blockingObservabilityStore{
+		memObservabilityStore: newMemObservabilityStore(),
+		blockCh:               make(chan struct{}),
+	}
+	close(store.blockCh)
+
+	svc := NewObservabilityService(store, ObservabilityOptions{})
+	// Pass a non-canceled background context; Shutdown must still stop the cleanup loop cleanly via stopCh.
+	svc.StartCleanupLoop(context.Background(), 15*time.Millisecond)
+
+	time.Sleep(40 * time.Millisecond)
+	if store.cleanupDone.Load() == 0 {
+		t.Fatal("expected cleanup loop to run at least once before Shutdown")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("expected Shutdown to stop tracked cleanup loop cleanly, got: %v", err)
+	}
+}
+
+type obsTestPanicMeteringStore struct {
+	repository.AIMeteringStore
+}
+
+func (obsTestPanicMeteringStore) RecordUsageEvent(_ context.Context, _ ai.UsageEvent) error {
+	panic("simulated metering store panic")
+}
+
+func TestBusinessSafeGoErrorRecorderInjection(t *testing.T) {
+	t.Run("AIMeteringService worker panic recorded", func(t *testing.T) {
+		spy := &serviceSpyRecorder{notify: make(chan struct{}, 1)}
+		svc := NewAIMeteringService(obsTestPanicMeteringStore{})
+		svc.SetErrorRecorder(spy)
+		t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+		svc.UsageHook()(context.Background(), ai.UsageEvent{SchoolID: "sch_1", UserID: "u_1"})
+
+		select {
+		case <-spy.notify:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected ai_metering_worker panic to be recorded via injected ErrorRecorder")
+		}
+		records := spy.snapshot()
+		if len(records) != 1 || records[0].Route != "goroutine/ai_metering_worker" {
+			t.Fatalf("unexpected metering panic record: %+v", records)
+		}
+	})
+
+	t.Run("TextbookService warmup panic recorded", func(t *testing.T) {
+		spy := &serviceSpyRecorder{notify: make(chan struct{}, 1)}
+		// Passing store=nil triggers a nil-pointer panic inside textbook-pdf-warmup goroutine
+		// when calling s.store.Head(warmCtx, cacheKey), verifying SafeGo + ErrorRecorder closure.
+		svc := NewTextbookService(nil, nil, nil)
+		svc.SetErrorRecorder(spy)
+
+		svc.triggerTextbookPDFWarmup("tb_1", "schools/sch_1/textbooks/tb_1.pdf", "https://example.com/a.pdf", "a.pdf")
+
+		select {
+		case <-spy.notify:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected textbook-pdf-warmup panic to be recorded via injected ErrorRecorder")
+		}
+		records := spy.snapshot()
+		if len(records) != 1 || records[0].Route != "goroutine/textbook-pdf-warmup" {
+			t.Fatalf("unexpected textbook warmup panic record: %+v", records)
+		}
+	})
+}

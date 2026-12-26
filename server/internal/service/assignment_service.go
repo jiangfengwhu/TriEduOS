@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
-	"golang.org/x/sync/errgroup"
 )
 
 type studentHubHooks struct {
@@ -47,6 +47,31 @@ type AssignmentService struct {
 	hubHooks           *studentHubHooks
 	autoRemindTxRunner func(ctx context.Context, fn func(tx repository.AutoRemindTx) error) error
 	bgWg               sync.WaitGroup
+	recorderMu         sync.RWMutex
+	errorRecorder      observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for background
+// goroutine panic persistence.
+func (s *AssignmentService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.recorderMu.Lock()
+	s.errorRecorder = recorder
+	s.recorderMu.Unlock()
+}
+
+func (s *AssignmentService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.recorderMu.RLock()
+		rec := s.errorRecorder
+		s.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func (s *AssignmentService) attachmentBindingFinder() attachmentBindingFinder {
@@ -2418,7 +2443,7 @@ func (s *AssignmentService) GetClassGradebook(ctx context.Context, user *auth.Au
 		asgIDs           = make([]string, 0)
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "assignment_class_gradebook")
 
 	g.Go(func() error {
 		var cname, cnameEn string
@@ -3494,7 +3519,7 @@ func (s *AssignmentService) queryStudentMistakeSummary(ctx context.Context, stud
 		bySubject                 []StudentMistakeSubjectRow
 	)
 	pool := s.repo.Pool()
-	var g errgroup.Group
+	g := observability.NewSafeGroup(ctx, "assignment_class_overview")
 	g.Go(func() error {
 		_ = pool.QueryRow(
 			ctx,
@@ -4497,7 +4522,7 @@ func (s *AssignmentService) GetStudentProgress(ctx context.Context, student *aut
 		classPercents []float64
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "assignment_student_progress")
 	g.Go(func() error {
 		var err error
 		summaries, err = s.listStudentAssignmentScoreSummaries(gctx, student.ID)
@@ -4558,7 +4583,7 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		knowledgeMastery      = BuildStudentKnowledgeMasterySummary(nil)
 	)
 
-	var g errgroup.Group
+	g := observability.NewSafeGroup(ctx, "assignment_student_hub")
 	g.Go(func() error {
 		if fetched, err := s.listClassesForHub(ctx, student); err == nil && fetched != nil {
 			classes = fetched
@@ -4570,7 +4595,7 @@ func (s *AssignmentService) GetStudentHub(ctx context.Context, student *auth.Aut
 		for _, c := range classes {
 			classIDs = append(classIDs, c.ID)
 		}
-		var classGroup errgroup.Group
+		classGroup := observability.NewSafeGroup(ctx, "assignment_student_hub_class")
 		classGroup.Go(func() error {
 			timetable = s.queryStudentTimetableSlots(ctx, classIDs, todayDateLocal, todayDowLocal)
 			return nil
@@ -4941,7 +4966,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 	var linkedChildrenPtr *[]repository.LinkedChildSummary
 	var activeChild *repository.LinkedChildSummary
 
-	phase1, phase1Ctx := errgroup.WithContext(ctx)
+	phase1, phase1Ctx := observability.SafeGroupWithContext(ctx, "assignment_workspace_phase1")
 	phase1.SetLimit(4)
 
 	// 1. School metadata
@@ -5113,7 +5138,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 	messages := make([]WorkspaceMessageItem, 0)
 	materials := make([]storage.ObjectSummary, 0)
 
-	phase2, phase2Ctx := errgroup.WithContext(ctx)
+	phase2, phase2Ctx := observability.SafeGroupWithContext(ctx, "assignment_workspace_phase2")
 	phase2.SetLimit(5)
 
 	// 4. Courses (bounded with LIMIT 100)

@@ -16,9 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
-	"golang.org/x/sync/errgroup"
 )
 
 var reHHMM = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
@@ -1634,7 +1634,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		weakMistakeRows  = make([]weakMistakeRow, 0)
 	)
 
-	wave1, wave1Ctx := errgroup.WithContext(ctx)
+	wave1, wave1Ctx := observability.SafeGroupWithContext(ctx, "parent_child_hub_wave1")
 
 	// Enrolled classes (required for Wave 2 classIDs)
 	wave1.Go(func() error {
@@ -1871,7 +1871,7 @@ func (s *CommunicationService) GetChildHub(ctx context.Context, parent *auth.Aut
 		timetableOverrides = make([]repository.TimetableDateOverride, 0)
 	)
 
-	wave2, wave2Ctx := errgroup.WithContext(ctx)
+	wave2, wave2Ctx := observability.SafeGroupWithContext(ctx, "parent_child_hub_wave2")
 
 	// Assignments + submissions (degrade to empty on error)
 	if len(classIDs) > 0 {

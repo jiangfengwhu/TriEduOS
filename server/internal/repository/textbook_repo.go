@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
-	"golang.org/x/sync/errgroup"
 )
 
 type TextbookRepository struct {
@@ -577,7 +577,7 @@ func (r *TextbookRepository) GetStudentTextbookProgress(ctx context.Context, stu
 		asgCounts     = make(map[string]int)
 	)
 
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := observability.SafeGroupWithContext(ctx, "textbook_student_progress")
 
 	g.Go(func() error {
 		chRows, err := r.pool.Query(gctx, `SELECT id FROM textbook_chapters WHERE textbook_id = $1 ORDER BY sort_order ASC`, textbookID)

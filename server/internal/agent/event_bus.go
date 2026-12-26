@@ -43,7 +43,7 @@ type deltaSub struct {
 	legacyOut chan RunDeltaEvent
 }
 
-func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool) *deltaSub {
+func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool, recorder ...observability.ErrorRecorder) *deltaSub {
 	if bufSize <= 0 {
 		bufSize = defaultDeltaChannelBuffer
 	}
@@ -52,6 +52,16 @@ func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool) *de
 	}
 	if maxItems <= 0 {
 		maxItems = maxPendingDeltaQueueItems
+	}
+	var rec observability.ErrorRecorder
+	if len(recorder) > 0 && recorder[0] != nil {
+		rec = recorder[0]
+	} else {
+		rec = observability.ErrorRecorderFunc(func(ctx context.Context, r observability.ServerErrorRecord) {
+			if def := observability.DefaultErrorRecorder(); def != nil {
+				def.RecordBackendError(ctx, r)
+			}
+		})
 	}
 	s := &deltaSub{
 		runID:    runID,
@@ -66,7 +76,7 @@ func newDeltaSub(runID string, bufSize, maxBytes, maxItems int, legacy bool) *de
 	} else {
 		s.streamOut = make(chan RunDeltaStreamEvent, bufSize)
 	}
-	observability.SafeGo(context.Background(), "agent_delta_pump", nil, s.pump)
+	observability.SafeGo(context.Background(), "agent_delta_pump", rec, s.pump)
 	return s
 }
 
@@ -242,6 +252,27 @@ type runEventBus struct {
 	deltaBufSize     int
 	deltaMaxBytes    int
 	deltaMaxItems    int
+	errorRecorder    observability.ErrorRecorder
+}
+
+func (b *runEventBus) setErrorRecorder(recorder observability.ErrorRecorder) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	b.errorRecorder = recorder
+	b.mu.Unlock()
+}
+
+func (b *runEventBus) getErrorRecorderLocked() observability.ErrorRecorder {
+	if b != nil && b.errorRecorder != nil {
+		return b.errorRecorder
+	}
+	return observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
+		if def := observability.DefaultErrorRecorder(); def != nil {
+			def.RecordBackendError(ctx, rec)
+		}
+	})
 }
 
 func newRunEventBus() *runEventBus {
@@ -293,7 +324,7 @@ func (b *runEventBus) notifyRun(runID string) {
 
 func (b *runEventBus) subscribeDeltaStream(runID string) (<-chan RunDeltaStreamEvent, func()) {
 	b.mu.Lock()
-	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, false)
+	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, false, b.getErrorRecorderLocked())
 	if b.deltaSubs[runID] == nil {
 		b.deltaSubs[runID] = make(map[*deltaSub]struct{})
 	}
@@ -319,7 +350,7 @@ func (b *runEventBus) subscribeDeltaStream(runID string) (<-chan RunDeltaStreamE
 
 func (b *runEventBus) subscribeDeltaLegacy(runID string) (chan RunDeltaEvent, func()) {
 	b.mu.Lock()
-	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, true)
+	sub := newDeltaSub(runID, b.deltaBufSize, b.deltaMaxBytes, b.deltaMaxItems, true, b.getErrorRecorderLocked())
 	if b.deltaSubs[runID] == nil {
 		b.deltaSubs[runID] = make(map[*deltaSub]struct{})
 	}

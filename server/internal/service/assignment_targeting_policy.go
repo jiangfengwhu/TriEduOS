@@ -639,7 +639,11 @@ func (s *AssignmentService) StartAutoRemindLoop(ctx context.Context, interval ti
 		interval = defaultAutoRemindInterval
 	}
 	s.bgWg.Add(1)
-	observability.SafeGo(ctx, "assignment_auto_remind_loop", nil, func() {
+	observability.SafeGo(ctx, "assignment_auto_remind_loop", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer s.bgWg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()

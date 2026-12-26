@@ -332,7 +332,11 @@ func consumeSSEStream(
 		}
 	}
 
-	observability.SafeGo(ctx, "ai_sse_scanner", nil, func() {
+	observability.SafeGo(ctx, "ai_sse_scanner", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer close(lineCh)
 		scanner := bufio.NewScanner(r)
 		scanner.Buffer(make([]byte, 0, sseScannerInitBufBytes), sseScannerMaxBufBytes)

@@ -261,7 +261,11 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 	s.warmupInFlight[textbookID] = struct{}{}
 	s.warmupMu.Unlock()
 
-	observability.SafeGo(context.Background(), "textbook-pdf-warmup", nil, func() {
+	observability.SafeGo(context.Background(), "textbook-pdf-warmup", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+		if r := s.getErrorRecorder(); r != nil {
+			r.RecordBackendError(errCtx, rec)
+		}
+	}), func() {
 		defer func() {
 			s.warmupMu.Lock()
 			delete(s.warmupInFlight, textbookID)

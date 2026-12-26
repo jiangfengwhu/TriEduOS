@@ -39,6 +39,8 @@ type AIHandler struct {
 	testLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	chatLimiter       atomic.Pointer[middleware.BoundedRateLimiter]
 	governor          *middleware.AIGovernor
+	recorderMu        sync.RWMutex
+	errorRecorder     observability.ErrorRecorder
 }
 
 func NewAIHandler(svc *service.AIService, authenticator *auth.Authenticator, isProd bool) *AIHandler {
@@ -91,6 +93,99 @@ func (h *AIHandler) SetGovernor(gov *middleware.AIGovernor) {
 		return
 	}
 	h.governor = gov
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for SSE stream errors
+// and SSE heartbeat goroutine panic persistence.
+func (h *AIHandler) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if h == nil {
+		return
+	}
+	h.recorderMu.Lock()
+	h.errorRecorder = recorder
+	h.recorderMu.Unlock()
+}
+
+func (h *AIHandler) getErrorRecorder() observability.ErrorRecorder {
+	if h != nil {
+		h.recorderMu.RLock()
+		rec := h.errorRecorder
+		h.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
+}
+
+func (h *AIHandler) beginSSE(c *gin.Context) *sseWriter {
+	return beginSSEWithHeartbeatAndRecorder(c, sseHeartbeatInterval, observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
+		if r := h.getErrorRecorder(); r != nil {
+			r.RecordBackendError(ctx, rec)
+		}
+	}))
+}
+
+func (h *AIHandler) reportSSEError(c *gin.Context, logEvent, errCode, sanitizedMsg string, meta map[string]any) {
+	if c == nil {
+		return
+	}
+	reqCtx := context.Background()
+	method := ""
+	route := c.FullPath()
+	if c.Request != nil {
+		reqCtx = c.Request.Context()
+		method = c.Request.Method
+		if route == "" && c.Request.URL != nil {
+			route = observability.RedactURL(c.Request.URL.Path, 256)
+		}
+	}
+	reqID := observability.RequestIDFromGin(c)
+	userRole := "anonymous"
+	schoolID := ""
+	if user := h.currentUser(c); user != nil {
+		userRole = user.Role
+		schoolID = strings.TrimSpace(user.SchoolID)
+	}
+	safeMsg := observability.RedactString(strings.TrimSpace(sanitizedMsg), observability.DefaultMaxMsgBytes)
+	observability.MarkStreamError(c, errCode, safeMsg)
+
+	attrs := []slog.Attr{
+		slog.String("request_id", reqID),
+		slog.String("trace_id", reqID),
+		slog.String("method", method),
+		slog.String("route", route),
+		slog.String("user_role", userRole),
+		slog.String("school_id", schoolID),
+		slog.String("error_code", errCode),
+		slog.String("error", safeMsg),
+	}
+	recordMeta := map[string]any{
+		"stream_error": true,
+		"method":       method,
+		"error_code":   errCode,
+	}
+	for k, v := range meta {
+		recordMeta[k] = v
+		if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+			attrs = append(attrs, slog.String(k, s))
+		}
+	}
+	slog.Default().LogAttrs(reqCtx, slog.LevelError, logEvent, attrs...)
+
+	if rec := h.getErrorRecorder(); rec != nil {
+		rec.RecordBackendError(reqCtx, observability.ServerErrorRecord{
+			SchoolID:       schoolID,
+			RequestID:      reqID,
+			ErrorType:      errCode,
+			Message:        safeMsg,
+			Route:          route,
+			Role:           userRole,
+			HTTPStatus:     c.Writer.Status(),
+			ReleaseVersion: observability.CurrentReleaseVersion(),
+			Metadata:       recordMeta,
+		})
+	}
 }
 
 func (h *AIHandler) governMiddleware(endpoint string) gin.HandlerFunc {
@@ -248,10 +343,22 @@ type sseWriter struct {
 }
 
 func beginSSE(c *gin.Context) *sseWriter {
-	return beginSSEWithHeartbeat(c, sseHeartbeatInterval)
+	return beginSSEWithHeartbeatAndRecorder(c, sseHeartbeatInterval, observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(ctx, rec)
+		}
+	}))
 }
 
 func beginSSEWithHeartbeat(c *gin.Context, interval time.Duration) *sseWriter {
+	return beginSSEWithHeartbeatAndRecorder(c, interval, observability.ErrorRecorderFunc(func(ctx context.Context, rec observability.ServerErrorRecord) {
+		if r := observability.DefaultErrorRecorder(); r != nil {
+			r.RecordBackendError(ctx, rec)
+		}
+	}))
+}
+
+func beginSSEWithHeartbeatAndRecorder(c *gin.Context, interval time.Duration, recorder observability.ErrorRecorder) *sseWriter {
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("Connection", "keep-alive")
@@ -272,7 +379,7 @@ func beginSSEWithHeartbeat(c *gin.Context, interval time.Duration) *sseWriter {
 	}
 
 	if interval > 0 {
-		observability.SafeGo(reqCtx, "ai_sse_heartbeat", nil, func() {
+		observability.SafeGo(reqCtx, "ai_sse_heartbeat", recorder, func() {
 			defer close(w.doneCh)
 			ticker := time.NewTicker(interval)
 			defer ticker.Stop()
@@ -615,7 +722,7 @@ func (h *AIHandler) chat(c *gin.Context) {
 	}
 
 	if wantsSSEStream(c, in.Stream) {
-		sse := beginSSE(c)
+		sse := h.beginSSE(c)
 		defer sse.Close()
 		resp, err := h.svc.ChatStream(c.Request.Context(), prep, func(delta string) {
 			sse.send("delta", gin.H{"delta": delta})
@@ -630,6 +737,10 @@ func (h *AIHandler) chat(c *gin.Context) {
 				errCode = ai.ErrCodeInvalidBaseURL
 				errMsg = "Invalid or restricted baseUrl"
 			}
+			h.reportSSEError(c, "ai_chat_stream_error", errCode, errMsg, map[string]any{
+				"provider": strings.TrimSpace(string(in.Provider)),
+				"model":    strings.TrimSpace(in.Model),
+			})
 			sse.send("error", gin.H{"error": gin.H{
 				"code":    errCode,
 				"message": errMsg,
@@ -796,20 +907,28 @@ func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 	}
 
 	if wantsSSEStream(c, in.Stream) {
-		sse := beginSSE(c)
+		sse := h.beginSSE(c)
 		defer sse.Close()
 		resp, err := h.svc.SendTutorMessageStream(c.Request.Context(), user, turn, func(delta string) {
 			sse.send("delta", gin.H{"delta": delta})
 		})
 		if err != nil {
+			errMsg := ai.SanitizeSecret(err.Error(), in.APIKey)
 			errPayload := gin.H{
 				"code":    "AI_ERROR",
-				"message": ai.SanitizeSecret(err.Error(), in.APIKey),
+				"message": errMsg,
 			}
+			partialSaved := false
 			var interrupted *service.TutorStreamInterruptedError
 			if errors.As(err, &interrupted) && interrupted != nil && interrupted.PartialSaved {
 				errPayload["partialSaved"] = true
+				partialSaved = true
 			}
+			h.reportSSEError(c, "ai_tutor_stream_error", "AI_ERROR", errMsg, map[string]any{
+				"provider":      strings.TrimSpace(string(in.Provider)),
+				"model":         strings.TrimSpace(in.Model),
+				"partial_saved": partialSaved,
+			})
 			sse.send("error", gin.H{"error": errPayload})
 			return
 		}

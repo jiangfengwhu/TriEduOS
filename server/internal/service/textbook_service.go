@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
@@ -26,6 +27,31 @@ type TextbookService struct {
 	gdriveBaseURL    string
 	warmupMu         sync.Mutex
 	warmupInFlight   map[string]struct{}
+	recorderMu       sync.RWMutex
+	errorRecorder    observability.ErrorRecorder
+}
+
+// SetErrorRecorder attaches an optional observability.ErrorRecorder for background
+// goroutine panic persistence.
+func (s *TextbookService) SetErrorRecorder(recorder observability.ErrorRecorder) {
+	if s == nil {
+		return
+	}
+	s.recorderMu.Lock()
+	s.errorRecorder = recorder
+	s.recorderMu.Unlock()
+}
+
+func (s *TextbookService) getErrorRecorder() observability.ErrorRecorder {
+	if s != nil {
+		s.recorderMu.RLock()
+		rec := s.errorRecorder
+		s.recorderMu.RUnlock()
+		if rec != nil {
+			return rec
+		}
+	}
+	return observability.DefaultErrorRecorder()
 }
 
 func (s *TextbookService) attachmentBindingFinder() attachmentBindingFinder {
