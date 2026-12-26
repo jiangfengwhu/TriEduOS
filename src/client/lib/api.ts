@@ -32,6 +32,7 @@ import type {
   SavedAccountsResponse,
   SwitchAccountResponse,
   AwardBehaviorRequest,
+  BadgeSummaryResponse,
   BatchImportClassStudentsRequest,
   BatchImportClassStudentsResponse,
   BatchParentLinksResponse,
@@ -2091,6 +2092,14 @@ export function updateParentWeeklyReportChecklist(
       body: JSON.stringify({ actionIds }),
     },
   );
+}
+
+export function fetchBadgeSummary(
+  options?: { skipMessages?: boolean },
+  signal?: AbortSignal,
+): Promise<BadgeSummaryResponse> {
+  const query = options?.skipMessages ? "?skipMessages=1" : "";
+  return requestJson<BadgeSummaryResponse>(`/badges/summary${query}`, { signal });
 }
 
 export function fetchParentUnreadSummary(

@@ -59,6 +59,133 @@ type NotificationListResponse struct {
 	Total         int                `json:"total"`
 }
 
+type BadgeSummaryResponse struct {
+	UnreadNotifications int            `json:"unreadNotifications"`
+	UnreadMessages      int            `json:"unreadMessages"`
+	UnreadAnnouncements int            `json:"unreadAnnouncements"`
+	UnreadByChild       map[string]int `json:"unreadByChild"`
+}
+
+// GetBadgeSummary returns lightweight aggregate unread counts for global badge polling.
+// It runs minimal role-scoped COUNT(*)/GROUP BY queries concurrently via errgroup without
+// loading notification rows, announcement bodies, or teacher contact lists.
+func (r *CommunicationRepository) GetBadgeSummary(
+	ctx context.Context,
+	user *auth.AuthUser,
+	skipMessages bool,
+) (BadgeSummaryResponse, error) {
+	if err := RequirePool(r.pool); err != nil {
+		return BadgeSummaryResponse{}, err
+	}
+	res := BadgeSummaryResponse{
+		UnreadByChild: make(map[string]int),
+	}
+	if user == nil {
+		return res, nil
+	}
+
+	var (
+		unreadNotifications int
+		unreadAnnouncements int
+		unreadMessages      int
+		unreadByChild       map[string]int
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+
+	// 1. All roles: single lightweight COUNT(*) for unread non-silent notifications.
+	g.Go(func() error {
+		if err := r.pool.QueryRow(
+			gctx,
+			`SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND is_read = 0 AND is_silent = 0`,
+			user.ID,
+		).Scan(&unreadNotifications); err != nil {
+			return apierror.Internal("Failed to count unread notifications")
+		}
+		return nil
+	})
+
+	switch user.Role {
+	case "parent":
+		// 2a. Parent: single lightweight COUNT(*) for unacknowledged announcements matching
+		// ListAnnouncements' school, audience, and linked children's class scope (untruncated).
+		g.Go(func() error {
+			const query = `
+				SELECT COUNT(*)
+				FROM announcements a
+				LEFT JOIN announcement_receipts ar
+				  ON ar.announcement_id = a.id AND ar.user_id = $1
+				WHERE a.school_id = $2
+				  AND a.audience IN ('all', 'parents')
+				  AND (
+				    a.class_id IS NULL
+				    OR a.class_id IN (
+				      SELECT ce.class_id
+				      FROM class_enrollments ce
+				      JOIN parent_student_links psl ON psl.student_user_id = ce.student_user_id
+				      WHERE psl.parent_user_id = $1
+				    )
+				  )
+				  AND ar.acknowledged_at IS NULL`
+			if err := r.pool.QueryRow(gctx, query, user.ID, user.SchoolID).Scan(&unreadAnnouncements); err != nil {
+				return apierror.Internal("Failed to count unread announcements")
+			}
+			return nil
+		})
+
+		// 2b. Parent: reuse GetUnreadSummaryForParent when message badge polling is enabled.
+		if !skipMessages {
+			g.Go(func() error {
+				summary, err := r.GetUnreadSummaryForParent(gctx, user.ID)
+				if err != nil {
+					return err
+				}
+				unreadMessages = summary.TotalUnread
+				unreadByChild = summary.UnreadByChild
+				return nil
+			})
+		}
+
+	case "teacher":
+		// 2c. Teacher: single COUNT(*) for unread home-school messages strictly scoped to
+		// currently accessible classes and active parent-student links (matching ListTeacherThreads).
+		if !skipMessages {
+			g.Go(func() error {
+				query := `
+					SELECT COUNT(*)
+					FROM home_school_messages m
+					WHERE m.recipient_user_id = $1
+					  AND m.read_at IS NULL
+					  AND m.student_user_id IS NOT NULL
+					  AND EXISTS (
+					    SELECT 1
+					    FROM parent_student_links psl
+					    JOIN class_enrollments ce ON ce.student_user_id = psl.student_user_id
+					    WHERE psl.student_user_id = m.student_user_id
+					      AND psl.parent_user_id = m.sender_user_id
+					      AND ` + TeacherClassIDExistsPredicate("ce.class_id", "$1", "$2", false) + `
+					  )`
+				if err := r.pool.QueryRow(gctx, query, user.ID, user.SchoolID).Scan(&unreadMessages); err != nil {
+					return apierror.Internal("Failed to count teacher unread messages")
+				}
+				return nil
+			})
+		}
+	}
+
+	if err := g.Wait(); err != nil {
+		return BadgeSummaryResponse{}, err
+	}
+
+	res.UnreadNotifications = unreadNotifications
+	res.UnreadAnnouncements = unreadAnnouncements
+	res.UnreadMessages = unreadMessages
+	if unreadByChild != nil {
+		res.UnreadByChild = unreadByChild
+	}
+	return res, nil
+}
+
 type NotificationPreferences struct {
 	UserID                   string  `json:"userId"`
 	EnableGradeAlerts        bool    `json:"enableGradeAlerts"`
