@@ -202,7 +202,7 @@ export function AgentContextCapsule({
                   {ent.label}
                 </button>
                 {isFocused && (
-                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-[9px] font-bold text-[var(--ink-inverse)]">
+                  <span className="rounded bg-[var(--role-primary)] px-1 py-0.2 text-[9px] font-bold text-[var(--role-primary-ink)]">
                     {t.agent.contextFocusedBadge}
                   </span>
                 )}

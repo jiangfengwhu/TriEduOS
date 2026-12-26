@@ -56,7 +56,7 @@ describe("Agent Shell Dark-Mode Tokens, Reduced Motion & Accessibility Guards", 
       "utf8",
     );
     expect(triggerSrc).not.toContain('bg-white/20 px-1.5 py-0.5 text-[10px] font-bold text-white');
-    expect(triggerSrc).toContain('bg-[var(--role-primary)] text-[var(--ink-inverse)]');
+    expect(triggerSrc).toContain('bg-[var(--role-primary)] text-[var(--role-primary-ink)]');
   });
 
   it("enforces GlobalAgentDrawer a11y contracts (dynamic aria-modal, tablist, alerts, subtitle wrap)", () => {

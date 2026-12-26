@@ -40,7 +40,7 @@ function getActionButtonClasses(action: AgentResultCardAction): string {
     return "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] hover:opacity-90";
   }
   if (variant === "primary" || action.kind === "confirm") {
-    return "border border-transparent bg-[var(--role-primary)] text-[var(--ink-inverse)] hover:opacity-90";
+    return "border border-transparent bg-[var(--role-primary)] text-[var(--role-primary-ink)] hover:opacity-90";
   }
   return "border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]";
 }

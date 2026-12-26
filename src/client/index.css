@@ -24,6 +24,7 @@
   /* Brand & Role Semantic Colors */
   --color-brand-primary: var(--role-primary);
   --color-brand-primary-hover: var(--role-primary-hover);
+  --color-brand-primary-ink: var(--role-primary-ink);
   --color-brand-soft: var(--role-soft);
   --color-brand-soft-ink: var(--role-soft-ink);
   --color-brand-border: var(--role-border);
@@ -111,6 +112,7 @@
   --ink-secondary: #52525b;
   --ink-muted: #63636c;
   --ink-inverse: #ffffff;
+  --role-primary-ink: #ffffff;
   --focus-ring: rgba(30, 41, 59, 0.16);
   --role-ambient-glow: rgba(17, 24, 39, 0.04);
   --auth-grid-line: rgba(17, 24, 39, 0.035);
@@ -187,6 +189,7 @@
   --ink-secondary: #a1a1aa;
   --ink-muted: #8a8a93;
   --ink-inverse: #09090b;
+  --role-primary-ink: #ffffff;
   --focus-ring: rgba(244, 244, 245, 0.16);
   --role-ambient-glow: rgba(255, 255, 255, 0.03);
   --auth-grid-line: rgba(255, 255, 255, 0.035);
@@ -320,7 +323,8 @@
   --focus-ring: rgba(217, 119, 6, 0.28);
 }
 
-[data-role="parent"]:not([data-theme="dark"]) {
+:root:not([data-theme="dark"]) [data-role="parent"],
+[data-theme="light"] [data-role="parent"] {
   --surface-canvas: #f8f6f2;
   --surface-card: #ffffff;
   --surface-elevated: #ffffff;
@@ -437,6 +441,7 @@
 
 .k12-btn-primary {
   background-color: var(--role-primary);
+  color: var(--role-primary-ink);
   border: 1px solid var(--role-primary-hover);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.12),
