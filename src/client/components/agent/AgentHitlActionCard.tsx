@@ -1081,7 +1081,7 @@ export function AgentHitlActionCard({
               className={`inline-flex items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold shadow-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:opacity-50 ${
                 isHighRisk
                   ? "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-ink)] text-[var(--ink-inverse)] hover:opacity-90"
-                  : "bg-[var(--role-primary)] text-[var(--ink-inverse)] hover:opacity-90"
+                  : "bg-[var(--role-primary)] text-[var(--role-primary-ink)] hover:opacity-90"
               }`}
             >
               {submitting === "confirm" ? (

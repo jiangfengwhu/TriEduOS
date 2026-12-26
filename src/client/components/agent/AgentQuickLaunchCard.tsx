@@ -57,7 +57,7 @@ export function AgentQuickLaunchCard({
         <button
           type="button"
           onClick={() => agent?.openDrawer({ transientEntity })}
-          className="k12-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[var(--ink-inverse)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+          className="k12-btn-primary inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-[var(--role-primary-ink)] transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
         >
           <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t.agent.quickLaunchCta}</span>

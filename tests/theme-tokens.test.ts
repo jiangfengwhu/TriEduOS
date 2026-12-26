@@ -388,4 +388,121 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
 
     expect(violations).toEqual([]);
   });
+
+  it("isolates parent light-mode surface overrides to ancestor light scope so dark mode never leaks light surfaces", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    expect(css).not.toContain('[data-role="parent"]:not([data-theme="dark"])');
+    expect(css).toContain(':root:not([data-theme="dark"]) [data-role="parent"]');
+    expect(css).toContain('[data-theme="light"] [data-role="parent"]');
+  });
+
+  it("defines --role-primary-ink (#ffffff) and --color-brand-primary-ink while preserving --ink-inverse for neutral inverse surfaces, and satisfies WCAG AA contrast for parent dark surfaces", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    const themeBlock = css.match(/@theme\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const lightRoot = css.match(/:root,\s*\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const darkRoot = css.match(/\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const parentDark =
+      css.match(/\[data-theme="dark"\]\[data-role="parent"\][^{]*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+    const btnPrimaryBlock = css.match(/\.k12-btn-primary\s*\{([\s\S]*?)\n\}/)?.[1] ?? "";
+
+    expect(themeBlock).toContain("--color-brand-primary-ink: var(--role-primary-ink);");
+    expect(lightRoot).toContain("--role-primary-ink: #ffffff;");
+    expect(darkRoot).toContain("--role-primary-ink: #ffffff;");
+    expect(lightRoot).toContain("--ink-inverse: #ffffff;");
+    expect(darkRoot).toContain("--ink-inverse: #09090b;");
+    expect(btnPrimaryBlock).toContain("color: var(--role-primary-ink);");
+
+    const toLinear = (channel: number) => {
+      const c = channel / 255;
+      return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+    };
+    const luminance = ([r, g, b]: [number, number, number]) =>
+      0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    const parseColor = (
+      raw: string,
+      backdrop: [number, number, number],
+    ): [number, number, number] => {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("#")) {
+        return [
+          parseInt(trimmed.slice(1, 3), 16),
+          parseInt(trimmed.slice(3, 5), 16),
+          parseInt(trimmed.slice(5, 7), 16),
+        ];
+      }
+      const rgbaMatch = trimmed.match(
+        /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)/,
+      );
+      if (!rgbaMatch) {
+        throw new Error(`Unsupported color token: ${raw}`);
+      }
+      const a = rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1;
+      return [
+        Math.round(Number(rgbaMatch[1]) * a + backdrop[0] * (1 - a)),
+        Math.round(Number(rgbaMatch[2]) * a + backdrop[1] * (1 - a)),
+        Math.round(Number(rgbaMatch[3]) * a + backdrop[2] * (1 - a)),
+      ];
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]) => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const extractVar = (block: string, varName: string) => {
+      const match = block.match(new RegExp(`${varName}:\\s*([^;]+);`));
+      expect(match, `Missing ${varName}`).not.toBeNull();
+      return match![1].trim();
+    };
+
+    const darkCard = parseColor(extractVar(darkRoot, "--surface-card"), [0, 0, 0]);
+    const darkSubCard = parseColor(extractVar(darkRoot, "--parent-card-sub"), [0, 0, 0]);
+    const parentSoftInkDark = parseColor(extractVar(parentDark, "--role-soft-ink"), darkCard);
+    const parentSoftBgDark = parseColor(extractVar(parentDark, "--role-soft"), darkCard);
+    const parentPillBgDark = parseColor(extractVar(darkRoot, "--parent-soft-pill"), darkCard);
+    const parentPillInkDark = parseColor(extractVar(darkRoot, "--parent-soft-pill-ink"), darkCard);
+    const rolePrimaryInk = parseColor(extractVar(darkRoot, "--role-primary-ink"), darkCard);
+    const parentPrimaryDark = parseColor(extractVar(parentDark, "--role-primary"), darkCard);
+
+    expect(contrastRatio(parentSoftInkDark, parentSoftBgDark)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(parentPillInkDark, parentPillBgDark)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(parentSoftInkDark, darkSubCard)).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio(rolePrimaryInk, parentPrimaryDark)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("uses text-[var(--role-primary-ink)] instead of text-[var(--ink-inverse)] on bg-[var(--role-primary)] across all 6 global Agent components", () => {
+    const agentFiles = [
+      "src/client/components/agent/GlobalAgentFloatingTrigger.tsx",
+      "src/client/components/agent/AgentQuickLaunchCard.tsx",
+      "src/client/components/agent/GlobalAgentDrawer.tsx",
+      "src/client/components/agent/AgentHitlActionCard.tsx",
+      "src/client/components/agent/AgentCardActionBar.tsx",
+      "src/client/components/agent/AgentContextCapsule.tsx",
+    ];
+
+    for (const relPath of agentFiles) {
+      const source = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
+      expect(source, `${relPath} should use --role-primary-ink`).toContain(
+        "text-[var(--role-primary-ink)]",
+      );
+      expect(
+        source,
+        `${relPath} must not pair bg-[var(--role-primary)] with text-[var(--ink-inverse)]`,
+      ).not.toMatch(/bg-\[var\(--role-primary\)\][^\n]*text-\[var\(--ink-inverse\)\]/);
+      expect(
+        source,
+        `${relPath} must not pair k12-btn-primary with text-[var(--ink-inverse)]`,
+      ).not.toMatch(/k12-btn-primary[^\n]*text-\[var\(--ink-inverse\)\]/);
+    }
+  });
+
+  it("keeps SocraticTutorPanel free of hardcoded light-mode Tailwind palette classes", () => {
+    const tutorSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/student/SocraticTutorPanel.tsx"),
+      "utf8",
+    );
+    const forbiddenPattern =
+      /\b(?:bg-white(?:\/\d+)?|bg-(?:emerald|slate|amber|rose|teal)-(?:50|100|200|600|700|800|900)(?:\/\d+)?|border-(?:emerald|slate|amber|rose)-(?:100|200|300|500)(?:\/\d+)?|text-(?:slate|emerald|amber|rose|teal)-(?:400|500|600|700|800|900))\b/g;
+    const matches = tutorSrc.match(forbiddenPattern) ?? [];
+    expect(matches).toEqual([]);
+  });
 });

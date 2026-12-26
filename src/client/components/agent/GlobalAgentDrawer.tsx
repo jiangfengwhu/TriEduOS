@@ -236,7 +236,7 @@ export const AgentRunRow = memo(function AgentRunRow({
     >
       {/* User Prompt Bubble */}
       <div className="flex justify-end gap-2.5">
-        <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--ink-inverse)] sm:text-sm">
+        <div className="max-w-[85%] rounded-2xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--role-primary-ink)] sm:text-sm">
           <RichContentRenderer content={run.inputMessage} inverted />
         </div>
         <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--surface-border)] bg-[var(--surface-muted)] text-[var(--ink-secondary)]">
@@ -1393,7 +1393,7 @@ function GlobalAgentDrawerContent({
         {/* Drawer Header */}
         <div className="flex items-start justify-between gap-2 border-b border-[var(--surface-border)] px-4 py-3.5">
           <div className="flex min-w-0 items-start gap-2.5">
-            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--ink-inverse)]">
+            <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--role-primary-hover)] bg-[var(--role-primary)] text-[var(--role-primary-ink)]">
               <Sparkles className="h-4 w-4" aria-hidden="true" />
             </div>
             <div className="min-w-0">
@@ -1503,7 +1503,7 @@ function GlobalAgentDrawerContent({
                 onClick={() => setDrawerMode("agent")}
                 className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   drawerMode === "agent"
-                    ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -1517,7 +1517,7 @@ function GlobalAgentDrawerContent({
                 onClick={() => setDrawerMode("socratic")}
                 className={`rounded-lg px-2.5 py-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   drawerMode === "socratic"
-                    ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                    ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                     : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
                 }`}
               >
@@ -1552,7 +1552,7 @@ function GlobalAgentDrawerContent({
               onClick={() => setAgentSubView("chat")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "chat"
-                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                   : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -1567,7 +1567,7 @@ function GlobalAgentDrawerContent({
               onClick={() => setAgentSubView("tasks")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "tasks"
-                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                   : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -1578,7 +1578,7 @@ function GlobalAgentDrawerContent({
                   data-testid="agent-tasks-tab-running-badge"
                   className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
                     agentSubView === "tasks"
-                      ? "bg-[var(--surface-card)]/20 text-[var(--ink-inverse)]"
+                      ? "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
                       : "bg-[var(--tone-info-bg)] text-[var(--tone-info-ink)]"
                   }`}
                 >
@@ -1594,7 +1594,7 @@ function GlobalAgentDrawerContent({
               onClick={() => setAgentSubView("audit")}
               className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                 agentSubView === "audit"
-                  ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
+                  ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
                   : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               }`}
             >
@@ -1703,7 +1703,7 @@ function GlobalAgentDrawerContent({
                             type="button"
                             data-testid={`rename-session-save-${s.id}`}
                             onClick={() => void handleSaveRename(s.id)}
-                            className="rounded-lg bg-[var(--role-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--ink-inverse)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            className="rounded-lg bg-[var(--role-primary)] px-2 py-1 text-[10px] font-semibold text-[var(--role-primary-ink)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
                           >
                             {t.agent.renameSessionSave}
                           </button>

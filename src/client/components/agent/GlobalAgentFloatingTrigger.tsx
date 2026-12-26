@@ -18,7 +18,7 @@ export function GlobalAgentFloatingTrigger({
 
   const accentClass = isOnAiTutorPage
     ? "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:bg-[var(--surface-hover)]"
-    : "bg-[var(--role-primary)] text-[var(--ink-inverse)] hover:bg-[var(--role-primary-hover)] shadow-2xs";
+    : "bg-[var(--role-primary)] text-[var(--role-primary-ink)] hover:bg-[var(--role-primary-hover)] shadow-2xs";
 
   const tooltipText = isOnAiTutorPage
     ? locale === "en"
@@ -55,7 +55,7 @@ export function GlobalAgentFloatingTrigger({
         className={`hidden rounded-md px-1.5 py-0.5 font-mono text-[10px] font-medium md:inline-block ${
           isOnAiTutorPage
             ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-secondary)]"
-            : "border border-[var(--ink-inverse)]/20 bg-black/20 text-[var(--ink-inverse)]/90"
+            : "border border-[var(--role-primary-ink)]/20 bg-black/20 text-[var(--role-primary-ink)]/90"
         }`}
       >
         ⌘J
@@ -66,8 +66,8 @@ export function GlobalAgentFloatingTrigger({
           data-testid="global-agent-running-badge"
           className={`hidden items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums sm:inline-flex ${
             isOnAiTutorPage
-              ? "bg-[var(--role-primary)] text-[var(--ink-inverse)]"
-              : "bg-[var(--ink-inverse)]/20 text-[var(--ink-inverse)]"
+              ? "bg-[var(--role-primary)] text-[var(--role-primary-ink)]"
+              : "bg-[var(--role-primary-ink)]/20 text-[var(--role-primary-ink)]"
           }`}
         >
           {t.agent.runningBadge} {runningCount}
