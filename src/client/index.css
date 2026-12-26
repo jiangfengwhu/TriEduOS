@@ -737,37 +737,78 @@
   }
 }
 
-.k12-backdrop-enter {
+@keyframes k12-drawer-out-left {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes k12-popover-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.k12-backdrop-enter,
+.k12-radix-backdrop[data-state="open"] {
   animation: k12-backdrop-in var(--duration-fast) var(--ease-out-expo) both;
 }
 
-.k12-backdrop-exit {
+.k12-backdrop-exit,
+.k12-radix-backdrop[data-state="closed"] {
   animation: k12-backdrop-out var(--duration-fast) var(--ease-out-expo) both;
 }
 
-.k12-modal-enter {
+.k12-modal-enter,
+.k12-radix-modal[data-state="open"] {
   animation: k12-modal-in var(--duration-normal) var(--ease-out-expo) both;
 }
 
-.k12-modal-exit {
+.k12-modal-exit,
+.k12-radix-modal[data-state="closed"] {
   animation: k12-modal-out var(--duration-fast) var(--ease-out-expo) both;
 }
 
-.k12-drawer-enter-right {
+.k12-drawer-enter-right,
+.k12-radix-drawer-right[data-state="open"] {
   animation: k12-drawer-in-right var(--duration-drawer) var(--ease-out-expo) both;
 }
 
-.k12-drawer-exit-right {
+.k12-drawer-exit-right,
+.k12-radix-drawer-right[data-state="closed"] {
   animation: k12-drawer-out-right var(--duration-fast) var(--ease-out-expo) both;
 }
 
-.k12-drawer-enter-left {
+.k12-drawer-enter-left,
+.k12-radix-drawer-left[data-state="open"] {
   animation: k12-drawer-in-left var(--duration-drawer) var(--ease-out-expo) both;
 }
 
-.k12-popover-enter {
-  transform-origin: top right;
+.k12-drawer-exit-left,
+.k12-radix-drawer-left[data-state="closed"] {
+  animation: k12-drawer-out-left var(--duration-fast) var(--ease-out-expo) both;
+}
+
+.k12-popover-enter,
+.k12-radix-popover[data-state="open"] {
+  transform-origin: var(--radix-popover-content-transform-origin, top right);
   animation: k12-popover-in var(--duration-fast) var(--ease-out-expo) both;
+}
+
+.k12-popover-exit,
+.k12-radix-popover[data-state="closed"] {
+  transform-origin: var(--radix-popover-content-transform-origin, top right);
+  animation: k12-popover-out var(--duration-fast) var(--ease-out-expo) both;
 }
 
 .k12-tab-enter {
@@ -1501,7 +1542,16 @@
   .k12-drawer-enter-right,
   .k12-drawer-exit-right,
   .k12-drawer-enter-left,
+  .k12-drawer-exit-left,
   .k12-popover-enter,
+  .k12-popover-exit,
+  .k12-radix-backdrop,
+  .k12-radix-modal,
+  .k12-radix-drawer-right,
+  .k12-radix-drawer-left,
+  .k12-radix-popover,
+  [vaul-drawer],
+  [vaul-overlay],
   .k12-tab-enter,
   .k12-content-enter,
   .goal-celebrate-ring,
@@ -1546,7 +1596,14 @@
   .k12-drawer-enter-right,
   .k12-drawer-exit-right,
   .k12-drawer-enter-left,
+  .k12-drawer-exit-left,
   .k12-popover-enter,
+  .k12-popover-exit,
+  .k12-radix-backdrop,
+  .k12-radix-modal,
+  .k12-radix-drawer-right,
+  .k12-radix-drawer-left,
+  .k12-radix-popover,
   .k12-tab-enter,
   .k12-empty-float,
   .k12-skeleton-shimmer,

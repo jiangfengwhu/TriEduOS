@@ -151,7 +151,7 @@ export default function KnowledgeGraphMiniCard({
                   </div>
                   <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-border)]/60">
                     <div
-                      className="h-full rounded-full bg-current transition-all"
+                      className="h-full rounded-full bg-current transition-[width]"
                       style={{ width: `${Math.max(4, Math.min(100, pct))}%` }}
                     />
                   </div>

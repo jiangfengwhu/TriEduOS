@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { AlertTriangle, BarChart3, CheckCircle2, Sparkles, X } from "lucide-react";
 import { fetchAssignmentQuestionAnalyticsApi } from "../../lib/api";
-import { useOverlayA11y } from "../../lib/motion";
+import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import type {
   AssignmentQuestionAnalyticsResponse,
@@ -25,8 +25,7 @@ export function QuestionAnalyticsModal({
   onCreateRemediationLesson,
 }: QuestionAnalyticsModalProps) {
   const zh = locale === "zh-CN";
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open: Boolean(open && assignmentId), onClose, panelRef });
+  const isModalOpen = Boolean(open && assignmentId);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [data, setData] = useState<AssignmentQuestionAnalyticsResponse | null>(null);
@@ -50,7 +49,7 @@ export function QuestionAnalyticsModal({
     return () => controller.abort();
   }, [open, assignmentId, zh]);
 
-  if (!open || !assignmentId) return null;
+  // Dialog manages open/closed presence with smooth enter/exit transitions
 
   const renderRateBadge = (item: QuestionAnalyticsItem) => {
     if (item.scoreRate === null || item.scoreRate === undefined) {
@@ -75,20 +74,13 @@ export function QuestionAnalyticsModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={zh ? "逐题分析与薄弱题诊断" : "Per-Question Analytics"}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open={isModalOpen}
+      onClose={onClose}
+      ariaLabel={zh ? "逐题分析与薄弱题诊断" : "Per-Question Analytics"}
+      maxWidthClassName="max-w-4xl"
+      panelClassName="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="k12-modal-enter flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -234,7 +226,7 @@ export function QuestionAnalyticsModal({
                           </div>
                           <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-200">
                             <div
-                              className={`h-full rounded-full transition-all ${
+                              className={`h-full rounded-full transition-[width] ${
                                 opt.isCorrect
                                   ? "bg-emerald-500"
                                   : opt.isDistractor
@@ -288,7 +280,6 @@ export function QuestionAnalyticsModal({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

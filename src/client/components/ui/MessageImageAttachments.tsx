@@ -1,6 +1,7 @@
 import { Expand, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { ChatImageAttachmentPayload } from "../../../shared/types";
+import { Dialog } from "./Dialog";
 
 export interface MessageImageAttachmentsProps {
   attachments?: ChatImageAttachmentPayload[];
@@ -14,17 +15,6 @@ export function MessageImageAttachments({
   isEn = false,
 }: MessageImageAttachmentsProps) {
   const [previewItem, setPreviewItem] = useState<ChatImageAttachmentPayload | null>(null);
-
-  useEffect(() => {
-    if (!previewItem || typeof window === "undefined") return;
-    const handleKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setPreviewItem(null);
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [previewItem]);
 
   const validAttachments = (attachments ?? []).filter(
     (item) =>
@@ -72,19 +62,16 @@ export function MessageImageAttachments({
         })}
       </div>
 
-      {previewItem && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={previewItem.name || (isEn ? "Image preview" : "图片预览")}
-          data-testid="message-image-preview-modal"
-          onClick={() => setPreviewItem(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs"
-        >
-          <div
-            onClick={(ev) => ev.stopPropagation()}
-            className="relative max-h-[90vh] max-w-[92vw] overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 shadow-2xl"
-          >
+      <Dialog
+        open={Boolean(previewItem)}
+        onClose={() => setPreviewItem(null)}
+        variant="lightbox"
+        dataTestId="message-image-preview-modal"
+        ariaLabel={previewItem?.name || (isEn ? "Image preview" : "图片预览")}
+        panelClassName="relative max-h-[90vh] max-w-[92vw] overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-card)] p-2 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+      >
+        {previewItem && (
+          <>
             <button
               type="button"
               onClick={() => setPreviewItem(null)}
@@ -98,9 +85,9 @@ export function MessageImageAttachments({
               alt={previewItem.name || (isEn ? "Image preview" : "图片预览")}
               className="max-h-[82vh] max-w-[86vw] rounded-xl object-contain"
             />
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Dialog>
     </>
   );
 }

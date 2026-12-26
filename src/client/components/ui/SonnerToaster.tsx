@@ -17,6 +17,8 @@ export function SonnerToaster() {
     <Toaster
       theme={sonnerTheme}
       position="top-right"
+      offset={{ top: 16, right: 16 }}
+      mobileOffset={{ top: 12, left: 12, right: 12, bottom: 88 }}
       richColors
       closeButton
       toastOptions={{

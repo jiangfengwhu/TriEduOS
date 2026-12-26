@@ -386,8 +386,9 @@ describe("Shared Focus Trap Primitives (OVERLAY_FOCUSABLE_SELECTOR, handleFocusT
     );
 
     expect(dialogSrc).not.toContain("const FOCUSABLE_SELECTOR");
-    expect(dialogSrc).toContain("OVERLAY_FOCUSABLE_SELECTOR");
-    expect(dialogSrc).toContain("useFocusTrap");
+    expect(dialogSrc).toContain("@radix-ui/react-dialog");
+    expect(dialogSrc).toContain("k12-radix-backdrop");
+    expect(dialogSrc).toContain("k12-radix-modal");
 
     expect(appShellSrc).not.toContain("const DRAWER_FOCUSABLE_SELECTOR");
     expect(appShellSrc).toContain("OVERLAY_FOCUSABLE_SELECTOR");
@@ -553,31 +554,34 @@ describe("Client Smooth-Scroll & Focus-Ring Regression Guards", () => {
     ];
     for (const relPath of customDrawers) {
       const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
-      expect(src).toContain("k12-backdrop-enter");
-      expect(src).toContain("k12-drawer-enter-right");
-      expect(src).toContain('role="dialog"');
-      expect(src).toContain('aria-modal="true"');
-      expect(src).toContain("useOverlayA11y");
+      expect(src).toContain('from "../ui/Sheet"');
+      expect(src).toContain("<Sheet");
     }
 
-    const customModals = [
+    const radixModals = [
       "src/client/components/messaging/ImageLightbox.tsx",
       "src/client/components/ui/PhotoCaptureModal.tsx",
-      "src/client/components/textbooks/PdfAnnotatorViewer.tsx",
       "src/client/components/student/MistakeNotebookPanel.tsx",
       "src/client/components/teacher/AnnouncementsPanel.tsx",
       "src/client/components/teacher/CommentBankModal.tsx",
       "src/client/components/teacher/QuestionAnalyticsModal.tsx",
       "src/client/components/teacher/QuestionBankPickerModal.tsx",
     ];
-    for (const relPath of customModals) {
+    for (const relPath of radixModals) {
       const src = fs.readFileSync(path.resolve(process.cwd(), relPath), "utf8");
-      expect(src).toContain("k12-backdrop-enter");
-      expect(src).toContain("k12-modal-enter");
-      expect(src).toContain('role="dialog"');
-      expect(src).toContain('aria-modal="true"');
-      expect(src).toContain("useOverlayA11y");
+      expect(src).toMatch(/from "\.\.?\/ui\/Dialog"|from "\.\/Dialog"/);
+      expect(src).toContain("<Dialog");
     }
+
+    const pdfAnnotatorSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/textbooks/PdfAnnotatorViewer.tsx"),
+      "utf8",
+    );
+    expect(pdfAnnotatorSrc).toContain("k12-backdrop-enter");
+    expect(pdfAnnotatorSrc).toContain("k12-modal-enter");
+    expect(pdfAnnotatorSrc).toContain('role="dialog"');
+    expect(pdfAnnotatorSrc).toContain('aria-modal="true"');
+    expect(pdfAnnotatorSrc).toContain("useOverlayA11y");
 
     for (const relPath of [
       "src/client/components/ui/Command.tsx",

@@ -12,7 +12,7 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type SubmitEvent } from "react";
 import type {
   AgentFocusedEntity,
   AnnouncementItem,
@@ -35,7 +35,6 @@ import {
 } from "../../lib/api";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorMessage } from "../../lib/errors";
-import { useOverlayA11y } from "../../lib/motion";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
@@ -92,12 +91,6 @@ export function AnnouncementsPanel({
 
   // Edit Announcement Modal State (non-destructive, preserves receipts)
   const [editingAnn, setEditingAnn] = useState<AnnouncementItem | null>(null);
-  const editModalPanelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({
-    open: Boolean(editingAnn),
-    onClose: () => setEditingAnn(null),
-    panelRef: editModalPanelRef,
-  });
 
   const announcementAgentContext = useMemo(() => {
     const focusedAnn = receiptModalAnn || editingAnn;
@@ -676,7 +669,7 @@ export function AnnouncementsPanel({
                         {ann.targetParentCount > 0 && (
                           <div className="h-1.5 w-16 overflow-hidden rounded-full bg-slate-200">
                             <div
-                              className="h-full rounded-full bg-emerald-500 transition-all"
+                              className="h-full rounded-full bg-emerald-500 transition-[width]"
                               style={{
                                 width: `${Math.min(
                                   100,
@@ -866,21 +859,15 @@ export function AnnouncementsPanel({
       </Dialog>
 
       {/* Non-Destructive Edit Announcement Modal */}
-      {editingAnn && (
-        <div
-          className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.loop7.editAnnouncementTitle}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setEditingAnn(null);
-          }}
-        >
-          <div
-            ref={editModalPanelRef}
-            tabIndex={-1}
-            className="k12-modal-enter w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-          >
+      <Dialog
+        open={Boolean(editingAnn)}
+        onClose={() => setEditingAnn(null)}
+        ariaLabel={t.loop7.editAnnouncementTitle}
+        maxWidthClassName="max-w-lg"
+        panelClassName="w-full max-w-lg rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-6 shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      >
+        {editingAnn && (
+          <>
             <div className="flex items-start justify-between gap-2">
               <h3 className="text-base font-bold text-slate-900">
                 {t.loop7.editAnnouncementTitle}
@@ -999,9 +986,9 @@ export function AnnouncementsPanel({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </Dialog>
     </div>
   );
 }

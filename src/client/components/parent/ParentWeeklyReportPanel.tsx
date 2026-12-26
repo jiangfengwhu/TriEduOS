@@ -1454,7 +1454,7 @@ export function ParentWeeklyReportPanel({
                 {actionItems.length > 0 && (
                   <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
                     <div
-                      className="h-full rounded-full bg-[var(--tone-success-ink)] transition-all duration-300"
+                      className="h-full rounded-full bg-[var(--tone-success-ink)] transition-[width] duration-300"
                       style={{
                         width: `${Math.round((completedActionsCount / actionItems.length) * 100)}%`,
                       }}
@@ -1646,7 +1646,7 @@ function MetricBadge({
       <p className="mt-0.5 text-base font-bold text-[var(--ink-primary)] tabular-nums">{value}</p>
       <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
         <div
-          className="h-full rounded-full bg-[var(--role-primary)] transition-all"
+          className="h-full rounded-full bg-[var(--role-primary)] transition-[width]"
           style={{ width: `${Math.max(0, Math.min(100, progressPct))}%` }}
         />
       </div>

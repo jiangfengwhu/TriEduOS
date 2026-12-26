@@ -16,15 +16,19 @@ export const buttonVariants = cva(
           "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] hover:border-[var(--role-border)]",
         ghost:
           "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+        soft:
+          "border border-[var(--role-border)] bg-[var(--role-soft)] text-[var(--role-soft-ink)] hover:brightness-95",
         destructive:
           "border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] text-[var(--tone-danger-ink)] hover:brightness-95",
         link: "text-[var(--role-soft-ink)] underline-offset-4 hover:underline",
       },
       size: {
+        xs: "h-7 rounded-lg px-2.5 text-xs",
         sm: "h-8 rounded-lg px-3 text-xs",
         default: "h-10 px-4 py-2 text-sm",
         lg: "h-10.5 px-5 text-sm font-semibold",
         icon: "h-9 w-9 p-0",
+        "icon-sm": "h-7 w-7 rounded-lg p-0",
       },
     },
     defaultVariants: {

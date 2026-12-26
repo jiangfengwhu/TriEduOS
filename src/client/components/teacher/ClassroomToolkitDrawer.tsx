@@ -30,7 +30,7 @@ import {
   fetchClassBehaviorSummary,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
-import { useOverlayA11y } from "../../lib/motion";
+import { Sheet } from "../ui/Sheet";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 
@@ -88,9 +88,8 @@ export function ClassroomToolkitDrawer({
   const { t, pick } = useI18n();
   const confirm = useConfirm();
   const titleId = useId();
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const [confirmingRuleDelete, setConfirmingRuleDelete] = useState(false);
-  useOverlayA11y({ open, onClose, panelRef, closeOnEscape: !confirmingRuleDelete });
+  // Focus trap, Escape (paused during rule-delete ConfirmDialog) & backdrop handled by Sheet
 
   const [activeTab, setActiveTab] = useState<"random" | "groups" | "timer" | "behavior">(initialTab);
   const [fullscreen, setFullscreen] = useState(false);
@@ -509,26 +508,18 @@ export function ClassroomToolkitDrawer({
     }
   }
 
-  if (!open) return null;
-
   return (
-    <div
-      data-testid="classroom-toolkit-drawer"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby={titleId}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Sheet
+      open={open}
+      onClose={onClose}
+      dataTestId="classroom-toolkit-drawer"
+      labelledBy={titleId}
+      closeOnEscape={!confirmingRuleDelete}
+      maxWidthClassName={fullscreen ? "max-w-none" : "max-w-2xl"}
+      panelClassName={`flex h-full flex-col bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] transition-[max-width] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset ${
+        fullscreen ? "w-full" : "w-full max-w-2xl"
+      }`}
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className={`k12-drawer-enter-right flex h-full flex-col bg-white shadow-2xl transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset ${
-          fullscreen ? "w-full" : "w-full max-w-2xl"
-        }`}
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -839,7 +830,7 @@ export function ClassroomToolkitDrawer({
                 )}
                 <div className="mt-5 h-2.5 w-full max-w-md overflow-hidden rounded-full bg-slate-200">
                   <div
-                    className="h-full rounded-full bg-[var(--role-primary)] transition-all duration-500"
+                    className="h-full rounded-full bg-[var(--role-primary)] transition-[width] duration-500"
                     style={{ width: `${timerProgressPct}%` }}
                   />
                 </div>
@@ -1119,7 +1110,6 @@ export function ClassroomToolkitDrawer({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 }

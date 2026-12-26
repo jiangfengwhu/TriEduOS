@@ -1,9 +1,67 @@
+import * as TabsPrimitive from "@radix-ui/react-tabs";
+import {
+  forwardRef,
+  type ComponentPropsWithoutRef,
+  type ComponentRef,
+  type ReactNode,
+} from "react";
 import { cn } from "../../lib/utils";
+
+export const Tabs = TabsPrimitive.Root;
+
+export const TabsList = forwardRef<
+  ComponentRef<typeof TabsPrimitive.List>,
+  ComponentPropsWithoutRef<typeof TabsPrimitive.List>
+>(({ className, ...props }, ref) => (
+  <TabsPrimitive.List
+    ref={ref}
+    className={cn(
+      "inline-flex items-center gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1 text-[var(--ink-secondary)]",
+      className,
+    )}
+    {...props}
+  />
+));
+TabsList.displayName = TabsPrimitive.List.displayName;
+
+export const TabsTrigger = forwardRef<
+  ComponentRef<typeof TabsPrimitive.Trigger>,
+  ComponentPropsWithoutRef<typeof TabsPrimitive.Trigger>
+>(({ className, ...props }, ref) => (
+  <TabsPrimitive.Trigger
+    ref={ref}
+    className={cn(
+      "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-3 py-1.5 text-xs font-semibold text-[var(--ink-secondary)] transition-colors duration-150",
+      "hover:text-[var(--ink-primary)]",
+      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
+      "disabled:pointer-events-none disabled:opacity-50",
+      "data-[state=active]:border-[var(--surface-border)] data-[state=active]:bg-[var(--surface-card)] data-[state=active]:text-[var(--ink-primary)] data-[state=active]:shadow-2xs",
+      className,
+    )}
+    {...props}
+  />
+));
+TabsTrigger.displayName = TabsPrimitive.Trigger.displayName;
+
+export const TabsContent = forwardRef<
+  ComponentRef<typeof TabsPrimitive.Content>,
+  ComponentPropsWithoutRef<typeof TabsPrimitive.Content>
+>(({ className, ...props }, ref) => (
+  <TabsPrimitive.Content
+    ref={ref}
+    className={cn(
+      "mt-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--surface-canvas)]",
+      className,
+    )}
+    {...props}
+  />
+));
+TabsContent.displayName = TabsPrimitive.Content.displayName;
 
 export interface SegmentedOption<T extends string> {
   value: T;
   label: string;
-  icon?: React.ReactNode;
+  icon?: ReactNode;
 }
 
 interface SegmentedControlProps<T extends string> {
@@ -16,8 +74,8 @@ interface SegmentedControlProps<T extends string> {
 }
 
 /**
- * Origin UI–inspired SegmentedControl built with radiogroup a11y semantics
- * and crisp active pill indicator.
+ * Origin UI–inspired SegmentedControl built on `@radix-ui/react-tabs`
+ * with full arrow-key keyboard navigation and crisp active pill indicator.
  */
 export function SegmentedControl<T extends string>({
   value,
@@ -28,38 +86,39 @@ export function SegmentedControl<T extends string>({
   size = "md",
 }: SegmentedControlProps<T>) {
   return (
-    <div
-      role="radiogroup"
-      aria-label={ariaLabel}
-      className={cn(
-        "grid gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1",
-        className,
-      )}
-      style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+    <TabsPrimitive.Root
+      value={value}
+      onValueChange={(next) => onValueChange(next as T)}
+      className="w-full"
     >
-      {options.map((opt) => {
-        const active = opt.value === value;
-        return (
-          <button
+      <TabsPrimitive.List
+        role="radiogroup"
+        aria-label={ariaLabel}
+        className={cn(
+          "grid w-full gap-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)] p-1",
+          className,
+        )}
+        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+      >
+        {options.map((opt) => (
+          <TabsPrimitive.Trigger
             key={opt.value}
-            type="button"
+            value={opt.value}
             role="radio"
-            aria-checked={active}
-            onClick={() => onValueChange(opt.value)}
+            aria-checked={value === opt.value}
             className={cn(
-              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition-all duration-150",
+              "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent font-semibold text-[var(--ink-secondary)] transition-colors duration-150",
+              "hover:text-[var(--ink-primary)]",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]",
               size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3 py-2 text-xs sm:text-[13px]",
-              active
-                ? "border border-[var(--surface-border)] bg-[var(--surface-card)] text-[var(--ink-primary)] shadow-2xs"
-                : "border border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+              "data-[state=active]:border-[var(--surface-border)] data-[state=active]:bg-[var(--surface-card)] data-[state=active]:text-[var(--ink-primary)] data-[state=active]:shadow-2xs",
             )}
           >
             {opt.icon}
             <span className="truncate">{opt.label}</span>
-          </button>
-        );
-      })}
-    </div>
+          </TabsPrimitive.Trigger>
+        ))}
+      </TabsPrimitive.List>
+    </TabsPrimitive.Root>
   );
 }

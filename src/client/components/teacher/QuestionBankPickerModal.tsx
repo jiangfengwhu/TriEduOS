@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
   CheckSquare,
@@ -19,7 +19,7 @@ import {
   importOerSourceApi,
   listSchoolQuestionsApi,
 } from "../../lib/api";
-import { useOverlayA11y } from "../../lib/motion";
+import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import type {
   AssignmentQuestion,
@@ -75,8 +75,7 @@ export function QuestionBankPickerModal({
   onImportQuestions,
 }: QuestionBankPickerModalProps) {
   const zh = locale === "zh-CN";
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open, onClose, panelRef });
+  // Panel focus & Escape handled by Radix Dialog
   const [sourceTab, setSourceTab] = useState<"school" | "oer">("school");
 
   // Filters
@@ -210,7 +209,7 @@ export function QuestionBankPickerModal({
     });
   }, [oerQuestions, keyword, kpFilter]);
 
-  if (!open) return null;
+  // Dialog handles open/closed presence with smooth enter/exit transitions
 
   const toggleSelectSchool = (item: SchoolQuestionItem) => {
     const key = `school_${item.id}`;
@@ -387,20 +386,13 @@ export function QuestionBankPickerModal({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={zh ? "统一题库选题（校本题库 + OER 开源题库）" : "Question Bank Picker (School + OER)"}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      ariaLabel={zh ? "统一题库选题（校本题库 + OER 开源题库）" : "Question Bank Picker (School + OER)"}
+      maxWidthClassName="max-w-5xl"
+      panelClassName="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="k12-modal-enter flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -978,7 +970,6 @@ export function QuestionBankPickerModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

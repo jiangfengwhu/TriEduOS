@@ -1,64 +1,123 @@
 import { forwardRef, type InputHTMLAttributes, type ReactNode } from "react";
 import { cn } from "../../lib/utils";
 
+export type InputSize = "xs" | "sm" | "default";
+
 export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
   leadingIcon?: ReactNode;
   trailingSlot?: ReactNode;
   invalid?: boolean;
+  inputSize?: InputSize;
+  errorMessage?: string;
+  helperText?: string;
 }
+
+const INPUT_SIZE_CLASS: Record<InputSize, string> = {
+  xs: "h-8 rounded-lg px-2.5 text-xs",
+  sm: "h-9 rounded-xl px-3 text-xs",
+  default: "h-10.5 rounded-xl px-3.5 text-sm",
+};
 
 /**
  * Origin UI–inspired Input with crisp 1px border, semantic focus ring,
- * and optional leading icon / trailing action slot.
+ * compact density variants, validation state, and optional leading/trailing slots.
  */
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-  ({ className, type = "text", leadingIcon, trailingSlot, invalid = false, ...props }, ref) => {
+  (
+    {
+      className,
+      type = "text",
+      leadingIcon,
+      trailingSlot,
+      invalid = false,
+      inputSize = "default",
+      errorMessage,
+      helperText,
+      id,
+      "aria-describedby": ariaDescribedBy,
+      ...props
+    },
+    ref,
+  ) => {
+    const isInvalid = invalid || Boolean(errorMessage);
+    const feedbackId = id && (errorMessage || helperText) ? `${id}-feedback` : undefined;
+    const describedBy = [ariaDescribedBy, feedbackId].filter(Boolean).join(" ") || undefined;
+
     const baseInputClass = cn(
-      "flex h-10.5 w-full rounded-xl border bg-[var(--surface-input)] px-3.5 text-sm text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
+      "flex w-full border bg-[var(--surface-input)] text-[var(--ink-primary)] transition-[border-color,background-color,box-shadow] duration-150",
       "placeholder:text-[var(--ink-muted)]",
       "hover:border-[var(--ink-muted)]/40",
       "focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus:ring-1 focus:ring-[var(--input-focus-ring)] focus-visible:outline-none",
-      "disabled:cursor-not-allowed disabled:opacity-55",
-      invalid
-        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/60"
+      "disabled:cursor-not-allowed disabled:bg-[var(--surface-muted)] disabled:opacity-55",
+      "read-only:bg-[var(--surface-muted)]/60",
+      INPUT_SIZE_CLASS[inputSize],
+      isInvalid
+        ? "border-[var(--tone-danger-border)] focus:border-[var(--tone-danger-ink)]/60 focus:ring-[var(--tone-danger-border)]"
         : "border-[var(--surface-border)]",
-      leadingIcon ? "pl-10" : "",
-      trailingSlot ? "pr-11" : "",
+      leadingIcon ? (inputSize === "xs" ? "pl-8" : "pl-10") : "",
+      trailingSlot ? (inputSize === "xs" ? "pr-8" : "pr-11") : "",
       className,
     );
 
-    if (!leadingIcon && !trailingSlot) {
-      return (
+    const inputNode =
+      !leadingIcon && !trailingSlot ? (
         <input
           ref={ref}
+          id={id}
           type={type}
-          aria-invalid={invalid || undefined}
+          aria-invalid={isInvalid || undefined}
+          aria-describedby={describedBy}
           className={baseInputClass}
           {...props}
         />
+      ) : (
+        <div className="group/input relative flex items-center">
+          {leadingIcon && (
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute inset-y-0 left-0 flex items-center text-[var(--ink-muted)] transition-colors duration-150 group-focus-within/input:text-[var(--role-primary)]",
+                inputSize === "xs" ? "pl-2.5" : "pl-3.5",
+              )}
+            >
+              {leadingIcon}
+            </span>
+          )}
+          <input
+            ref={ref}
+            id={id}
+            type={type}
+            aria-invalid={isInvalid || undefined}
+            aria-describedby={describedBy}
+            className={baseInputClass}
+            {...props}
+          />
+          {trailingSlot && (
+            <div className="absolute inset-y-0 right-0 flex items-center">{trailingSlot}</div>
+          )}
+        </div>
       );
+
+    if (!errorMessage && !helperText) {
+      return inputNode;
     }
 
     return (
-      <div className="group/input relative flex items-center">
-        {leadingIcon && (
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3.5 text-[var(--ink-muted)] transition-colors duration-150 group-focus-within/input:text-[var(--role-primary)]"
+      <div className="w-full space-y-1">
+        {inputNode}
+        {errorMessage ? (
+          <p
+            id={feedbackId}
+            role="alert"
+            className="text-[11px] font-medium text-[var(--tone-danger-ink)]"
           >
-            {leadingIcon}
-          </span>
-        )}
-        <input
-          ref={ref}
-          type={type}
-          aria-invalid={invalid || undefined}
-          className={baseInputClass}
-          {...props}
-        />
-        {trailingSlot && (
-          <div className="absolute inset-y-0 right-0 flex items-center">{trailingSlot}</div>
-        )}
+            {errorMessage}
+          </p>
+        ) : helperText ? (
+          <p id={feedbackId} className="text-[11px] text-[var(--ink-muted)]">
+            {helperText}
+          </p>
+        ) : null}
       </div>
     );
   },

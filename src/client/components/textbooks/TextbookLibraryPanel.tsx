@@ -2166,7 +2166,7 @@ export function TextbookLibraryPanel({
                   </div>
                   <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[var(--surface-card)]">
                     <div
-                      className="h-full rounded-full bg-[var(--role-primary)] transition-all"
+                      className="h-full rounded-full bg-[var(--role-primary)] transition-[width]"
                       style={{ width: `${textbookProgress.summary.completionPercent}%` }}
                     />
                   </div>

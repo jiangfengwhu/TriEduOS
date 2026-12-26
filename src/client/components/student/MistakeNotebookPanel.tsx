@@ -20,7 +20,6 @@ import {
   Sparkles,
   Trash2,
   Trophy,
-  Undo2,
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type SubmitEvent } from "react";
@@ -80,11 +79,12 @@ import {
 import type { ProcessedPhotoResult } from "../../lib/image-preprocess";
 import { formatLocalDate } from "../../lib/datetime";
 import { getLocalizedErrorInfo, getLocalizedErrorMessage, type LocalizedErrorInfo } from "../../lib/errors";
-import { useOverlayA11y } from "../../lib/motion";
+import { toast } from "sonner";
 import { localizeSubjectName } from "../../lib/subject";
 import { getRetentionBadgeClasses } from "../../lib/ui-semantics";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Dialog } from "../ui/Dialog";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { PhotoCaptureModal } from "../ui/PhotoCaptureModal";
@@ -868,7 +868,7 @@ const ImmersiveReviewCard = memo(function ImmersiveReviewCard({
         </div>
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
           <div
-            className="h-full rounded-full bg-[var(--role-primary)] transition-all duration-300"
+            className="h-full rounded-full bg-[var(--role-primary)] transition-[width] duration-300"
             style={{ width: `${progressPct}%` }}
           />
         </div>
@@ -1123,7 +1123,7 @@ function ReviewClearedCelebration({
                   <div className="flex h-10 w-full items-end justify-center">
                     <div
                       title={`${day.date}: ${day.count}`}
-                      className={`w-full max-w-7 rounded-t-md transition-all ${
+                      className={`w-full max-w-7 rounded-t-md transition-[height,background-color] ${
                         day.count > 0 ? "bg-emerald-500" : "bg-slate-200"
                       }`}
                       style={{ height: `${heightPct}%` }}
@@ -1427,14 +1427,8 @@ export function MistakeNotebookPanel({
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
 
-  // Edit mistake modal
+  // Edit mistake modal (focus trap & Escape handled by Radix Dialog)
   const [editingMistake, setEditingMistake] = useState<MistakeNotebookItem | null>(null);
-  const editMistakeFormRef = useRef<HTMLFormElement | null>(null);
-  useOverlayA11y({
-    open: Boolean(editingMistake),
-    onClose: () => setEditingMistake(null),
-    panelRef: editMistakeFormRef,
-  });
   const [editImagePreviewUrl, setEditImagePreviewUrl] = useState<string | null>(null);
   const [editVisionError, setEditVisionError] = useState<string | null>(null);
   const [editVisionErrorInfo, setEditVisionErrorInfo] = useState<LocalizedErrorInfo | null>(null);
@@ -2017,11 +2011,14 @@ export function MistakeNotebookPanel({
     }
   }
 
+  const undoingReviewRef = useRef(false);
   const handleUndoLastReview = useCallback(async () => {
-    if (!lastUndoableReview || undoingReview) return;
+    if (!lastUndoableReview || undoingReview || undoingReviewRef.current) return;
+    undoingReviewRef.current = true;
     setUndoingReview(true);
     setError(null);
     const rec = lastUndoableReview;
+    toast.dismiss("mistake-fsrs-undo");
     try {
       const res = await undoStudentMistakeReview(rec.mistakeId, {
         reviewLogId: rec.reviewLogId,
@@ -2062,9 +2059,65 @@ export function MistakeNotebookPanel({
     } catch (err) {
       setError(getLocalizedErrorMessage(err, t));
     } finally {
+      undoingReviewRef.current = false;
       setUndoingReview(false);
     }
   }, [immersiveMode, lastUndoableReview, locale, onRefresh, t, undoingReview]);
+
+  const handleUndoLastReviewRef = useRef(handleUndoLastReview);
+  handleUndoLastReviewRef.current = handleUndoLastReview;
+
+  // Global Sonner toast for single-step FSRS review undo (theme-synced via SonnerToaster)
+  useEffect(() => {
+    if (!lastUndoableReview) {
+      toast.dismiss("mistake-fsrs-undo");
+      return;
+    }
+    const targetReviewLogId = lastUndoableReview.reviewLogId;
+    toast(locale === "en" ? "Review recorded." : "已记录本次复习自评。", {
+      id: "mistake-fsrs-undo",
+      duration: 8000,
+      action: {
+        label: undoingReview
+          ? locale === "en"
+            ? "Undoing..."
+            : "撤回中..."
+          : locale === "en"
+            ? "Undo (Ctrl+Z)"
+            : "撤回 (Ctrl+Z)",
+        onClick: () => {
+          void handleUndoLastReviewRef.current();
+        },
+      },
+      onDismiss: () => {
+        setLastUndoableReview((prev) =>
+          prev?.reviewLogId === targetReviewLogId ? null : prev,
+        );
+      },
+    });
+  }, [lastUndoableReview, locale, undoingReview]);
+
+  useEffect(() => {
+    return () => {
+      toast.dismiss("mistake-fsrs-undo");
+    };
+  }, []);
+
+  // Global Ctrl+Z / Cmd+Z shortcut when an undoable FSRS review is active outside immersive mode
+  useEffect(() => {
+    if (immersiveMode || !lastUndoableReview || editingMistake || photoModalOpen) return;
+    function handleUndoKeyDown(e: KeyboardEvent) {
+      if (isEditableFocusTarget(document.activeElement)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (!undoingReview && !undoingReviewRef.current) {
+          e.preventDefault();
+          void handleUndoLastReviewRef.current();
+        }
+      }
+    }
+    window.addEventListener("keydown", handleUndoKeyDown);
+    return () => window.removeEventListener("keydown", handleUndoKeyDown);
+  }, [editingMistake, immersiveMode, lastUndoableReview, photoModalOpen, undoingReview]);
 
   // Keyboard shortcuts for immersive single-card review mode (with input focus protection)
   useEffect(() => {
@@ -3364,22 +3417,16 @@ export function MistakeNotebookPanel({
       </section>
 
       {/* Edit Mistake Modal */}
-      {editingMistake && (
-        <div
-          className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs print-hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-label={locale === "en" ? "Edit Mistake" : "编辑错题"}
-          onMouseDown={(e) => {
-            if (e.target === e.currentTarget) setEditingMistake(null);
-          }}
-        >
-          <form
-            ref={editMistakeFormRef}
-            tabIndex={-1}
-            onSubmit={handleSaveEdit}
-            className="k12-modal-enter max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-          >
+      <Dialog
+        open={Boolean(editingMistake)}
+        onClose={() => setEditingMistake(null)}
+        ariaLabel={locale === "en" ? "Edit Mistake" : "编辑错题"}
+        maxWidthClassName="max-w-xl"
+        backdropClassName="print-hidden flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+        panelClassName="print-hidden max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] p-5 shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
+      >
+        {editingMistake && (
+          <form onSubmit={handleSaveEdit}>
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-base font-bold text-slate-900">
                 {locale === "en" ? "Edit Mistake" : "编辑错题"}
@@ -3629,46 +3676,8 @@ export function MistakeNotebookPanel({
               </div>
             </div>
           </form>
-        </div>
-      )}
-
-      {/* Floating Single-Step FSRS Undo Snackbar */}
-      {lastUndoableReview && (
-        <div
-          className="print-hidden fixed bottom-5 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-2xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs text-white shadow-xl backdrop-blur-xs"
-          role="status"
-          aria-live="polite"
-        >
-          <span>
-            {locale === "en"
-              ? "Review recorded."
-              : "已记录本次复习自评。"}
-          </span>
-          <button
-            type="button"
-            disabled={undoingReview}
-            onClick={() => void handleUndoLastReview()}
-            className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-50"
-          >
-            <Undo2 className="h-3.5 w-3.5" />
-            {undoingReview
-              ? locale === "en"
-                ? "Undoing..."
-                : "撤回中..."
-              : locale === "en"
-                ? "Undo (Ctrl+Z)"
-                : "撤回 (Ctrl+Z)"}
-          </button>
-          <button
-            type="button"
-            onClick={() => setLastUndoableReview(null)}
-            aria-label={locale === "en" ? "Dismiss" : "关闭"}
-            className="rounded-md p-1 text-slate-300 hover:bg-slate-800 hover:text-white"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
+        )}
+      </Dialog>
 
       {/* Shared Photo Capture / Crop / Shadow Removal Modal */}
       <PhotoCaptureModal

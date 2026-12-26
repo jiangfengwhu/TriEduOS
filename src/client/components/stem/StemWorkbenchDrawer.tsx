@@ -9,9 +9,8 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { useOverlayA11y } from "../../lib/motion";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { Sheet } from "../ui/Sheet";
 import {
   formatStemParameterSummary,
   serializeStemCanvasBlock,
@@ -213,8 +212,7 @@ export default function StemWorkbenchDrawer({
     y: 0,
   });
 
-  const drawerPanelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open, onClose, panelRef: drawerPanelRef });
+  // Focus trap, Escape, and mobile Vaul bottom-sheet drag handled by Sheet
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
@@ -362,7 +360,7 @@ export default function StemWorkbenchDrawer({
     [physTitle, physPreset, physAngleDeg, physFriction, physGravity],
   );
 
-  if (!open) return null;
+  // Sheet manages open/closed presence with smooth enter/exit transitions
 
   const activeConfig =
     activeTab === "mafs"
@@ -434,21 +432,16 @@ export default function StemWorkbenchDrawer({
   const inputClass =
     "w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1";
 
-  const drawerContent = (
-    <div
-      className="k12-backdrop-enter fixed inset-0 z-[100] flex h-[100dvh] w-screen items-end justify-end bg-slate-900/45 backdrop-blur-[2px] md:items-stretch"
-      role="dialog"
-      aria-modal="true"
-      aria-label={isEn ? "Interactive STEM Canvas Workbench" : "交互式 STEM 学科画板"}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      zIndexClassName="z-[100]"
+      maxWidthClassName="max-w-2xl"
+      mobileBottomSheet
+      ariaLabel={isEn ? "Interactive STEM Canvas Workbench" : "交互式 STEM 学科画板"}
+      panelClassName="flex h-[100dvh] max-h-[100dvh] w-full max-w-2xl flex-col overflow-hidden rounded-l-2xl border-l border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
     >
-      <div
-        ref={drawerPanelRef}
-        tabIndex={-1}
-        className="k12-drawer-enter-right flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border-t border-[var(--surface-border)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset md:h-[100dvh] md:max-h-[100dvh] md:max-w-2xl md:rounded-l-2xl md:rounded-tr-none md:border-l md:border-t-0"
-      >
         {/* Sticky Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-4 py-3.5 sm:px-5">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -1060,9 +1053,6 @@ export default function StemWorkbenchDrawer({
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
-
-  return typeof document !== "undefined" ? createPortal(drawerContent, document.body) : drawerContent;
 }

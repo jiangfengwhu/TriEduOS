@@ -67,6 +67,7 @@ import { isAbortError } from "../../lib/useAsyncResource";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import type { TextbookPrepLaunchPayload } from "../textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../ui/ConfirmDialog";
+import { Sheet } from "../ui/Sheet";
 import { FileUploadDropzone } from "../ui/FileUploadDropzone";
 import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { EmptyState } from "../ui/EmptyState";
@@ -2174,19 +2175,15 @@ export function LessonPrepStudio({
       </div>
 
       {/* On-Demand Slide-Over Drawer for Saved Lesson Plans & Courseware Upload */}
-      {libraryDrawerOpen && (
-        <div
-          className="print-hidden fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs"
-          onClick={() => setLibraryDrawerOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={locale === "zh-CN" ? "教案库与课件素材" : "Saved Plans & Courseware"}
-            data-testid="lesson-prep-library-drawer"
-            onClick={(e) => e.stopPropagation()}
-            className="flex h-full w-full max-w-lg flex-col border-l border-[var(--surface-border)] bg-[var(--surface-canvas)] shadow-2xl"
-          >
+      <Sheet
+        open={libraryDrawerOpen}
+        onClose={() => setLibraryDrawerOpen(false)}
+        data-testid="lesson-prep-library-drawer"
+        ariaLabel={locale === "zh-CN" ? "教案库与课件素材" : "Saved Plans & Courseware"}
+        maxWidthClassName="max-w-lg"
+        backdropClassName="print-hidden flex justify-end bg-slate-950/45 backdrop-blur-xs"
+        panelClassName="print-hidden flex h-full w-full max-w-lg flex-col border-l border-[var(--surface-border)] bg-[var(--surface-canvas)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
+      >
             <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-card)] px-5 py-3.5">
               <div className="flex items-center gap-2">
                 <FolderOpen className="h-4 w-4 text-[var(--role-primary)]" />
@@ -2438,9 +2435,7 @@ export function LessonPrepStudio({
             )}
           </section>
             </div>
-          </div>
-        </div>
-      )}
+      </Sheet>
 
       {previewDocId && (
         <Suspense

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { fetchStudentProfile360Api, sendTeacherThreadMessageApi } from "../../lib/api";
 import { TutorReviewSection } from "../tutor/TutorReviewSection";
-import { useOverlayA11y } from "../../lib/motion";
+import { Sheet } from "../ui/Sheet";
 import type {
   LessonPlanToAssignmentDraft,
   Locale,
@@ -40,8 +40,7 @@ export function StudentProfile360Drawer({
   onCreateRemediationAssignment,
 }: StudentProfile360DrawerProps) {
   const zh = locale === "zh-CN";
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open: Boolean(open && classId && studentId), onClose, panelRef });
+  const isDrawerOpen = Boolean(open && classId && studentId);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [profile, setProfile] = useState<StudentProfile360Response | null>(null);
@@ -158,20 +157,13 @@ export function StudentProfile360Drawer({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={zh ? "学生 360° 学情画像" : "Student 360° Profile"}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Sheet
+      open={isDrawerOpen}
+      onClose={onClose}
+      ariaLabel={zh ? "学生 360° 学情画像" : "Student 360° Profile"}
+      maxWidthClassName="max-w-2xl"
+      panelClassName="flex h-full w-full max-w-2xl flex-col bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="k12-drawer-enter-right flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
           <div className="flex items-center gap-3">
@@ -481,7 +473,6 @@ export function StudentProfile360Drawer({
             )}
           </div>
         )}
-      </div>
-    </div>
+    </Sheet>
   );
 }
