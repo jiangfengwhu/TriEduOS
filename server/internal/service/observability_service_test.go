@@ -658,7 +658,8 @@ func TestBusinessSafeGoErrorRecorderInjection(t *testing.T) {
 		svc := NewTextbookService(nil, nil, nil)
 		svc.SetErrorRecorder(spy)
 
-		svc.triggerTextbookPDFWarmup("tb_1", "schools/sch_1/textbooks/tb_1.pdf", "https://example.com/a.pdf", "a.pdf")
+		warmupCtx := observability.WithRequestID(context.Background(), "req-warmup-panic-1")
+		svc.triggerTextbookPDFWarmup(warmupCtx, "tb_1", "schools/sch_1/textbooks/tb_1.pdf", "https://example.com/a.pdf", "a.pdf")
 
 		select {
 		case <-spy.notify:
@@ -666,8 +667,41 @@ func TestBusinessSafeGoErrorRecorderInjection(t *testing.T) {
 			t.Fatal("expected textbook-pdf-warmup panic to be recorded via injected ErrorRecorder")
 		}
 		records := spy.snapshot()
-		if len(records) != 1 || records[0].Route != "goroutine/textbook-pdf-warmup" {
+		if len(records) != 1 || records[0].Route != "goroutine/textbook-pdf-warmup" || records[0].RequestID != "req-warmup-panic-1" {
 			t.Fatalf("unexpected textbook warmup panic record: %+v", records)
 		}
 	})
+}
+
+func TestObservabilityServiceIngestDropClassification(t *testing.T) {
+	store := newMemObservabilityStore()
+	svc := NewObservabilityService(store, ObservabilityOptions{
+		IPPerMinute: 100,
+		FPPerMinute: 1,
+	})
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	// 1. All-invalid batch counts as ValidationDropped, not RateLimitDropped
+	valRes, err := svc.IngestClientErrors(context.Background(), "10.0.0.1", "student", "sch_1", "req-val-1", []ClientErrorPayload{
+		{},
+		{ErrorType: "   ", Message: "  "},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if valRes.Accepted != 0 || valRes.Dropped != 2 || valRes.ValidationDropped != 2 || valRes.RateLimitDropped != 0 {
+		t.Fatalf("expected ValidationDropped=2 RateLimitDropped=0, got %+v", valRes)
+	}
+
+	// 2. First valid event accepted, second identical event rate-limited
+	rlRes, err := svc.IngestClientErrors(context.Background(), "10.0.0.2", "student", "sch_1", "req-rl-1", []ClientErrorPayload{
+		{ErrorType: "TypeError", Message: "boom"},
+		{ErrorType: "TypeError", Message: "boom"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rlRes.Accepted != 1 || rlRes.Dropped != 1 || rlRes.ValidationDropped != 0 || rlRes.RateLimitDropped != 1 {
+		t.Fatalf("expected Accepted=1 RateLimitDropped=1, got %+v", rlRes)
+	}
 }

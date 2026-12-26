@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -100,42 +99,42 @@ func GenerateRequestID() string {
 }
 
 // RedactingHandler wraps any slog.Handler to automatically mask sensitive keys and PII/tokens
-// and inject request_id / trace_id from ctx before records are serialized.
+// and inject request_id / trace_id from ctx at the top level before records are serialized.
 type RedactingHandler struct {
-	next         slog.Handler
+	root         slog.Handler
+	groups       []string
+	groupAttrs   [][]slog.Attr
 	hasRequestID bool
 	hasTraceID   bool
-	inGroup      bool
 }
 
 // NewRedactingHandler wraps next with automatic redaction and context trace propagation.
 func NewRedactingHandler(next slog.Handler) *RedactingHandler {
-	return &RedactingHandler{next: next}
+	return &RedactingHandler{root: next}
 }
 
 func (h *RedactingHandler) Enabled(ctx context.Context, level slog.Level) bool {
-	return h.next.Enabled(ctx, level)
+	return h.root.Enabled(ctx, level)
 }
 
 func (h *RedactingHandler) Handle(ctx context.Context, r slog.Record) error {
 	clean := slog.NewRecord(r.Time, r.Level, RedactString(r.Message, DefaultMaxMsgBytes), r.PC)
-	recHasReqID := h.hasRequestID
-	recHasTraceID := h.hasTraceID
 
-	r.Attrs(func(a slog.Attr) bool {
-		if !h.inGroup {
+	if len(h.groups) == 0 {
+		recHasReqID := h.hasRequestID
+		recHasTraceID := h.hasTraceID
+
+		r.Attrs(func(a slog.Attr) bool {
 			switch a.Key {
 			case GinRequestIDKey:
 				recHasReqID = true
 			case GinTraceIDKey:
 				recHasTraceID = true
 			}
-		}
-		clean.AddAttrs(redactAttr(a))
-		return true
-	})
+			clean.AddAttrs(redactAttr(a))
+			return true
+		})
 
-	if !h.inGroup {
 		if reqID := RequestIDFromContext(ctx); reqID != "" {
 			if !recHasReqID {
 				clean.AddAttrs(slog.String(GinRequestIDKey, reqID))
@@ -144,17 +143,61 @@ func (h *RedactingHandler) Handle(ctx context.Context, r slog.Record) error {
 				clean.AddAttrs(slog.String(GinTraceIDKey, reqID))
 			}
 		}
+
+		return h.root.Handle(ctx, clean)
 	}
 
-	return h.next.Handle(ctx, clean)
+	if reqID := RequestIDFromContext(ctx); reqID != "" {
+		if !h.hasRequestID {
+			clean.AddAttrs(slog.String(GinRequestIDKey, reqID))
+		}
+		if !h.hasTraceID {
+			clean.AddAttrs(slog.String(GinTraceIDKey, reqID))
+		}
+	}
+
+	var recAttrs []slog.Attr
+	r.Attrs(func(a slog.Attr) bool {
+		recAttrs = append(recAttrs, redactAttr(a))
+		return true
+	})
+
+	var nested []slog.Attr
+	for i := len(h.groups) - 1; i >= 0; i-- {
+		capHint := len(h.groupAttrs[i]) + len(nested)
+		if i == len(h.groups)-1 {
+			capHint += len(recAttrs)
+		}
+		levelAttrs := make([]slog.Attr, 0, capHint)
+		levelAttrs = append(levelAttrs, h.groupAttrs[i]...)
+		if i == len(h.groups)-1 {
+			levelAttrs = append(levelAttrs, recAttrs...)
+		}
+		if len(nested) > 0 {
+			levelAttrs = append(levelAttrs, nested...)
+		}
+		if len(levelAttrs) > 0 {
+			nested = []slog.Attr{{Key: h.groups[i], Value: slog.GroupValue(levelAttrs...)}}
+		} else {
+			nested = nil
+		}
+	}
+	if len(nested) > 0 {
+		clean.AddAttrs(nested...)
+	}
+
+	return h.root.Handle(ctx, clean)
 }
 
 func (h *RedactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if len(attrs) == 0 {
+		return h
+	}
 	redacted := make([]slog.Attr, 0, len(attrs))
 	hasReqID := h.hasRequestID
 	hasTraceID := h.hasTraceID
 	for _, a := range attrs {
-		if !h.inGroup {
+		if len(h.groups) == 0 {
 			switch a.Key {
 			case GinRequestIDKey:
 				hasReqID = true
@@ -164,11 +207,28 @@ func (h *RedactingHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		}
 		redacted = append(redacted, redactAttr(a))
 	}
+	if len(h.groups) == 0 {
+		return &RedactingHandler{
+			root:         h.root.WithAttrs(redacted),
+			hasRequestID: hasReqID,
+			hasTraceID:   hasTraceID,
+		}
+	}
+
+	clonedGroupAttrs := make([][]slog.Attr, len(h.groupAttrs))
+	copy(clonedGroupAttrs, h.groupAttrs)
+	lastIdx := len(clonedGroupAttrs) - 1
+	merged := make([]slog.Attr, 0, len(clonedGroupAttrs[lastIdx])+len(redacted))
+	merged = append(merged, clonedGroupAttrs[lastIdx]...)
+	merged = append(merged, redacted...)
+	clonedGroupAttrs[lastIdx] = merged
+
 	return &RedactingHandler{
-		next:         h.next.WithAttrs(redacted),
+		root:         h.root,
+		groups:       h.groups,
+		groupAttrs:   clonedGroupAttrs,
 		hasRequestID: hasReqID,
 		hasTraceID:   hasTraceID,
-		inGroup:      h.inGroup,
 	}
 }
 
@@ -176,11 +236,19 @@ func (h *RedactingHandler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
+	newGroups := make([]string, len(h.groups)+1)
+	copy(newGroups, h.groups)
+	newGroups[len(h.groups)] = name
+
+	newGroupAttrs := make([][]slog.Attr, len(h.groupAttrs)+1)
+	copy(newGroupAttrs, h.groupAttrs)
+
 	return &RedactingHandler{
-		next:         h.next.WithGroup(name),
+		root:         h.root,
+		groups:       newGroups,
+		groupAttrs:   newGroupAttrs,
 		hasRequestID: h.hasRequestID,
 		hasTraceID:   h.hasTraceID,
-		inGroup:      true,
 	}
 }
 
@@ -201,18 +269,10 @@ func redactAttr(a slog.Attr) slog.Attr {
 		return slog.Attr{Key: a.Key, Value: slog.GroupValue(cleaned...)}
 	case slog.KindAny:
 		anyVal := a.Value.Any()
-		switch v := anyVal.(type) {
-		case error:
-			if v != nil {
-				return slog.String(a.Key, RedactString(v.Error(), DefaultMaxMsgBytes))
-			}
-		case fmt.Stringer:
-			if v != nil {
-				return slog.String(a.Key, RedactString(v.String(), DefaultMaxMsgBytes))
-			}
-		case map[string]any:
-			return slog.Any(a.Key, RedactMap(v, 4))
+		if anyVal == nil {
+			return a
 		}
+		return slog.Any(a.Key, redactValueDepth(anyVal, defaultRedactMaxDepth))
 	}
 	return a
 }

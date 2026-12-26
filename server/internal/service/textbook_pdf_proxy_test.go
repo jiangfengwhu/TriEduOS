@@ -2,13 +2,20 @@ package service
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/storage"
 )
 
 func TestBuildOutlineFromChapters_DoesNotForgeSequentialPages(t *testing.T) {
@@ -144,5 +151,67 @@ func TestPDFProxySecurityGuardrails(t *testing.T) {
 	}
 	if err := validatePDFMagic([]byte("%PDF-1.7\n")); err != nil {
 		t.Fatalf("expected valid PDF header to pass validatePDFMagic, got %v", err)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestTextbookPDFWarmupPropagatesRequestIDToWarnLogs(t *testing.T) {
+	prevLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	logBuf := &lockedBuffer{}
+	observability.InitLogger("production", "warn", logBuf)
+
+	store, err := storage.NewLocalStorage(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewLocalStorage: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	svc := NewTextbookService(nil, nil, store)
+	svc.SetPDFProxyForTest(srv.URL, srv.Client())
+
+	ctx := observability.WithRequestID(context.Background(), "req-pdf-warmup-log-001")
+	svc.triggerTextbookPDFWarmup(ctx, "tb_warmup_1", "builtin-textbooks/tb_warmup_1.pdf", srv.URL, "tb_warmup_1.pdf")
+
+	deadline := time.Now().Add(3 * time.Second)
+	var line string
+	for time.Now().Before(deadline) {
+		if out := strings.TrimSpace(logBuf.String()); strings.Contains(out, "textbook_pdf_warmup_bad_status") {
+			line = out
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if line == "" {
+		t.Fatalf("timed out waiting for textbook_pdf_warmup_bad_status log, got: %s", logBuf.String())
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("invalid JSON log line: %v (raw=%s)", err, line)
+	}
+	if parsed["request_id"] != "req-pdf-warmup-log-001" || parsed["trace_id"] != "req-pdf-warmup-log-001" {
+		t.Fatalf("expected request_id/trace_id propagated in warmup warn log, got %+v", parsed)
 	}
 }

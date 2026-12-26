@@ -1,8 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -11,6 +14,7 @@ import (
 
 	"github.com/jiangfengwhu/TriEduOS/server/internal/apierror"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -540,4 +544,62 @@ func TestAuthService_RedeemParentLinkCodeCrossSchoolAndEmptySchoolRejected(t *te
 	// Repository ErrParentLinkCrossSchool fallback -> 404 INVALID_LINK_CODE
 	_, err = svc.RedeemParentLinkCode(context.Background(), parentB, "LNK-REPO-CROSS", "mother")
 	assertAppError(t, err, http.StatusNotFound, "INVALID_LINK_CODE")
+}
+
+type registerTraceAuthStore struct {
+	AuthStore
+}
+
+func (r *registerTraceAuthStore) EmailExists(_ context.Context, _ string) (bool, error) {
+	return false, nil
+}
+func (r *registerTraceAuthStore) EnsureDefaultSchool(_ context.Context) (string, error) {
+	return "sch_01", nil
+}
+func (r *registerTraceAuthStore) CreateUserWithCredentials(_ context.Context, _ auth.AuthUser, _ string, _ auth.PasswordHashResult) error {
+	return nil
+}
+func (r *registerTraceAuthStore) CreateSession(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+
+type failingPreInviteClassStore struct {
+	fakeClassAuthzStore
+}
+
+func (f *failingPreInviteClassStore) RedeemPreInvitesForStudent(_ context.Context, _, _ string) ([]string, error) {
+	return nil, errors.New("pre-invite db unavailable")
+}
+
+func TestAuthService_RegisterLogsRequestIDOnPreInviteFailure(t *testing.T) {
+	prevLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	var buf bytes.Buffer
+	observability.InitLogger("production", "warn", &buf)
+
+	svc := NewAuthServiceWithStores(&registerTraceAuthStore{}, &failingPreInviteClassStore{})
+	ctx := observability.WithRequestID(context.Background(), "req-auth-reg-warn-001")
+
+	user, token, err := svc.Register(ctx, RegisterInput{
+		Email:       "newstudent@school.edu",
+		Password:    "StrongPass123!",
+		DisplayName: "新同学",
+		Role:        "student",
+	})
+	if err != nil || user == nil || token == "" {
+		t.Fatalf("expected Register to succeed despite pre-invite error, got user=%v token=%q err=%v", user, token, err)
+	}
+
+	line := strings.TrimSpace(buf.String())
+	if !strings.Contains(line, "redeem_pre_invites_on_register_failed") {
+		t.Fatalf("expected redeem_pre_invites_on_register_failed warn log, got: %s", line)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("invalid JSON log line: %v (raw=%s)", err, line)
+	}
+	if parsed["request_id"] != "req-auth-reg-warn-001" || parsed["trace_id"] != "req-auth-reg-warn-001" {
+		t.Fatalf("expected request_id/trace_id propagated in register warn log, got %+v", parsed)
+	}
 }

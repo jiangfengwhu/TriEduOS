@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +17,7 @@ import (
 	"github.com/jiangfengwhu/TriEduOS/server/internal/auth"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/config"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/middleware"
+	"github.com/jiangfengwhu/TriEduOS/server/internal/observability"
 	"github.com/jiangfengwhu/TriEduOS/server/internal/repository"
 )
 
@@ -353,6 +357,53 @@ func TestAIMeteringService_FlushAndShutdown(t *testing.T) {
 	defer postCancel()
 	if err := svc.Flush(postCtx); err != nil {
 		t.Fatalf("Flush after Shutdown failed: %v", err)
+	}
+}
+
+type failingMeteringStore struct {
+	*memAIMeteringStore
+}
+
+func (f *failingMeteringStore) RecordUsageEvent(_ context.Context, _ ai.UsageEvent) error {
+	return errors.New("metering db write failed")
+}
+
+func TestAIMeteringService_PersistFailurePropagatesRequestID(t *testing.T) {
+	prevLogger := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(prevLogger) })
+
+	logBuf := &lockedBuffer{}
+	observability.InitLogger("production", "warn", logBuf)
+
+	store := &failingMeteringStore{memAIMeteringStore: newMemAIMeteringStore()}
+	svc := NewAIMeteringService(store)
+	t.Cleanup(func() { _ = svc.Shutdown(context.Background()) })
+
+	ctx := observability.WithRequestID(context.Background(), "req-ai-metering-trace-001")
+	svc.UsageHook()(ctx, ai.UsageEvent{
+		SchoolID:    "sch_trace",
+		Endpoint:    "ai.chat",
+		Provider:    ai.ProviderMock,
+		KeySource:   ai.KeySourcePlatform,
+		TotalTokens: 42,
+	})
+
+	flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := svc.Flush(flushCtx); err != nil {
+		t.Fatalf("Flush failed: %v", err)
+	}
+
+	line := strings.TrimSpace(logBuf.String())
+	if !strings.Contains(line, "ai_metering_persist_failed") {
+		t.Fatalf("expected ai_metering_persist_failed warn log, got: %s", line)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(line), &parsed); err != nil {
+		t.Fatalf("invalid JSON log line: %v (raw=%s)", err, line)
+	}
+	if parsed["request_id"] != "req-ai-metering-trace-001" || parsed["trace_id"] != "req-ai-metering-trace-001" {
+		t.Fatalf("expected request_id/trace_id propagated in metering warn log, got %+v", parsed)
 	}
 }
 

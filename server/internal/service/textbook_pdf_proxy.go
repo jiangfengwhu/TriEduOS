@@ -227,7 +227,7 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 
 	// Trigger deduplicated background full download cache warmup.
 	if s.store != nil {
-		s.triggerTextbookPDFWarmup(src.ID, cacheKey, upstreamURL, filename)
+		s.triggerTextbookPDFWarmup(ctx, src.ID, cacheKey, upstreamURL, filename)
 	}
 
 	w.Header().Set("Cache-Control", "private, max-age=86400")
@@ -249,7 +249,7 @@ func (s *TextbookService) ServeTextbookPDF(ctx context.Context, w http.ResponseW
 	return nil
 }
 
-func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstreamURL, filename string) {
+func (s *TextbookService) triggerTextbookPDFWarmup(ctx context.Context, textbookID, cacheKey, upstreamURL, filename string) {
 	s.warmupMu.Lock()
 	if s.warmupInFlight == nil {
 		s.warmupInFlight = make(map[string]struct{})
@@ -261,7 +261,9 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 	s.warmupInFlight[textbookID] = struct{}{}
 	s.warmupMu.Unlock()
 
-	observability.SafeGo(context.Background(), "textbook-pdf-warmup", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
+	baseCtx := observability.WithRequestID(context.Background(), observability.RequestIDFromContext(ctx))
+
+	observability.SafeGo(baseCtx, "textbook-pdf-warmup", observability.ErrorRecorderFunc(func(errCtx context.Context, rec observability.ServerErrorRecord) {
 		if r := s.getErrorRecorder(); r != nil {
 			r.RecordBackendError(errCtx, rec)
 		}
@@ -272,7 +274,7 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 			s.warmupMu.Unlock()
 		}()
 
-		warmCtx, cancel := context.WithTimeout(context.Background(), pdfWarmupTimeout)
+		warmCtx, cancel := context.WithTimeout(baseCtx, pdfWarmupTimeout)
 		defer cancel()
 
 		// Double-check cache in case another worker already finished.
@@ -289,19 +291,19 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 		client := s.getPDFHTTPClient()
 		resp, err := client.Do(req)
 		if err != nil {
-			slog.Warn("textbook_pdf_warmup_fetch_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
+			slog.WarnContext(warmCtx, "textbook_pdf_warmup_fetch_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
 			return
 		}
 		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode != http.StatusOK {
-			slog.Warn("textbook_pdf_warmup_bad_status", slog.String("textbookId", textbookID), slog.Int("status", resp.StatusCode))
+			slog.WarnContext(warmCtx, "textbook_pdf_warmup_bad_status", slog.String("textbookId", textbookID), slog.Int("status", resp.StatusCode))
 			return
 		}
 
 		if sp, ok := s.store.(streamPutter); ok {
 			if _, err := sp.PutStream(warmCtx, cacheKey, resp.Body, maxBuiltinTextbookCacheBytes, "application/pdf", filename, validatePDFMagic); err != nil {
-				slog.Warn("textbook_pdf_warmup_store_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
+				slog.WarnContext(warmCtx, "textbook_pdf_warmup_store_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
 			}
 			return
 		}
@@ -315,7 +317,7 @@ func (s *TextbookService) triggerTextbookPDFWarmup(textbookID, cacheKey, upstrea
 			return
 		}
 		if _, err := s.store.Put(warmCtx, cacheKey, data, "application/pdf", filename); err != nil {
-			slog.Warn("textbook_pdf_warmup_put_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
+			slog.WarnContext(warmCtx, "textbook_pdf_warmup_put_failed", slog.String("textbookId", textbookID), slog.Any("error", err))
 		}
 	})
 }
