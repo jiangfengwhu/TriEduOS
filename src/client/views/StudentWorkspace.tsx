@@ -133,6 +133,11 @@ export function StudentWorkspace({
   const [targetMistakeViewMode, setTargetMistakeViewMode] = useState<"all" | "due" | undefined>(
     undefined,
   );
+  const [focusedMistakeTarget, setFocusedMistakeTarget] = useState<{
+    kind: "practice" | "mistake";
+    id: string;
+    label?: string;
+  } | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState<string>(pendingJoinCode ?? "");
   const [joiningByLink, setJoiningByLink] = useState(false);
   const [joinLinkNotice, setJoinLinkNotice] = useState<string | null>(null);
@@ -578,11 +583,18 @@ export function StudentWorkspace({
         sublabel: pick(focusedAsg.courseNameZh, focusedAsg.courseNameEn),
       });
     }
+    if (focusedMistakeTarget) {
+      entities.push({
+        type: focusedMistakeTarget.kind,
+        id: focusedMistakeTarget.id,
+        label: focusedMistakeTarget.label || focusedMistakeTarget.id,
+      });
+    }
     return {
       entities,
       summary: `当前待处理作业 ${taskCounts.pendingCount} 项`,
     };
-  }, [assignments, pick, targetAssignmentId, taskCounts.pendingCount]);
+  }, [assignments, focusedMistakeTarget, pick, targetAssignmentId, taskCounts.pendingCount]);
 
   const handleStudentWorkspaceAction = useCallback(
     (action: import("../lib/agent-store").AgentWorkspaceAction): boolean | void => {
@@ -604,9 +616,39 @@ export function StudentWorkspace({
           onChangeTab?.("homework");
           return true;
         }
-        if (action.entity?.type === "mistake") {
+        const practiceId =
+          action.entity?.type === "practice" && action.entity.id
+            ? action.entity.id
+            : typeof action.draftValues?.practiceId === "string"
+              ? action.draftValues.practiceId.trim()
+              : "";
+        if (practiceId) {
+          setFocusedMistakeTarget({
+            kind: "practice",
+            id: practiceId,
+            label: action.entity?.label || action.label,
+          });
+          setTargetMistakeViewMode("all");
           onChangeTab?.("mistakes");
-          return false;
+          return true;
+        }
+        const mistakeId =
+          action.entity?.type === "mistake" && action.entity.id
+            ? action.entity.id
+            : typeof action.draftValues?.mistakeId === "string"
+              ? action.draftValues.mistakeId.trim()
+              : "";
+        if (action.entity?.type === "mistake" || mistakeId) {
+          if (mistakeId) {
+            setFocusedMistakeTarget({
+              kind: "mistake",
+              id: mistakeId,
+              label: action.entity?.label || action.label,
+            });
+          }
+          setTargetMistakeViewMode("all");
+          onChangeTab?.("mistakes");
+          return true;
         }
       }
 
@@ -1252,6 +1294,35 @@ export function StudentWorkspace({
       {activeTab === "mistakes" && (
         <Suspense fallback={<CardListSkeleton count={3} />}>
           <ContentFadeIn>
+            {focusedMistakeTarget && (
+              <div
+                data-testid="student-mistake-focus-banner"
+                data-focus-kind={focusedMistakeTarget.kind}
+                data-focus-id={focusedMistakeTarget.id}
+                className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-[var(--role-border)] bg-[var(--role-soft)] px-3.5 py-2 text-xs text-[var(--role-soft-ink)]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate font-medium">
+                    {focusedMistakeTarget.kind === "practice"
+                      ? locale === "en"
+                        ? `Focused practice set: ${focusedMistakeTarget.label || focusedMistakeTarget.id}`
+                        : `已定位专项练习：${focusedMistakeTarget.label || focusedMistakeTarget.id}`
+                      : locale === "en"
+                        ? `Focused mistake item: ${focusedMistakeTarget.label || focusedMistakeTarget.id}`
+                        : `已定位目标错题：${focusedMistakeTarget.label || focusedMistakeTarget.id}`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFocusedMistakeTarget(null)}
+                  className="shrink-0 rounded-md p-1 hover:bg-black/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  aria-label={locale === "en" ? "Dismiss focus notice" : "关闭定位提示"}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             <MistakeNotebookPanel
               assignments={assignments}
               aiSettings={aiSettings}

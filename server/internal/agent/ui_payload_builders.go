@@ -309,7 +309,7 @@ func BuildTimetableConflictPayload(slots []repository.TimetableSlot, userRole st
 			Label:   "打开课表管理",
 			Kind:    "navigate",
 			Variant: "secondary",
-			Payload: map[string]any{"tab": "admin"},
+			Payload: map[string]any{"tab": "classes", "subtab": "timetable"},
 		})
 		if len(conflicts) > 0 {
 			actions = append(actions, ResultCardAction{
@@ -740,7 +740,7 @@ func BuildApprovalAndReminderPayload(
 			Label:   "前往班级事务",
 			Kind:    "navigate",
 			Variant: "secondary",
-			Payload: map[string]any{"tab": "admin", "classId": classID},
+			Payload: map[string]any{"tab": "classes", "subtab": "attendance", "classId": classID},
 		},
 	}
 
@@ -856,7 +856,7 @@ func BuildGradebookDistributionPayload(
 			Label:   "前往成绩与批改",
 			Kind:    "navigate",
 			Variant: "secondary",
-			Payload: map[string]any{"tab": "grading", "classId": classID},
+			Payload: map[string]any{"tab": "gradebook", "classId": classID},
 		},
 	}
 	if len(atRiskData) > 0 {

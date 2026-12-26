@@ -56,7 +56,17 @@ export default function AssignmentGradingCard({
     payload.counts && typeof payload.counts === "object"
       ? (payload.counts as Record<string, unknown>)
       : {};
-  const maxScore = typeof payload.maxScore === "number" ? payload.maxScore : 100;
+  const assignment =
+    payload.assignment && typeof payload.assignment === "object" && !Array.isArray(payload.assignment)
+      ? (payload.assignment as Record<string, unknown>)
+      : null;
+  // 优先读取后端嵌套的 payload.assignment.maxScore，向下兼容旧卡片顶层 payload.maxScore
+  const maxScore =
+    typeof assignment?.maxScore === "number" && Number.isFinite(assignment.maxScore) && assignment.maxScore > 0
+      ? assignment.maxScore
+      : typeof payload.maxScore === "number" && Number.isFinite(payload.maxScore) && payload.maxScore > 0
+        ? payload.maxScore
+        : 100;
   const truncated = payload.truncated === true;
 
   const [filter, setFilter] = useState<StatusFilter>("all");

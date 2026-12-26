@@ -81,6 +81,7 @@ export interface AgentWorkspaceAction {
   id?: string;
   type: AgentWorkspaceActionType;
   targetTab?: string;
+  targetSubtab?: string;
   targetFormKey?: string;
   childStudentId?: string;
   entity?: AgentFocusedEntity;

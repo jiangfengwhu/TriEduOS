@@ -24,6 +24,7 @@ import type {
   UserRole,
   WorkspaceRole,
 } from "../../shared/types";
+import { adaptCardNavigateAction } from "./card-navigation-adapter";
 import type { TutorLaunchContext } from "../components/student/SocraticTutorPanel";
 import { useI18n } from "../i18n/context";
 import {
@@ -2390,24 +2391,21 @@ export function GlobalAgentProvider({
       const payload = action.payload ?? {};
       switch (action.kind) {
         case "navigate": {
-          const tab = typeof payload.tab === "string" ? payload.tab.trim() : "";
-          const sessionId =
-            typeof payload.sessionId === "string" ? payload.sessionId.trim() : "";
-          if (sessionId && (tab === "ai-tutor" || card?.cardType === "socratic_tutor")) {
-            setSharedTutorSessionId(sessionId);
-            if (roleRef.current === "student") {
-              setDrawerMode("socratic");
-              return { ok: true, message: action.label };
-            }
+          const adapted = adaptCardNavigateAction({
+            action,
+            card,
+            role: roleRef.current,
+          });
+          if (adapted.kind === "socratic_drawer") {
+            setSharedTutorSessionId(adapted.sessionId);
+            setDrawerMode("socratic");
+            return { ok: true, message: adapted.message };
           }
-          if (tab) {
-            return dispatchWorkspaceAction({
-              type: "navigate",
-              targetTab: tab,
-              childStudentId:
-                typeof payload.studentId === "string" ? payload.studentId.trim() : undefined,
-              label: action.label,
-            });
+          if (adapted.kind === "workspace_action") {
+            if (adapted.sharedTutorSessionId) {
+              setSharedTutorSessionId(adapted.sharedTutorSessionId);
+            }
+            return dispatchWorkspaceAction(adapted.workspaceAction);
           }
           return { ok: false, message: tRef.current.common.actionFailed };
         }
