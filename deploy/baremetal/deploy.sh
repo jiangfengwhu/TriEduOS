@@ -34,8 +34,13 @@
 #   SYNC_HOST_CONFIGS=1
 #   NGINX_SITE_AVAILABLE=/etc/nginx/sites-available/trieduos.conf
 #   NGINX_SITE_ENABLED=/etc/nginx/sites-enabled/trieduos.conf
+#   NGINX_MAIN_CONF=/etc/nginx/nginx.conf
+#   NGINX_CONF_D_DIR=/etc/nginx/conf.d
+#   NGINX_LOG_DIR=/var/log/nginx
 #   JOURNALD_CONF_TARGET=/etc/systemd/journald.conf.d/trieduos.conf
 #   LOGROTATE_CONF_TARGET=/etc/logrotate.d/trieduos-nginx
+#   LOGROTATE_USER=（可选，留空自动探测：www-data -> nginx -> root）
+#   LOGROTATE_GROUP=（可选，留空自动探测：/var/log/nginx 属组 -> adm -> 用户同名组 -> root）
 #   BUILD_LOCAL=0
 #   ROLLBACK=0
 #   SERVICE_NAME=trieduos
@@ -67,15 +72,26 @@ SYNC_HOST_CONFIGS="${SYNC_HOST_CONFIGS:-1}"
 SYNC_HOST_CONFIGS_ONLY=0
 LIST_BACKUPS=0
 
+NGINX_SITE_EXPLICIT=0
+if [[ -n "${NGINX_SITE_AVAILABLE:-}" || -n "${NGINX_SITE_ENABLED:-}" ]]; then
+  NGINX_SITE_EXPLICIT=1
+fi
 NGINX_SITE_AVAILABLE="${NGINX_SITE_AVAILABLE:-/etc/nginx/sites-available/trieduos.conf}"
 NGINX_SITE_ENABLED="${NGINX_SITE_ENABLED:-/etc/nginx/sites-enabled/trieduos.conf}"
+NGINX_MAIN_CONF="${NGINX_MAIN_CONF:-/etc/nginx/nginx.conf}"
+NGINX_CONF_D_DIR="${NGINX_CONF_D_DIR:-/etc/nginx/conf.d}"
+NGINX_LOG_DIR="${NGINX_LOG_DIR:-/var/log/nginx}"
 JOURNALD_CONF_TARGET="${JOURNALD_CONF_TARGET:-/etc/systemd/journald.conf.d/trieduos.conf}"
 LOGROTATE_CONF_TARGET="${LOGROTATE_CONF_TARGET:-/etc/logrotate.d/trieduos-nginx}"
+LOGROTATE_USER="${LOGROTATE_USER:-}"
+LOGROTATE_GROUP="${LOGROTATE_GROUP:-}"
 
 NGINX_BIN="${NGINX_BIN:-nginx}"
 LOGROTATE_BIN="${LOGROTATE_BIN:-logrotate}"
 SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
 SUDO_BIN="${SUDO_BIN:-sudo}"
+ID_BIN="${ID_BIN:-id}"
+GETENT_BIN="${GETENT_BIN:-getent}"
 
 BUILD_LOCAL="${BUILD_LOCAL:-0}"
 ROLLBACK="${ROLLBACK:-0}"
@@ -444,88 +460,175 @@ sync_nginx_config() {
     return 0
   fi
 
+  local target_available="${NGINX_SITE_AVAILABLE}"
+  local target_enabled="${NGINX_SITE_ENABLED}"
+
+  # 未显式指定 NGINX_SITE_AVAILABLE / NGINX_SITE_ENABLED 时，自动探测 RHEL/CentOS conf.d 布局
+  if [[ "${NGINX_SITE_EXPLICIT}" == "0" && -f "${NGINX_MAIN_CONF}" && -d "${NGINX_CONF_D_DIR}" ]]; then
+    local main_conf_content=""
+    if [[ -r "${NGINX_MAIN_CONF}" ]]; then
+      main_conf_content="$(cat "${NGINX_MAIN_CONF}" 2>/dev/null || true)"
+    elif can_use_passwordless_sudo; then
+      main_conf_content="$("${SUDO_BIN}" -n cat "${NGINX_MAIN_CONF}" 2>/dev/null || true)"
+    fi
+
+    if ! printf '%s\n' "${main_conf_content}" | grep -Eq '^[[:space:]]*[^#]*sites-enabled'; then
+      local matched_files=()
+      local preferred_target="${NGINX_CONF_D_DIR}/trieduos.conf"
+      local preferred_matched=0
+      local escaped_domain
+      escaped_domain="$(printf '%s' "${APP_DOMAIN}" | sed 's/[.[*^$()+?{}|\\]/\\&/g')"
+
+      shopt -s nullglob
+      local conf_file
+      for conf_file in "${NGINX_CONF_D_DIR}"/*.conf; do
+        [[ -f "${conf_file}" ]] || continue
+        local conf_content=""
+        if [[ -r "${conf_file}" ]]; then
+          conf_content="$(cat "${conf_file}" 2>/dev/null || true)"
+        elif can_use_passwordless_sudo; then
+          conf_content="$("${SUDO_BIN}" -n cat "${conf_file}" 2>/dev/null || true)"
+        fi
+        if printf '%s\n' "${conf_content}" | grep -Eq "^[[:space:]]*server_name[[:space:]]+([^;#]*[[:space:]])?${escaped_domain}([[:space:];]|$)"; then
+          matched_files+=("${conf_file}")
+          if [[ "${conf_file}" == "${preferred_target}" ]]; then
+            preferred_matched=1
+          fi
+        fi
+      done
+      shopt -u nullglob
+
+      if [[ "${preferred_matched}" == "1" ]]; then
+        target_available="${preferred_target}"
+      elif [[ "${#matched_files[@]}" -gt 0 ]]; then
+        target_available="${matched_files[0]}"
+      else
+        target_available="${preferred_target}"
+      fi
+      target_enabled="${target_available}"
+      log "检测到 RHEL/conf.d Nginx 配置布局（${NGINX_MAIN_CONF} 未包含 sites-enabled），目标同步路径：${target_available}"
+    fi
+  fi
+
   local need_priv=1
-  if can_write_path_directly "${NGINX_SITE_AVAILABLE}" && can_write_path_directly "${NGINX_SITE_ENABLED}"; then
+  if can_write_path_directly "${target_available}" && can_write_path_directly "${target_enabled}"; then
     need_priv=0
   elif ! can_use_passwordless_sudo; then
-    log "警告：当前账号对 ${NGINX_SITE_AVAILABLE} 无写权限且无免密 sudo，跳过 Nginx 配置同步（未静默忽略，请配置最小权限 sudoers 白名单：install/cp/ln/rm/nginx -t/systemctl reload nginx）"
+    log "警告：当前账号对 ${target_available} 无写权限且无免密 sudo，跳过 Nginx 配置同步（未静默忽略，请配置最小权限 sudoers 白名单：install/cp/ln/rm/nginx -t/systemctl reload nginx）"
     return 0
   fi
 
+  # 渲染临时配置文件：若宿主机目标配置已包含 ssl_certificate / ssl_certificate_key，保留原证书路径
+  local rendered_src
+  rendered_src="$(mktemp)"
+  local existing_ssl_cert=""
+  local existing_ssl_key=""
+  if run_priv_cmd "${need_priv}" test -f "${target_available}" 2>/dev/null; then
+    local existing_conf=""
+    existing_conf="$(run_priv_cmd "${need_priv}" cat "${target_available}" 2>/dev/null || true)"
+    existing_ssl_cert="$(printf '%s\n' "${existing_conf}" | awk '/^[[:space:]]*ssl_certificate[[:space:]]+/ { sub(/^[[:space:]]*ssl_certificate[[:space:]]+/, ""); sub(/[[:space:]]*;.*$/, ""); print; exit }')"
+    existing_ssl_key="$(printf '%s\n' "${existing_conf}" | awk '/^[[:space:]]*ssl_certificate_key[[:space:]]+/ { sub(/^[[:space:]]*ssl_certificate_key[[:space:]]+/, ""); sub(/[[:space:]]*;.*$/, ""); print; exit }')"
+  fi
+
+  awk -v ssl_cert="${existing_ssl_cert}" -v ssl_key="${existing_ssl_key}" '
+    ssl_cert != "" && /^[[:space:]]*ssl_certificate[[:space:]]+/ {
+      match($0, /^[[:space:]]*/)
+      print substr($0, 1, RLENGTH) "ssl_certificate     " ssl_cert ";"
+      next
+    }
+    ssl_key != "" && /^[[:space:]]*ssl_certificate_key[[:space:]]+/ {
+      match($0, /^[[:space:]]*/)
+      print substr($0, 1, RLENGTH) "ssl_certificate_key " ssl_key ";"
+      next
+    }
+    { print }
+  ' "${src}" > "${rendered_src}"
+
+  if [[ -n "${existing_ssl_cert}" || -n "${existing_ssl_key}" ]]; then
+    log "已保留宿主机现有 TLS 证书配置（ssl_certificate=${existing_ssl_cert:-模板默认}，ssl_certificate_key=${existing_ssl_key:-模板默认}）"
+  fi
+
   local link_needs_update=0
-  if [[ "${NGINX_SITE_ENABLED}" != "${NGINX_SITE_AVAILABLE}" ]]; then
+  if [[ "${target_enabled}" != "${target_available}" ]]; then
     local current_link=""
     if [[ "${need_priv}" == "0" || "${EUID}" -eq 0 ]]; then
-      if [[ ! -L "${NGINX_SITE_ENABLED}" ]]; then
+      if [[ ! -L "${target_enabled}" ]]; then
         link_needs_update=1
       else
-        current_link="$(readlink "${NGINX_SITE_ENABLED}" || true)"
-        [[ "${current_link}" != "${NGINX_SITE_AVAILABLE}" ]] && link_needs_update=1
+        current_link="$(readlink "${target_enabled}" || true)"
+        [[ "${current_link}" != "${target_available}" ]] && link_needs_update=1
       fi
     else
-      if ! "${SUDO_BIN}" -n test -L "${NGINX_SITE_ENABLED}" 2>/dev/null; then
+      if ! "${SUDO_BIN}" -n test -L "${target_enabled}" 2>/dev/null; then
         link_needs_update=1
       else
-        current_link="$("${SUDO_BIN}" -n readlink "${NGINX_SITE_ENABLED}" 2>/dev/null || true)"
-        [[ "${current_link}" != "${NGINX_SITE_AVAILABLE}" ]] && link_needs_update=1
+        current_link="$("${SUDO_BIN}" -n readlink "${target_enabled}" 2>/dev/null || true)"
+        [[ "${current_link}" != "${target_available}" ]] && link_needs_update=1
       fi
     fi
   fi
 
-  if ! files_differ "${src}" "${NGINX_SITE_AVAILABLE}" "${need_priv}" && [[ "${link_needs_update}" == "0" ]]; then
-    log "Nginx 配置未变化（${NGINX_SITE_AVAILABLE}），跳过同步与重载"
+  if ! files_differ "${rendered_src}" "${target_available}" "${need_priv}" && [[ "${link_needs_update}" == "0" ]]; then
+    rm -f "${rendered_src}"
+    log "Nginx 配置未变化（${target_available}），跳过同步与重载"
     return 0
   fi
 
-  log "检测到 Nginx 配置变更，准备备份并预校验同步：${src} -> ${NGINX_SITE_AVAILABLE}"
+  log "检测到 Nginx 配置变更，准备备份并预校验同步：${src} -> ${target_available}"
   local backup_avail=""
   local backup_enabled=""
   local had_avail=0
   local had_enabled_file=0
 
-  run_priv_cmd "${need_priv}" mkdir -p "$(dirname "${NGINX_SITE_AVAILABLE}")" "$(dirname "${NGINX_SITE_ENABLED}")"
+  run_priv_cmd "${need_priv}" mkdir -p "$(dirname "${target_available}")" "$(dirname "${target_enabled}")"
 
-  if run_priv_cmd "${need_priv}" test -f "${NGINX_SITE_AVAILABLE}" 2>/dev/null; then
+  if run_priv_cmd "${need_priv}" test -f "${target_available}" 2>/dev/null; then
     had_avail=1
-    backup_avail="${NGINX_SITE_AVAILABLE}.bak.$$"
-    run_priv_cmd "${need_priv}" cp -a "${NGINX_SITE_AVAILABLE}" "${backup_avail}"
+    backup_avail="${target_available}.bak.$$"
+    run_priv_cmd "${need_priv}" cp -a "${target_available}" "${backup_avail}"
   fi
 
-  if [[ "${NGINX_SITE_ENABLED}" != "${NGINX_SITE_AVAILABLE}" ]]; then
-    if run_priv_cmd "${need_priv}" test -f "${NGINX_SITE_ENABLED}" 2>/dev/null && ! run_priv_cmd "${need_priv}" test -L "${NGINX_SITE_ENABLED}" 2>/dev/null; then
+  if [[ "${target_enabled}" != "${target_available}" ]]; then
+    if run_priv_cmd "${need_priv}" test -f "${target_enabled}" 2>/dev/null && ! run_priv_cmd "${need_priv}" test -L "${target_enabled}" 2>/dev/null; then
       had_enabled_file=1
-      backup_enabled="${NGINX_SITE_ENABLED}.bak.$$"
-      run_priv_cmd "${need_priv}" cp -a "${NGINX_SITE_ENABLED}" "${backup_enabled}"
+      backup_enabled="${target_enabled}.bak.$$"
+      run_priv_cmd "${need_priv}" cp -a "${target_enabled}" "${backup_enabled}"
     fi
   fi
 
-  run_priv_cmd "${need_priv}" install -m 0644 "${src}" "${NGINX_SITE_AVAILABLE}"
-  if [[ "${NGINX_SITE_ENABLED}" != "${NGINX_SITE_AVAILABLE}" ]]; then
-    run_priv_cmd "${need_priv}" ln -sfn "${NGINX_SITE_AVAILABLE}" "${NGINX_SITE_ENABLED}"
+  run_priv_cmd "${need_priv}" install -m 0644 "${rendered_src}" "${target_available}"
+  rm -f "${rendered_src}"
+  if [[ "${target_enabled}" != "${target_available}" ]]; then
+    run_priv_cmd "${need_priv}" ln -sfn "${target_available}" "${target_enabled}"
   fi
 
   if ! command -v "${NGINX_BIN}" >/dev/null 2>&1; then
     log "警告：未找到 ${NGINX_BIN} 命令，跳过 nginx -t 校验与重载（已恢复原配置以策安全）"
     if [[ "${had_avail}" == "1" ]]; then
-      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${NGINX_SITE_AVAILABLE}"
+      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${target_available}"
     else
-      run_priv_cmd "${need_priv}" rm -f "${NGINX_SITE_AVAILABLE}"
+      run_priv_cmd "${need_priv}" rm -f "${target_available}"
     fi
     if [[ "${had_enabled_file}" == "1" ]]; then
-      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${NGINX_SITE_ENABLED}"
+      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${target_enabled}"
     fi
     return 1
   fi
 
-  if ! run_priv_cmd "${need_priv}" "${NGINX_BIN}" -t; then
+  local nginx_test_output=""
+  if ! nginx_test_output="$(run_priv_cmd "${need_priv}" "${NGINX_BIN}" -t 2>&1)"; then
     log "错误：nginx -t 预校验失败！立即恢复原 Nginx 配置并中止同步（绝不执行 reload）。"
+    if [[ -n "${nginx_test_output}" ]]; then
+      log "nginx -t 校验失败详情："
+      printf '%s\n' "${nginx_test_output}" >&2
+    fi
     if [[ "${had_avail}" == "1" ]]; then
-      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${NGINX_SITE_AVAILABLE}"
+      run_priv_cmd "${need_priv}" mv -f "${backup_avail}" "${target_available}"
     else
-      run_priv_cmd "${need_priv}" rm -f "${NGINX_SITE_AVAILABLE}"
+      run_priv_cmd "${need_priv}" rm -f "${target_available}"
     fi
     if [[ "${had_enabled_file}" == "1" ]]; then
-      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${NGINX_SITE_ENABLED}"
+      run_priv_cmd "${need_priv}" mv -f "${backup_enabled}" "${target_enabled}"
     fi
     return 1
   fi
@@ -596,12 +699,59 @@ sync_logrotate_config() {
     return 0
   fi
 
-  if ! files_differ "${src}" "${LOGROTATE_CONF_TARGET}" "${need_priv}"; then
-    log "logrotate 配置未变化（${LOGROTATE_CONF_TARGET}），跳过同步"
+  # 按宿主机系统账号自动探测 logrotate 用户与用户组（支持 LOGROTATE_USER / LOGROTATE_GROUP 显式覆盖）
+  local lr_user="${LOGROTATE_USER}"
+  if [[ -z "${lr_user}" ]]; then
+    if "${ID_BIN}" -u www-data >/dev/null 2>&1; then
+      lr_user="www-data"
+    elif "${ID_BIN}" -u nginx >/dev/null 2>&1; then
+      lr_user="nginx"
+    else
+      lr_user="root"
+    fi
+  fi
+
+  local lr_group="${LOGROTATE_GROUP}"
+  if [[ -z "${lr_group}" && -d "${NGINX_LOG_DIR}" ]]; then
+    local log_dir_group=""
+    log_dir_group="$(stat -c '%G' "${NGINX_LOG_DIR}" 2>/dev/null || true)"
+    if [[ -n "${log_dir_group}" && "${log_dir_group}" != "root" && "${log_dir_group}" != "UNKNOWN" ]] && "${GETENT_BIN}" group "${log_dir_group}" >/dev/null 2>&1; then
+      lr_group="${log_dir_group}"
+    fi
+  fi
+  if [[ -z "${lr_group}" ]]; then
+    if "${GETENT_BIN}" group adm >/dev/null 2>&1; then
+      lr_group="adm"
+    elif "${GETENT_BIN}" group "${lr_user}" >/dev/null 2>&1; then
+      lr_group="${lr_user}"
+    else
+      lr_group="root"
+    fi
+  fi
+
+  local rendered_src
+  rendered_src="$(mktemp)"
+  awk -v lr_user="${lr_user}" -v lr_group="${lr_group}" '
+    /^[[:space:]]*su[[:space:]]+www-data[[:space:]]+adm[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/)
+      print substr($0, 1, RLENGTH) "su " lr_user " " lr_group
+      next
+    }
+    /^[[:space:]]*create[[:space:]]+0640[[:space:]]+www-data[[:space:]]+adm[[:space:]]*$/ {
+      match($0, /^[[:space:]]*/)
+      print substr($0, 1, RLENGTH) "create 0640 " lr_user " " lr_group
+      next
+    }
+    { print }
+  ' "${src}" > "${rendered_src}"
+
+  if ! files_differ "${rendered_src}" "${LOGROTATE_CONF_TARGET}" "${need_priv}"; then
+    rm -f "${rendered_src}"
+    log "logrotate 配置未变化（${LOGROTATE_CONF_TARGET}，su ${lr_user} ${lr_group}），跳过同步"
     return 0
   fi
 
-  log "检测到 logrotate 配置变更，正在备份、写入并预校验：${src} -> ${LOGROTATE_CONF_TARGET}"
+  log "检测到 logrotate 配置变更，正在备份、写入并预校验（su ${lr_user} ${lr_group}）：${src} -> ${LOGROTATE_CONF_TARGET}"
   local backup_lr=""
   local had_lr=0
   run_priv_cmd "${need_priv}" mkdir -p "$(dirname "${LOGROTATE_CONF_TARGET}")"
@@ -612,7 +762,8 @@ sync_logrotate_config() {
     run_priv_cmd "${need_priv}" cp -a "${LOGROTATE_CONF_TARGET}" "${backup_lr}"
   fi
 
-  run_priv_cmd "${need_priv}" install -m 0644 "${src}" "${LOGROTATE_CONF_TARGET}"
+  run_priv_cmd "${need_priv}" install -m 0644 "${rendered_src}" "${LOGROTATE_CONF_TARGET}"
+  rm -f "${rendered_src}"
 
   if command -v "${LOGROTATE_BIN}" >/dev/null 2>&1; then
     local lr_output=""

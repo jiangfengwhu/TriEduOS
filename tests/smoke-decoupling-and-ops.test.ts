@@ -689,6 +689,217 @@ describe("Wave 29: smoke/contrast decoupling, alerts, headers & baremetal deploy
       expect(unprivSync.stdout).toContain("警告：当前账号对");
       expect(unprivSync.stdout).toContain("sudoers");
     });
+
+    it("adapts logrotate user/group for RHEL/CentOS hosts (no www-data), supports explicit overrides, and remains idempotent", () => {
+      const workDir = createTempDir("trieduos-rhel-logrotate-");
+      const etcDir = join(workDir, "etc");
+      const binDir = join(workDir, "bin");
+      const logFile = join(workDir, "cmds.log");
+      mkdirSync(join(etcDir, "nginx/sites-available"), { recursive: true });
+      mkdirSync(join(etcDir, "nginx/sites-enabled"), { recursive: true });
+      mkdirSync(join(etcDir, "systemd/journald.conf.d"), { recursive: true });
+      mkdirSync(join(etcDir, "logrotate.d"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      const nginxAvail = join(etcDir, "nginx/sites-available/trieduos.conf");
+      const nginxEnabled = join(etcDir, "nginx/sites-enabled/trieduos.conf");
+      const journaldTarget = join(etcDir, "systemd/journald.conf.d/trieduos.conf");
+      const logrotateTarget = join(etcDir, "logrotate.d/trieduos-nginx");
+
+      const fakeNginx = join(binDir, "nginx");
+      const fakeSystemctl = join(binDir, "systemctl");
+      const fakeLogrotate = join(binDir, "logrotate");
+      const fakeId = join(binDir, "id");
+      const fakeGetent = join(binDir, "getent");
+
+      makeExecutableScript(fakeNginx, `echo "nginx $*" >> "${logFile}"`);
+      makeExecutableScript(fakeSystemctl, `echo "systemctl $*" >> "${logFile}"`);
+      // Simulate RHEL logrotate -d rejecting unknown user www-data
+      makeExecutableScript(
+        fakeLogrotate,
+        `echo "logrotate $*" >> "${logFile}"
+if grep -q 'www-data' "$2"; then
+  echo "error: $2:7 unknown user 'www-data'" >&2
+  exit 1
+fi`,
+      );
+      // Simulate RHEL host: www-data does not exist, nginx user exists
+      makeExecutableScript(
+        fakeId,
+        `if [[ "$1" == "-u" && "$2" == "nginx" ]]; then echo "998"; exit 0; fi
+exit 1`,
+      );
+      // Simulate RHEL host without adm group, falling back to nginx group
+      makeExecutableScript(
+        fakeGetent,
+        `if [[ "$1" == "group" && "$2" == "nginx" ]]; then echo "nginx:x:998:"; exit 0; fi
+exit 2`,
+      );
+
+      const rhelEnv = {
+        ...process.env,
+        APP_DIR: join(workDir, "app"),
+        DEPLOY_TEMPLATE_DIR: resolve(ROOT, "deploy/baremetal"),
+        NGINX_SITE_AVAILABLE: nginxAvail,
+        NGINX_SITE_ENABLED: nginxEnabled,
+        NGINX_LOG_DIR: join(workDir, "nonexistent-var-log-nginx"),
+        JOURNALD_CONF_TARGET: journaldTarget,
+        LOGROTATE_CONF_TARGET: logrotateTarget,
+        NGINX_BIN: fakeNginx,
+        SYSTEMCTL_BIN: fakeSystemctl,
+        LOGROTATE_BIN: fakeLogrotate,
+        ID_BIN: fakeId,
+        GETENT_BIN: fakeGetent,
+        SKIP_RESTART: "0",
+      };
+
+      // First run: auto-detects nginx:nginx and passes logrotate -d
+      const firstSync = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: rhelEnv,
+        encoding: "utf8",
+      });
+      expect(firstSync.status, firstSync.stderr + firstSync.stdout).toBe(0);
+      const renderedConf = readFileSync(logrotateTarget, "utf8");
+      expect(renderedConf).toContain("su nginx nginx");
+      expect(renderedConf).toContain("create 0640 nginx nginx");
+      expect(renderedConf).not.toContain("www-data");
+
+      // Second run: idempotent, skips logrotate -d
+      writeFileSync(logFile, "", "utf8");
+      const secondSync = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: rhelEnv,
+        encoding: "utf8",
+      });
+      expect(secondSync.status, secondSync.stderr + secondSync.stdout).toBe(0);
+      expect(readFileSync(logFile, "utf8").trim()).toBe("");
+      expect(secondSync.stdout).toContain("logrotate 配置未变化");
+
+      // Third run: explicit LOGROTATE_USER / LOGROTATE_GROUP overrides auto-detection
+      const overrideSync = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: {
+          ...rhelEnv,
+          LOGROTATE_USER: "opsuser",
+          LOGROTATE_GROUP: "opsgroup",
+        },
+        encoding: "utf8",
+      });
+      expect(overrideSync.status, overrideSync.stderr + overrideSync.stdout).toBe(0);
+      const overrideConf = readFileSync(logrotateTarget, "utf8");
+      expect(overrideConf).toContain("su opsuser opsgroup");
+      expect(overrideConf).toContain("create 0640 opsuser opsgroup");
+    });
+
+    it("auto-detects RHEL/CentOS /etc/nginx/conf.d/ layout, preserves existing TLS certificate paths, and remains idempotent", () => {
+      const workDir = createTempDir("trieduos-rhel-nginx-");
+      const etcDir = join(workDir, "etc");
+      const binDir = join(workDir, "bin");
+      const logFile = join(workDir, "cmds.log");
+      const nginxConfD = join(etcDir, "nginx/conf.d");
+      const nginxMainConf = join(etcDir, "nginx/nginx.conf");
+      mkdirSync(nginxConfD, { recursive: true });
+      mkdirSync(join(etcDir, "systemd/journald.conf.d"), { recursive: true });
+      mkdirSync(join(etcDir, "logrotate.d"), { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+
+      // Simulate RHEL nginx.conf that includes conf.d/*.conf and NOT sites-enabled
+      writeFileSync(
+        nginxMainConf,
+        `user nginx;\nhttp {\n    include /etc/nginx/conf.d/*.conf;\n}\n`,
+        "utf8",
+      );
+
+      // Existing production vhost in conf.d with custom TLS certificate paths and missing proxy_hide_header
+      const existingVhost = join(nginxConfD, "eduos.conf");
+      const initialVhostContent = [
+        "server {",
+        "    listen 443 ssl;",
+        "    server_name eduos.297782.xyz;",
+        "    ssl_certificate     /etc/nginx/ssl/custom-eduos.fullchain.pem;",
+        "    ssl_certificate_key /etc/nginx/ssl/custom-eduos.privkey.pem;",
+        "    location / { proxy_pass http://127.0.0.1:8787; }",
+        "}",
+        "",
+      ].join("\n");
+      writeFileSync(existingVhost, initialVhostContent, "utf8");
+
+      const journaldTarget = join(etcDir, "systemd/journald.conf.d/trieduos.conf");
+      const logrotateTarget = join(etcDir, "logrotate.d/trieduos-nginx");
+
+      const fakeNginx = join(binDir, "nginx");
+      const fakeSystemctl = join(binDir, "systemctl");
+      const fakeLogrotate = join(binDir, "logrotate");
+
+      makeExecutableScript(
+        fakeNginx,
+        `echo "nginx $*" >> "${logFile}"
+if [[ "\${FAKE_NGINX_FAIL:-0}" == "1" ]]; then
+  echo "nginx: [emerg] cannot load certificate /bad/path.pem" >&2
+  exit 1
+fi`,
+      );
+      makeExecutableScript(fakeSystemctl, `echo "systemctl $*" >> "${logFile}"`);
+      makeExecutableScript(fakeLogrotate, `echo "logrotate $*" >> "${logFile}"`);
+
+      // Explicitly omit NGINX_SITE_AVAILABLE and NGINX_SITE_ENABLED to trigger RHEL auto-detection
+      const rhelEnv: Record<string, string | undefined> = {
+        ...process.env,
+        APP_DIR: join(workDir, "app"),
+        APP_DOMAIN: "eduos.297782.xyz",
+        DEPLOY_TEMPLATE_DIR: resolve(ROOT, "deploy/baremetal"),
+        NGINX_MAIN_CONF: nginxMainConf,
+        NGINX_CONF_D_DIR: nginxConfD,
+        JOURNALD_CONF_TARGET: journaldTarget,
+        LOGROTATE_CONF_TARGET: logrotateTarget,
+        NGINX_BIN: fakeNginx,
+        SYSTEMCTL_BIN: fakeSystemctl,
+        LOGROTATE_BIN: fakeLogrotate,
+        SKIP_RESTART: "0",
+      };
+      delete rhelEnv.NGINX_SITE_AVAILABLE;
+      delete rhelEnv.NGINX_SITE_ENABLED;
+
+      // Case 1: nginx -t fails -> emits error details to stderr, rolls back conf.d/eduos.conf, never reloads
+      const failRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: { ...rhelEnv, FAKE_NGINX_FAIL: "1" },
+        encoding: "utf8",
+      });
+      expect(failRes.status).toBe(1);
+      expect(failRes.stderr).toContain("cannot load certificate /bad/path.pem");
+      expect(readFileSync(existingVhost, "utf8")).toBe(initialVhostContent);
+      expect(readFileSync(logFile, "utf8")).not.toContain("systemctl reload nginx");
+
+      // Case 2: nginx -t succeeds -> updates conf.d/eduos.conf with proxy_hide_header while preserving custom TLS paths
+      writeFileSync(logFile, "", "utf8");
+      const okRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: rhelEnv,
+        encoding: "utf8",
+      });
+      expect(okRes.status, okRes.stderr + okRes.stdout).toBe(0);
+      expect(okRes.stdout).toContain("检测到 RHEL/conf.d Nginx 配置布局");
+      const updatedVhost = readFileSync(existingVhost, "utf8");
+      expect(updatedVhost).toContain("proxy_hide_header X-Frame-Options;");
+      expect(updatedVhost).toContain("ssl_certificate     /etc/nginx/ssl/custom-eduos.fullchain.pem;");
+      expect(updatedVhost).toContain("ssl_certificate_key /etc/nginx/ssl/custom-eduos.privkey.pem;");
+      expect(updatedVhost).not.toContain("/etc/letsencrypt/live/eduos.297782.xyz/");
+      expect(existsSync(join(etcDir, "nginx/sites-enabled"))).toBe(false);
+      expect(readFileSync(logFile, "utf8")).toContain("systemctl reload nginx");
+
+      // Case 3: second run is idempotent -> skips reload when unchanged
+      writeFileSync(logFile, "", "utf8");
+      const idemRes = spawnSync("bash", [DEPLOY_SCRIPT, "--sync-host-configs-only"], {
+        cwd: ROOT,
+        env: rhelEnv,
+        encoding: "utf8",
+      });
+      expect(idemRes.status, idemRes.stderr + idemRes.stdout).toBe(0);
+      expect(readFileSync(logFile, "utf8").trim()).toBe("");
+      expect(idemRes.stdout).toContain("Nginx 配置未变化");
+    });
   });
 
   describe("5. GitHub Actions workflow contracts", () => {
