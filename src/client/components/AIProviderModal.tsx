@@ -634,7 +634,7 @@ export function AIProviderModal({
                 <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
                   <div
                     data-testid="ai-modal-quota-progress"
-                    className={`h-full rounded-full transition-all ${
+                    className={`h-full rounded-full transition-[width] ${
                       quotaData.exceeded
                         ? "bg-[var(--tone-danger-ink)]"
                         : quotaPct >= 80

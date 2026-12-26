@@ -140,10 +140,10 @@ describe("ClassroomToolkitDrawer — A11y, EmptyState, i18n, Timer & State Contr
       "utf8",
     );
 
-    // Drawer a11y + backdrop close + ConfirmDialog Escape isolation
-    expect(src).toContain("useOverlayA11y");
-    expect(src).toContain("closeOnEscape: !confirmingRuleDelete");
-    expect(src).toContain("if (e.target === e.currentTarget) onClose()");
+    // Drawer a11y + backdrop close + ConfirmDialog Escape isolation (via unified Sheet primitive)
+    expect(src).toContain('from "../ui/Sheet"');
+    expect(src).toContain("<Sheet");
+    expect(src).toContain("closeOnEscape={!confirmingRuleDelete}");
 
     // ConfirmDialog danger confirmation before deleting custom rule
     expect(src).toContain("useConfirm");

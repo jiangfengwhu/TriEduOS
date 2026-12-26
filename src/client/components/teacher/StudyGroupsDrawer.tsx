@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { Check, Pencil, Plus, Trash2, Users, X } from "lucide-react";
 import type {
   ClassStudentSummary,
@@ -12,7 +12,7 @@ import {
   updateClassStudyGroup,
 } from "../../lib/api";
 import { getLocalizedErrorMessage } from "../../lib/errors";
-import { useOverlayA11y } from "../../lib/motion";
+import { Sheet } from "../ui/Sheet";
 import { useConfirm } from "../ui/ConfirmDialog";
 import { EmptyState } from "../ui/EmptyState";
 
@@ -52,8 +52,7 @@ export function StudyGroupsDrawer({
 }: StudyGroupsDrawerProps) {
   const { t, pick } = useI18n();
   const confirm = useConfirm();
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open, onClose, panelRef });
+  // Focus & Escape handled by Sheet (Radix Dialog / Vaul)
 
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -75,7 +74,7 @@ export function StudyGroupsDrawer({
     }
   }, [open]);
 
-  if (!open) return null;
+  // Sheet manages open/closed presence with smooth enter/exit transitions
 
   const getTierLabel = (value: StudyGroupTier): string => {
     switch (value) {
@@ -183,20 +182,13 @@ export function StudyGroupsDrawer({
   );
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t.assignmentPolicy.studyGroupsTitle}
-      className="k12-backdrop-enter fixed inset-0 z-50 flex justify-end bg-slate-900/45 backdrop-blur-xs"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Sheet
+      open={open}
+      onClose={onClose}
+      ariaLabel={t.assignmentPolicy.studyGroupsTitle}
+      maxWidthClassName="max-w-xl"
+      panelClassName="flex h-full w-full max-w-xl flex-col bg-[var(--surface-card)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="k12-drawer-enter-right flex h-full w-full max-w-xl flex-col bg-[var(--surface-card)] shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-inset"
-      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-muted)] px-5 py-4">
           <div className="flex items-center gap-3">
@@ -445,7 +437,6 @@ export function StudyGroupsDrawer({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </Sheet>
   );
 }

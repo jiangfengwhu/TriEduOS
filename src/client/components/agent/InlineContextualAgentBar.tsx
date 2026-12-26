@@ -4,20 +4,20 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  CornerDownLeft,
   Loader2,
   Lock,
   RotateCcw,
   ShieldCheck,
   Sparkles,
-  Square,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type SubmitEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
   AgentFocusedEntity,
   AgentPendingActionItem,
   AgentRunItem,
+  AgentRunStepItem,
+  AgentSessionItem,
   WorkspaceRole,
 } from "../../../shared/types";
 import {
@@ -31,10 +31,17 @@ import {
   type HitlWorkspacePrefillTarget,
 } from "../../lib/agent-store";
 import { safeScrollIntoView } from "../../lib/motion";
+import { AIThreadSurface } from "../chat/AIThreadSurface";
 import { RichContentRenderer } from "../ui/RichContentRenderer";
 import { AgentExecutionTrace } from "./AgentExecutionTrace";
 import { AgentHitlActionCard } from "./AgentHitlActionCard";
 import { AgentResultCardView } from "./AgentResultCardView";
+import { useAgentExternalStoreRuntime } from "./useAgentExternalStoreRuntime";
+
+const EMPTY_RUNS: AgentRunItem[] = [];
+const EMPTY_STEPS: Record<string, AgentRunStepItem[]> = {};
+const EMPTY_DRAFTS: Record<string, string> = {};
+const EMPTY_SESSIONS: AgentSessionItem[] = [];
 
 export interface InlineContextualAction {
   id: string;
@@ -83,7 +90,8 @@ export function buildInlineContextualPrompt(
 /**
  * 原位上下文 AI 交互组件（Inline Contextual AI Bar）：
  * - 紧贴各业务功能视觉重心，不遮挡主内容区，彻底取代游离的全局对话抽屉与悬浮球。
- * - 复用既有 `/api/agent/*` SSE 流式响应、生成式卡片（AgentResultCardView）与 HITL 确认（AgentHitlActionCard）。
+ * - 由共享 `@assistant-ui/react` `AIThreadSurface` + `useAgentExternalStoreRuntime` 驱动，
+ *   完整保留既有 `/api/agent/*` SSE 批处理与流式响应、生成式卡片（AgentResultCardView）与 HITL 确认（AgentHitlActionCard）。
  * - 遵循日间哑光（#F8F7F4 / #FFFFFF + 1px 细线）与暗夜黑曜石（#09090B）双主题语义 Token。
  */
 export function InlineContextualAgentBar({
@@ -111,12 +119,11 @@ export function InlineContextualAgentBar({
   const agentStream = useOptionalGlobalAgentStream();
 
   const containerRef = useRef<HTMLElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const inputId = useId();
 
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [composerOpen, setComposerOpen] = useState(false);
-  const [customInput, setCustomInput] = useState("");
   const [activeActionId, setActiveActionId] = useState<string | null>(null);
   const [baselineRunIds, setBaselineRunIds] = useState<string[] | null>(null);
   const [hasTriggeredLocally, setHasTriggeredLocally] = useState(false);
@@ -188,39 +195,6 @@ export function InlineContextualAgentBar({
     };
   }, [agentActions, slotId]);
 
-  // Listen to ⌘K / external inline prompt requests targeting this page or slot
-  const pendingInlineRequest = agentShell?.inlinePromptRequest ?? null;
-  useEffect(() => {
-    if (!pendingInlineRequest || !agentActions || isExamAILocked) return;
-    const targetedHere = pendingInlineRequest.targetSlot
-      ? pendingInlineRequest.targetSlot === slotId
-      : acceptGlobalCommand;
-    if (!targetedHere) return;
-
-    agentActions.consumeInlinePromptRequest(pendingInlineRequest.id);
-    setExpanded(true);
-    setComposerOpen(true);
-    safeScrollIntoView(containerRef.current, { behavior: "smooth", block: "nearest" });
-
-    if (pendingInlineRequest.autoSend === false) {
-      setCustomInput(pendingInlineRequest.prompt);
-      window.setTimeout(() => inputRef.current?.focus(), 60);
-    } else {
-      void executePrompt(
-        pendingInlineRequest.prompt,
-        "command-center",
-        pendingInlineRequest.transientEntity,
-      );
-    }
-  }, [
-    acceptGlobalCommand,
-    agentActions,
-    executePrompt,
-    isExamAILocked,
-    pendingInlineRequest,
-    slotId,
-  ]);
-
   // Resolve the latest run produced after this inline bar was triggered
   const activeRun: AgentRunItem | null = useMemo(() => {
     if (!hasTriggeredLocally || !agentStream?.runs.length) return null;
@@ -263,6 +237,94 @@ export function InlineContextualAgentBar({
     return [];
   }, [activeRun, agentStream?.pendingActions]);
 
+  // Scope `@assistant-ui/react` ExternalStoreRuntime to the active inline contextual run
+  const scopedRuns = useMemo(
+    () => (hasTriggeredLocally && activeRun ? [activeRun] : EMPTY_RUNS),
+    [activeRun, hasTriggeredLocally],
+  );
+
+  const handleRuntimeSend = useCallback(
+    async (text?: string) => {
+      if (text) {
+        await executePrompt(text, "custom");
+      }
+    },
+    [executePrompt],
+  );
+
+  const handleRuntimeCancel = useCallback(
+    async (runId: string) => {
+      await agentActions?.cancelRun(runId);
+    },
+    [agentActions],
+  );
+
+  const noopAsync = useCallback(async () => {}, []);
+  const noop = useCallback(() => {}, []);
+
+  const inlineAgentContext = useMemo(
+    () => ({
+      role,
+      activeTab: slotId,
+      entities: transientEntity ? [transientEntity] : [],
+    }),
+    [role, slotId, transientEntity],
+  );
+
+  const inlineRuntime = useAgentExternalStoreRuntime({
+    runs: scopedRuns,
+    stepsByRunId: agentStream?.stepsByRunId ?? EMPTY_STEPS,
+    streamingDraftByRunId: agentStream?.streamingDraftByRunId ?? EMPTY_DRAFTS,
+    sessions: EMPTY_SESSIONS,
+    activeSessionId: agentStream?.activeSessionId ?? null,
+    sending: Boolean(agentStream?.sending && hasTriggeredLocally),
+    loadingSession: false,
+    latestActiveRunId:
+      hasTriggeredLocally && activeRun && isRunActiveStatus(activeRun.status)
+        ? activeRun.id
+        : null,
+    agentContext: inlineAgentContext,
+    sendMessage: handleRuntimeSend,
+    cancelRun: handleRuntimeCancel,
+    selectSession: noopAsync,
+    startNewSession: noop,
+    archiveSession: noopAsync,
+  });
+
+  // Listen to ⌘K / external inline prompt requests targeting this page or slot
+  const pendingInlineRequest = agentShell?.inlinePromptRequest ?? null;
+  useEffect(() => {
+    if (!pendingInlineRequest || !agentActions || isExamAILocked) return;
+    const targetedHere = pendingInlineRequest.targetSlot
+      ? pendingInlineRequest.targetSlot === slotId
+      : acceptGlobalCommand;
+    if (!targetedHere) return;
+
+    agentActions.consumeInlinePromptRequest(pendingInlineRequest.id);
+    setExpanded(true);
+    setComposerOpen(true);
+    safeScrollIntoView(containerRef.current, { behavior: "smooth", block: "nearest" });
+
+    if (pendingInlineRequest.autoSend === false) {
+      inlineRuntime.thread.composer.setText(pendingInlineRequest.prompt);
+      window.setTimeout(() => inputRef.current?.focus(), 60);
+    } else {
+      void executePrompt(
+        pendingInlineRequest.prompt,
+        "command-center",
+        pendingInlineRequest.transientEntity,
+      );
+    }
+  }, [
+    acceptGlobalCommand,
+    agentActions,
+    executePrompt,
+    inlineRuntime,
+    isExamAILocked,
+    pendingInlineRequest,
+    slotId,
+  ]);
+
   const resolvedActions = useMemo<InlineContextualAction[]>(() => {
     if (actions && actions.length > 0) return actions;
     if (!quickPrompts || quickPrompts.length === 0) return [];
@@ -295,7 +357,7 @@ export function InlineContextualAgentBar({
     [agentActions],
   );
 
-  async function handleCopyOutput() {
+  const handleCopyOutput = useCallback(async () => {
     if (!displayOutput || typeof navigator === "undefined" || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(displayOutput);
@@ -304,22 +366,162 @@ export function InlineContextualAgentBar({
     } catch {
       // ignore clipboard errors
     }
-  }
+  }, [displayOutput]);
 
-  function handleApplyOutput() {
+  const handleApplyOutput = useCallback(() => {
     if (!displayOutput || !onApplyResult) return;
     onApplyResult(displayOutput);
     setApplied(true);
     window.setTimeout(() => setApplied(false), 2000);
-  }
+  }, [displayOutput, onApplyResult]);
 
-  function handleSubmitCustom(e: SubmitEvent<HTMLFormElement>) {
-    e.preventDefault();
-    const trimmed = customInput.trim();
-    if (!trimmed || isRunning || isExamAILocked) return;
-    setCustomInput("");
-    void executePrompt(trimmed, "custom");
-  }
+  const renderInlineUserMessage = useCallback(() => null, []);
+
+  const renderInlineAssistantMessage = useCallback(() => {
+    if (!hasTriggeredLocally) return null;
+    return (
+      <div className="space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
+        {/* Execution Trace */}
+        {activeRunSteps.length > 0 && (
+          <AgentExecutionTrace
+            status={activeRun?.status ?? (isRunning ? "running" : "completed")}
+            steps={activeRunSteps}
+          />
+        )}
+
+        {/* Streamed / Final Rich Content */}
+        {displayOutput && (
+          <div
+            data-testid={`${testId}-output`}
+            className="text-xs leading-relaxed text-[var(--ink-primary)]"
+          >
+            <RichContentRenderer content={displayOutput} compact />
+          </div>
+        )}
+
+        {/* Generative UI Cards */}
+        {activeRun && Array.isArray(activeRun.resultCards) && activeRun.resultCards.length > 0 && (
+          <AgentResultCardView
+            cards={activeRun.resultCards}
+            onAction={(action, card) =>
+              agentActions
+                ? agentActions.executeCardAction(action, card)
+                : Promise.resolve({ ok: false })
+            }
+            onFollowUp={(followUpPrompt) => void executePrompt(followUpPrompt, "followup")}
+          />
+        )}
+
+        {/* HITL Confirmation Cards */}
+        {activePendingActions.length > 0 && agentActions && (
+          <div className="space-y-2">
+            {activePendingActions.map((act) => (
+              <AgentHitlActionCard
+                key={act.id}
+                action={act}
+                role={role}
+                onConfirm={agentActions.confirmAction}
+                onCancel={agentActions.cancelAction}
+                onExpired={(id) => void agentActions.syncActionExpiry(id)}
+                onReinitiate={agentActions.reinitiateExpiredAction}
+                onOpenInWorkspace={handleOpenInWorkspace}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Result Action Footer (Adopt / Copy / Retry / Collapse) */}
+        {!isRunning && (displayOutput || activeRun?.status === "failed") && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onApplyResult && displayOutput && (
+                <button
+                  type="button"
+                  data-testid={`${testId}-apply`}
+                  onClick={handleApplyOutput}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                >
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  <span>
+                    {applied
+                      ? isEn
+                        ? "Applied"
+                        : "已采纳"
+                      : applyLabel ?? (isEn ? "Apply Result" : "一键采纳")}
+                  </span>
+                </button>
+              )}
+
+              {displayOutput && (
+                <button
+                  type="button"
+                  data-testid={`${testId}-copy`}
+                  onClick={() => void handleCopyOutput()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {copied ? (
+                    <Check className="h-3 w-3 text-[var(--tone-success-ink)]" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
+                  <span>
+                    {copied
+                      ? isEn
+                        ? "Copied"
+                        : "已复制"
+                      : isEn
+                        ? "Copy"
+                        : "复制"}
+                  </span>
+                </button>
+              )}
+
+              {activeRun && (activeRun.status === "failed" || activeRun.status === "cancelled") && (
+                <button
+                  type="button"
+                  onClick={() => void agentActions?.retryRun(activeRun.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>{isEn ? "Retry" : "重试"}</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded(false);
+                setActiveActionId(null);
+              }}
+              className="text-[11px] font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
+            >
+              {isEn ? "Hide" : "收起"}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }, [
+    activePendingActions,
+    activeRun,
+    activeRunSteps,
+    agentActions,
+    applied,
+    applyLabel,
+    copied,
+    displayOutput,
+    executePrompt,
+    handleApplyOutput,
+    handleCopyOutput,
+    handleOpenInWorkspace,
+    hasTriggeredLocally,
+    isEn,
+    isRunning,
+    onApplyResult,
+    role,
+    testId,
+  ]);
 
   if (isExamAILocked) {
     return (
@@ -481,108 +683,75 @@ export function InlineContextualAgentBar({
         </div>
       </div>
 
-      {/* Expandable Inline Composer + Streaming Result / Generative Cards / HITL */}
+      {/* Expandable Shared AIThreadSurface (ThreadPrimitive + MessagePrimitive + ComposerPrimitive) */}
       {expanded && (
         <div
           data-testid={`${testId}-body`}
           aria-live="polite"
-          className="mt-3 space-y-2.5 border-t border-[var(--surface-border)] pt-3"
+          className="mt-3 border-t border-[var(--surface-border)] pt-3"
         >
-          {composerOpen && (
-            <form onSubmit={handleSubmitCustom} className="flex items-center gap-2">
-              <label htmlFor={inputId} className="sr-only">
-                {placeholder ?? (isEn ? "Ask AI in context..." : "结合当前内容向 AI 追问…")}
-              </label>
-              <input
-                ref={inputRef}
-                id={inputId}
-                data-testid={`${testId}-input`}
-                type="text"
-                value={customInput}
-                onChange={(e) => setCustomInput(e.target.value)}
-                disabled={isRunning}
-                placeholder={
-                  placeholder ??
-                  (isEn
-                    ? "Ask AI directly in this context..."
-                    : "结合当前内容输入追问或指令，结果原位呈现…")
-                }
-                className="min-w-0 flex-1 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:border-[var(--role-border)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none disabled:opacity-60"
-              />
-              {isRunning && activeRun ? (
-                <button
-                  type="button"
-                  data-testid={`${testId}-stop`}
-                  onClick={() => void agentActions?.cancelRun(activeRun.id)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-1.5 text-xs font-semibold text-[var(--tone-danger-ink)] transition hover:opacity-90"
-                >
-                  <Square className="h-3 w-3" aria-hidden="true" />
-                  <span>{isEn ? "Stop" : "停止"}</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  data-testid={`${testId}-submit`}
-                  disabled={!customInput.trim() || isRunning}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[var(--role-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
-                  <span>{isEn ? "Run" : "生成"}</span>
-                </button>
-              )}
-            </form>
-          )}
+          <AIThreadSurface
+            runtime={inlineRuntime}
+            variant="inline"
+            dataTestId={`${testId}-thread`}
+            ariaLabel={title}
+            showComposer={composerOpen}
+            composerInputId={inputId}
+            composerInputRef={inputRef}
+            composerInputTestId={`${testId}-input`}
+            composerSendTestId={`${testId}-submit`}
+            composerCancelTestId={`${testId}-stop`}
+            composerDisabled={isRunning}
+            composerPlaceholder={
+              placeholder ??
+              (isEn
+                ? "Ask AI directly in this context..."
+                : "结合当前内容输入追问或指令，结果原位呈现…")
+            }
+            composerSendLabel={isEn ? "Run" : "生成"}
+            composerCancelLabel={isEn ? "Stop" : "停止"}
+            beforeMessagesSlot={
+              <>
+                {agentStream?.error && hasTriggeredLocally && (
+                  <div
+                    role="alert"
+                    className="flex items-start justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{agentStream.error}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => agentActions?.clearError()}
+                      aria-label={t.common.dismiss}
+                      className="rounded p-0.5 hover:bg-black/5"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
 
-          {/* Error Banner */}
-          {agentStream?.error && hasTriggeredLocally && (
-            <div
-              role="alert"
-              className="flex items-start justify-between gap-2 rounded-xl border border-[var(--tone-danger-border)] bg-[var(--tone-danger-bg)] px-3 py-2 text-xs text-[var(--tone-danger-ink)]"
-            >
-              <div className="flex items-start gap-2">
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{agentStream.error}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => agentActions?.clearError()}
-                aria-label={t.common.dismiss}
-                className="rounded p-0.5 hover:bg-black/5"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Workspace Action Notice */}
-          {agentStream?.workspaceActionNotice && hasTriggeredLocally && (
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs text-[var(--tone-success-ink)]">
-              <span>{agentStream.workspaceActionNotice}</span>
-              <button
-                type="button"
-                onClick={() => agentActions?.clearWorkspaceActionNotice()}
-                aria-label={t.common.dismiss}
-                className="rounded p-0.5 hover:bg-black/5"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Active Streaming / Result Display */}
-          {hasTriggeredLocally && (
-            <div className="space-y-2.5 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3">
-              {/* Execution Trace */}
-              {activeRunSteps.length > 0 && (
-                <AgentExecutionTrace
-                  status={activeRun?.status ?? (isRunning ? "running" : "completed")}
-                  steps={activeRunSteps}
-                />
-              )}
-
-              {/* Streaming Placeholder */}
-              {isRunning && !displayOutput && (
-                <div className="flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                {agentStream?.workspaceActionNotice && hasTriggeredLocally && (
+                  <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--tone-success-border)] bg-[var(--tone-success-bg)] px-3 py-2 text-xs text-[var(--tone-success-ink)]">
+                    <span>{agentStream.workspaceActionNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => agentActions?.clearWorkspaceActionNotice()}
+                      aria-label={t.common.dismiss}
+                      className="rounded p-0.5 hover:bg-black/5"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </>
+            }
+            renderUserMessage={renderInlineUserMessage}
+            renderAssistantMessage={renderInlineAssistantMessage}
+            runningIndicator={
+              hasTriggeredLocally && isRunning && !displayOutput ? (
+                <div className="flex items-center gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-muted)]/60 p-3 text-xs text-[var(--ink-secondary)]">
                   <Loader2
                     className="h-3.5 w-3.5 animate-spin text-[var(--role-primary)] motion-reduce:animate-none"
                     aria-hidden="true"
@@ -593,121 +762,9 @@ export function InlineContextualAgentBar({
                       : "正在结合当前业务上下文思考与生成…"}
                   </span>
                 </div>
-              )}
-
-              {/* Streamed / Final Rich Content */}
-              {displayOutput && (
-                <div
-                  data-testid={`${testId}-output`}
-                  className="text-xs leading-relaxed text-[var(--ink-primary)]"
-                >
-                  <RichContentRenderer content={displayOutput} compact />
-                </div>
-              )}
-
-              {/* Generative UI Cards */}
-              {activeRun && Array.isArray(activeRun.resultCards) && activeRun.resultCards.length > 0 && (
-                <AgentResultCardView
-                  cards={activeRun.resultCards}
-                  onAction={(action, card) =>
-                    agentActions
-                      ? agentActions.executeCardAction(action, card)
-                      : Promise.resolve({ ok: false })
-                  }
-                  onFollowUp={(followUpPrompt) => void executePrompt(followUpPrompt, "followup")}
-                />
-              )}
-
-              {/* HITL Confirmation Cards */}
-              {activePendingActions.length > 0 && agentActions && (
-                <div className="space-y-2">
-                  {activePendingActions.map((act) => (
-                    <AgentHitlActionCard
-                      key={act.id}
-                      action={act}
-                      role={role}
-                      onConfirm={agentActions.confirmAction}
-                      onCancel={agentActions.cancelAction}
-                      onExpired={(id) => void agentActions.syncActionExpiry(id)}
-                      onReinitiate={agentActions.reinitiateExpiredAction}
-                      onOpenInWorkspace={handleOpenInWorkspace}
-                    />
-                  ))}
-                </div>
-              )}
-
-              {/* Result Action Footer (Adopt / Copy / Retry / Collapse) */}
-              {!isRunning && (displayOutput || activeRun?.status === "failed") && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {onApplyResult && displayOutput && (
-                      <button
-                        type="button"
-                        data-testid={`${testId}-apply`}
-                        onClick={handleApplyOutput}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[var(--role-primary)] px-2.5 py-1 text-[11px] font-semibold text-[var(--role-primary-ink)] transition hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
-                      >
-                        <Check className="h-3 w-3" aria-hidden="true" />
-                        <span>
-                          {applied
-                            ? isEn
-                              ? "Applied"
-                              : "已采纳"
-                            : applyLabel ?? (isEn ? "Apply Result" : "一键采纳")}
-                        </span>
-                      </button>
-                    )}
-
-                    {displayOutput && (
-                      <button
-                        type="button"
-                        data-testid={`${testId}-copy`}
-                        onClick={() => void handleCopyOutput()}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        {copied ? (
-                          <Check className="h-3 w-3 text-[var(--tone-success-ink)]" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        <span>
-                          {copied
-                            ? isEn
-                              ? "Copied"
-                              : "已复制"
-                            : isEn
-                              ? "Copy"
-                              : "复制"}
-                        </span>
-                      </button>
-                    )}
-
-                    {activeRun && (activeRun.status === "failed" || activeRun.status === "cancelled") && (
-                      <button
-                        type="button"
-                        onClick={() => void agentActions?.retryRun(activeRun.id)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <RotateCcw className="h-3 w-3" />
-                        <span>{isEn ? "Retry" : "重试"}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExpanded(false);
-                      setActiveActionId(null);
-                    }}
-                    className="text-[11px] font-medium text-[var(--ink-muted)] transition hover:text-[var(--ink-primary)]"
-                  >
-                    {isEn ? "Hide" : "收起"}
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+              ) : null
+            }
+          />
         </div>
       )}
     </section>

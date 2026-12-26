@@ -966,7 +966,7 @@ export function AuthScreen({
                             ) : (
                               <div
                                 className={cn(
-                                  "h-full rounded-full transition-all duration-300",
+                                  "h-full rounded-full transition-[width] duration-300",
                                   isCompleted ? "w-full bg-zinc-500/45" : "w-0",
                                 )}
                               />

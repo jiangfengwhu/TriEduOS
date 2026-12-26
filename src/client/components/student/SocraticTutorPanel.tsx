@@ -74,9 +74,14 @@ import {
 import { createDeltaBatcher, type DeltaBatcher } from "../../lib/rafBatcher";
 import { localizeSubjectName } from "../../lib/subject";
 import { isAbortError } from "../../lib/useAsyncResource";
+import { AIThreadSurface, type AIThreadMessageRenderContext } from "../chat/AIThreadSurface";
 import { ChatComposer, type ChatScaffoldChip } from "../chat/ChatComposer";
 import { ThinkingBubble } from "../chat/ThinkingBubble";
 import { useChatScroll } from "../chat/useChatScroll";
+import {
+  useTutorExternalStoreRuntime,
+  type TutorExternalMessage,
+} from "./useTutorExternalStoreRuntime";
 import { LazyMathFormulaInput } from "../stem/LazyMathFormulaInput";
 import { TextbookChapterSelector } from "../textbooks/TextbookChapterSelector";
 import { useConfirm } from "../ui/ConfirmDialog";
@@ -983,6 +988,75 @@ export function SocraticTutorPanel({
           : liveEntities[0]?.label ?? effectiveAgentContext?.summary ?? "";
   const activeStage = SCAFFOLD_STAGES[currentStageIdx] ?? SCAFFOLD_STAGES[0];
 
+  const visibleTutorMessages = useMemo<TutorExternalMessage[]>(() => {
+    if (!activeDetail) return [];
+    return activeDetail.messages.filter(
+      (msg) => !(msg.role === "assistant" && msg.streaming && !msg.content),
+    );
+  }, [activeDetail]);
+
+  const handleRuntimeSendText = useCallback(async (text: string) => {
+    await handleSendRef.current({ overrideText: text });
+  }, []);
+
+  const handleRuntimeSelectSession = useCallback(async (sessionId: string) => {
+    await handleSelectSession(sessionId);
+  }, []);
+
+  const handleRuntimeNewSession = useCallback(() => {
+    setShowNewForm(true);
+  }, []);
+
+  const tutorRuntime = useTutorExternalStoreRuntime({
+    messages: visibleTutorMessages,
+    sessions,
+    activeSessionId: activeSessionIdVal,
+    sending,
+    loadingSession: loading,
+    onSendText: handleRuntimeSendText,
+    onStop: handleStop,
+    onSelectSession: handleRuntimeSelectSession,
+    onNewSession: handleRuntimeNewSession,
+  });
+
+  const renderTutorMessage = useCallback(
+    ({ externalMessages }: AIThreadMessageRenderContext) => {
+      const msg = externalMessages[0] as DisplayTutorMessage | undefined;
+      if (!msg) return null;
+      return (
+        <TutorMessageRow
+          msg={msg}
+          sending={sending}
+          isEn={locale === "en"}
+          hintLevelBadge={t.student.tutorHintLevelBadge}
+          stoppedNotice={t.ai.stoppedNotice}
+          sendFailedTag={t.ai.sendFailedTag}
+          retrySendBtn={t.ai.retrySendBtn}
+          restoreDraftBtn={t.ai.restoreDraftBtn}
+          onRetry={handleRetryMessage}
+          onRestoreDraft={handleRestoreDraft}
+        />
+      );
+    },
+    [
+      handleRestoreDraft,
+      handleRetryMessage,
+      locale,
+      sending,
+      t.ai.restoreDraftBtn,
+      t.ai.retrySendBtn,
+      t.ai.sendFailedTag,
+      t.ai.stoppedNotice,
+      t.student.tutorHintLevelBadge,
+    ],
+  );
+
+  const showThinkingBubble =
+    sending &&
+    !(activeDetail?.messages ?? []).some(
+      (m) => m.role === "assistant" && m.streaming && m.content.length > 0,
+    );
+
   return (
     <div
       className={
@@ -1441,24 +1515,32 @@ export function SocraticTutorPanel({
           </div>
         </div>
 
-        {/* Messages Feed */}
-        <div
-          ref={containerRef}
-          onScroll={handleScroll}
-          className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4"
-        >
-          <AIFallbackBanner
-            degraded={aiDegradation?.degraded}
-            reason={aiDegradation?.reason}
-            provider={aiDegradation?.provider}
-            model={aiDegradation?.model}
-          />
-          {!activeDetail || activeDetail.messages.length === 0 ? (
+        {/* Shared @assistant-ui/react AIThreadSurface (Messages Feed + Composer) */}
+        <AIThreadSurface
+          runtime={tutorRuntime}
+          variant="full"
+          dataTestId="socratic-tutor-thread"
+          ariaLabel={t.student.aiTutorTitle}
+          viewportRef={containerRef}
+          onViewportScroll={handleScroll}
+          showScrollToBottom
+          scrollToBottomLabel={locale === "en" ? "Scroll to bottom" : "回到底部"}
+          beforeMessagesSlot={
+            <AIFallbackBanner
+              degraded={aiDegradation?.degraded}
+              reason={aiDegradation?.reason}
+              provider={aiDegradation?.provider}
+              model={aiDegradation?.model}
+            />
+          }
+          emptySlot={
             <div className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-xl bg-[var(--student-soft-card)] p-5 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--role-soft)] text-[var(--role-soft-ink)]">
                 <Sparkles className="h-6 w-6" />
               </div>
-              <p className="mt-3 max-w-md text-sm text-[var(--ink-secondary)]">{t.student.tutorEmptySession}</p>
+              <p className="mt-3 max-w-md text-sm text-[var(--ink-secondary)]">
+                {t.student.tutorEmptySession}
+              </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {scaffoldChips.map((chip) => (
                   <button
@@ -1473,33 +1555,16 @@ export function SocraticTutorPanel({
                 ))}
               </div>
             </div>
-          ) : (
+          }
+          renderUserMessage={renderTutorMessage}
+          renderAssistantMessage={renderTutorMessage}
+          runningIndicator={
+            showThinkingBubble ? (
+              <ThinkingBubble label={t.ai.thinkingLabel} accent="emerald" />
+            ) : null
+          }
+          customComposerSlot={
             <>
-              {activeDetail.messages
-                .filter((msg) => !(msg.role === "assistant" && msg.streaming && !msg.content))
-                .map((msg) => (
-                  <TutorMessageRow
-                    key={msg.id}
-                    msg={msg}
-                    sending={sending}
-                    isEn={locale === "en"}
-                    hintLevelBadge={t.student.tutorHintLevelBadge}
-                    stoppedNotice={t.ai.stoppedNotice}
-                    sendFailedTag={t.ai.sendFailedTag}
-                    retrySendBtn={t.ai.retrySendBtn}
-                    restoreDraftBtn={t.ai.restoreDraftBtn}
-                    onRetry={handleRetryMessage}
-                    onRestoreDraft={handleRestoreDraft}
-                  />
-                ))}
-              {sending &&
-                !activeDetail.messages.some(
-                  (m) => m.role === "assistant" && m.streaming && m.content.length > 0,
-                ) && <ThinkingBubble label={t.ai.thinkingLabel} accent="emerald" />}
-            </>
-          )}
-        </div>
-
         {error && (
           <InlineErrorAlert
             message={error}
@@ -1736,6 +1801,9 @@ export function SocraticTutorPanel({
                 )}
               </div>
             </div>
+          }
+        />
+            </>
           }
         />
       </section>

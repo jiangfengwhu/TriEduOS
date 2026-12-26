@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Cropper, { type Area, type MediaSize } from "react-easy-crop";
 import {
   Camera,
@@ -16,7 +16,7 @@ import {
   type CropAreaPixels,
   type ProcessedPhotoResult,
 } from "../../lib/image-preprocess";
-import { useOverlayA11y } from "../../lib/motion";
+import { Dialog } from "./Dialog";
 
 type AspectPresetKey = "free" | "4:3" | "3:4" | "16:9";
 
@@ -44,8 +44,7 @@ export function PhotoCaptureModal({
   onClose,
   onConfirm,
 }: PhotoCaptureModalProps) {
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  useOverlayA11y({ open, onClose, panelRef });
+  // Focus trap, Escape & backdrop handled by Radix Dialog
   const isZh = locale === "zh-CN";
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string>("mistake-photo.jpg");
@@ -158,23 +157,14 @@ export function PhotoCaptureModal({
     }
   };
 
-  if (!open) return null;
-
   return (
-    <div
-      className="k12-backdrop-enter fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title || (isZh ? "拍照裁剪与去阴影增强" : "Photo Crop & Enhance")}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
+    <Dialog
+      open={open}
+      onClose={onClose}
+      ariaLabel={title || (isZh ? "拍照裁剪与去阴影增强" : "Photo Crop & Enhance")}
+      maxWidthClassName="max-w-2xl"
+      panelClassName="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--surface-border)] bg-[var(--surface-elevated)] shadow-[var(--shadow-elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
     >
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className="k12-modal-enter flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-2"
-      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Camera className="h-5 w-5 text-[var(--role-soft-ink)]" />
@@ -408,7 +398,6 @@ export function PhotoCaptureModal({
             )}
           </button>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

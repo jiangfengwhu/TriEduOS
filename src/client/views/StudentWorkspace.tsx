@@ -1046,7 +1046,7 @@ export function StudentWorkspace({
                     strokeLinecap="round"
                     strokeDasharray={ringCircumference}
                     strokeDashoffset={ringOffset}
-                    className="transition-all duration-300"
+                    className="transition-[stroke-dashoffset] duration-300"
                   />
                 </svg>
                 {motivational.isEmptyGoal || motivational.isGoalCompleted ? (

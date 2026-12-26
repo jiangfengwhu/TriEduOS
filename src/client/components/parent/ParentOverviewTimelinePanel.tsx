@@ -980,7 +980,7 @@ export function ParentOverviewTimelinePanel({
                             </div>
                             <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-[var(--surface-border)]">
                               <div
-                                className="h-full rounded-full bg-[var(--tone-success-ink)] transition-all"
+                                className="h-full rounded-full bg-[var(--tone-success-ink)] transition-[width]"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>

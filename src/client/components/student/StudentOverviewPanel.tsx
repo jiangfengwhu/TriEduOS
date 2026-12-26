@@ -541,7 +541,7 @@ export function StudentOverviewPanel({
                   </div>
                   <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-border)]">
                     <div
-                      className={`h-full rounded-full transition-all ${badge.barCls}`}
+                      className={`h-full rounded-full transition-[width] ${badge.barCls}`}
                       style={{ width: `${Math.max(6, node.pKnowPercent)}%` }}
                     />
                   </div>
