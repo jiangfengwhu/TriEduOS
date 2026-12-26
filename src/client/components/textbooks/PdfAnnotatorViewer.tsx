@@ -1226,7 +1226,7 @@ export default function PdfAnnotatorViewer({
             value={outlineQuery}
             onChange={(e) => setOutlineQuery(e.target.value)}
             placeholder={isEn ? "Filter outline..." : "搜索目录章节…"}
-            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pl-8 pr-2.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
         </div>
 
@@ -1372,7 +1372,7 @@ export default function PdfAnnotatorViewer({
                   e.currentTarget.blur();
                 }
               }}
-              className="w-10 rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-center font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-10 rounded border border-[var(--surface-border)] bg-[var(--surface-input)] px-1 py-0.5 text-center font-mono text-xs text-[var(--ink-primary)] tabular-nums focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <span className="pr-1 font-mono text-[11px] text-[var(--ink-muted)] tabular-nums">
               / {numPages}
@@ -2043,7 +2043,7 @@ export default function PdfAnnotatorViewer({
                   value={highlightText}
                   onChange={(e) => setHighlightText(e.target.value)}
                   placeholder={isEn ? "Quoted / highlighted phrase (optional)" : "摘录/高亮原句（可选）"}
-                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <textarea
                   ref={noteInputRef}
@@ -2051,7 +2051,7 @@ export default function PdfAnnotatorViewer({
                   value={noteContent}
                   onChange={(e) => setNoteContent(e.target.value)}
                   placeholder={isEn ? "Write your study note..." : "输入本页批注、疑问或知识点总结…"}
-                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                  className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <button
                   type="submit"

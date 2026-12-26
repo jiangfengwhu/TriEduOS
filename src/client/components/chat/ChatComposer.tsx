@@ -436,7 +436,7 @@ export function ChatComposer({
           }}
           placeholder={placeholder}
           disabled={disabled || sending}
-          className={`max-h-36 min-h-[42px] min-w-0 flex-1 resize-none rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:opacity-60 ${focusBorder}`}
+          className={`max-h-36 min-h-[42px] min-w-0 flex-1 resize-none rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-3.5 py-2.5 text-sm leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:opacity-60 ${focusBorder}`}
         />
         <div className="flex shrink-0 items-center gap-1.5">
           {extraActions}

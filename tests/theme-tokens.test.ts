@@ -505,4 +505,79 @@ describe("Theme Design Tokens, Anti-FOUC & Focus-Visible Guards", () => {
     const matches = tutorSrc.match(forbiddenPattern) ?? [];
     expect(matches).toEqual([]);
   });
+
+  it("hides all visual scrollbars globally and in .k12-scroll-area across WebKit, Firefox, and Legacy Edge while preserving scroll behavior", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    expect(css).toContain("scrollbar-width: none;");
+    expect(css).toContain("-ms-overflow-style: none;");
+    expect(css).toMatch(/\*::-webkit-scrollbar\s*\{[^}]*display:\s*none;[^}]*width:\s*0;[^}]*height:\s*0;/);
+    expect(css).not.toMatch(/scrollbar-width:\s*thin/);
+    expect(css).not.toMatch(/\.k12-scroll-area::-webkit-scrollbar\s*\{[^}]*width:\s*[1-9]/);
+  });
+
+  it("defines soft matte input focus tokens and keeps form controls free of heavy focus rings or offsets", () => {
+    const css = fs.readFileSync(path.resolve(process.cwd(), "src/client/index.css"), "utf8");
+    expect(css).toContain("--surface-border-focus:");
+    expect(css).toContain("--input-focus-ring:");
+    expect(css).toMatch(/textarea:focus-visible,\s*select:focus-visible\s*\{[\s\S]*?outline:\s*none;/);
+
+    const inputUiSrc = fs.readFileSync(
+      path.resolve(process.cwd(), "src/client/components/ui/Input.tsx"),
+      "utf8",
+    );
+    expect(inputUiSrc).toContain("focus:border-[var(--surface-border-focus)]");
+    expect(inputUiSrc).toContain("focus:ring-1");
+    expect(inputUiSrc).not.toMatch(/focus(?:-visible)?:ring-(?:2|3|4)/);
+
+    const heavyFocusRegex =
+      /\b(?:focus(?:-visible|-within)?:ring-(?:2|3|4)|focus(?:-visible|-within)?:ring-offset-\d)\b/;
+    const tagRe = /<(input|textarea|select|math-field)(?=[\s/>])/g;
+    const violations: Array<{ file: string; tag: string; line: number }> = [];
+
+    for (const file of tsxFiles) {
+      const source = fs.readFileSync(file, "utf8");
+      let m: RegExpExecArray | null;
+      while ((m = tagRe.exec(source)) !== null) {
+        const tag = m[1];
+        let i = m.index + m[0].length;
+        let braceDepth = 0;
+        let inStr: string | null = null;
+        while (i < source.length) {
+          const ch = source[i];
+          if (inStr) {
+            if (ch === "\\") {
+              i += 2;
+              continue;
+            }
+            if (ch === inStr) inStr = null;
+          } else {
+            if (ch === '"' || ch === "'" || ch === "`") inStr = ch;
+            else if (ch === "{") braceDepth++;
+            else if (ch === "}") braceDepth = Math.max(0, braceDepth - 1);
+            else if (ch === ">" && braceDepth === 0) {
+              const snippet = source.slice(m.index, i + 1);
+              if (
+                !(
+                  tag === "input" &&
+                  /type\s*=\s*["'](?:hidden|checkbox|radio|file)["']/.test(snippet)
+                ) &&
+                heavyFocusRegex.test(snippet)
+              ) {
+                const line = source.slice(0, m.index).split("\n").length;
+                violations.push({
+                  file: path.relative(process.cwd(), file),
+                  tag,
+                  line,
+                });
+              }
+              break;
+            }
+          }
+          i++;
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
 });

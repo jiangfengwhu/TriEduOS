@@ -997,7 +997,7 @@ export function ClassroomToolkitDrawer({
                   value={behaviorComment}
                   onChange={(e) => setBehaviorComment(e.target.value)}
                   placeholder={t.classroomOps.behaviorCommentPlaceholder}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
 
                 <div className="flex flex-wrap gap-2">

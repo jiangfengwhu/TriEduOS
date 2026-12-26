@@ -1266,7 +1266,7 @@ export function TextbookLibraryPanel({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.textbooks.searchPlaceholder}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-2 pl-9 pr-3 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </div>
 
@@ -1292,7 +1292,7 @@ export function TextbookLibraryPanel({
               setStageFilter(e.target.value as "" | K12Stage);
               setGradeFilter("");
             }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">{t.textbooks.allStages}</option>
             <option value="elementary">{t.stages.elementary}</option>
@@ -1304,7 +1304,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.schoolSystemLabel}
             value={schoolSystemFilter}
             onChange={(e) => setSchoolSystemFilter(e.target.value as "" | SchoolSystem)}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">{t.textbooks.allSchoolSystems}</option>
             <option value="6-3">
@@ -1325,7 +1325,7 @@ export function TextbookLibraryPanel({
             aria-label={t.textbooks.gradeLabel}
             value={gradeFilter}
             onChange={(e) => setGradeFilter(e.target.value)}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">{t.textbooks.allGrades}</option>
             {stageGrades.map((g) => {
@@ -1717,7 +1717,7 @@ export function TextbookLibraryPanel({
                         aria-label={t.textbooks.selectClassToBind}
                         value={targetClassId}
                         onChange={(e) => setTargetClassId(e.target.value)}
-                        className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       >
                         {classes.map((cls) => (
                           <option key={cls.id} value={cls.id}>
@@ -2273,7 +2273,7 @@ export function TextbookLibraryPanel({
                             setPracticeAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))
                           }
                           placeholder={isEn ? "Type your answer..." : "请输入你的解答..."}
-                          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                          className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                         />
                       )}
 

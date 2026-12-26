@@ -155,7 +155,7 @@ export function CommentBankModal({
                   if (e.key === "Enter") void handleAdd();
                 }}
                 placeholder={zh ? "输入新评语，如：解题步骤完整，注意单位换算。" : "Enter reusable comment..."}
-                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
               <button
                 type="button"

@@ -1667,7 +1667,7 @@ function GlobalAgentDrawerContent({
                 onChange={(e) => setSessionSearchInput(e.target.value)}
                 placeholder={t.agent.sessionSearchPlaceholder}
                 aria-label={t.agent.sessionSearchPlaceholder}
-                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             {sessions.length === 0 ? (
@@ -1710,7 +1710,7 @@ function GlobalAgentDrawerContent({
                                 setEditingSessionId(null);
                               }
                             }}
-                            className="min-w-0 flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                            className="min-w-0 flex-1 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                           />
                           <button
                             type="button"

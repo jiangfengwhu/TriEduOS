@@ -217,7 +217,7 @@ const PracticeQuestionCard = memo(function PracticeQuestionCard({
           value={currentAnswer}
           onChange={(e) => onChangeAnswer(q.id, e.target.value)}
           placeholder={quizAnswerPlaceholder}
-          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 disabled:bg-slate-100"
+          className="mt-2 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-slate-100"
         />
       )}
 
@@ -514,7 +514,7 @@ const MistakeFlipCard = memo(function MistakeFlipCard({
           <select
             value={mst.masteryStatus}
             onChange={(e) => onUpdateMastery(mst.id, e.target.value as MistakeMasteryStatus)}
-            className={`rounded-full px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1 ${masteryStyleClass}`}
+            className={`rounded-full px-2.5 py-1 text-xs font-semibold focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] ${masteryStyleClass}`}
           >
             <option value="unmastered">{labels.masteryUnmastered}</option>
             <option value="reviewing">{labels.masteryReviewing}</option>
@@ -2686,7 +2686,7 @@ export function MistakeNotebookPanel({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={locale === "en" ? "Search keyword..." : "搜索知识点/题干..."}
-                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs focus:border-emerald-500 focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <select
@@ -2921,7 +2921,7 @@ export function MistakeNotebookPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.student.mistakeSubjectPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
@@ -2934,7 +2934,7 @@ export function MistakeNotebookPanel({
                 value={knowledgePoint}
                 onChange={(e) => setKnowledgePoint(e.target.value)}
                 placeholder={t.student.mistakeKnowledgePointPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="sm:col-span-2">
@@ -2947,7 +2947,7 @@ export function MistakeNotebookPanel({
                 value={questionText}
                 onChange={(e) => setQuestionText(e.target.value)}
                 placeholder={t.student.mistakeQuestionPlaceholder}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
@@ -2958,7 +2958,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={studentAnswer}
                 onChange={(e) => setStudentAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
@@ -2969,7 +2969,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={correctAnswer}
                 onChange={(e) => setCorrectAnswer(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="sm:col-span-2">
@@ -2993,7 +2993,7 @@ export function MistakeNotebookPanel({
                     ? "Select preset tags above or enter custom error reason..."
                     : "可点选上方高频错因标签，或直接补充具体错因..."
                 }
-                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div>
@@ -3003,7 +3003,7 @@ export function MistakeNotebookPanel({
               <select
                 value={difficulty}
                 onChange={(e) => setDifficulty(e.target.value as MistakeDifficulty)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 <option value="easy">{t.student.diffEasy}</option>
                 <option value="medium">{t.student.diffMedium}</option>
@@ -3018,7 +3018,7 @@ export function MistakeNotebookPanel({
                 type="text"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-emerald-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
             </div>
             <div className="flex justify-end gap-2 sm:col-span-2">

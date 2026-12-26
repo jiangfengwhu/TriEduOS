@@ -144,7 +144,7 @@ function Time24Select({
       onChange={(e) => onChange(e.target.value)}
       aria-label={ariaLabel}
       data-testid={testId}
-      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm tabular-nums text-slate-800 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
     >
       {options.map((opt) => (
         <option key={opt} value={opt}>
@@ -1359,7 +1359,7 @@ export function AttendanceTimetablePanel({
                 <label className="text-xs font-medium text-[var(--ink-secondary)]">
                   {t.teacher.attDateLabel}
                 </label>
-                <div className="relative inline-flex min-w-[132px] items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                <div className="relative inline-flex min-w-[132px] items-center justify-between gap-2 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--surface-border-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]">
                   <span data-testid="attendance-date-display" className="tabular-nums">
                     {recordDate || (locale === "zh-CN" ? "选择日期" : "YYYY-MM-DD")}
                   </span>
@@ -1411,7 +1411,7 @@ export function AttendanceTimetablePanel({
                 onClick={() =>
                   setAttendanceViewMode((v) => (v === "overview" ? "period" : "overview"))
                 }
-                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] ${
                   attendanceViewMode === "overview"
                     ? "border-[var(--role-primary)] bg-[var(--role-soft)] text-[var(--role-soft-ink)]"
                     : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
@@ -1429,7 +1429,7 @@ export function AttendanceTimetablePanel({
                 type="button"
                 data-testid="open-classroom-toolkit-btn"
                 onClick={() => setToolkitOpen(true)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)]"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--role-primary)] px-3 py-1 text-xs font-semibold text-white hover:bg-[var(--role-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
               >
                 <Sparkles className="h-3.5 w-3.5" />
                 <span>{t.classroomOps.toolkitOpenBtn}</span>
@@ -1768,7 +1768,7 @@ export function AttendanceTimetablePanel({
                           }))
                         }
                         placeholder={t.teacher.attNotePlaceholder}
-                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="mt-2.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   );
@@ -1793,7 +1793,7 @@ export function AttendanceTimetablePanel({
                 <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeFromLabel}
                 </label>
-                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--surface-border-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]">
                   <span className="truncate tabular-nums">
                     {historyFromDate || (locale === "zh-CN" ? "YYYY-MM-DD" : "Start date")}
                   </span>
@@ -1819,7 +1819,7 @@ export function AttendanceTimetablePanel({
                 <label className="mb-0.5 block text-[10px] font-medium text-[var(--ink-muted)]">
                   {t.teacher.attRangeToLabel}
                 </label>
-                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] focus-within:ring-2 focus-within:ring-[var(--role-primary)]">
+                <div className="relative flex items-center justify-between gap-1.5 rounded-lg border border-[var(--surface-border)] bg-[var(--surface-card)] px-2 py-1 text-xs text-[var(--ink-primary)] transition-colors focus-within:border-[var(--surface-border-focus)] focus-within:ring-1 focus-within:ring-[var(--input-focus-ring)]">
                   <span className="truncate tabular-nums">
                     {historyToDate || (locale === "zh-CN" ? "YYYY-MM-DD" : "End date")}
                   </span>
@@ -2417,7 +2417,7 @@ export function AttendanceTimetablePanel({
                       value={periodLabel}
                       onChange={(e) => setPeriodLabel(e.target.value)}
                       placeholder={t.teacher.ttPeriodPlaceholder}
-                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                     />
                   </div>
                 </div>
@@ -2459,7 +2459,7 @@ export function AttendanceTimetablePanel({
                     value={subject}
                     onChange={(e) => setSubject(e.target.value)}
                     placeholder={t.teacher.subjectPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
 
@@ -2491,7 +2491,7 @@ export function AttendanceTimetablePanel({
                     value={room}
                     onChange={(e) => setRoom(e.target.value)}
                     placeholder={t.teacher.ttRoomPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
 
@@ -2504,7 +2504,7 @@ export function AttendanceTimetablePanel({
                     value={note}
                     onChange={(e) => setNote(e.target.value)}
                     placeholder={t.teacher.ttNotePlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
 
@@ -2638,7 +2638,7 @@ export function AttendanceTimetablePanel({
                 value={csvText}
                 onChange={(e) => setCsvText(e.target.value)}
                 placeholder={`classId,dayOfWeek,periodLabel,startTime,endTime,subject,room`}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
 
               {csvError && <p className="text-xs font-medium text-rose-600">{csvError}</p>}
@@ -3160,7 +3160,7 @@ export function AttendanceTimetablePanel({
                         type="text"
                         value={overrideRoom}
                         onChange={(e) => setOverrideRoom(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     </div>
                   </>
@@ -3175,7 +3175,7 @@ export function AttendanceTimetablePanel({
                     value={overrideReason}
                     onChange={(e) => setOverrideReason(e.target.value)}
                     placeholder={t.classroomOps.ttOverrideReasonPlaceholder}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--role-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm focus:border-[var(--surface-border-focus)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                   />
                 </div>
 

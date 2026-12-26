@@ -450,7 +450,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                 setDatePreset("custom");
                 setFromDate(e.target.value);
               }}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </label>
 
@@ -466,7 +466,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                 setDatePreset("custom");
                 setToDate(e.target.value);
               }}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </label>
 
@@ -478,7 +478,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               data-testid="governance-filter-role"
               value={roleFilter}
               onChange={(e) => setRoleFilter(e.target.value)}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="">{g.filterRoleAll}</option>
               <option value="teacher">{g.quotaRoleTeacher}</option>
@@ -499,7 +499,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               value={modelFilter}
               onChange={(e) => setModelFilter(e.target.value)}
               placeholder={g.filterModelPlaceholder}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <datalist id="governance-known-models">
               {knownModels.map((m) => (
@@ -516,7 +516,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
               data-testid="governance-filter-key-source"
               value={keySourceFilter}
               onChange={(e) => setKeySourceFilter(e.target.value)}
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="">{g.filterKeySourceAll}</option>
               <option value="platform">{g.filterKeySourcePlatform}</option>
@@ -1036,7 +1036,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                       enabled: existing ? existing.enabled : true,
                     });
                   }}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 >
                   {AI_QUOTA_ROLES.map((r) => (
                     <option key={r} value={r}>
@@ -1060,7 +1060,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     setFormValidationError(null);
                     setEditingForm({ ...editingForm, dailyTokenLimit: e.target.value });
                   }}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <span className="block text-[11px] text-[var(--ink-muted)]">
                   {g.quotaFormDailyLimitHint}
@@ -1082,7 +1082,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     setFormValidationError(null);
                     setEditingForm({ ...editingForm, rpmLimit: e.target.value });
                   }}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <span className="block text-[11px] text-[var(--ink-muted)]">
                   {g.quotaFormRpmHint}
@@ -1104,7 +1104,7 @@ export function AdminAIGovernancePanel({ isAdmin }: AdminAIGovernancePanelProps)
                     setFormValidationError(null);
                     setEditingForm({ ...editingForm, maxConcurrent: e.target.value });
                   }}
-                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-card)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
                 <span className="block text-[11px] text-[var(--ink-muted)]">
                   {g.quotaFormConcurrentHint}

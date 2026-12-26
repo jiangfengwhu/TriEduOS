@@ -1047,7 +1047,7 @@ export function SocraticTutorPanel({
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
                 placeholder={t.student.mistakeSubjectPlaceholder}
-                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               />
               <datalist id="student-course-subjects">
                 {courses.map((c) => (
@@ -1063,7 +1063,7 @@ export function SocraticTutorPanel({
               <select
                 value={assignmentId}
                 onChange={(e) => setAssignmentId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 <option value="">{t.student.tutorNoneOption}</option>
                 {assignments.map((a) => (
@@ -1081,7 +1081,7 @@ export function SocraticTutorPanel({
               <select
                 value={mistakeId}
                 onChange={(e) => setMistakeId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                className="mt-1 w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-2.5 py-1.5 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
               >
                 <option value="">{t.student.tutorNoneOption}</option>
                 {mistakes.map((m) => (
@@ -1574,7 +1574,7 @@ export function SocraticTutorPanel({
                         value={masteryAnswer}
                         onChange={(e) => setMasteryAnswer(e.target.value)}
                         placeholder={t.student.tutorMasteryCheckPlaceholder}
-                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] focus-visible:ring-offset-1"
+                        className="w-full rounded-lg border border-[var(--surface-border)] bg-[var(--surface-input)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                       />
                     )}
                     <div className="flex justify-end">

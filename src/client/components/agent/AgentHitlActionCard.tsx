@@ -811,7 +811,7 @@ export function AgentHitlActionCard({
                                   status: e.target.value as HitlAttendanceRecordDraft["status"],
                                 })
                               }
-                              className="w-28 shrink-0 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)] disabled:bg-[var(--surface-muted)] disabled:opacity-65"
+                              className="w-28 shrink-0 rounded-xl border border-[var(--surface-border)] bg-[var(--surface-input)] px-2 py-1.5 text-xs text-[var(--ink-primary)] focus:bg-[var(--surface-input-focus)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)] disabled:bg-[var(--surface-muted)] disabled:opacity-65"
                             >
                               {ATTENDANCE_STATUS_OPTIONS.map((opt) => (
                                 <option key={opt.value} value={opt.value}>

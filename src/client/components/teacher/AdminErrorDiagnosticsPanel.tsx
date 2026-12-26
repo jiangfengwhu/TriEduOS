@@ -422,7 +422,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
                   ? "粘贴用户反馈的 Request ID（如 req_8f2a...）精准检索事件堆栈"
                   : "Paste Request ID (e.g. req_8f2a...) to inspect exact events"
               }
-              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] py-2 pr-3 pl-8 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="w-full rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] py-2 pr-3 pl-8 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
           </div>
           <button
@@ -572,7 +572,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setSourceFilter(e.target.value);
               setOffset(0);
             }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">{isZh ? "全部来源" : "All Sources"}</option>
             <option value="frontend">{isZh ? "前端 (frontend)" : "Frontend"}</option>
@@ -586,7 +586,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setRoleFilter(e.target.value);
               setOffset(0);
             }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="">{isZh ? "全部角色" : "All Roles"}</option>
             <option value="teacher">{isZh ? "教师" : "Teacher"}</option>
@@ -603,7 +603,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setTimeRange(e.target.value as DiagnosticsTimeRangePreset);
               setOffset(0);
             }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="1h">{isZh ? "近 1 小时" : "Last 1h"}</option>
             <option value="24h">{isZh ? "近 24 小时" : "Last 24h"}</option>
@@ -619,7 +619,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setSortBy(e.target.value as "last_seen" | "count");
               setOffset(0);
             }}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 text-xs text-[var(--ink-primary)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           >
             <option value="last_seen">{isZh ? "按最近发生排序" : "Sort: Last Seen"}</option>
             <option value="count">{isZh ? "按触发频次排序" : "Sort: Occurrences"}</option>
@@ -634,7 +634,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setOffset(0);
             }}
             placeholder={isZh ? "版本号（如 v0.1.0）" : "Release version"}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
 
           <input
@@ -646,7 +646,7 @@ export function AdminErrorDiagnosticsPanel({ isAdmin }: AdminErrorDiagnosticsPan
               setOffset(0);
             }}
             placeholder={isZh ? "路由（如 /api/v1/...）" : "Route path"}
-            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+            className="rounded-xl border border-[var(--surface-border)] bg-[var(--surface-canvas)] px-3 py-2 font-mono text-xs text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
           />
         </div>
       </div>

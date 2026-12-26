@@ -490,12 +490,12 @@ export function QuestionBankPickerModal({
               value={subjectFilter}
               onChange={(e) => setSubjectFilter(e.target.value)}
               placeholder={zh ? "学科（如 数学 / math）" : "Subject"}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <select
               value={difficultyFilter}
               onChange={(e) => setDifficultyFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             >
               <option value="">{zh ? "全部难度" : "All Difficulties"}</option>
               <option value="easy">{zh ? "基础 (easy)" : "Easy"}</option>
@@ -507,7 +507,7 @@ export function QuestionBankPickerModal({
               value={kpFilter}
               onChange={(e) => setKpFilter(e.target.value)}
               placeholder={zh ? "知识点筛选" : "Knowledge point"}
-              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+              className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
             />
             <div className="flex gap-1.5">
               <div className="relative flex-1">
@@ -523,7 +523,7 @@ export function QuestionBankPickerModal({
                     }
                   }}
                   placeholder={zh ? "搜索题干关键词..." : "Search stem..."}
-                  className="w-full rounded-lg border border-slate-200 py-1.5 pr-2.5 pl-8 text-xs focus:border-[var(--role-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--role-primary)]"
+                  className="w-full rounded-lg border border-slate-200 py-1.5 pr-2.5 pl-8 text-xs focus:border-[var(--surface-border-focus)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--input-focus-ring)]"
                 />
               </div>
               <button
