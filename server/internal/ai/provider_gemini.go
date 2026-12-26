@@ -50,6 +50,7 @@ func (p *GeminiProvider) Capabilities() ProviderCapabilities {
 		MaxContextTokens: 1000000,
 		ToolCalling:      true,
 		StructuredOutput: true,
+		Vision:           true,
 	}
 }
 func (p *GeminiProvider) IsConfigured() bool { return p.apiKey != "" }

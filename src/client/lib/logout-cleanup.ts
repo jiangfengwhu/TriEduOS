@@ -6,10 +6,12 @@
 
 export const AI_SETTINGS_STORAGE_KEY = "trieduos_ai_settings_v1";
 export const STUDENT_DRAFT_KEY_PREFIX = "triedu:draft:";
+export const CHAT_DRAFT_KEY_PREFIX = "triedu:chat-draft:";
 export const PENDING_JOIN_CODE_SESSION_KEY = "triedu:pendingJoinCode";
 
 const SENSITIVE_LOCAL_STORAGE_PREFIXES = [
   STUDENT_DRAFT_KEY_PREFIX,
+  CHAT_DRAFT_KEY_PREFIX,
   "trieduos_auth_",
   "triedu:auth:",
 ];

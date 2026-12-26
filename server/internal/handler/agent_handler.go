@@ -198,12 +198,19 @@ func (h *AgentHandler) createSessionRun(c *gin.Context) {
 func (h *AgentHandler) handleCreateRun(c *gin.Context, sessionIDOverride string) {
 	user := h.currentUser(c)
 	var in agent.CreateRunRequest
-	if !h.bindJSON(c, &in, false) {
+	if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
 		return
 	}
 	if sessionIDOverride != "" {
 		in.SessionID = sessionIDOverride
 	}
+
+	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	if imgErr != nil {
+		h.writeError(c, imgErr)
+		return
+	}
+	in.ImageDataURL = imageDataURL
 
 	var providerID ai.ProviderID
 	if trimmedProvider := strings.TrimSpace(in.Provider); trimmedProvider != "" {

@@ -76,6 +76,7 @@ import {
   MENTION_SEARCH_DEBOUNCE_MS,
   type SlashCommandItem,
 } from "../../lib/composer-commands";
+import { toAttachmentPayloads, type ChatImageAttachment } from "../../lib/chat-attachments";
 import { safeScrollIntoView } from "../../lib/motion";
 import {
   searchGlobalEntities,
@@ -473,6 +474,7 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
 }: AgentDrawerComposerProps) {
   const { locale, t } = useI18n();
   const isEn = locale === "en";
+  const { scopeKey } = useGlobalAgentShell();
   const draftInput = useGlobalAgentDraft();
   const { setDraftInput, sendMessage, cancelRun, attachContextEntity } = useGlobalAgentActions();
 
@@ -481,6 +483,12 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
   const [isComposing, setIsComposing] = useState(false);
   const [dismissedSig, setDismissedSig] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [imageAttachments, setImageAttachments] = useState<ChatImageAttachment[]>([]);
+
+  // Clear attached images when switching user/role/child scope
+  useEffect(() => {
+    setImageAttachments([]);
+  }, [scopeKey]);
 
   // `@` 跨实体检索状态
   const [mentionGroups, setMentionGroups] = useState<GlobalSearchGroup[]>([]);
@@ -676,9 +684,30 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
     [],
   );
 
+  const handleAddAttachments = useCallback((items: ChatImageAttachment[]) => {
+    setImageAttachments((prev) => [...prev, ...items]);
+  }, []);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setImageAttachments((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
   const handleSubmit = useCallback(() => {
-    void sendMessage().then(() => onSubmitted());
-  }, [onSubmitted, sendMessage]);
+    const currentAttachments = imageAttachments;
+    const payload =
+      currentAttachments.length > 0
+        ? {
+            imageDataUrl: currentAttachments[0].dataUrl,
+            attachments: toAttachmentPayloads(currentAttachments),
+          }
+        : undefined;
+    void sendMessage(undefined, payload).then((ok) => {
+      if (ok) {
+        setImageAttachments([]);
+        onSubmitted();
+      }
+    });
+  }, [imageAttachments, onSubmitted, sendMessage]);
 
   const handleStop = useMemo(
     () => (latestActiveRunId ? () => void cancelRun(latestActiveRunId) : undefined),
@@ -735,6 +764,11 @@ const AgentDrawerComposer = memo(function AgentDrawerComposer({
       onKeyDownIntercept={handleKeyDownIntercept}
       onSelectionOrValueChange={handleSelectionOrValueChange}
       onCompositionStateChange={setIsComposing}
+      enableImageUpload
+      attachments={imageAttachments}
+      onAddAttachments={handleAddAttachments}
+      onRemoveAttachment={handleRemoveAttachment}
+      locale={locale}
     />
   );
 });
@@ -889,6 +923,13 @@ function GlobalAgentDrawerContent({
     [runs],
   );
 
+  const handleRuntimeSendMessage = useCallback(
+    async (overrideInput?: string) => {
+      await sendMessage(overrideInput);
+    },
+    [sendMessage],
+  );
+
   // Bridge TriEduOS Go /api/agent/* SSE state machine to @assistant-ui/react ExternalStoreRuntime
   const assistantRuntime = useAgentExternalStoreRuntime({
     runs,
@@ -900,7 +941,7 @@ function GlobalAgentDrawerContent({
     loadingSession,
     latestActiveRunId: latestActiveRun?.id ?? null,
     agentContext,
-    sendMessage,
+    sendMessage: handleRuntimeSendMessage,
     cancelRun,
     selectSession,
     startNewSession,

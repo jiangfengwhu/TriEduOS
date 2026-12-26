@@ -1626,8 +1626,16 @@ export interface CreateTutorSessionRequest {
   locale?: Locale;
 }
 
+export interface ChatImageAttachmentPayload {
+  name?: string;
+  mimeType?: string;
+  dataUrl: string;
+}
+
 export interface SendTutorMessageRequest extends AIRequestProviderConfig {
   content: string;
+  imageDataUrl?: string;
+  attachments?: ChatImageAttachmentPayload[];
   requestHint?: boolean;
   stream?: boolean;
   agentContext?: AgentContextPayload;
@@ -2742,6 +2750,8 @@ export interface CreateAgentRunRequest extends AIRequestProviderConfig {
   sessionId?: string;
   studentId?: string | null;
   message: string;
+  imageDataUrl?: string;
+  attachments?: ChatImageAttachmentPayload[];
   locale?: Locale;
   allowFallback?: boolean;
   maxSteps?: number;

@@ -1389,6 +1389,7 @@ type SocraticTutorInput struct {
 	ContextSummary string
 	History        []Message
 	StudentMessage string
+	ImageDataURL   string
 	HintLevel      int
 	MaxHintLevel   int
 	RequestHint    bool
@@ -1542,7 +1543,11 @@ func buildSocraticTutorMessages(in SocraticTutorInput, locale string) []Message 
 	msgs := make([]Message, 0, len(history)+2)
 	msgs = append(msgs, Message{Role: "system", Content: strings.Join(sysParts, "\n")})
 	msgs = append(msgs, history...)
-	msgs = append(msgs, Message{Role: "user", Content: in.StudentMessage})
+	msgs = append(msgs, Message{
+		Role:         "user",
+		Content:      in.StudentMessage,
+		ImageDataURL: strings.TrimSpace(in.ImageDataURL),
+	})
 	return msgs
 }
 

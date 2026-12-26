@@ -799,13 +799,19 @@ func (h *AIHandler) getTutorSessionDetail(c *gin.Context) {
 func (h *AIHandler) sendTutorMessage(c *gin.Context) {
 	user := h.currentUser(c)
 	var in service.SendTutorMessageInput
-	if !h.bindJSON(c, &in, false) {
+	if !h.bindJSONWithLimit(c, &in, false, apierror.LargePayloadMaxJSONBodyBytes) {
 		return
 	}
 	if err := h.validateOptionalBaseURL(in.BaseURL); err != nil {
 		h.writeError(c, err)
 		return
 	}
+	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	if imgErr != nil {
+		h.writeError(c, imgErr)
+		return
+	}
+	in.ImageDataURL = imageDataURL
 
 	turn, err := h.svc.PrepareTutorTurn(c.Request.Context(), user, c.Param("id"), in)
 	if err != nil {

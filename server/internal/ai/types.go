@@ -53,6 +53,7 @@ type ProviderCapabilities struct {
 	MaxContextTokens int  `json:"maxContextTokens"`
 	ToolCalling      bool `json:"toolCalling,omitempty"`
 	StructuredOutput bool `json:"structuredOutput,omitempty"`
+	Vision           bool `json:"vision,omitempty"`
 }
 
 type ProviderStatus struct {

@@ -916,6 +916,8 @@ func (s *AIService) DeleteTutorSession(ctx context.Context, student *auth.AuthUs
 type SendTutorMessageInput struct {
 	ai.RequestProviderConfig
 	Content      string                  `json:"content"`
+	ImageDataURL string                  `json:"imageDataUrl,omitempty"`
+	Attachments  []ai.ImageAttachment    `json:"attachments,omitempty"`
 	RequestHint  bool                    `json:"requestHint"`
 	Stream       bool                    `json:"stream"`
 	AgentContext *ai.AgentContextPayload `json:"agentContext,omitempty"`
@@ -978,12 +980,22 @@ type PreparedTutorTurn struct {
 }
 
 func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser, sessionID string, in SendTutorMessageInput) (*PreparedTutorTurn, error) {
+	imageDataURL, imgErr := ai.ResolveEffectiveImageDataURL(in.ImageDataURL, in.Attachments)
+	if imgErr != nil {
+		return nil, imgErr
+	}
 	content := strings.TrimSpace(in.Content)
-	if content == "" {
+	if content == "" && imageDataURL == "" {
 		return nil, apierror.BadRequest("VALIDATION_ERROR", "Message content is required")
 	}
-	if _, err := validateOptionalProvider(in.Provider); err != nil {
+	providerID, err := validateOptionalProvider(in.Provider)
+	if err != nil {
 		return nil, err
+	}
+	if imageDataURL != "" {
+		if err := s.registry.CheckVisionSupport(withUserCallMeta(ctx, student, "student.tutor.message"), providerID, in.APIKey, in.BaseURL); err != nil {
+			return nil, err
+		}
 	}
 
 	detail, err := s.aiRepo.GetTutorSessionDetail(ctx, student.ID, sessionID)
@@ -1005,6 +1017,14 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 		locale = "zh-CN"
 	}
 	in.Locale = locale
+
+	if content == "" && imageDataURL != "" {
+		if locale == "en" {
+			content = "Please look at this problem image and guide me step by step."
+		} else {
+			content = "请帮我看看这道题的图片，一步步引导我思考。"
+		}
+	}
 
 	hintLevel, hintsUsedAfter := ComputeNextHintLevel(detail.Messages, in.RequestHint)
 	scaffoldStage := ComputeTutorScaffoldStage(detail.Messages, content, in.RequestHint, hintsUsedAfter)
@@ -1084,6 +1104,7 @@ func (s *AIService) PrepareTutorTurn(ctx context.Context, student *auth.AuthUser
 			ContextSummary:        pii.Mask(ctxSummary),
 			History:               history,
 			StudentMessage:        pii.Mask(content),
+			ImageDataURL:          imageDataURL,
 			HintLevel:             displayHint,
 			MaxHintLevel:          MaxTutorHintLevel,
 			RequestHint:           in.RequestHint,
