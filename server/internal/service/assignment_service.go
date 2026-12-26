@@ -4154,6 +4154,7 @@ type WorkspaceCurrentUser struct {
 	DisplayName   string `json:"displayName"`
 	DisplayNameEn string `json:"displayNameEn"`
 	Role          string `json:"role"`
+	ClassID       string `json:"classId,omitempty"`
 	ClassName     string `json:"className,omitempty"`
 	ClassNameEn   string `json:"classNameEn,omitempty"`
 }
@@ -4259,6 +4260,7 @@ type WorkspaceDashboardResponse struct {
 	DataSource      string                           `json:"dataSource"`
 	School          WorkspaceSchool                  `json:"school"`
 	CurrentUser     WorkspaceCurrentUser             `json:"currentUser"`
+	DefaultClassID  string                           `json:"defaultClassId,omitempty"`
 	Stats           WorkspaceStats                   `json:"stats"`
 	Classes         []repository.SchoolClassSummary  `json:"classes"`
 	Courses         []WorkspaceCourseItem            `json:"courses"`
@@ -4270,6 +4272,91 @@ type WorkspaceDashboardResponse struct {
 	ParentLinkCodes *[]repository.ParentLinkCodeInfo `json:"parentLinkCodes,omitempty"`
 	LinkedChildren  *[]repository.LinkedChildSummary `json:"linkedChildren,omitempty"`
 	ChildSummary    *WorkspaceChildSummary           `json:"childSummary,omitempty"`
+}
+
+func isWorkspaceClassActive(c repository.SchoolClassSummary) bool {
+	return c.ArchivedAt == nil || strings.TrimSpace(*c.ArchivedAt) == ""
+}
+
+// ResolveDefaultWorkspaceClassID deterministically resolves the authoritative default active class ID:
+// 1) profileClassID present in visible unarchived classes with StudentCount > 0;
+// 2) first visible unarchived class with StudentCount > 0;
+// 3) profileClassID present in visible unarchived classes;
+// 4) first visible unarchived class, falling back to classes[0].ID.
+func ResolveDefaultWorkspaceClassID(classes []repository.SchoolClassSummary, profileClassID string) string {
+	if len(classes) == 0 {
+		return ""
+	}
+	profileClassID = strings.TrimSpace(profileClassID)
+
+	if profileClassID != "" {
+		for _, c := range classes {
+			if c.ID == profileClassID && isWorkspaceClassActive(c) && c.StudentCount > 0 {
+				return c.ID
+			}
+		}
+	}
+
+	for _, c := range classes {
+		if isWorkspaceClassActive(c) && c.StudentCount > 0 {
+			return c.ID
+		}
+	}
+
+	if profileClassID != "" {
+		for _, c := range classes {
+			if c.ID == profileClassID && isWorkspaceClassActive(c) {
+				return c.ID
+			}
+		}
+	}
+
+	for _, c := range classes {
+		if isWorkspaceClassActive(c) {
+			return c.ID
+		}
+	}
+
+	return classes[0].ID
+}
+
+// SyncWorkspaceCurrentUserClass backfills currentUser.ClassName / ClassNameEn from defaultClassID
+// when the user has no primary class name or their bound primary class is archived / not visible.
+func SyncWorkspaceCurrentUserClass(
+	currentUser *WorkspaceCurrentUser,
+	classes []repository.SchoolClassSummary,
+	defaultClassID string,
+) {
+	if currentUser == nil || len(classes) == 0 {
+		return
+	}
+	var defaultClass *repository.SchoolClassSummary
+	for i := range classes {
+		if classes[i].ID == defaultClassID {
+			defaultClass = &classes[i]
+			break
+		}
+	}
+	if defaultClass == nil {
+		defaultClass = &classes[0]
+	}
+
+	primaryClassVisible := false
+	if pid := strings.TrimSpace(currentUser.ClassID); pid != "" {
+		for _, c := range classes {
+			if c.ID == pid && isWorkspaceClassActive(c) {
+				primaryClassVisible = true
+				break
+			}
+		}
+	}
+
+	if currentUser.ClassName == "" || (strings.TrimSpace(currentUser.ClassID) != "" && !primaryClassVisible) {
+		currentUser.ClassName = defaultClass.ClassName
+		currentUser.ClassNameEn = defaultClass.ClassNameEn
+	} else if currentUser.ClassNameEn == "" {
+		currentUser.ClassNameEn = defaultClass.ClassNameEn
+	}
 }
 
 func (s *AssignmentService) GetWorkspaceDashboard(
@@ -4338,10 +4425,10 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 	// 2. Current user profile + primary class
 	phase1.Go(func() error {
 		cu := currentUser
-		var userClassName, userClassNameEn *string
+		var userClassID, userClassName, userClassNameEn *string
 		if err := pool.QueryRow(
 			phase1Ctx,
-			`SELECT u.id, u.display_name, u.display_name_en, u.role, gc.class_name, gc.class_name_en
+			`SELECT u.id, u.display_name, u.display_name_en, u.role, rp.class_id, gc.class_name, gc.class_name_en
 			 FROM users u
 			 LEFT JOIN role_profiles rp ON rp.user_id = u.id
 			 LEFT JOIN grades_classes gc ON gc.id = rp.class_id
@@ -4350,8 +4437,11 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 			user.ID,
 		).Scan(
 			&cu.ID, &cu.DisplayName, &cu.DisplayNameEn, &cu.Role,
-			&userClassName, &userClassNameEn,
+			&userClassID, &userClassName, &userClassNameEn,
 		); err == nil {
+			if userClassID != nil {
+				cu.ClassID = strings.TrimSpace(*userClassID)
+			}
 			if userClassName != nil {
 				cu.ClassName = *userClassName
 			}
@@ -4449,12 +4539,8 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		return nil, err
 	}
 
-	if currentUser.ClassName == "" && len(classes) > 0 {
-		currentUser.ClassName = classes[0].ClassName
-	}
-	if currentUser.ClassNameEn == "" && len(classes) > 0 {
-		currentUser.ClassNameEn = classes[0].ClassNameEn
-	}
+	defaultClassID := ResolveDefaultWorkspaceClassID(classes, currentUser.ClassID)
+	SyncWorkspaceCurrentUserClass(&currentUser, classes, defaultClassID)
 
 	scopedClassIDs := make([]string, 0, len(classes))
 	seenClass := make(map[string]struct{}, len(classes))
@@ -4954,6 +5040,7 @@ func (s *AssignmentService) GetWorkspaceDashboard(
 		DataSource:      "postgres",
 		School:          school,
 		CurrentUser:     currentUser,
+		DefaultClassID:  defaultClassID,
 		Stats:           stats,
 		Classes:         classes,
 		Courses:         courses,

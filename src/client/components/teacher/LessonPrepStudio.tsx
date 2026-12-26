@@ -67,6 +67,19 @@ import { InlineErrorAlert } from "../ui/InlineErrorAlert";
 import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { InlineAIPolishTextarea } from "../common/InlineAIPolishTextarea";
+import { resolvePreferredClassId } from "./useSelectedClassId";
+
+export function resolveInitialLessonPrepClass(
+  classes: ReadonlyArray<SchoolClassSummary>,
+  controlledClassId?: string,
+): { classId: string; activeClass?: SchoolClassSummary } {
+  const resolvedId = resolvePreferredClassId({
+    classes,
+    preferredClassId: controlledClassId,
+  });
+  const activeClass = resolvedId ? classes.find((c) => c.id === resolvedId) : undefined;
+  return { classId: resolvedId, activeClass };
+}
 
 const LazyPdfAnnotatorViewer = lazy(() => import("../textbooks/PdfAnnotatorViewer"));
 
@@ -113,13 +126,21 @@ export function LessonPrepStudio({
   const [editingId, setEditingId] = useState<string | null>(null);
 
   // Lesson Plan Form State
-  const [classId, setClassId] = useState<string>(controlledClassId || classes[0]?.id || "");
+  const initialClassResolution = useMemo(
+    () => resolveInitialLessonPrepClass(classes, controlledClassId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only resolve initial form defaults on mount
+    [],
+  );
+  const [classId, setClassId] = useState<string>(initialClassResolution.classId);
   const [textbookId, setTextbookId] = useState<string | null>(null);
   const [chapterId, setChapterId] = useState<string | null>(null);
-  const [gradeLevel, setGradeLevel] = useState<number>(classes[0]?.gradeLevel ?? 8);
-  const [subject, setSubject] = useState<string>(
-    classes[0]?.subject || t.common.defaultSubjectMath,
+  const [gradeLevel, setGradeLevel] = useState<number>(
+    initialClassResolution.activeClass?.gradeLevel ?? 8,
   );
+  const [subject, setSubject] = useState<string>(
+    initialClassResolution.activeClass?.subject || t.common.defaultSubjectMath,
+  );
+  const lastSyncedClassIdRef = useRef<string>(initialClassResolution.classId);
   const [topic, setTopic] = useState<string>("");
   const lessonPrepAgentContext = useMemo(() => {
     const activeClass = classes.find((c) => c.id === classId);
@@ -325,15 +346,26 @@ export function LessonPrepStudio({
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (controlledClassId && classes.some((c) => c.id === controlledClassId) && !editingId) {
-      setClassId(controlledClassId);
-      const found = classes.find((c) => c.id === controlledClassId);
+    if (editingId) return;
+    const nextClassId =
+      controlledClassId && classes.some((c) => c.id === controlledClassId)
+        ? controlledClassId
+        : !classId || !classes.some((c) => c.id === classId)
+          ? resolvePreferredClassId({ classes, preferredClassId: controlledClassId })
+          : classId;
+    if (!nextClassId) return;
+    if (nextClassId !== classId) {
+      setClassId(nextClassId);
+    }
+    if (lastSyncedClassIdRef.current !== nextClassId) {
+      lastSyncedClassIdRef.current = nextClassId;
+      const found = classes.find((c) => c.id === nextClassId);
       if (found) {
         setGradeLevel(found.gradeLevel);
         if (found.subject) setSubject(found.subject);
       }
     }
-  }, [controlledClassId, classes, editingId]);
+  }, [controlledClassId, classes, editingId, classId]);
 
   useEffect(() => {
     if (!remediationContext) return;

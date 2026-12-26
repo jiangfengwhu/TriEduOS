@@ -62,6 +62,27 @@ import { EmptyState } from "../ui/EmptyState";
 import { CardListSkeleton, ContentFadeIn } from "../ui/Skeleton";
 import { useSelectedClassId } from "./useSelectedClassId";
 
+export function resolveMessagesClassFilter({
+  classes,
+  controlledClassId,
+  allClassesOverride,
+}: {
+  classes: ReadonlyArray<Pick<SchoolClassSummary, "id">>;
+  controlledClassId?: string;
+  allClassesOverride: boolean;
+}): string | undefined {
+  if (allClassesOverride) {
+    return "";
+  }
+  if (controlledClassId === undefined) {
+    return undefined;
+  }
+  if (!controlledClassId) {
+    return "";
+  }
+  return classes.some((c) => c.id === controlledClassId) ? controlledClassId : "";
+}
+
 interface TeacherMessagesPanelProps {
   classes: SchoolClassSummary[];
   currentUserId: string;
@@ -82,10 +103,40 @@ export function TeacherMessagesPanel({
   const { locale, t, pick } = useI18n();
   const onUnreadChangeRef = useRef(onUnreadChange);
   onUnreadChangeRef.current = onUnreadChange;
-  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+  const [allClassesOverride, setAllClassesOverride] = useState(false);
+  const prevControlledClassIdRef = useRef<string | undefined>(controlledClassId);
+
+  useEffect(() => {
+    if (prevControlledClassIdRef.current !== controlledClassId) {
+      prevControlledClassIdRef.current = controlledClassId;
+      if (controlledClassId && classes.some((c) => c.id === controlledClassId)) {
+        setAllClassesOverride(false);
+      }
+    }
+  }, [controlledClassId, classes]);
+
+  const effectiveControlledClassId = resolveMessagesClassFilter({
     classes,
     controlledClassId,
-    onSelectClassId,
+    allClassesOverride,
+  });
+
+  const handleSelectClassId = useCallback(
+    (next: string) => {
+      if (!next) {
+        setAllClassesOverride(true);
+        return;
+      }
+      setAllClassesOverride(false);
+      onSelectClassId?.(next);
+    },
+    [onSelectClassId],
+  );
+
+  const [selectedClassId, setSelectedClassId] = useSelectedClassId({
+    classes,
+    controlledClassId: effectiveControlledClassId,
+    onSelectClassId: handleSelectClassId,
     allowEmpty: true,
   });
   const [contactSearch, setContactSearch] = useState("");

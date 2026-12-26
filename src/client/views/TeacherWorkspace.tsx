@@ -63,6 +63,12 @@ import {
   type StudentPasswordResetTarget,
 } from "../components/teacher/StudentPasswordResetModal";
 import { StudentProfile360Drawer } from "../components/teacher/StudentProfile360Drawer";
+import {
+  readStoredTeacherClassId,
+  removeStoredTeacherClassId,
+  resolvePreferredClassId,
+  writeStoredTeacherClassId,
+} from "../components/teacher/useSelectedClassId";
 import type { TextbookPrepLaunchPayload } from "../components/textbooks/TextbookLibraryPanel";
 import { useConfirm } from "../components/ui/ConfirmDialog";
 import { Dialog } from "../components/ui/Dialog";
@@ -183,18 +189,67 @@ export function TeacherWorkspace({
   const [assignmentLaunchContext, setAssignmentLaunchContext] =
     useState<TextbookPrepLaunchPayload | null>(null);
 
-  // Unified class context across all teacher panels
-  const [selectedClassId, setSelectedClassId] = useState<string>(dashboard.classes[0]?.id ?? "");
+  // Unified class context across all teacher panels (per-user persisted + authoritative defaultClassId fallback)
+  const currentUserId = dashboard.currentUser.id;
+  const [selectedClassId, setSelectedClassIdState] = useState<string>(() => {
+    const stored = readStoredTeacherClassId(currentUserId);
+    const resolved = resolvePreferredClassId({
+      classes: dashboard.classes,
+      preferredClassId: dashboard.defaultClassId,
+      storedClassId: stored,
+    });
+    if (stored && stored !== resolved) {
+      removeStoredTeacherClassId(currentUserId);
+    }
+    return resolved;
+  });
+
+  const setSelectedClassId = useCallback(
+    (nextClassId: string) => {
+      setSelectedClassIdState(nextClassId);
+      if (nextClassId) {
+        writeStoredTeacherClassId(currentUserId, nextClassId);
+      } else {
+        removeStoredTeacherClassId(currentUserId);
+      }
+    },
+    [currentUserId],
+  );
+
+  const prevUserIdRef = useRef<string>(currentUserId);
 
   useEffect(() => {
+    const userChanged = prevUserIdRef.current !== currentUserId;
+    prevUserIdRef.current = currentUserId;
+
     if (dashboard.classes.length === 0) {
-      if (selectedClassId) setSelectedClassId("");
+      if (selectedClassId) setSelectedClassIdState("");
       return;
     }
-    if (!selectedClassId || !dashboard.classes.some((c) => c.id === selectedClassId)) {
-      setSelectedClassId(dashboard.classes[0].id);
+
+    const stored = readStoredTeacherClassId(currentUserId);
+    const storedValid =
+      Boolean(stored) && dashboard.classes.some((c) => c.id === stored && !c.archivedAt);
+    if (stored && !storedValid) {
+      removeStoredTeacherClassId(currentUserId);
     }
-  }, [dashboard.classes, selectedClassId]);
+
+    const currentValid =
+      !userChanged &&
+      Boolean(selectedClassId) &&
+      dashboard.classes.some((c) => c.id === selectedClassId && !c.archivedAt);
+
+    if (!currentValid) {
+      const resolved = resolvePreferredClassId({
+        classes: dashboard.classes,
+        preferredClassId: dashboard.defaultClassId,
+        storedClassId: storedValid ? stored : "",
+      });
+      if (resolved !== selectedClassId) {
+        setSelectedClassIdState(resolved);
+      }
+    }
+  }, [currentUserId, dashboard.classes, dashboard.defaultClassId, selectedClassId]);
 
   // Cross-panel drilldown & quick actions
   const [gradingTarget, setGradingTarget] = useState<{
@@ -352,9 +407,20 @@ export function TeacherWorkspace({
   }, [activeTab, notificationFocus, onConsumeNotificationFocus]);
 
   // Synchronize live class & focused business entity context to Global Agent Drawer
+  const effectiveClassId = useMemo(
+    () =>
+      selectedClassId && dashboard.classes.some((c) => c.id === selectedClassId && !c.archivedAt)
+        ? selectedClassId
+        : resolvePreferredClassId({
+            classes: dashboard.classes,
+            preferredClassId: dashboard.defaultClassId,
+          }),
+    [dashboard.classes, dashboard.defaultClassId, selectedClassId],
+  );
+
   const activeClassObj = useMemo(
-    () => dashboard.classes.find((c) => c.id === selectedClassId) ?? dashboard.classes[0],
-    [dashboard.classes, selectedClassId],
+    () => dashboard.classes.find((c) => c.id === effectiveClassId),
+    [dashboard.classes, effectiveClassId],
   );
 
   const teacherAgentContext = useMemo(() => {
@@ -442,7 +508,7 @@ export function TeacherWorkspace({
 
       if (action.type === "focusEntity") {
         if (action.entity?.type === "student" && action.entity.id) {
-          const cid = draftClassId || selectedClassId || dashboard.classes[0]?.id || "";
+          const cid = draftClassId || effectiveClassId || "";
           if (cid) {
             setRosterProfile360Target({ classId: cid, studentId: action.entity.id });
             return true;
@@ -493,7 +559,7 @@ export function TeacherWorkspace({
       }
       return false;
     },
-    [dashboard.classes, onChangeTab, selectedClassId],
+    [dashboard.classes, effectiveClassId, onChangeTab, setSelectedClassId],
   );
 
   useAgentContextBridge("teacher-workspace", teacherAgentContext, {
